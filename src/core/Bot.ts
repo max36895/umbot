@@ -459,7 +459,14 @@ export class Bot<
      */
     readonly #memorySessions = new Map<TAppType, MemorySessionStorage<IUserData>>();
 
-    #plugins: (IPlugin | ((bot: Bot) => void))[] = [];
+    #plugins: (IPlugin | ((bot: Bot) => void | Promise<void>))[] = [];
+
+    /**
+     * Промисы запущенных `destroy()` плагинов: `close()` дожидается их через
+     * `allSettled`, чтобы transport успел закрыть соединения до завершения.
+     * Записи удаляются после завершения — набор не растёт при повторных `clearUse`.
+     */
+    readonly #pendingDestroys = new Set<Promise<void>>();
 
     /**
      * Очереди запросов пользователей: запросы одного пользователя выполняются
@@ -1322,7 +1329,10 @@ export class Bot<
 
     /**
      * Удаляет **все** зарегистрированные платформы, плагины и middleware службы.
-     * Для каждого объектного плагина вызывается метод `destroy()`.
+     * Для каждого плагина запускается `destroy()` (у объектных — метод, у функциональных —
+     * возвращённая при подключении функция очистки). Метод не ждёт завершения `destroy()`:
+     * запущенные промисы дожидается {@link Bot.close}. Ошибка `destroy()` логируется,
+     * но не прерывает очистку остальных плагинов.
      *
      * > ⚠️ Это **глобальная операция**: все адаптеры и middleware станут недоступны.
      * > Команды и шаги при этом **не удаляются** — для их очистки используйте `clearCommands()` / `clearSteps()`.
@@ -1339,22 +1349,48 @@ export class Bot<
         this.#globalMiddlewares = [];
         this.#platformMiddlewares = {};
         this.#appContext.plugins = {};
-        this.#plugins.forEach((plugin) => {
-            if (typeof plugin === 'function') {
-                plugin(this);
-            } else {
-                plugin.destroy?.(this)?.catch((e) => {
-                    this.#appContext.logError(
-                        `Произошла ошибка при уничтожении адаптера! Текст ошибки: ${e.message}`,
-                        {
-                            error: e,
-                        },
-                    );
-                });
-            }
-        });
+        const plugins = this.#plugins;
         this.#plugins = [];
+        for (const plugin of plugins) {
+            this.#startPluginDestroy(plugin);
+        }
         return this;
+    }
+
+    /**
+     * Запускает `destroy()` плагина и регистрирует его промис для ожидания в `close()`.
+     * Каждый промис получает собственный обработчик отклонения — ошибка логируется,
+     * а `allSettled` в `close()` не порождает unhandled rejection. Синхронный бросок
+     * `destroy()` обрабатывается так же: ошибка одного плагина не отменяет очистку остальных.
+     */
+    #startPluginDestroy(plugin: IPlugin | ((bot: Bot) => void | Promise<void>)): void {
+        let result: void | Promise<void>;
+        try {
+            result = typeof plugin === 'function' ? plugin(this) : plugin.destroy?.(this);
+        } catch (e) {
+            this.#appContext.logError(
+                `Произошла ошибка при уничтожении адаптера! Текст ошибки: ${(e as Error).message}`,
+                {
+                    error: e,
+                },
+            );
+            return;
+        }
+        if (!isPromise(result)) {
+            return;
+        }
+        const tracked = result.catch((e: Error) => {
+            this.#appContext.logError(
+                `Произошла ошибка при уничтожении адаптера! Текст ошибки: ${e.message}`,
+                {
+                    error: e,
+                },
+            );
+        });
+        this.#pendingDestroys.add(tracked);
+        void tracked.finally(() => {
+            this.#pendingDestroys.delete(tracked);
+        });
     }
 
     /**
@@ -3265,7 +3301,19 @@ export class Bot<
      * Ожидает завершения всех текущих запросов, освобождает сетевые ресурсы и отменяет
      * все активные асинхронные операции, связанные с жизненным циклом приложения.
      *
-     * Метод безопасен для повторного вызова.
+     * Порядок завершения:
+     * 1. сервер перестаёт принимать новые соединения (синхронно);
+     * 2. останавливается long polling — обрываются запросы за обновлениями,
+     *    уже полученная пачка обрабатывается до конца;
+     * 3. дожидается выполнения `destroy()` всех плагинов (транспорты закрывают
+     *    соединения, сохраняют позицию). Ошибка `destroy()` логируется,
+     *    но не отменяет завершение остальных;
+     * 4. очищаются memory-сессии и закрывается БД (`destroy()` DB-адаптера).
+     *
+     * Асинхронный `destroy()` плагина, который никогда не завершится, удержит и `close()`:
+     * защита от зависшей очистки — таймер принудительного выхода при graceful shutdown.
+     *
+     * Метод безопасен для повторного вызова: `destroy()` каждого плагина вызывается не более одного раза.
      *
      * @returns {Promise<void>} Завершается, когда сервер остановлен и все ресурсы освобождены.
      *
@@ -3290,6 +3338,11 @@ export class Bot<
         this.#shutdownSignals.remove();
         // Также необходимо почистить все подключенные плагины.
         this.clearUse();
+        // Дожидаемся запущенных destroy: transport может закрывать сокеты и
+        // сохранять позицию — процесс не должен завершиться раньше. Ошибки
+        // уже залогированы при запуске (см. #startPluginDestroy), здесь важно
+        // дождаться каждого промиса, а не прервать ожидание по первому отказу.
+        await Promise.allSettled(this.#pendingDestroys);
         for (const session of this.#memorySessions.values()) {
             session.clear();
         }

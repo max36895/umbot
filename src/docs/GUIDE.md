@@ -193,6 +193,9 @@ await bot.startPolling(); // { platforms: ['telegram'] } — только выб
 Ограничения платформ (вебхук у Telegram, настройка Long Poll API у VK) — в
 [platform-integration](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/platform-integration#приём-обновлений-вебхук-или-long-polling).
 
+При перезапуске процесса часть событий может прийти повторно, а курсор VK/MAX — потеряться: границы
+повторов и защита бизнес-записей в БД — в [Развертывании](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/deployment#long-polling-и-перезапуск-что-повторится-а-что-потеряется).
+
 ### CLI
 
 Кроме `create`, CLI умеет создавать проект из визуального редактора (`create from-flow`), проверять `flow.json`
