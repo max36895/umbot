@@ -1,6 +1,7 @@
 import { BotController, AppContext, Request, Text, httpBuildQuery } from '../../../index';
 import type { IControllerApi } from '../../../controller';
 import type { TEventType } from '../../../core/events';
+import type { IMessageRef } from '../../../core/interfaces/IBot';
 import { VkRequest, IVkParams } from '../API';
 import { BasePlatform, EMPTY_QUERY_ERROR } from '../Base/Base';
 import { buttonProcessing } from './Button';
@@ -294,6 +295,70 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
      */
     createApi(controller: BotController): IControllerApi | null {
         return makeVkApi(controller);
+    }
+
+    /**
+     * Извлекает идентификатор отправленного сообщения из ответа `messages.send`.
+     * VK возвращает `response` числом (id сообщения) либо массивом объектов
+     * `{peer_id, message_id}` — берём первый элемент.
+     * @param result Ответ API VK из запроса отправки
+     * @returns Идентификатор сообщения или `null`, если ответ его не содержит
+     */
+    getSentMessageId(result: unknown): string | number | null {
+        const response =
+            typeof result === 'object' && result !== null && 'response' in result
+                ? result.response
+                : result;
+        if (Array.isArray(response)) {
+            const first = response[0] as { message_id?: unknown } | undefined;
+            return typeof first?.message_id === 'number' ? first.message_id : null;
+        }
+        return typeof response === 'number' ? response : null;
+    }
+
+    /**
+     * Изменяет текст ранее отправленного сообщения (`messages.edit`).
+     * Пространство идентификатора берётся из messageIdScope ссылки.
+     * @param ref Ссылка на сообщение
+     * @param controller Контроллер с новым текстом
+     * @returns Та же ссылка при успехе; `null` при отказе API
+     */
+    async editMessage(ref: IMessageRef, controller: BotController): Promise<IMessageRef | null> {
+        if (!controller.appContext) {
+            return null;
+        }
+        const vkApi = new VkRequest(controller.appContext as AppContext);
+        const text = getChatText(controller.text, controller.tts);
+        if (!text) {
+            this.appContext?.logWarn(
+                'VkAdapter.editMessage(): VK меняет только текст сообщения, а в ответе нет ни текста, ни tts.',
+            );
+            return null;
+        }
+        const res = await vkApi.messagesEdit(
+            (ref.chatId ?? ref.userId ?? null) as number,
+            ref.messageId,
+            text,
+            ref.messageIdScope,
+        );
+        return res?.response === 1 || res?.response === true ? ref : null;
+    }
+
+    /**
+     * Удаляет ранее отправленное сообщение (`messages.delete`, для всех участников).
+     * @param ref Ссылка на сообщение
+     * @returns `true`, если VK подтвердил удаление
+     */
+    async deleteMessage(ref: IMessageRef): Promise<boolean> {
+        if (!this.appContext) {
+            return false;
+        }
+        const vkApi = new VkRequest(this.appContext as AppContext);
+        return await vkApi.messagesDelete(
+            (ref.chatId ?? ref.userId ?? null) as number,
+            ref.messageId,
+            ref.messageIdScope,
+        );
     }
 
     /**
@@ -622,6 +687,9 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
         controller.userId = message.from_id;
         getPlatformRequestData<IVkRequestData>(controller, this.platformName).peerId =
             message.peer_id ?? object.peer_id ?? message.from_id;
+        // Адрес разговора: peer_id в личном диалоге равен from_id (ключ сессии не
+        // меняется), в беседе — идентификатор беседы (независимые разговоры).
+        controller.chatId = message.peer_id ?? object.peer_id ?? message.from_id;
         const rawText = message.text ?? '';
         controller.userCommand = rawText.toLowerCase().trim();
         controller.originalUserCommand = rawText.trim();
@@ -703,8 +771,10 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
         controller.userId = query.object.user_id as number;
         const requestData = getPlatformRequestData<IVkRequestData>(controller, this.platformName);
         requestData.peerId = query.object.peer_id ?? query.object.user_id ?? 0;
+        controller.chatId = query.object.peer_id ?? query.object.user_id ?? null;
         controller.payload = tryParse(query.object.payload);
         controller.messageId = query.object.conversation_message_id || 0;
+        controller.platformOptions.messageIdScope = 'conversation';
         // exactOptionalPropertyTypes: eventId заполняем только фактическим значением.
         if (query.object.event_id !== undefined) {
             requestData.eventId = query.object.event_id;
@@ -922,11 +992,11 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
         if (!text && params.template !== undefined) {
             text = this.#getCarouselText(controller);
         }
-        // Адресат протактивной отправки — аргумент send(): peerId входящего запроса
-        // принадлежит чату этого запроса, а не получателю рассылки.
+        // Адресат проактивной отправки — аргумент send()/sendTo() (в options.chatId):
+        // peerId входящего запроса принадлежит чату этого запроса, а не получателю.
         const peerId = (
             controller.platformOptions.isProactive
-                ? controller.userId
+                ? (controller.platformOptions.chatId ?? controller.userId)
                 : (requestData.peerId ?? controller.userId)
         ) as string;
         const sent = await vkApi.messagesSend(peerId, Text.resize(text, 4096), params);

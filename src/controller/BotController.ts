@@ -13,6 +13,7 @@ import {
     ISearchPlan,
 } from '../core/utils/CommandReg';
 import type { TEventType } from '../core/events';
+import type { IMessageRef } from '../core/interfaces/IBot';
 import { __$usedRe2, type TPatternRegExp } from '../utils/standard/RegExp';
 
 /*
@@ -245,6 +246,24 @@ export interface IPlatformOptions {
     callbackQueryId?: string;
 
     /**
+     * ID отправленного платформой сообщения, извлечённый адаптером
+     * (`getSentMessageId`) из ответа API последней отправки. Из него ядро
+     * собирает {@link IMessageRef} для `bot.sendTo()`; значение перезаписывается
+     * каждой отправкой и не является частью ответа вебхука.
+     */
+    sentMessageId?: string | number;
+
+    /** Пространство ID входящего сообщения; без значения — platform. */
+    messageIdScope?: 'platform' | 'conversation';
+
+    /**
+     * ID сообщения, на которое нужно ответить (`bot.replyTo`): адаптеры платформ
+     * с поддержкой reply (Telegram `reply_to_message_id`)
+     * используют его при отправке ответа.
+     */
+    replyToMessageId?: string | number;
+
+    /**
      * Явно заданный текст всплывающего уведомления для callback-запроса.
      * Если поле не задано, адаптер только подтверждает callback без показа текста.
      */
@@ -259,9 +278,12 @@ export interface IPlatformOptions {
      */
     apiVersion?: string | number;
     /**
-     * ID чата для платформ, поддерживающих групповые чаты (например, Max, Telegram)
+     * Адресат проактивной отправки в чат (`send()`/`sendTo()`): в этот чат уйдёт
+     * сообщение вместо `userId`-адресата. Заполняется ядром из адреса `sendTo()`
+     * и вручную — для отправки в чат, отличный от чата текущего запроса; адрес
+     * текущего запроса адаптеры пишут в `controller.chatId`.
      */
-    chatId?: number;
+    chatId?: number | string;
     /**
      * IP-адрес клиента, с которого пришёл webhook-запрос.
      * Заполняется фреймворком автоматически в `webhookHandle` (из сокета
@@ -520,6 +542,88 @@ export abstract class BotController<
      * ```
      */
     public messageId: number | string | null = null;
+
+    /**
+     * ID чата или группы, в котором пришло сообщение.
+     *
+     * Заполняется адаптером из запроса платформы: Telegram `chat.id`, VK `peer_id`,
+     * MAX `chat_id`, Viber `chat.id`. В личном диалоге совпадает с `userId`
+     * (Telegram, VK) или остаётся `null` (MAX, Viber) — ключ разговорной сессии
+     * фреймворк строит из пары «пользователь + чат»: один и тот же человек в разных
+     * группах получает независимые шаги, формы и состояние `userData`.
+     *
+     * Для проактивной отправки в конкретный чат используйте {@link Bot.sendTo}.
+     *
+     * @example
+     * ```ts
+     * // Ответ только для групповых чатов
+     * if (this.chatId !== null && this.chatId !== this.userId) {
+     *   this.text = 'Команды работают в личном диалоге с ботом';
+     * }
+     * ```
+     */
+    public chatId: string | number | null = null;
+
+    /**
+     * ID треда (ветки обсуждения) внутри чата.
+     *
+     * Заполняется только там, где платформа поддерживает треды: Telegram forum
+     * topics (`message_thread_id` в чате с `is_forum`). В остальных чатах — `null`.
+     * Входит в ключ разговорной сессии: темы одного форума живут независимо.
+     *
+     * @example
+     * ```ts
+     * if (this.threadId !== null) {
+     *   this.text = 'Отвечаю в теме обсуждения';
+     * }
+     * ```
+     */
+    public threadId: string | number | null = null;
+
+    /**
+     * Ссылка на сообщение, вызвавшее текущий запрос: платформа, чат и
+     * `messageId`. Готовый адрес для {@link Bot.editMessage} и
+     * {@link Bot.deleteMessage} — типичный сценарий: перерисовать сообщение
+     * с кнопками после нажатия callback-кнопки.
+     *
+     * `null`, если запрос не привязан к сообщению (голосовые платформы,
+     * события без сообщения).
+     *
+     * @example
+     * ```ts
+     * bot.addEvent('callback', async (ctx) => {
+     *   if (ctx.messageRef) {
+     *     await bot.editMessage(ctx.messageRef, { text: `Вы нажали: ${String(ctx.payload)}` });
+     *   }
+     * });
+     * ```
+     */
+    public get messageRef(): IMessageRef | null {
+        // Без платформы адрес неполон: ref доступен только внутри обработки запроса.
+        if (this.appType === null || this.messageId === null || this.messageId === undefined) {
+            return null;
+        }
+        if (this.appContext.platforms[this.appType]?.isVoice) {
+            return null;
+        }
+        const ref: IMessageRef = {
+            platform: this.appType,
+            messageId: this.messageId,
+        };
+        if (this.platformOptions.messageIdScope !== undefined) {
+            ref.messageIdScope = this.platformOptions.messageIdScope;
+        }
+        if (this.chatId !== null && this.chatId !== undefined) {
+            ref.chatId = this.chatId;
+        }
+        if (this.threadId !== null && this.threadId !== undefined) {
+            ref.threadId = this.threadId;
+        }
+        if (this.userId !== null && this.userId !== undefined) {
+            ref.userId = this.userId;
+        }
+        return ref;
+    }
 
     /**
      * Запрос пользователя в нижнем регистре.
@@ -1224,6 +1328,8 @@ export abstract class BotController<
         this.text = '';
         this.tts = null;
         this.userId = null;
+        this.chatId = null;
+        this.threadId = null;
         this.userToken = null;
         this.userMeta = null;
         this.messageId = null;

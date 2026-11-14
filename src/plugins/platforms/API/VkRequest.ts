@@ -429,6 +429,90 @@ export class VkRequest {
     }
 
     /**
+     * Изменяет ранее отправленное сообщение (`messages.edit`). VK ограничивает
+     * редактирование своими сообщениями; этот метод изменяет только текст.
+     * @param peerId Идентификатор диалога (peer)
+     * @param messageId Идентификатор сообщения в диалоге (`message_id`)
+     * @param message Новый текст
+     * @param messageIdScope platform — message_id, conversation — cmid
+     * @returns Ответ API или `null` при ошибке
+     *
+     * @example
+     * ```ts
+     * await vk.messagesEdit(123456789, 5678, 'Обновлённый текст');
+     * ```
+     */
+    public async messagesEdit(
+        peerId: TVkPeerId,
+        messageId: string | number,
+        message: string,
+        messageIdScope: 'platform' | 'conversation' = 'platform',
+    ): Promise<IVkApi<number | boolean> | null> {
+        // Как в messagesSend: числовой id строкой ('123' после escapeString или из
+        // bot.sendTo) — это peer_id, а не короткий адрес VK.
+        const peer =
+            typeof peerId === 'string' && VK_NUMERIC_ID.test(peerId) ? Number(peerId) : peerId;
+        this._request.post = {
+            peer_id: peer,
+            [messageIdScope === 'conversation' ? 'cmid' : 'message_id']: messageId,
+            message: Text.resize(message, VK_MESSAGE_MAX_LENGTH),
+        };
+        const result: unknown = await this.call('messages.edit');
+        return result === 1 || result === true ? { response: result } : null;
+    }
+
+    /**
+     * Удаляет ранее отправленное сообщение (`messages.delete`). `delete_for_all: 1`
+     * удаляет для всех участников; VK разрешает это только для своих сообщений
+     * в пределах 24 часов.
+     * @param peerId Идентификатор диалога (peer)
+     * @param messageId Идентификатор сообщения в выбранном пространстве
+     * @param messageIdScope platform — message_ids, conversation — cmids
+     * @returns `true`, если VK подтвердил удаление
+     *
+     * @example
+     * ```ts
+     * await vk.messagesDelete(123456789, 5678);
+     * ```
+     */
+    public async messagesDelete(
+        peerId: TVkPeerId,
+        messageId: string | number,
+        messageIdScope: 'platform' | 'conversation' = 'platform',
+    ): Promise<boolean> {
+        const peer =
+            typeof peerId === 'string' && VK_NUMERIC_ID.test(peerId) ? Number(peerId) : peerId;
+        this._request.post = {
+            peer_id: peer,
+            [messageIdScope === 'conversation' ? 'cmids' : 'message_ids']: String(messageId),
+            delete_for_all: 1,
+        };
+        const result: unknown = await this.call('messages.delete');
+        if (Array.isArray(result)) {
+            return result.some(
+                (item: {
+                    peer_id?: number;
+                    message_id?: number;
+                    conversation_message_id?: number;
+                    response?: number;
+                }) =>
+                    String(
+                        messageIdScope === 'conversation'
+                            ? item.conversation_message_id
+                            : item.message_id,
+                    ) === String(messageId) &&
+                    (item.peer_id === undefined || String(item.peer_id) === String(peer)) &&
+                    item.response === 1,
+            );
+        }
+        return (
+            typeof result === 'object' &&
+            result !== null &&
+            (result as Record<string, unknown>)[String(messageId)] === 1
+        );
+    }
+
+    /**
      * Получает информацию о пользователе или списке пользователей
      * @param userId ID пользователя, список ID через запятую или массив ID
      * @param params Дополнительные параметры запроса

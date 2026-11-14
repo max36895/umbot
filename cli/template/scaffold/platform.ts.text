@@ -1,4 +1,4 @@
-import { BotController, Request, TEventType, Text } from 'umbot';
+import { AppContext, BotController, Request, TEventType, Text } from 'umbot';
 import { BasePlatformAdapter, pUtils } from 'umbot/plugins';
 
 /**
@@ -53,6 +53,18 @@ export class {{Name}}Adapter extends BasePlatformAdapter<I{{Name}}Query> {
     limit: number | null = null;
     // TODO: добавьте события, которые адаптер выставляет в controller.eventType ('callback', 'photo', ...).
     supportedEvents: readonly TEventType[] = ['message'];
+
+    /**
+     * Регистрирует адаптер и переносит токен конструктора в конфигурацию платформы.
+     * @param appContext Контекст приложения
+     */
+    init(appContext: AppContext): void {
+        super.init(appContext);
+        const tokens = appContext.appConfig.tokens[this.platformName];
+        if (tokens && this._token) {
+            tokens.token = this._token;
+        }
+    }
     // TODO: если платформа подписывает вебхук — имя заголовка с подписью (раздел «Проверка безопасности»).
     // signatureName = 'x-{{platformName}}-signature';
 
@@ -78,6 +90,9 @@ export class {{Name}}Adapter extends BasePlatformAdapter<I{{Name}}Query> {
         controller.userId = query.user_id ?? '';
         if (query.chat_id) {
             this.#getRequestData(controller).chatId = query.chat_id;
+            // Адрес разговора: ядро строит из него ключ разговорной сессии
+            // (состояние группы независимо от личного чата) и controller.messageRef.
+            controller.chatId = query.chat_id;
         }
         if (query.type !== 'message') {
             // Событие без ответа всё равно должно получить HTTP 200, иначе платформа
@@ -131,6 +146,35 @@ export class {{Name}}Adapter extends BasePlatformAdapter<I{{Name}}Query> {
         );
     }
 
+    // Опциональные возможности адресации сообщений (umbot 3.2). Раскомментируйте
+    // и подставьте методы API своей платформы, если она поддерживает edit/delete,
+    // а её ответ содержит идентификатор отправленного сообщения (для типизированного
+    // ref — импорт `import type { IMessageRef } from 'umbot';`). Без них
+    // bot.editMessage()/bot.deleteMessage() честно бросят BotUnsupportedError,
+    // а bot.sendTo() вернёт null. Подробнее — раздел «Адресация сообщений» в
+    // документации адаптера (ссылка в JSDoc класса выше).
+    //
+    // getSentMessageId(result: unknown): string | number | null {
+    //     const id = (result as { message_id?: unknown } | null)?.message_id;
+    //     return typeof id === 'number' ? id : null;
+    // }
+    //
+    // async editMessage(ref: IMessageRef, controller: BotController): Promise<IMessageRef | null> {
+    //     const ok = await this.#callApi('editMessage', {
+    //         chat_id: ref.chatId,
+    //         message_id: ref.messageId,
+    //         text: controller.text,
+    //     });
+    //     return ok ? ref : null;
+    // }
+    //
+    // async deleteMessage(ref: IMessageRef): Promise<boolean> {
+    //     return (await this.#callApi('deleteMessage', {
+    //         chat_id: ref.chatId,
+    //         message_id: ref.messageId,
+    //     })) !== null;
+    // }
+
     /**
      * Отправляет текст и кнопки в API платформы.
      * @param controller Контроллер с готовым ответом
@@ -139,8 +183,14 @@ export class {{Name}}Adapter extends BasePlatformAdapter<I{{Name}}Query> {
     async #send(controller: BotController): Promise<string> {
         // Токен из конструктора попадает в appConfig.tokens при bot.use().
         const token = this.appContext?.appConfig.tokens[this.platformName]?.token;
-        const chatId = this.#getRequestData(controller).chatId ?? String(controller.userId ?? '');
+        // Адресат: чат из bot.sendTo()/ручной отправки (platformOptions.chatId),
+        // затем чат текущего запроса, затем пользователь из send().
+        const chatId =
+            controller.platformOptions.chatId ??
+            (controller.platformOptions.isProactive ? undefined : this.#getRequestData(controller).chatId) ??
+            String(controller.userId ?? '');
         if (!token || !chatId) {
+            this.checkSendResult(controller, null);
             controller.appContext.logWarn(
                 '{{Name}}Adapter: не задан токен или получатель, ответ не отправлен.',
             );
@@ -162,6 +212,7 @@ export class {{Name}}Adapter extends BasePlatformAdapter<I{{Name}}Query> {
             buttons,
         };
         const res = await request.send(SEND_MESSAGE_URL);
+        this.checkSendResult(controller, res.status ? res.data : null);
         if (!res.status) {
             controller.appContext.logError('{{Name}}Adapter: не удалось отправить ответ', {
                 error: res.err,

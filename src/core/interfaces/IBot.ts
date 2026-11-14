@@ -17,6 +17,7 @@ import {
 import { IModelRes, TQueryCb, IQuery, IQueryData, IDbTableSchema } from '../../models';
 import { Bot } from '../Bot';
 import type { TEventType } from '../events';
+import type { TAppType } from './IAppContext';
 
 /**
  * Тип содержимого запроса к голосовому навыку или боту
@@ -498,6 +499,70 @@ export interface IPlatformAdapter<TQuery = unknown> extends IPlugin {
      * @param controllerOrText Контроллер приложения или текст. Если необходимо отправить просто текст, можно передать строку, в случае, если необходимо передать картинку звук и тд, то необходимо корректно заполнить контроллер.
      */
     send(userId: string | number, controllerOrText: BotController | string): unknown | boolean;
+
+    /**
+     * Извлекает идентификатор отправленного сообщения из ответа API платформы.
+     * Вызывается `BasePlatform.checkSendResult()` после каждой отправки: значение
+     * попадает в `controller.platformOptions.sentMessageId`, из которого ядро
+     * собирает {@link IMessageRef} для `bot.sendTo()`.
+     *
+     * Опционален: без метода `sendTo()` не сможет вернуть ссылку на сообщение и
+     * вернёт `null` с записью в лог. Реализуйте, если API платформы возвращает
+     * идентификатор созданного сообщения.
+     *
+     * @param result Ответ API платформы из запроса отправки
+     * @returns Идентификатор сообщения или `null`, если API его не вернул
+     *
+     * @example
+     * ```ts
+     * getSentMessageId(result: unknown): string | number | null {
+     *     const r = result as { message_id?: number };
+     *     return typeof r?.message_id === 'number' ? r.message_id : null;
+     * }
+     * ```
+     */
+    getSentMessageId?(result: unknown): string | number | null;
+
+    /**
+     * Изменяет ранее отправленное сообщение — операция {@link Bot.editMessage}.
+     * Реализуйте, если API платформы поддерживает редактирование (Telegram
+     * `editMessageText`, VK `messages.edit`, MAX edit).
+     *
+     * Опционален: без метода `bot.editMessage()` бросит ошибку
+     * «операция не поддерживается» — молчаливого успеха нет.
+     *
+     * @param ref Ссылка на сообщение (платформа, чат, id сообщения)
+     * @param controller Контроллер с новым текстом и кнопками
+     * @returns Обновлённая ссылка на сообщение или `null` при отказе API
+     *
+     * @example
+     * ```ts
+     * async editMessage(ref: IMessageRef, controller: BotController): Promise<IMessageRef | null> {
+     *     const res = await this.request.editMessageText(ref.chatId!, ref.messageId, controller.text);
+     *     return res ? ref : null;
+     * }
+     * ```
+     */
+    editMessage?(ref: IMessageRef, controller: BotController): Promise<IMessageRef | null>;
+
+    /**
+     * Удаляет ранее отправленное сообщение — операция {@link Bot.deleteMessage}.
+     * Опционален: без метода `bot.deleteMessage()` бросит ошибку
+     * «операция не поддерживается».
+     *
+     * @param ref Ссылка на сообщение
+     * @returns `true`, если платформа подтвердила удаление
+     */
+    deleteMessage?(ref: IMessageRef): Promise<boolean>;
+
+    /**
+     * Тело подтверждения для необработанного запроса в режиме
+     * `turnConcurrency: 'drop'` / `'latest'` и при переполнении очереди `'serial'`:
+     * платформа должна получить корректный ответ, хотя обработчик не выполнялся.
+     * `BasePlatform` отвечает `'ok'` — стандартные чат-платформы принимают любое
+     * 2xx-тело; переопределите, если платформе нужен особый формат.
+     */
+    getBusyResponse?(): string | object;
 
     /**
      * Создаёт API-фасад платформы для `controller.api`.
@@ -1047,6 +1112,131 @@ export interface IBroadcastResult {
     sent: (string | number)[];
     /** Кому не доставлено: пользователь заблокировал бота, неверный id, сбой сети */
     failed: (string | number)[];
+}
+
+/**
+ * Адрес доставки сообщения: платформа и место (пользователь, чат, тред), куда
+ * отправить или в котором изменить сообщение. Чат обязателен либо адресом
+ * (`chatId`), либо получателем личного диалога (`userId`) — адаптер сам выберет
+ * корректное поле API. Объект плоский и сериализуемый в JSON, поэтому
+ * {@link IMessageRef} можно хранить в `userData` и использовать после перезапуска.
+ *
+ * @example
+ * ```ts
+ * const dest: IMessageDestination = { platform: 'telegram', chatId: -100123456 };
+ * await bot.sendTo(dest, 'Напоминание для группы');
+ * ```
+ */
+export interface IMessageDestination {
+    /** Платформа, чей адаптер выполнит отправку */
+    platform: TAppType;
+    /** Получатель личного диалога (для личных чатов `chatId` совпадает с ним) */
+    userId?: string | number;
+    /** Чат или группа: Telegram `chat.id`, VK `peer_id`, MAX `chat_id` */
+    chatId?: string | number;
+    /** Тред внутри чата (Telegram forum topics) */
+    threadId?: string | number;
+}
+
+/**
+ * Ссылка на доставленное сообщение — {@link IMessageDestination} с идентификатором
+ * сообщения. Возвращается {@link Bot.sendTo} и принимается {@link Bot.editMessage},
+ * {@link Bot.deleteMessage} и {@link Bot.replyTo}. Плоский объект без методов:
+ * хранится в `userData`, переживает рестарт и сериализацию.
+ *
+ * @example
+ * ```ts
+ * const ref = await bot.sendTo({ platform: 'telegram', chatId: ctx.chatId! }, 'Меню');
+ * // Позже — в другом запросе или после перезапуска:
+ * if (ref) {
+ *     await bot.editMessage(ref, 'Новое меню');
+ * }
+ * ```
+ */
+export interface IMessageRef extends IMessageDestination {
+    /** Идентификатор сообщения на платформе */
+    messageId: string | number;
+    /**
+     * Пространство идентификатора: platform по умолчанию, conversation — номер
+     * внутри диалога (например, VK callback). Сохраняйте вместе с messageId.
+     */
+    messageIdScope?: 'platform' | 'conversation';
+}
+
+/**
+ * Опции {@link Bot.sendTo}.
+ *
+ * @example
+ * ```ts
+ * await bot.sendTo(destination, 'Ответ в тред', { replyTo: savedRef });
+ * ```
+ */
+export interface ISendToOptions {
+    /** Сообщение, на которое нужно ответить: адаптеры платформ с поддержкой reply проставят цитирование */
+    replyTo?: IMessageRef;
+}
+
+/**
+ * Режим конкурентности запросов одного разговора (ключ разговорной сессии) —
+ * опция `turnConcurrency.mode` в {@link IAppConfig}.
+ *
+ * Значения:
+ * - `'wait'` (по умолчанию) — запрос ждёт завершения предыдущего до `maxWait`
+ *   миллисекунд, затем выполняется параллельно. Прежнее поведение фреймворка:
+ *   зависший обработчик не блокирует пользователя навсегда.
+ * - `'serial'` — строгая очередь: запросы одного разговора выполняются строго
+ *   по очереди, без потолка ожидания. Глубина очереди ограничена `maxQueue`;
+ *   при переполнении запрос не обрабатывается, как в режиме `'drop'`.
+ * - `'drop'` — пока предыдущий запрос выполняется, новый не обрабатывается:
+ *   платформа получает пустое подтверждение (см. `getBusyResponse` адаптера).
+ * - `'latest'` — «последний выигрывает»: новый запрос отменяет ожидающие
+ *   предыдущие, выполняется только самый свежий.
+ *
+ * Политика применяется к чат-платформам. Голосовые платформы с ограниченным
+ * сроком ответа (`getResponseTimeout`) продолжают ждать не дольше половины
+ * оставшегося времени — иначе ответ опоздал бы в любом режиме.
+ *
+ * @example
+ * ```ts
+ * bot.setAppConfig({
+ *     turnConcurrency: { mode: 'serial', maxQueue: 64 },
+ * });
+ * ```
+ */
+export type TTurnConcurrencyMode = 'wait' | 'serial' | 'drop' | 'latest';
+
+/**
+ * Настройка конкурентности обработки запросов одного разговора —
+ * `bot.setAppConfig({ turnConcurrency })`.
+ *
+ * Очередь ключуется разговорной сессией (см. `chatId` контроллера): запросы
+ * одного пользователя в разных чатах не блокируют друг друга, запросы разных
+ * пользователей одного чата — не мешают состоянию друг друга.
+ *
+ * @example
+ * ```ts
+ * // LLM-обработчик: строго по очереди, очередь до 64 запросов
+ * bot.setAppConfig({ turnConcurrency: { mode: 'serial', maxQueue: 64 } });
+ * ```
+ */
+export interface ITurnConcurrency {
+    /**
+     * Режим конкурентности.
+     * @defaultValue 'wait'
+     */
+    mode?: TTurnConcurrencyMode;
+    /**
+     * Сколько миллисекунд запрос ждёт предыдущий в режиме `'wait'`, после чего
+     * выполняется параллельно.
+     * @defaultValue 10000
+     */
+    maxWait?: number;
+    /**
+     * Максимальная глубина очереди ожидания на разговор в режиме `'serial'`.
+     * При переполнении новый запрос не обрабатывается (как `'drop'`).
+     * @defaultValue 32
+     */
+    maxQueue?: number;
 }
 
 /**

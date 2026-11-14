@@ -162,6 +162,50 @@ describe('Bot: await destroy плагинов в close()', () => {
         expect(events).toEqual(['sync', 'async']);
     });
 
+    it.each([null, undefined, 'отказ очистки'])(
+        'синхронный throw %p не прерывает очистку',
+        async (reason) => {
+            const errors: string[] = [];
+            bot.setLogger({
+                log: () => {},
+                warn: () => {},
+                error: (message) => errors.push(String(message)),
+            });
+            const events: string[] = [];
+            bot.use({
+                init: () => {},
+                destroy: () => {
+                    throw reason;
+                },
+            });
+            bot.use(makePlugin('good', events));
+            await expect(bot.close()).resolves.toBeUndefined();
+            expect(events).toEqual(['good']);
+            expect(errors).toHaveLength(1);
+            expect(errors[0]).toContain(String(reason));
+        },
+    );
+
+    it.each([null, undefined, 'отказ очистки'])(
+        'reject %p не создаёт необработанное отклонение',
+        async (reason) => {
+            const errors: string[] = [];
+            bot.setLogger({
+                log: () => {},
+                warn: () => {},
+                error: (message) => errors.push(String(message)),
+            });
+            const events: string[] = [];
+            bot.use({ init: () => {}, destroy: () => Promise.reject(reason) });
+            bot.use(makePlugin('good', events));
+            await expect(bot.close()).resolves.toBeUndefined();
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            expect(events).toEqual(['good']);
+            expect(errors).toHaveLength(1);
+            expect(errors[0]).toContain(String(reason));
+        },
+    );
+
     it('синхронный бросок destroy логируется и не отменяет очистку остальных плагинов', async () => {
         const errors: string[] = [];
         bot.setLogger({

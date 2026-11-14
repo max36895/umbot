@@ -320,8 +320,10 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
     /**
      * Конфигурация приложения
      */
-    public appConfig: Required<Omit<IAppConfig, 'memorySession'>> &
-        Pick<IAppConfig, 'memorySession'> = {
+    public appConfig: Required<
+        Omit<IAppConfig, 'memorySession' | 'turnConcurrency' | 'conversationKey'>
+    > &
+        Pick<IAppConfig, 'memorySession' | 'turnConcurrency' | 'conversationKey'> = {
         error_log: join(process.cwd(), 'logs'),
         json: join(process.cwd(), 'json'),
         db: { host: '', user: '', pass: '', database: '' },

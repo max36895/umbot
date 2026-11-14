@@ -22,6 +22,8 @@ export type {
     IMenuButton,
     IMenuOptions,
     IMenuScreen,
+    IMessageDestination,
+    IMessageRef,
     IPlatform,
     IPlatformAdapter,
     IPlugin,
@@ -29,7 +31,9 @@ export type {
     IPollingOptions,
     ISendButton,
     ISendMessage,
+    ISendToOptions,
     ISoundInfo,
+    ITurnConcurrency,
     TActionData,
     TBotAuth,
     TBotContent,
@@ -43,6 +47,7 @@ export type {
     TPluginFnResult,
     TRunResult,
     TSoundProcessing,
+    TTurnConcurrencyMode,
 } from './interfaces/IBot';
 export type { ILogger, TLoggerCb } from './interfaces/ILogger';
 export { EMetric } from './interfaces/IAppContext';
@@ -97,3 +102,4 @@ export {
     type IMemorySessionConfig,
 } from './utils/MemorySessionStorage';
 export { createPlugin } from './plugin';
+export { BotBadRequestError, BotUnsupportedError } from './utils/errors';

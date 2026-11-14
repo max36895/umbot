@@ -79,7 +79,7 @@ describe('Telegram Card', () => {
             // Для одного изображения cardProcessing возвращает null,
             // т.к. sendPhoto вызывается внутри, а не через sendMediaGroup
             expect(result).toBeNull();
-            expect(sendPhotoSpy).toHaveBeenCalledWith(12345, 'cached_photo_id', 'Одно фото');
+            expect(sendPhotoSpy).toHaveBeenCalledWith(12345, 'cached_photo_id', 'Одно фото', null);
         });
 
         it('отправляет callback-карточку в исходный групповой чат', async () => {
@@ -99,7 +99,7 @@ describe('Telegram Card', () => {
                 controller,
             );
 
-            expect(sendPhotoSpy).toHaveBeenCalledWith(-100500, 'cached_photo_id', 'Фото');
+            expect(sendPhotoSpy).toHaveBeenCalledWith(-100500, 'cached_photo_id', 'Фото', null);
         });
 
         it('протактивная отправка: фото уходит адресату send(), а не чату входящего запроса', async () => {
@@ -121,7 +121,7 @@ describe('Telegram Card', () => {
             );
 
             // controller.userId — адресат, которого подставляет BasePlatform.send()
-            expect(sendPhotoSpy).toHaveBeenCalledWith(12345, 'cached_photo_id', 'Фото');
+            expect(sendPhotoSpy).toHaveBeenCalledWith(12345, 'cached_photo_id', 'Фото', null);
         });
 
         it('протактивная отправка URL-картинки: sendPhoto уходит адресату send()', async () => {
@@ -148,7 +148,12 @@ describe('Telegram Card', () => {
                 controller,
             );
 
-            expect(sendPhotoSpy).toHaveBeenCalledWith(12345, 'https://example.com/pic.jpg', 'Фото');
+            expect(sendPhotoSpy).toHaveBeenCalledWith(
+                12345,
+                'https://example.com/pic.jpg',
+                'Фото',
+                null,
+            );
         });
 
         it('возвращает массив ITelegramMedia для нескольких изображений', async () => {
@@ -310,6 +315,7 @@ describe('Telegram Card', () => {
                 12345,
                 '/local/path/img.jpg',
                 'Локальное фото',
+                null,
             );
         });
 
@@ -339,7 +345,12 @@ describe('Telegram Card', () => {
             const result = await TelegramCard.cardProcessing(cardInfo, controller);
 
             expect(result).toBeNull();
-            expect(sendPhotoSpy).toHaveBeenCalledWith(12345, 'cached_photo_id', 'Кэшированное');
+            expect(sendPhotoSpy).toHaveBeenCalledWith(
+                12345,
+                'cached_photo_id',
+                'Кэшированное',
+                null,
+            );
         });
     });
 });

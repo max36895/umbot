@@ -59,6 +59,8 @@ export {
     ALL_EVENT_TYPES,
     AppContext,
     Bot,
+    BotBadRequestError,
+    BotUnsupportedError,
     CommandReg,
     createPlugin,
     EMetric,
@@ -103,6 +105,8 @@ export type {
     IMenuButton,
     IMenuOptions,
     IMenuScreen,
+    IMessageDestination,
+    IMessageRef,
     IPlatform,
     IPlatformAdapter,
     IPlugin,
@@ -110,9 +114,11 @@ export type {
     IPollingOptions,
     ISendButton,
     ISendMessage,
+    ISendToOptions,
     ISoundInfo,
     IStepParam,
     ITokenPlatform,
+    ITurnConcurrency,
     IWebhookEventResult,
     MiddlewareFn,
     MiddlewareNext,
@@ -140,6 +146,7 @@ export type {
     TRunResult,
     TSlots,
     TSoundProcessing,
+    TTurnConcurrencyMode,
 } from './core';
 
 // ===== Взаимодействие с web api =====

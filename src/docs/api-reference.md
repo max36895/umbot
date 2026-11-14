@@ -118,6 +118,10 @@ class Bot<
 | close                    | -                                                                                                                                                                        | Promise\<void\>                | Остановка HTTP-сервера и long polling, ожидание `destroy()` плагинов, очистка ресурсов и БД                                                                                                             |
 | send                     | userId: string \| number, controllerOrText: BotController \| string \| ISendMessage, platform: TAppType                                                                  | Promise\<unknown \| boolean\>  | Отправка сообщения пользователю первым (Telegram, VK, MAX, Viber). `false` — не доставлено (ошибка API, сеть, таймаут) или платформа без рассылок; иначе `'ok'`                                         |
 | broadcast                | userIds: (string \| number)[], message: string \| ISendMessage \| ((userId) => BotController \| string \| ISendMessage), platform: TAppType, options?: IBroadcastOptions | Promise\<IBroadcastResult\>    | Рассылка многим получателям с лимитом платформы; `{ sent, failed }` и `onResult(userId, ok)` по каждому                                                                                                 |
+| sendTo                   | destination: IMessageDestination, controllerOrText: BotController \| string \| ISendMessage, options?: ISendToOptions                                                    | Promise\<IMessageRef \| null\> | Отправка по адресу (чат/группа/тред/личный диалог) с возвратом ссылки на сообщение; `null` — адаптер не подключён, отправка отклонена или адаптер не вернул идентификатор сообщения                     |
+| replyTo                  | ref: IMessageRef, controllerOrText: BotController \| string \| ISendMessage                                                                                              | Promise\<IMessageRef \| null\> | Ответ с цитированием (Telegram `reply_to_message_id`; остальные платформы отправляют без цитирования)                                                                                                   |
+| editMessage              | ref: IMessageRef, controllerOrText: BotController \| string \| ISendMessage                                                                                              | Promise\<IMessageRef \| null\> | Редактирование доставленного сообщения (Telegram, VK — текст, MAX). Неподдерживающая платформа бросает `BotUnsupportedError`                                                                            |
+| deleteMessage            | ref: IMessageRef                                                                                                                                                         | Promise\<boolean\>             | Удаление доставленного сообщения (Telegram, VK, MAX). Неподдерживающая платформа бросает `BotUnsupportedError`                                                                                          |
 
 #### Сообщения вне ответа: `send`, `broadcast`, `connect`
 
@@ -172,6 +176,72 @@ const { sent, failed } = await bot.broadcast(userIds, 'Вышел новый в�
 
 Подробности о доставке, лимитах и очереди отправки — в
 [Интеграции с платформами](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/platform-integration#активные-рассылки-метод-send).
+
+#### Адресация сообщений: `sendTo`, `replyTo`, `editMessage`, `deleteMessage`
+
+`send` адресует только пользователя. Когда нужен полный адрес — чат/группа/тред — и работа с уже
+доставленным сообщением, используйте связку `IMessageDestination` → `IMessageRef`:
+
+Адрес `sendTo()` определяет тему отправки: если `threadId` не задан, тема из повторно
+используемого контроллера не наследуется.
+
+```ts
+interface IMessageDestination {
+    platform: TAppType;
+    userId?: string | number; // получатель личного диалога
+    chatId?: string | number; // чат/группа: Telegram chat.id, VK peer_id, MAX chat_id
+    threadId?: string | number; // тред (Telegram forum topics; передаётся как message_thread_id)
+}
+
+interface IMessageRef extends IMessageDestination {
+    messageId: string | number; // идентификатор сообщения на платформе
+    messageIdScope?: 'platform' | 'conversation'; // без поля — platform; VK callback использует conversation
+}
+```
+
+```ts
+// Отправка в конкретный чат: ссылка сохраняется для будущего edit
+const ref = await bot.sendTo({ platform: T_TELEGRAM, chatId: -100123456 }, 'Меню');
+if (ref) {
+    ctx.userData.menuRef = ref; // ref — плоский JSON: переживает рестарт
+}
+
+// Перерисовать меню позже — из другого запроса или после перезапуска
+await bot.editMessage(
+    { ...ctx.userData.menuRef!, messageId: ctx.userData.menuRef!.messageId },
+    'Обновлённое меню',
+);
+
+// Ответ с цитированием (Telegram); остальное — без цитирования
+await bot.replyTo(ref, 'Готово');
+
+// Удаление
+await bot.deleteMessage(ref);
+```
+
+- `sendTo`/`editMessage`/`deleteMessage` принимают и контроллер — для карточек, звуков и другого
+  содержимого, которое не умещается в `{ text, buttons }`.
+- Неподдерживаемая платформой операция бросает `BotUnsupportedError` — молчаливого успеха нет;
+  `null`/`false` означает «платформа попыталась, но не смогла» (сеть, отказ API — причина в логе).
+- В обработчике текущего запроса адрес готовым объектом даёт `ctx.messageRef` — типичный сценарий:
+  перерисовать сообщение с кнопками после нажатия callback-кнопки.
+- Матрица поддержки edit/delete/reply по платформам — в
+  [Интеграции с платформами](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/platform-integration).
+
+#### Контроллер: адрес запроса `chatId`, `threadId`, `messageRef`
+
+| Поле             | Заполняет | Значение                                                                                                                     |
+| ---------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `ctx.userId`     | адаптер   | Кто пишет: настоящий идентификатор отправителя                                                                               |
+| `ctx.chatId`     | адаптер   | Где: Telegram `chat.id`, VK `peer_id`, MAX `chat_id`; в личном диалоге равен `userId` (Telegram, VK) или `null` (MAX, Viber) |
+| `ctx.threadId`   | адаптер   | Тред внутри чата (Telegram forum topics); вне форумов — `null`                                                               |
+| `ctx.messageRef` | фреймворк | Ссылка `IMessageRef` на сообщение запроса; `null` вне сообщения                                                              |
+
+Из пары «пользователь + чат» фреймворк строит **ключ разговорной сессии**: в личных чатах это
+`userId` (как раньше), в группах и тредах — `userId_chatId[_threadId]`. Один человек в разных
+чатах получает независимые шаги, формы и `userData`; настоящий `userId` при этом не меняется.
+Очередь конкурентности (`turnConcurrency`) ключуется тем же ключом — подробности в
+[Конфигурации](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/configuration).
 
 #### Минимальный набор для запуска
 

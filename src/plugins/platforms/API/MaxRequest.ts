@@ -450,6 +450,70 @@ export class MaxRequest {
     }
 
     /**
+     * Изменяет ранее отправленное сообщение (`PUT /messages?message_id={mid}`).
+     * Отсутствие attachments сохраняет текущие вложения, явный пустой список
+     * удаляет их. Непустые вложения и клавиатура собираются как при отправке.
+     * @param mid Идентификатор сообщения (`body.mid`)
+     * @param message Новый текст
+     * @param params Клавиатура и вложения
+     * @returns Ответ MAX API или `null` при ошибке
+     *
+     * @example
+     * ```ts
+     * await api.messagesEdit('mid.12345', 'Обновлённый текст');
+     * ```
+     */
+    public async messagesEdit(
+        mid: string,
+        message: string,
+        params: IMaxParams | null = null,
+    ): Promise<IMaxAppApi | null> {
+        const clearAttachments = params?.attachments?.length === 0 && !params?.keyboard;
+        const requestBody = this.#buildMessage(message, params) ?? (clearAttachments ? {} : null);
+        if (!requestBody) {
+            this.#appContext.logWarn(
+                'MaxRequest.messagesEdit(): не указан текст или вложения; сообщение не изменено.',
+            );
+            return null;
+        }
+        if (clearAttachments) {
+            requestBody.attachments = [];
+        }
+        this.#request.get = { message_id: mid };
+        this.#request.post = requestBody;
+        this.#request.customRequest = 'PUT';
+        try {
+            const res = await this.#call<IMaxAppApi>('messages', false);
+            return res !== null && res !== NOT_READY && res.success === true ? res : null;
+        } finally {
+            this.#request.get = null;
+            this.#request.customRequest = null;
+        }
+    }
+
+    /**
+     * Удаляет ранее отправленное сообщение (`DELETE /messages?message_id={mid}`).
+     * @param mid Идентификатор сообщения (`body.mid`)
+     * @returns `true`, если MAX подтвердил удаление
+     *
+     * @example
+     * ```ts
+     * await api.messagesDelete('mid.12345');
+     * ```
+     */
+    public async messagesDelete(mid: string): Promise<boolean> {
+        this.#request.get = { message_id: mid };
+        this.#request.customRequest = 'DELETE';
+        try {
+            const res = await this.#call<IMaxAppApi>('messages', false);
+            return res !== null && res !== NOT_READY && res.success === true;
+        } finally {
+            this.#request.get = null;
+            this.#request.customRequest = null;
+        }
+    }
+
+    /**
      * Регистрирует событие для получения уведомлений о новых сообщениях в MAX
      *
      * При невалидных аргументах (не-HTTPS URL, явный порт,

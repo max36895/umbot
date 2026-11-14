@@ -261,7 +261,7 @@ describe('Telegram: TTS уходит голосовым сообщением', (
         );
 
         // sendAudio по Bot API — только MP3/M4A; OGG/Opus — формат голосовых.
-        expect(voice).toHaveBeenCalledWith(42, 'tts_fake.ogg');
+        expect(voice).toHaveBeenCalledWith(42, 'tts_fake.ogg', null);
         expect(audio).not.toHaveBeenCalled();
         jest.restoreAllMocks();
     });

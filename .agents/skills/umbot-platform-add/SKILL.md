@@ -28,6 +28,8 @@ description: Добавить адаптер новой платформы в um
 4. Какой формат кнопок? (inline/reply/custom — для понимания Adapter)
 5. Есть ли карточки/галереи/аудио?
 6. Есть ли служебные события (user joined, message deleted)?
+7. Есть ли групповые чаты и треды? (что в webhook обозначает чат — нужен `controller.chatId`/`threadId`)
+8. Поддерживает ли API edit/delete/reply сообщений? (если да — реализуй optional-методы контракта, см. шаг 3)
 
 Если автор не знает деталей — попроси JSON запроса/ответа из API-документации платформы.
 
@@ -72,9 +74,16 @@ src/plugins/platforms/API/<Name>Request.ts  # HTTP клиент к API
 - `supportedEvents` — события `TEventType`, которые адаптер выставляет в `controller.eventType` (дефолт Base — `['message']`; список всех событий — `ALL_EVENT_TYPES` в `src/core/events.ts`). Обязателен с 3.1.0: `bot.addEvent` валидирует хендлеры по `supportedEvents` подключённых адаптеров.
 - `init(appContext)` — запись токена и секретов в конфиг
 - `isPlatformOnQuery(query, headers)` — детектор запроса этой платформы
-- `setQueryData(query, controller)` — универсальный маппинг в BotController: ОБЯЗАН выставлять `controller.eventType` (`TEventType`) по типу апдейта; хендлеры `bot.addEvent` вызываются до команд именно по этому полю
+- `setQueryData(query, controller)` — универсальный маппинг в BotController: ОБЯЗАН выставлять `controller.eventType` (`TEventType`) по типу апдейта; хендлеры `bot.addEvent` вызываются до команд именно по этому полю. ОБЯЗАН заполнять **`controller.chatId`** (адрес разговора: Telegram `chat.id`, VK `peer_id`, MAX `chat_id`) и **`controller.threadId`** для тредов — из них ядро строит ключ разговорной сессии (состояние группы/треда независимо) и `controller.messageRef`. В личном диалоге `chatId` равен `userId` или остаётся `null`. Не путай с `platformOptions.chatId` — это адресат проактивной отправки (`send`/`sendTo`), его адаптер не пишет
 - `getContent(controller)` — формирование ответа в формате платформы
 - `isCorrectQuery(query, headers, parsedQuery)` — проверка подписи (может переопределять Base). В `webhookHandle` первый аргумент — сырое тело строкой (для HMAC), третий — то же тело, уже разобранное ядром: подпись из тела бери оттуда, не вызывай `JSON.parse` второй раз
+
+Опциональные методы адресации сообщений (реализуй, если API платформы умеет; без них операция честно бросает `BotUnsupportedError` или `sendTo` возвращает `null`):
+
+- `getSentMessageId(result)` — id отправленного сообщения из ответа API (Telegram `result.message_id`, MAX `message.body.mid`, VK `response.message_id`); `checkSendResult()` сам кладёт его в `platformOptions.sentMessageId`, из которого `bot.sendTo()` собирает `IMessageRef`
+- `editMessage(ref, controller)` — редактирование доставленного сообщения (`bot.editMessage()`)
+- `deleteMessage(ref)` — удаление доставленного сообщения (`bot.deleteMessage()`)
+- `getBusyResponse()` — тело подтверждения для необработанного запроса (`turnConcurrency: 'drop'`/`'latest'`); переопределяй только если пустого `'ok'` платформе недостаточно
 
 - `getQueryExample(query, userId, count, state)` — генерация примера входящего запроса. Не abstract, но переопределяется всеми встроенными адаптерами; без него платформа выпадает из `BotTest.simulate()` и консольного тестирования (`src/test.ts`)
 
@@ -107,6 +116,11 @@ SmartApp) — `await` не нужен. Определи это до написа
 - `getQueryExample` — payload для `BotTest.simulate` валиден для `setQueryData`
 - Участие в общих контрактах: `tests/Platforms/platformContracts.test.ts`, `tests/Platforms/apiFacade.test.ts` — добавь свою платформу туда, где перечислены остальные
 
+Обязательные тесты 3.2.0:
+
+- `setQueryData` заполняет `controller.chatId` для группового апдейта и не искажает его для личного (по образцу `tests/Bot/conversationScope.test.ts`); для платформы с тредами — `controller.threadId`
+- если реализованы capabilities: `getSentMessageId` извлекает id из ответа API, `editMessage`/`deleteMessage` вызывают правильный метод API с адресом из `IMessageRef` (по образцу `tests/Platforms/messageRef.test.ts`), unsupported-операция у платформы без метода бросает `BotUnsupportedError`
+
 ### Шаг 5: Добавь регистрацию
 
 - `src/plugins/index.ts` — экспорт `<Name>Adapter`, `T_<NAME>` и API-класса (`export * as <Name>Button from './platforms/<Name>/Button'` и т.п.)
@@ -120,12 +134,13 @@ SmartApp) — `await` не нужен. Определи это до написа
 Обязательная часть задачи, не «потом» (AGENTS.md раздел 6):
 
 - `src/docs/getting-started.md` — пример с новым адаптером
-- `src/docs/platform-integration.md` — раздел платформы: токен, регистрация вебхука, поддерживаемые события, кнопки, карточки, лимиты
+- `src/docs/platform-integration.md` — раздел платформы: токен, регистрация вебхука, поддерживаемые события, кнопки, карточки, лимиты; строка в таблице «Адресация сообщений» (sendTo/replyTo/editMessage/deleteMessage по платформам)
 - `src/docs/platform-contract-comparison.md` — новая платформа в сравнительных таблицах
 - `README.md` — добавь платформу в список поддерживаемых
 - JSDoc класса адаптера — тег `@group Адаптеры платформ`, клиента API (`*Request`) — `@group API платформ`: без тега класс уйдёт из этих групп в общий список Classes на странице `umbot/plugins` (порядок групп — `groupOrder` в `typedoc.json`)
 - AGENTS.md раздел 9 — строка в матрице (лимит текста, кнопки, типы карточек, подпись вебхука); неочевидные нюансы API — пункт в `.agents/platform-contracts.md`
 - `CHANGELOG.md` — секция по правилам AGENTS.md раздела 6: `[Unreleased]` не использовать; писать в верхнюю невыпущенную секцию, а если её нет — спросить у пользователя версию и срок релиза
+- Английская документация: соберётся из кэша `i18n/en/translations.json` — после правки русских страниц выполни `node scripts/i18n-docs.js export`, переведи блоки в `pending.md` по глоссарию и импортируй (`import`), иначе новые абзацы уйдут на английский сайт по-русски
 
 ### Шаг 7: Прогон верификации
 

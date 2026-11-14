@@ -23,30 +23,34 @@ import { BotController, Text } from 'umbot'; // BotController и Text экспо
 большую часть контракта рабочими реализациями: обязательных членов всего четыре, остальные
 переопределяются по мере надобности.
 
-| Член контракта                                             | Обязателен           | Поведение по умолчанию                                                         | Назначение                                                                                                        |
-| ---------------------------------------------------------- | -------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
-| `platformName`                                             | **да**               | `'unknown'`                                                                    | Идентификатор платформы: ядро регистрирует адаптер в `appContext.platforms` и сопоставляет с `controller.appType` |
-| `isPlatformOnQuery(query, headers?)`                       | **да** (абстрактный) | —                                                                              | «Этот запрос мой?»                                                                                                |
-| `setQueryData(query, controller)`                          | **да** (абстрактный) | —                                                                              | Разбор входящего запроса и заполнение контроллера                                                                 |
-| `getContent(controller, stateData?)`                       | **да** (абстрактный) | —                                                                              | Сборка ответа в формате платформы                                                                                 |
-| `isVoice`                                                  | нет                  | `true`                                                                         | Голосовая ли платформа. **Чат-платформа обязана выставить `false`**                                               |
-| `supportedEvents`                                          | нет                  | `['message']`                                                                  | События, которые адаптер выставляет в `controller.eventType` (см. «События платформы»)                            |
-| `_knownPlatformOptions` (protected, только `BasePlatform`) | нет                  | не задан                                                                       | Известные ключи опций адаптера: неизвестный ключ при `init()` даёт warning (см. «Опции адаптера»)                 |
-| `createApi(controller)`                                    | нет                  | `null`                                                                         | Фасад `controller.api` (см. «API-фасад платформы»)                                                                |
-| `signatureName`                                            | нет                  | не задан                                                                       | Имя HTTP-заголовка, в котором платформа передаёт подпись вебхука                                                  |
-| `isCorrectQuery(query, headers?, parsedQuery?)`            | нет                  | HMAC SHA256 по `signatureName` и токену                                        | Проверка подлинности запроса; `parsedQuery` — тело, уже разобранное фреймворком                                   |
-| `isSignatureCheckEnabled()`                                | нет                  | `true`, если заданы токен и `signatureName`                                    | Сообщает ядру, защищён ли вебхук: по нему `bot.start()` предупреждает о незащищённой точке входа                  |
-| `isSignatureSupported()`                                   | нет                  | `true`, если задан `signatureName` или переопределён `isSignatureCheckEnabled` | Есть ли у платформы механизм подписи вебхука; платформы без него не попадают в предупреждение при старте          |
-| `getDeliveryId(query)`                                     | нет                  | не задан (дедупликации нет)                                                    | ID доставки вебхука для дедупликации повторов (см. «Дедупликация повторных доставок»)                             |
-| `getResponseTimeout()`                                     | нет                  | `null` (срока нет)                                                             | Сколько платформа ждёт ответа, мс (см. «Срок ответа платформы»)                                                   |
-| `getUpdates(signal)`                                       | нет                  | не задан (polling недоступен)                                                  | Один запрос long polling за новыми обновлениями (см. «Long polling»)                                              |
-| `limit`                                                    | нет                  | `null`                                                                         | Лимит запросов/сек для middleware `rateLimiter`                                                                   |
-| `isLocalStorage` / `getLocalStorage` / `setLocalStorage`   | нет                  | `false` / `null` / пусто                                                       | Хранилище состояния на стороне платформы                                                                          |
-| `getQueryExample(query, userId, count, state)`             | нет                  | generic-заглушка                                                               | Пример запроса платформы для `BotTest`                                                                            |
-| `getRatingContext(controller)`                             | нет                  | вызывает `getContent`                                                          | Ответ на запрос оценки приложения                                                                                 |
-| `send(userId, controllerOrText)`                           | нет                  | собирает контроллер и вызывает `getContent`                                    | Активные рассылки через `bot.send()`                                                                              |
-| `soundProcessing(controller)`                              | нет                  | пусто                                                                          | Дополнительная обработка озвучки                                                                                  |
-| `init(appContext)`                                         | нет                  | регистрация в `appContext.platforms`                                           | Инициализация адаптера                                                                                            |
+| Член контракта                                             | Обязателен           | Поведение по умолчанию                                                         | Назначение                                                                                                                  |
+| ---------------------------------------------------------- | -------------------- | ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| `platformName`                                             | **да**               | `'unknown'`                                                                    | Идентификатор платформы: ядро регистрирует адаптер в `appContext.platforms` и сопоставляет с `controller.appType`           |
+| `isPlatformOnQuery(query, headers?)`                       | **да** (абстрактный) | —                                                                              | «Этот запрос мой?»                                                                                                          |
+| `setQueryData(query, controller)`                          | **да** (абстрактный) | —                                                                              | Разбор входящего запроса и заполнение контроллера                                                                           |
+| `getContent(controller, stateData?)`                       | **да** (абстрактный) | —                                                                              | Сборка ответа в формате платформы                                                                                           |
+| `isVoice`                                                  | нет                  | `true`                                                                         | Голосовая ли платформа. **Чат-платформа обязана выставить `false`**                                                         |
+| `supportedEvents`                                          | нет                  | `['message']`                                                                  | События, которые адаптер выставляет в `controller.eventType` (см. «События платформы»)                                      |
+| `_knownPlatformOptions` (protected, только `BasePlatform`) | нет                  | не задан                                                                       | Известные ключи опций адаптера: неизвестный ключ при `init()` даёт warning (см. «Опции адаптера»)                           |
+| `createApi(controller)`                                    | нет                  | `null`                                                                         | Фасад `controller.api` (см. «API-фасад платформы»)                                                                          |
+| `signatureName`                                            | нет                  | не задан                                                                       | Имя HTTP-заголовка, в котором платформа передаёт подпись вебхука                                                            |
+| `isCorrectQuery(query, headers?, parsedQuery?)`            | нет                  | HMAC SHA256 по `signatureName` и токену                                        | Проверка подлинности запроса; `parsedQuery` — тело, уже разобранное фреймворком                                             |
+| `isSignatureCheckEnabled()`                                | нет                  | `true`, если заданы токен и `signatureName`                                    | Сообщает ядру, защищён ли вебхук: по нему `bot.start()` предупреждает о незащищённой точке входа                            |
+| `isSignatureSupported()`                                   | нет                  | `true`, если задан `signatureName` или переопределён `isSignatureCheckEnabled` | Есть ли у платформы механизм подписи вебхука; платформы без него не попадают в предупреждение при старте                    |
+| `getDeliveryId(query)`                                     | нет                  | не задан (дедупликации нет)                                                    | ID доставки вебхука для дедупликации повторов (см. «Дедупликация повторных доставок»)                                       |
+| `getResponseTimeout()`                                     | нет                  | `null` (срока нет)                                                             | Сколько платформа ждёт ответа, мс (см. «Срок ответа платформы»)                                                             |
+| `getUpdates(signal)`                                       | нет                  | не задан (polling недоступен)                                                  | Один запрос long polling за новыми обновлениями (см. «Long polling»)                                                        |
+| `limit`                                                    | нет                  | `null`                                                                         | Лимит запросов/сек для middleware `rateLimiter`                                                                             |
+| `isLocalStorage` / `getLocalStorage` / `setLocalStorage`   | нет                  | `false` / `null` / пусто                                                       | Хранилище состояния на стороне платформы                                                                                    |
+| `getQueryExample(query, userId, count, state)`             | нет                  | generic-заглушка                                                               | Пример запроса платформы для `BotTest`                                                                                      |
+| `getRatingContext(controller)`                             | нет                  | вызывает `getContent`                                                          | Ответ на запрос оценки приложения                                                                                           |
+| `send(userId, controllerOrText)`                           | нет                  | собирает контроллер и вызывает `getContent`                                    | Активные рассылки через `bot.send()`                                                                                        |
+| `getSentMessageId(result)`                                 | нет                  | не задан (refs недоступны)                                                     | Идентификатор отправленного сообщения из ответа API — источник `IMessageRef` для `bot.sendTo()` (см. «Адресация сообщений») |
+| `editMessage(ref, controller)`                             | нет                  | не задан (операция бросает `BotUnsupportedError`)                              | Редактирование доставленного сообщения — `bot.editMessage()`                                                                |
+| `deleteMessage(ref)`                                       | нет                  | не задан (операция бросает `BotUnsupportedError`)                              | Удаление доставленного сообщения — `bot.deleteMessage()`                                                                    |
+| `getBusyResponse()`                                        | нет                  | `'ok'` (BasePlatform)                                                          | Тело подтверждения для необработанного запроса при `turnConcurrency: 'drop'`/`'latest'`                                     |
+| `soundProcessing(controller)`                              | нет                  | пусто                                                                          | Дополнительная обработка озвучки                                                                                            |
+| `init(appContext)`                                         | нет                  | регистрация в `appContext.platforms`                                           | Инициализация адаптера                                                                                                      |
 
 Минимальный каркас адаптера чат-платформы выглядит так — дальше по документу каждый метод разбирается
 подробно:
@@ -1136,6 +1140,36 @@ class MyAdapter extends BasePlatformAdapter {
 this.consumeSendLimit(2);
 const upload = await myApi.uploadPhoto(controller, path);
 ```
+
+### Адресация сообщений (`getSentMessageId`, `editMessage`, `deleteMessage`)
+
+Эти три опциональных метода включают полноценную адресацию: `bot.sendTo()` — отправку в чат/тред
+с возвратом ссылки, `bot.editMessage()` и `bot.deleteMessage()` — работу с уже доставленным
+сообщением. Без методов операция честно отклоняется (`BotUnsupportedError`) или `sendTo` возвращает
+`null` — молчаливого успеха нет.
+
+- **`getSentMessageId(result)`** — извлекает идентификатор отправленного сообщения из ответа API.
+  Ядро вызывает его из `checkSendResult()` и кладёт в `controller.platformOptions.sentMessageId`,
+  откуда собирает `IMessageRef`. Реализуйте, если API платформы возвращает id созданного сообщения
+  (Telegram `result.message_id`, MAX `message.body.mid`, VK — число или массив после разворачивания `response`).
+- **`editMessage(ref, controller)`** — изменяет сообщение: текст из `controller.text`/`tts`,
+  кнопки из `controller.buttons`; адрес — `ref.chatId`/`ref.messageId`. Возвращает ту же ссылку
+  или `null` при отказе API.
+- **`deleteMessage(ref)`** — удаляет сообщение, возвращает `true` при подтверждении платформы.
+
+Также реализуйте **`getBusyResponse()`**, если платформе не подходит пустое `'ok'` как подтверждение
+для необработанного запроса (`turnConcurrency: 'drop'`/`'latest'`, переполнение очереди `'serial'`).
+
+Если ID сообщения уникален только внутри диалога, выставьте
+`controller.platformOptions.messageIdScope = 'conversation'` при разборе события.
+`controller.messageRef` сохранит признак; `editMessage` и `deleteMessage` должны выбрать
+параметр API по `ref.messageIdScope`. Отсутствие признака означает `platform`. Пример —
+VK callback: `cmid` для редактирования и `cmids` для удаления вместо глобальных ID.
+
+Кроме того, в `setQueryData` заполняйте **`controller.chatId`** (и `controller.threadId` для тредов) —
+адрес разговора текущего запроса: из него ядро строит ключ разговорной сессии и `controller.messageRef`.
+В личном диалоге `chatId` равен `userId` или остаётся `null`; адресат проактивной отправки
+(`send`/`sendTo`) живёт в `platformOptions.chatId` — не путайте их.
 
 ### Единый формат ошибок API (`getErrorMsg`, `getErrorToken`)
 

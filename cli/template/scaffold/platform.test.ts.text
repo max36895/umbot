@@ -3,7 +3,7 @@
 // Меняете формат запроса в адаптере — обновите getQueryExample, и тесты снова станут зелёными.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BotController } from 'umbot';
+import { BaseBotController, Bot, BotController } from 'umbot';
 import { BotTest } from 'umbot/test';
 import { {{Name}}Adapter, I{{Name}}Query } from './{{Name}}Adapter';
 
@@ -38,6 +38,16 @@ test('{{Name}}Adapter: чужой запрос не перехватываетс
         request: { command: 'привет' },
     };
     assert.equal(adapter.isPlatformOnQuery(alisaQuery as I{{Name}}Query), false);
+});
+
+test('{{Name}}Adapter: чат запроса попадает в controller.chatId', () => {
+    const adapter = new {{Name}}Adapter();
+    const controller = new BaseBotController(new Bot().getAppContext());
+    // chatId — адрес разговора: из него ядро строит ключ разговорной сессии
+    // и controller.messageRef.
+    const query = { type: 'message', user_id: '42', chat_id: '-100999', text: 'привет' };
+    assert.equal(adapter.setQueryData(query as I{{Name}}Query, controller), true);
+    assert.equal(controller.chatId, '-100999');
 });
 
 test('{{Name}}Adapter: сообщение доходит до команды', async () => {

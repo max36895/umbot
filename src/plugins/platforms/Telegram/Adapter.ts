@@ -1,6 +1,7 @@
 import { AppContext, BotController, Request, Text } from '../../../index';
 import type { IControllerApi } from '../../../controller';
 import type { TEventType } from '../../../core/events';
+import type { IMessageRef } from '../../../core/interfaces/IBot';
 import { BasePlatform, EMPTY_QUERY_ERROR } from '../Base/Base';
 import { buttonProcessing, getTextButtonTitle } from './Button';
 import { cardProcessing } from './Card';
@@ -14,6 +15,7 @@ import {
 } from './interfaces/ITelegramPlatform';
 import { TelegramRequest, prepareTelegramMessageText } from '../API';
 import { makeTelegramApi } from './apiFacade';
+import { getThreadParams } from './utils';
 import {
     getChatText,
     getPlatformRequestData,
@@ -198,6 +200,78 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
      */
     createApi(controller: BotController): IControllerApi | null {
         return makeTelegramApi(controller);
+    }
+
+    /**
+     * Извлекает идентификатор отправленного сообщения из ответа Bot API
+     * (`{ok, result: {message_id}}`) — источник ссылки для `bot.sendTo()`.
+     * Медиагруппа отвечает массивом сообщений: берём первое.
+     * @param result Ответ API Telegram из запроса отправки
+     * @returns `message_id` или `null`, если ответ его не содержит
+     */
+    getSentMessageId(result: unknown): string | number | null {
+        const payload = (result as { result?: unknown } | null)?.result;
+        const first = Array.isArray(payload) ? payload[0] : payload;
+        const id = (first as { message_id?: unknown } | null | undefined)?.message_id;
+        return typeof id === 'number' ? id : null;
+    }
+
+    /**
+     * Изменяет ранее отправленное сообщение (`editMessageText`): новый текст и,
+     * если заданы кнопки, inline-клавиатура. Медиа (фото/карточки) редактирование
+     * текста не затрагивает.
+     * @param ref Ссылка на сообщение
+     * @param controller Контроллер с новым текстом и кнопками
+     * @returns Та же ссылка при успехе; `null` при отказе API
+     */
+    async editMessage(ref: IMessageRef, controller: BotController): Promise<IMessageRef | null> {
+        if (!controller.appContext) {
+            this.appContext?.logWarn('TelegramAdapter.editMessage(): нет контекста приложения.');
+            return null;
+        }
+        const telegramApi = new TelegramRequest(controller.appContext as AppContext);
+        const params: Record<string, unknown> = { message_id: ref.messageId };
+        const text = getChatText(controller.text, controller.tts);
+        if (text) {
+            const { text: safeText, parseMode } = prepareTelegramMessageText(
+                text,
+                this._platformOptions?.telegram_parse_mode as string | undefined,
+                this.appContext ?? null,
+            );
+            params.text = safeText;
+            if (parseMode !== undefined) {
+                params.parse_mode = parseMode;
+            }
+        }
+        if (controller.isButtonsInit() && controller.buttons.buttons.length > 0) {
+            params.reply_markup = JSON.stringify(
+                buttonProcessing(controller.buttons.buttons, this.appContext as AppContext),
+            );
+        }
+        const res = await telegramApi.call(
+            'editMessageText',
+            (ref.chatId ?? ref.userId ?? null) as TTelegramChatId,
+            params,
+        );
+        return res ? ref : null;
+    }
+
+    /**
+     * Удаляет ранее отправленное сообщение (`deleteMessage`).
+     * @param ref Ссылка на сообщение
+     * @returns `true`, если Telegram подтвердил удаление
+     */
+    async deleteMessage(ref: IMessageRef): Promise<boolean> {
+        if (!this.appContext) {
+            return false;
+        }
+        const telegramApi = new TelegramRequest(this.appContext as AppContext);
+        const res = await telegramApi.call(
+            'deleteMessage',
+            (ref.chatId ?? ref.userId ?? null) as TTelegramChatId,
+            { message_id: ref.messageId },
+        );
+        return res !== null;
     }
 
     /**
@@ -515,6 +589,7 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
             if (chatId !== undefined) {
                 getPlatformRequestData<ITelegramRequestData>(controller, this.platformName).chatId =
                     chatId;
+                controller.chatId = chatId;
             }
             return true;
         }
@@ -573,6 +648,11 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         controller.userId = message.from?.id ?? message.chat.id;
         getPlatformRequestData<ITelegramRequestData>(controller, this.platformName).chatId =
             message.chat.id;
+        // Адрес разговора — first-class поле контроллера: из пары «пользователь + чат»
+        // ядро строит ключ разговорной сессии, а message_thread_id делает темы
+        // форума независимыми разговорами.
+        controller.chatId = message.chat.id;
+        controller.threadId = message.message_thread_id ?? null;
         controller.userCommand = message.text?.toLowerCase()?.trim() || '';
         // || '' — для сообщений без текста (стикер, фото), чтобы поле всегда было строкой.
         controller.originalUserCommand = message.text || '';
@@ -607,6 +687,7 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         controller: BotController,
     ): boolean {
         controller.userId = post.chat?.id;
+        controller.chatId = post.chat?.id ?? null;
         controller.userCommand = post.text?.toLowerCase().trim() || '';
         controller.originalUserCommand = post.text || '';
         controller.messageId = post.message_id;
@@ -712,13 +793,13 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
     }
 
     /**
-     * Собирает `reply_markup` и режим разметки для исходящего сообщения.
+     * Собирает адрес темы, `reply_markup` и режим разметки для исходящего сообщения.
      *
      * @param controller Контроллер текущего запроса
      * @returns Параметры сообщения Telegram
      */
     #buildMessageParams(controller: BotController): ITelegramParams {
-        const params: ITelegramParams = {};
+        const params: ITelegramParams = getThreadParams(controller) ?? {};
         const hasButtons = controller.isButtonsInit() && controller.buttons.buttons.length > 0;
         const keyboard = hasButtons
             ? buttonProcessing(controller.buttons.buttons, this.appContext as AppContext)
@@ -736,6 +817,12 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         const parseMode = this._platformOptions?.telegram_parse_mode as string | undefined;
         if (parseMode) {
             params.parse_mode = parseMode;
+        }
+        const replyTo = controller.platformOptions.replyToMessageId;
+        if (replyTo !== undefined) {
+            // Идентификаторы сообщений Telegram числовые; поле платформы допускает
+            // строку ради других платформ, поэтому сужение здесь уместно.
+            params.reply_to_message_id = replyTo as number;
         }
         return params;
     }
@@ -826,7 +913,10 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
             controller,
         );
         if (media) {
-            this.checkSendResult(controller, await telegramApi.sendMediaGroup(chatId, media));
+            this.checkSendResult(
+                controller,
+                await telegramApi.sendMediaGroup(chatId, media, getThreadParams(controller)),
+            );
         }
     }
 
@@ -863,11 +953,12 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         requestData: ITelegramRequestData,
     ): Promise<void> {
         const params = this.#buildMessageParams(controller);
-        // Адресат протактивной отправки — аргумент send(): chatId входящего запроса
-        // принадлежит чату этого запроса (возможно, групповому), а не получателю.
+        // Адресат проактивной отправки — аргумент send()/sendTo() (в options.chatId,
+        // его ставит sendTo и ручная отправка): chatId входящего запроса принадлежит
+        // чату этого запроса, а не получателю, и для рассылки сбрасывается.
         const chatId = (
             controller.platformOptions.isProactive
-                ? controller.userId
+                ? (controller.platformOptions.chatId ?? controller.userId)
                 : (requestData.chatId ?? controller.userId)
         ) as TTelegramChatId;
 

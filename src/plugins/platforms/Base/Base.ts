@@ -129,6 +129,18 @@ export abstract class BasePlatform<TQuery = unknown>
     sendLimit: number | null = null;
 
     /**
+     * Извлечение идентификатора отправленного сообщения из ответа API — контракт
+     * `IPlatformAdapter.getSentMessageId`. Реализуется в адаптерах, поддерживающих
+     * refs (`bot.sendTo`); в `checkSendResult` вызывается через контракт, поэтому
+     * адаптеры без метода не требуют ничего.
+     * @param result Ответ API платформы из запроса отправки
+     * @returns Идентификатор сообщения или `null`, если адаптер не реализовал метод
+     */
+    #getSentMessageId(result: unknown): string | number | null {
+        return (this as unknown as IPlatformAdapter).getSentMessageId?.(result) ?? null;
+    }
+
+    /**
      * Время (мс), с которого можно отправить следующее сообщение через {@link send}.
      */
     #nextSendAt = 0;
@@ -594,8 +606,10 @@ export abstract class BasePlatform<TQuery = unknown>
      * Отправляет сообщение (часть {@link send}) и переводит ошибку отправки в `false`.
      *
      * Адресат — аргумент `send()`: один контроллер можно по очереди отправить разным людям.
-     * После отправки `userId` и `isProactive` возвращаются прежними: если передан контроллер
-     * текущего запроса, его ответ и `userData` не должны уйти другому пользователю.
+     * После отправки `userId`, `chatId` и `isProactive` возвращаются прежними: если передан
+     * контроллер текущего запроса, его ответ и `userData` не должны уйти другому пользователю,
+     * а адрес чата запроса не должен перехватить рассылку. Адрес sendTo() живёт в
+     * `options.chatId` — его restore не трогает.
      * @param controller Контроллер сообщения
      * @param userId Адресат
      * @returns Результат getContent() или `false`
@@ -603,14 +617,17 @@ export abstract class BasePlatform<TQuery = unknown>
     #sendNow(controller: BotController, userId: string | number): TContent | boolean {
         const options = controller.platformOptions;
         const previousUserId = controller.userId;
+        const previousChatId = controller.chatId;
         const wasProactive = options.isProactive === true;
         const restore = (): void => {
             controller.userId = previousUserId;
+            controller.chatId = previousChatId;
             if (!wasProactive) {
                 delete options.isProactive;
             }
         };
         controller.userId = userId;
+        controller.chatId = null;
         options.isProactive = true;
         options.sendFailed = false;
         let content: TContent;
@@ -651,7 +668,28 @@ export abstract class BasePlatform<TQuery = unknown>
     protected checkSendResult(controller: BotController, result: unknown): void {
         if (!result) {
             controller.platformOptions.sendFailed = true;
+            return;
         }
+        // Ссылка для bot.sendTo(): идентификатор доставленного сообщения извлекает
+        // сам адаптер — формат ответа API знает только он. Берём первую отправку
+        // контроллера: у медиагрупп последующие вызовы checkSendResult не должны
+        // перезаписывать уже захваченный id.
+        if (controller.platformOptions.sentMessageId === undefined) {
+            const id = this.#getSentMessageId(result);
+            if (id !== null && id !== undefined) {
+                controller.platformOptions.sentMessageId = id;
+            }
+        }
+    }
+
+    /**
+     * Тело подтверждения для необработанного запроса (turnConcurrency: 'drop'/'latest',
+     * переполнение очереди 'serial'). Стандартные чат-платформы принимают любое 2xx-тело;
+     * переопределите, если платформе нужен особый формат.
+     * @returns Тело подтверждения платформы
+     */
+    public getBusyResponse(): string {
+        return 'ok';
     }
 
     /**

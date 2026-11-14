@@ -7,6 +7,7 @@ import { TelegramRequest } from '../API';
 import { ITelegramMedia, ITelegramResult, TTelegramChatId } from './interfaces/ITelegramPlatform';
 import { getImageToken, getPlatformRequestData, cacheMediaToken } from '../Base/utils';
 import { T_TELEGRAM } from './constants';
+import { getThreadParams, rememberSentMessage } from './utils';
 
 const MAX_TELEGRAM_MEDIA_GROUP_ITEMS = 10;
 
@@ -22,7 +23,7 @@ function getChatId(controller: BotController): TTelegramChatId {
     // принадлежит чату этого запроса, а не получателю рассылки.
     return (
         controller.platformOptions.isProactive
-            ? controller.userId
+            ? (controller.platformOptions.chatId ?? controller.userId)
             : (requestData.chatId ?? controller.userId)
     ) as TTelegramChatId;
 }
@@ -44,9 +45,10 @@ async function sendPhotoChecked(
         getChatId(controller),
         photo,
         caption,
+        getThreadParams(controller),
     );
+    rememberSentMessage(controller, result);
     if (!result) {
-        // eslint-disable-next-line require-atomic-updates -- флаг монотонный: выставляется только в true
         controller.platformOptions.sendFailed = true;
     }
     return result;

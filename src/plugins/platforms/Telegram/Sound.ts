@@ -13,6 +13,7 @@ import {
     getSpeechText,
 } from '../Base/utils';
 import { T_TELEGRAM } from './constants';
+import { getThreadParams, rememberSentMessage } from './utils';
 
 /**
  * Возвращает ID чата, в котором нужно отправить аудио.
@@ -26,7 +27,7 @@ function getChatId(controller: BotController): TTelegramChatId {
     // принадлежит чату этого запроса, а не получателю рассылки.
     return (
         controller.platformOptions.isProactive
-            ? controller.userId
+            ? (controller.platformOptions.chatId ?? controller.userId)
             : (requestData.chatId ?? controller.userId)
     ) as TTelegramChatId;
 }
@@ -53,7 +54,8 @@ export async function getSoundInDB(
     let isCbCalled = false;
     const result = await getSoundToken(path, T_TELEGRAM, controller, async (model: SoundTokens) => {
         const api = new TelegramRequest(controller.appContext);
-        const sound = await api.sendAudio(getChatId(controller), path);
+        const sound = await api.sendAudio(getChatId(controller), path, getThreadParams(controller));
+        rememberSentMessage(controller, sound);
         isCbCalled = true;
         if (!sound) {
             markSoundSendFailed(controller);
@@ -71,7 +73,9 @@ export async function getSoundInDB(
         const sent = await new TelegramRequest(controller.appContext).sendAudio(
             getChatId(controller),
             result,
+            getThreadParams(controller),
         );
+        rememberSentMessage(controller, sent);
         if (!sent) {
             markSoundSendFailed(controller);
         }
@@ -114,7 +118,9 @@ export async function soundProcessing(
             const sent = await new TelegramRequest(controller.appContext).sendVoice(
                 getChatId(controller),
                 content.fileName,
+                getThreadParams(controller),
             );
+            rememberSentMessage(controller, sent);
             if (!sent) {
                 markSoundSendFailed(controller);
             }

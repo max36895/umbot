@@ -1,6 +1,7 @@
 import { AppContext, BotController, Request, Text } from '../../../index';
 import type { IControllerApi } from '../../../controller';
 import type { TEventType } from '../../../core/events';
+import type { IMessageRef } from '../../../core/interfaces/IBot';
 import { IMaxParams, MaxRequest } from '../API';
 import { BasePlatform, EMPTY_QUERY_ERROR } from '../Base/Base';
 import { buttonProcessing } from './Button';
@@ -129,6 +130,56 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
      */
     createApi(controller: BotController): IControllerApi | null {
         return makeMaxApi(controller);
+    }
+
+    /**
+     * Извлекает идентификатор отправленного сообщения из ответа `POST /messages`
+     * (`{message: {body: {mid}}}`) — источник ссылки для `bot.sendTo()`.
+     * @param result Ответ MAX API из запроса отправки
+     * @returns `mid` сообщения или `null`, если ответ его не содержит
+     */
+    getSentMessageId(result: unknown): string | number | null {
+        const mid = (result as { message?: { body?: { mid?: unknown } } | null })?.message?.body
+            ?.mid;
+        return typeof mid === 'string' && mid ? mid : null;
+    }
+
+    /**
+     * Изменяет ранее отправленное сообщение (`PUT /messages`): новый текст и,
+     * если заданы, кнопки.
+     * @param ref Ссылка на сообщение (messageId — `mid` сообщения)
+     * @param controller Контроллер с новым текстом и кнопками
+     * @returns Та же ссылка при успехе; `null` при отказе API
+     */
+    async editMessage(ref: IMessageRef, controller: BotController): Promise<IMessageRef | null> {
+        if (!controller.appContext) {
+            return null;
+        }
+        const maxApi = new MaxRequest(controller.appContext as AppContext);
+        const params = await this.#buildParams(controller);
+        if (
+            controller.isCardInit() &&
+            controller.card.images.length &&
+            !params.attachments?.length
+        ) {
+            return null;
+        }
+        const text = Text.resize(getChatText(controller.text, controller.tts), 4000);
+        const res = await maxApi.messagesEdit(String(ref.messageId), text, params);
+        return res ? ref : null;
+    }
+
+    /**
+     * Удаляет ранее отправленное сообщение (`DELETE /messages`).
+     * @param ref Ссылка на сообщение (messageId — `mid` сообщения)
+     * @returns `true`, если MAX подтвердил удаление
+     */
+    async deleteMessage(ref: IMessageRef): Promise<boolean> {
+        if (!this.appContext) {
+            return false;
+        }
+        const maxApi = new MaxRequest(this.appContext as AppContext);
+        return await maxApi.messagesDelete(String(ref.messageId));
     }
 
     /**
@@ -302,6 +353,7 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
         requestData.callbackId = query.callback.callback_id;
         if (query.message?.recipient?.chat_id) {
             requestData.chatId = query.message.recipient.chat_id;
+            controller.chatId = query.message.recipient.chat_id;
         }
         return true;
     }
@@ -323,6 +375,7 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
             if (query.chat_id !== undefined) {
                 getPlatformRequestData<IMaxRequestData>(controller, this.platformName).chatId =
                     query.chat_id;
+                controller.chatId = query.chat_id;
             }
             return;
         }
@@ -338,6 +391,7 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
         if (query.chat_id !== undefined) {
             getPlatformRequestData<IMaxRequestData>(controller, this.platformName).chatId =
                 query.chat_id;
+            controller.chatId = query.chat_id;
         }
     }
 
@@ -358,7 +412,7 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
         const raw = body?.text ?? '';
         controller.userCommand = raw.toLowerCase().trim();
         controller.originalUserCommand = raw.trim();
-        controller.messageId = body?.seq ?? 0;
+        controller.messageId = this.#getMessageId(body);
         controller.payload =
             (body?.attachments as unknown as Record<string, unknown> | undefined) ?? null;
         // Пустого thisUser не записываем — без полей он не несёт данных (setThisUserToNlu).
@@ -368,6 +422,17 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
             last_name: object.sender?.last_name || null,
         });
         return true;
+    }
+
+    /**
+     * Идентификатор сообщения MAX: `mid` — настоящий идентификатор, по нему
+     * работают edit/delete (`bot.editMessage`); `seq` — порядковый номер,
+     * оставлен фолбэком на старые тела без `mid`.
+     * @param body Тело сообщения MAX
+     * @returns Идентификатор сообщения или `0`
+     */
+    #getMessageId(body: { mid?: string; seq?: number } | null | undefined): string | number {
+        return body?.mid || body?.seq || 0;
     }
 
     /**
@@ -451,9 +516,9 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
         const requestData = getPlatformRequestData<IMaxRequestData>(controller, this.platformName);
         // MAX Bot API ограничивает текст сообщения 4000 символами
         // Если в запросе был chat_id (групповой чат/канал) — используем его,
-        // иначе отправляем в личный диалог по user_id. Для протактивной отправки
-        // chat_id входящего запроса не учитывается: адресат — аргумент send()
-        // (platformOptions.chatId остаётся ручным переопределением).
+        // иначе отправляем в личный диалог по user_id. Для проактивной отправки
+        // chat_id входящего запроса не учитывается: адресат — аргумент send()/sendTo()
+        // (в options.chatId — адрес sendTo и ручная отправка).
         const chatId =
             (controller.platformOptions.isProactive ? undefined : requestData.chatId) ??
             (controller.platformOptions.chatId as number | undefined);

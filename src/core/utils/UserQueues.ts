@@ -1,13 +1,23 @@
+import type { AppContext } from '../AppContext';
 import type { BotController } from '../../controller';
 import type { IPlatformAdapter, TRunResult } from '../interfaces/IBot';
+import { EMetric } from '../interfaces/IAppContext';
 import { waitWithLimit } from './promise';
 
 /**
- * Сколько запрос ждёт завершения предыдущего запроса того же пользователя, мс.
- * Предел нужен, чтобы зависший обработчик не блокировал пользователя навсегда:
+ * Сколько запрос ждёт завершения предыдущего запроса того же разговора, мс
+ * (режим `'wait'` — см. `ITurnConcurrency.maxWait`).
+ * Предел нужен, чтобы зависший обработчик не блокировал разговор навсегда:
  * после него запрос выполняется, не дожидаясь предыдущего.
  */
 const USER_QUEUE_MAX_WAIT = 10_000;
+
+/**
+ * Сколько запросов может ждать в очереди одного разговора в режиме `'serial'`
+ * (см. `ITurnConcurrency.maxQueue`). Предел ограничивает память: каждый ожидающий
+ * запрос держит свой контроллер.
+ */
+const USER_QUEUE_MAX_DEPTH = 32;
 
 /**
  * Сколько записей очередей копится до чистки свободных. Свободные записи не
@@ -17,15 +27,19 @@ const USER_QUEUE_MAX_WAIT = 10_000;
 const USER_QUEUE_SWEEP_SIZE = 1024;
 
 /**
- * Состояние очереди запросов одного пользователя (см. `UserQueues.run`).
- * Запись переиспользуется, пока пользователь активен: без удаления и повторной
+ * Состояние очереди запросов одного разговора (см. `UserQueues.run`).
+ * Запись переиспользуется, пока разговор активен: без удаления и повторной
  * вставки в Map на каждый запрос.
  */
 export interface IUserQueueEntry {
-    /** Последний запрос пользователя — его ждёт следующий запрос */
+    /** Последний запрос разговора — его ждёт следующий запрос */
     run: Promise<unknown>;
     /** Контроллер выполняющегося запроса; `null` — очередь свободна */
     owner: object | null;
+    /** Общий счётчик ожидающих запросов serial-очереди; создаётся при первой постановке */
+    waiters: { count: number } | null;
+    /** Запрос отменён политикой `'latest'`: когда подойдёт его очередь, он не выполняется */
+    cancelled: boolean;
 }
 
 /** Уже выполненный промис — начальное значение `IUserQueueEntry.run`. */
@@ -38,39 +52,52 @@ const RESOLVED_QUEUE: Promise<unknown> = Promise.resolve();
  * Контроллер типизирован базовым `BotController`, без дженериков `Bot`: иначе
  * `#userQueues` делал бы `Bot<TUserData, TPlatformState>` несовместимым с
  * `Bot<IUserData, IPlatformData>` (дженерик в контравариантной позиции раннера),
- * и `plugin(bot)` переставал бы компилироваться. Класс оперирует только
- * `userId`, поэтому конкретная параметризация контроллера ему безразлична.
+ * и `plugin(bot)` переставал бы компилироваться. Класс оперирует только ключом
+ * сессии, поэтому конкретная параметризация контроллера ему безразлична.
  */
 export type TQueueRunner = (
     botController: BotController,
     platformClass: IPlatformAdapter,
     appType: string,
     queueEntry: IUserQueueEntry | null,
+    /** Ключ разговорной сессии: память/БД ключуются тем же ключом, что и очередь */
+    sessionKey: string | null,
 ) => Promise<TRunResult>;
 
 /**
- * Очереди запросов пользователей: запросы одного пользователя выполняются по
- * очереди. Без очереди два параллельных апдейта одного пользователя (двойное
- * нажатие кнопки, повторная доставка, несколько соединений вебхука) читают один
- * и тот же userData, и изменения первого теряются. Очередь живёт в памяти
- * процесса: при нескольких репликах нужна маршрутизация пользователя на одну
- * реплику.
+ * Очереди запросов разговоров: запросы одного ключа разговорной сессии
+ * (пользователь + чат) выполняются по очереди. Без очереди два параллельных
+ * апдейта одного разговора (двойное нажатие кнопки, повторная доставка,
+ * несколько соединений вебхука) читают один и тот же userData, и изменения
+ * первого теряются. Очередь живёт в памяти процесса: при нескольких репликах
+ * нужна маршрутизация разговора на одну реплику.
+ *
+ * Режим конкурентности задаётся `turnConcurrency.mode` (см. `ITurnConcurrency`):
+ * `'wait'` — ждать до предела и затем выполнять параллельно (по умолчанию),
+ * `'serial'` — строгая очередь, `'drop'` — не обрабатывать, пока занято,
+ * `'latest'` — выполнять только самый свежий запрос. Режимы применяются к
+ * чат-платформам; голосовые с ограниченным сроком ответа ждут не дольше
+ * половины оставшегося времени в любом режиме.
  *
  * Запись очереди освобождает сама обработка запроса (`runner` получает `entry`
  * и сбрасывает `entry.owner` в своём finally — без `.finally` у промиса и без
  * удаления из Map на каждый запрос); свободные записи удаляются пакетно —
  * {@link UserQueues.sweep}.
  *
+ * Горячий путь (очередь свободна) не зависит от режима: одна проверка `owner`,
+ * запуск без ожидания. Логика режимов выполняется только когда разговор занят.
+ *
  * Внутренний класс ядра: вызывается из конвейера запроса `Bot`.
  * @internal
  */
 export class UserQueues {
     readonly #runner: TQueueRunner;
+    readonly #appContext: AppContext;
 
     /**
-     * Очереди запросов пользователей: платформа → userId → состояние очереди.
+     * Очереди запросов разговоров: платформа → ключ сессии → состояние очереди.
      *
-     * Две карты вместо ключа `платформа:userId`: поиск по свежесклеенной строке
+     * Две карты вместо ключа `платформа:ключ`: поиск по свежесклеенной строке
      * длиннее 12 символов в V8 в разы дороже (строка сначала «сплющивается»).
      */
     readonly #queues = new Map<string, Map<string, IUserQueueEntry>>();
@@ -85,71 +112,66 @@ export class UserQueues {
      */
     #sweepAt = USER_QUEUE_SWEEP_SIZE;
 
-    constructor(runner: TQueueRunner) {
+    /**
+     * @param runner Запуск обработки запроса (см. `TQueueRunner`)
+     * @param appContext Контекст приложения: конфигурация `turnConcurrency` и логгер метрик
+     */
+    constructor(runner: TQueueRunner, appContext: AppContext) {
         this.#runner = runner;
+        this.#appContext = appContext;
     }
 
     /**
-     * Выполняет запрос после завершения предыдущего запроса того же пользователя.
+     * Выполняет запрос после завершения предыдущего запроса того же разговора.
      * Не `async`: промис обработки возвращается напрямую, без лишнего async-кадра
      * на пути запроса.
      *
      * @param botController Контроллер запроса
      * @param platformClass Адаптер платформы
      * @param appType Тип платформы
+     * @param sessionKey Ключ разговорной сессии (`Bot.#getSessionKey`); `null`/пустой —
+     *   запрос без идентификации выполняется без очереди
      * @returns Промис ответа платформы
      */
     run(
         botController: BotController,
         platformClass: IPlatformAdapter,
         appType: string,
+        sessionKey: string | null,
     ): Promise<TRunResult> {
-        const userId = botController.userId;
-        if (userId === null || userId === undefined || userId === '') {
-            return this.#runner(botController, platformClass, appType, null);
+        if (sessionKey === null || sessionKey === '') {
+            return this.#runner(botController, platformClass, appType, null, sessionKey);
         }
         let queues = this.#queues.get(appType);
         if (queues === undefined) {
             queues = new Map();
             this.#queues.set(appType, queues);
         }
-        const key = String(userId);
-        let entry = queues.get(key);
-        let previous: Promise<unknown> | null = null;
+        const entry = queues.get(sessionKey);
         if (entry === undefined) {
             if (this.#size >= this.#sweepAt) {
                 this.sweep();
             }
-            entry = { run: RESOLVED_QUEUE, owner: botController };
-            queues.set(key, entry);
+            const fresh: IUserQueueEntry = {
+                run: RESOLVED_QUEUE,
+                owner: botController,
+                waiters: null,
+                cancelled: false,
+            };
+            queues.set(sessionKey, fresh);
             this.#size++;
-        } else if (entry.owner === null) {
+            return this.#begin(botController, platformClass, appType, fresh, sessionKey);
+        }
+        if (entry.owner === null) {
             entry.owner = botController;
-        } else {
-            // Предыдущий запрос ещё выполняется: ждём его через его же запись,
-            // а для себя заводим новую — её освободит уже наша обработка.
-            previous = entry.run;
-            entry = { run: RESOLVED_QUEUE, owner: botController };
-            queues.set(key, entry);
+            return this.#begin(botController, platformClass, appType, entry, sessionKey);
         }
-        const ownEntry = entry;
-        let run: Promise<TRunResult>;
-        const maxWait = previous === null ? 0 : this.#getWait(platformClass, botController);
-        if (previous !== null && maxWait > 0) {
-            // Ожидающий получает отказ предыдущего запроса как обычное завершение
-            // (waitWithLimit): ошибка одного запроса не роняет следующие.
-            run = waitWithLimit(previous, maxWait).then(() =>
-                this.#runner(botController, platformClass, appType, ownEntry),
-            );
-        } else {
-            run = this.#runner(botController, platformClass, appType, ownEntry);
-        }
-        ownEntry.run = run;
-        return run;
+        // Разговор занят: работает логика выбранного режима.
+        return this.#enqueue(botController, platformClass, appType, entry, sessionKey);
     }
 
     /**
-     * Удаляет свободные записи очередей пользователей. Вызывается, когда записей
+     * Удаляет свободные записи очередей разговоров. Вызывается, когда записей
      * накопилось {@link sweepAt}: память ограничена, а удаление идёт
      * пакетом, а не на каждом запросе.
      */
@@ -168,9 +190,195 @@ export class UserQueues {
     }
 
     /**
-     * Сколько запрос ждёт предыдущий запрос того же пользователя.
+     * Постановка запроса в занятый разговор: выбор режима `turnConcurrency.mode`.
+     * @param botController Контроллер запроса
+     * @param platformClass Адаптер платформы
+     * @param appType Тип платформы
+     * @param entry Текущая запись очереди разговора (занята)
+     * @param sessionKey Ключ разговорной сессии
+     * @returns Промис ответа платформы
+     */
+    #enqueue(
+        botController: BotController,
+        platformClass: IPlatformAdapter,
+        appType: string,
+        entry: IUserQueueEntry,
+        sessionKey: string,
+    ): Promise<TRunResult> {
+        const mode = this.#appContext.appConfig.turnConcurrency?.mode ?? 'wait';
+        // Голосовая платформа с жёстким сроком ответа: строгие режимы всё равно
+        // не успеют вернуть ответ после ожидания — используем логику 'wait'.
+        const isVoiceLimited = platformClass.getResponseTimeout?.() != null;
+        if (mode === 'drop' && !isVoiceLimited) {
+            return this.#busy(platformClass, appType, sessionKey, 'drop');
+        }
+        if (mode === 'serial' && !isVoiceLimited) {
+            const maxQueue =
+                this.#appContext.appConfig.turnConcurrency?.maxQueue ?? USER_QUEUE_MAX_DEPTH;
+            const waiters = (entry.waiters ??= { count: 0 });
+            if (waiters.count >= maxQueue) {
+                return this.#busy(platformClass, appType, sessionKey, 'serial');
+            }
+            waiters.count++;
+            const ownEntry: IUserQueueEntry = {
+                run: RESOLVED_QUEUE,
+                owner: botController,
+                waiters,
+                cancelled: false,
+            };
+            this.#queues.get(appType)!.set(sessionKey, ownEntry);
+            // Ошибка предыдущего запроса не прерывает строгую очередь.
+            const previous = entry.run;
+            const started = previous
+                .then(
+                    () => undefined,
+                    () => undefined,
+                )
+                .then(() => {
+                    waiters.count--;
+                    return this.#afterWait(
+                        botController,
+                        platformClass,
+                        appType,
+                        ownEntry,
+                        sessionKey,
+                    );
+                });
+            ownEntry.run = started;
+            return started;
+        }
+        if (mode === 'latest' && !isVoiceLimited) {
+            // Отменяем ожидающий запрос: когда подойдёт его очередь, он вернёт
+            // пустое подтверждение, не выполняя логику. Выполняющийся запрос не
+            // прерывается — асинхронный обработчик нельзя остановить безопасно.
+            entry.cancelled = true;
+            const ownEntry: IUserQueueEntry = {
+                run: RESOLVED_QUEUE,
+                owner: botController,
+                waiters: null,
+                cancelled: false,
+            };
+            this.#queues.get(appType)!.set(sessionKey, ownEntry);
+            // Ждём завершения выполняющегося запроса: цепочка entry.run доводит
+            // до его конца, даже если промежуточные запросы были отменены.
+            const previous = entry.run;
+            const started = previous
+                .then(
+                    () => undefined,
+                    () => undefined,
+                )
+                .then(() =>
+                    this.#afterWait(botController, platformClass, appType, ownEntry, sessionKey),
+                );
+            ownEntry.run = started;
+            return started;
+        }
+        // Режим 'wait' (и голосовые платформы в строгих режимах): ждём предыдущий
+        // до предела, затем выполняем параллельно.
+        const ownEntry: IUserQueueEntry = {
+            run: RESOLVED_QUEUE,
+            owner: botController,
+            waiters: null,
+            cancelled: false,
+        };
+        this.#queues.get(appType)!.set(sessionKey, ownEntry);
+        const previous = entry.run;
+        const maxWait = this.#getWait(platformClass, botController);
+        const waitStart = this.#appContext.usedMetric ? Date.now() : 0;
+        // Ожидающий получает отказ предыдущего запроса как обычное завершение
+        // (waitWithLimit): ошибка одного запроса не роняет следующие.
+        const started = waitWithLimit(previous, maxWait).then(() => {
+            if (waitStart) {
+                this.#appContext.logMetric(EMetric.QUEUE_WAIT, Date.now() - waitStart, {
+                    platform: appType,
+                });
+            }
+            return this.#afterWait(botController, platformClass, appType, ownEntry, sessionKey);
+        });
+        ownEntry.run = started;
+        return started;
+    }
+
+    /**
+     * Запуск обработки после освобождения очереди. Отменённый политикой
+     * `'latest'` запрос возвращает пустое подтверждение вместо выполнения логики.
+     * @param botController Контроллер запроса
+     * @param platformClass Адаптер платформы
+     * @param appType Тип платформы
+     * @param ownEntry Запись очереди этого запроса
+     * @param sessionKey Ключ разговорной сессии — уходит в раннер вместе с записью
+     * @returns Промис ответа платформы
+     */
+    #afterWait(
+        botController: BotController,
+        platformClass: IPlatformAdapter,
+        appType: string,
+        ownEntry: IUserQueueEntry,
+        sessionKey: string,
+    ): Promise<TRunResult> {
+        if (ownEntry.cancelled) {
+            return this.#busy(platformClass, appType, sessionKey, 'latest');
+        }
+        return this.#begin(botController, platformClass, appType, ownEntry, sessionKey);
+    }
+
+    /**
+     * Запуск обработки свободного разговора: промис обработки сразу становится
+     * значением записи — следующий запрос разговора ждёт именно его.
+     * @param botController Контроллер запроса
+     * @param platformClass Адаптер платформы
+     * @param appType Тип платформы
+     * @param entry Запись очереди разговора
+     * @param sessionKey Ключ разговорной сессии — уходит в раннер вместе с записью
+     * @returns Промис ответа платформы
+     */
+    #begin(
+        botController: BotController,
+        platformClass: IPlatformAdapter,
+        appType: string,
+        entry: IUserQueueEntry,
+        sessionKey: string,
+    ): Promise<TRunResult> {
+        const run = this.#runner(botController, platformClass, appType, entry, sessionKey);
+        entry.run = run;
+        return run;
+    }
+
+    /**
+     * Ответ необработанного запроса: пустое подтверждение платформе, метрика и
+     * предупреждение в лог. Обработчик не выполняется — ответ должен остаться
+     * валидным для платформы.
+     * @param platformClass Адаптер платформы (тело подтверждения — `getBusyResponse`)
+     * @param appType Тип платформы
+     * @param sessionKey Ключ разговорной сессии (пустой для отменённых `'latest'` —
+     *   ключ живёт в контексте уже сделанной записи лога)
+     * @param reason Режим, по которому запрос не обработан
+     * @returns Тело подтверждения платформы
+     */
+    #busy(
+        platformClass: IPlatformAdapter,
+        appType: string,
+        sessionKey: string,
+        reason: 'drop' | 'serial' | 'latest',
+    ): Promise<TRunResult> {
+        this.#appContext.logWarn(
+            `Bot: запрос разговора "${sessionKey || 'отменён'}" не обработан: разговор занят ` +
+                `(turnConcurrency: ${reason}). Ответ платформе — пустое подтверждение.`,
+            { platform: appType, sessionKey },
+        );
+        if (this.#appContext.usedMetric) {
+            this.#appContext.logMetric(EMetric.QUEUE_DROPPED, 1, {
+                platform: appType,
+                reason,
+            });
+        }
+        return Promise.resolve(platformClass.getBusyResponse?.() ?? 'ok');
+    }
+
+    /**
+     * Сколько запрос ждёт предыдущий запрос того же разговора (режим `'wait'`).
      *
-     * Без срока ответа у платформы — {@link USER_QUEUE_MAX_WAIT}. Если платформа ждёт ответ
+     * Без срока ответа у платформы — `turnConcurrency.maxWait`. Если платформа ждёт ответ
      * ограниченное время (`getResponseTimeout`, голосовые платформы), на ожидание уходит
      * не больше половины оставшегося времени: вторая половина остаётся на сам запрос.
      *
@@ -179,11 +387,13 @@ export class UserQueues {
      * @returns Предел ожидания, мс; `0` — не ждать
      */
     #getWait(adapter: IPlatformAdapter, controller: BotController): number {
+        const configured =
+            this.#appContext.appConfig.turnConcurrency?.maxWait ?? USER_QUEUE_MAX_WAIT;
         const timeout = adapter.getResponseTimeout?.() ?? null;
         if (timeout === null) {
-            return USER_QUEUE_MAX_WAIT;
+            return configured;
         }
         const remaining = timeout - adapter.getProcessingTime(controller);
-        return Math.max(0, Math.min(USER_QUEUE_MAX_WAIT, remaining / 2));
+        return Math.max(0, Math.min(configured, remaining / 2));
     }
 }

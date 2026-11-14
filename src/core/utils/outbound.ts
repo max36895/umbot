@@ -1,7 +1,15 @@
 import type { AppContext } from '../AppContext';
 import type { BotController } from '../../controller';
 import type { TAppType } from '../interfaces/IAppContext';
-import type { IBroadcastOptions, IBroadcastResult, ISendMessage } from '../interfaces/IBot';
+import type {
+    IBroadcastOptions,
+    IBroadcastResult,
+    IMessageDestination,
+    IMessageRef,
+    ISendMessage,
+    ISendToOptions,
+} from '../interfaces/IBot';
+import { BotBadRequestError, BotUnsupportedError } from './errors';
 
 /**
  * Сколько отправок bot.broadcast ведёт одновременно: темп задаёт лимит адаптера (sendLimit),
@@ -107,17 +115,202 @@ export class OutboundSender {
     }
 
     /**
-     * Собирает контроллер из сообщения {@link ISendMessage}.
-     * @param message Сообщение
-     * @returns Контроллер с текстом и кнопками
+     * Отправляет сообщение по адресу — см. `Bot.sendTo`. Ссылку на доставленное
+     * сообщение собирает из `platformOptions.sentMessageId`, который адаптер
+     * записывает через `checkSendResult` (`getSentMessageId`).
+     *
+     * @param destination Адрес: платформа и получатель (чат и/или пользователь)
+     * @param controllerOrText Текст, сообщение `{ text, tts?, buttons? }` или контроллер
+     * @param options `replyTo` — сообщение, на которое отвечаем
+     * @returns Ссылка на доставленное сообщение; `null`, если адаптера нет,
+     *   платформа отклонила отправку или адаптер не вернул идентификатор сообщения
      */
-    #buildMessage(message: ISendMessage): BotController {
-        const controller = this.#hooks.createController();
-        controller.text = message.text;
-        if (message.tts) {
-            controller.tts = message.tts;
+    async sendTo(
+        destination: IMessageDestination,
+        controllerOrText: BotController | string | ISendMessage,
+        options: ISendToOptions = {},
+    ): Promise<IMessageRef | null> {
+        const adapter = this.#appContext.platforms?.[destination.platform];
+        if (!adapter) {
+            this.#appContext.logError(
+                `Bot.sendTo(): адаптер платформы "${destination.platform}" не подключён — сообщение не отправлено.`,
+            );
+            return null;
         }
-        for (const button of message.buttons ?? []) {
+        const recipient = destination.userId ?? destination.chatId;
+        if (recipient === undefined) {
+            this.#appContext.logError(
+                `Bot.sendTo(): в адресе платформы "${destination.platform}" нет userId и chatId — отправить некому.`,
+            );
+            return null;
+        }
+        const controller = this.#buildMessage(controllerOrText);
+        const platformOptions = controller.platformOptions;
+        const previousChatId = platformOptions.chatId;
+        const previousReplyTo = platformOptions.replyToMessageId;
+        const previousThreadId = controller.threadId;
+        if (destination.chatId !== undefined) {
+            platformOptions.chatId = destination.chatId;
+        } else {
+            delete platformOptions.chatId;
+        }
+        controller.threadId = destination.threadId ?? null;
+        if (options.replyTo !== undefined) {
+            platformOptions.replyToMessageId = options.replyTo.messageId;
+        } else {
+            delete platformOptions.replyToMessageId;
+        }
+        delete platformOptions.sentMessageId;
+        try {
+            const result = await adapter.send(recipient, controller);
+            if (result === false) {
+                this.#appContext.logWarn(
+                    `Bot.sendTo(): платформа "${destination.platform}" отклонила отправку ` +
+                        `(адаптер выставил sendFailed).`,
+                );
+                return null;
+            }
+            const messageId = controller.platformOptions.sentMessageId;
+            if (messageId === undefined) {
+                this.#appContext.logWarn(
+                    `Bot.sendTo(): адаптер "${destination.platform}" не вернул идентификатор ` +
+                        'сообщения (реализуйте getSentMessageId в адаптере) — ссылку вернуть нельзя.',
+                );
+                return null;
+            }
+            const ref: IMessageRef = { platform: destination.platform, messageId };
+            if (destination.userId !== undefined) {
+                ref.userId = destination.userId;
+            }
+            if (destination.chatId !== undefined) {
+                ref.chatId = destination.chatId;
+            }
+            if (destination.threadId !== undefined) {
+                ref.threadId = destination.threadId;
+            }
+            return ref;
+        } finally {
+            controller.threadId = previousThreadId;
+            if (previousChatId === undefined) {
+                delete platformOptions.chatId;
+            } else {
+                platformOptions.chatId = previousChatId;
+            }
+            if (previousReplyTo === undefined) {
+                delete platformOptions.replyToMessageId;
+            } else {
+                platformOptions.replyToMessageId = previousReplyTo;
+            }
+        }
+    }
+
+    /**
+     * Отправляет сообщение с цитированием — см. `Bot.replyTo`.
+     * @param ref Ссылка на сообщение, на которое отвечаем
+     * @param controllerOrText Текст, сообщение или контроллер
+     * @returns Ссылка на доставленное сообщение или `null` (см. {@link sendTo})
+     */
+    replyTo(
+        ref: IMessageRef,
+        controllerOrText: BotController | string | ISendMessage,
+    ): Promise<IMessageRef | null> {
+        return this.sendTo(ref, controllerOrText, { replyTo: ref });
+    }
+
+    /**
+     * Изменяет доставленное сообщение — см. `Bot.editMessage`. Неподдерживающая
+     * платформа получает исключение, а не `null`: молчаливого успеха нет.
+     * @param ref Ссылка на сообщение
+     * @param controllerOrText Новый текст, сообщение или контроллер
+     * @returns Ссылка на изменённое сообщение; `null`, если платформа не смогла
+     */
+    async editMessage(
+        ref: IMessageRef,
+        controllerOrText: BotController | string | ISendMessage,
+    ): Promise<IMessageRef | null> {
+        const adapter = this.#appContext.platforms?.[ref.platform];
+        if (!adapter || !adapter.editMessage) {
+            throw new BotUnsupportedError(
+                `Bot.editMessage(): платформа "${ref.platform}" не поддерживает редактирование ` +
+                    'сообщений (адаптер не реализовал editMessage).',
+            );
+        }
+        if (ref.chatId === undefined && ref.userId === undefined) {
+            throw new BotBadRequestError(
+                'Bot.editMessage(): в IMessageRef нет chatId и userId — адрес сообщения неизвестен.',
+            );
+        }
+        const controller = this.#buildMessage(controllerOrText);
+        const previousUserId = controller.userId;
+        const previousChatId = controller.chatId;
+        const previousThreadId = controller.threadId;
+        try {
+            if (ref.userId !== undefined) {
+                controller.userId = ref.userId;
+            }
+            if (ref.chatId !== undefined) {
+                controller.chatId = ref.chatId;
+            }
+            if (ref.threadId !== undefined) {
+                controller.threadId = ref.threadId;
+            }
+            const updated = await adapter.editMessage(ref, controller);
+            if (updated === null) {
+                this.#appContext.logWarn(
+                    `Bot.editMessage(): платформа "${ref.platform}" не смогла изменить сообщение ` +
+                        `${String(ref.messageId)}.`,
+                );
+            }
+            return updated;
+        } finally {
+            controller.userId = previousUserId;
+            controller.chatId = previousChatId;
+            controller.threadId = previousThreadId;
+        }
+    }
+
+    /**
+     * Удаляет доставленное сообщение — см. `Bot.deleteMessage`. Неподдерживающая
+     * платформа получает исключение, а не `false`: молчаливого успеха нет.
+     * @param ref Ссылка на сообщение
+     * @returns `true`, если платформа подтвердила удаление
+     */
+    async deleteMessage(ref: IMessageRef): Promise<boolean> {
+        const adapter = this.#appContext.platforms?.[ref.platform];
+        if (!adapter || !adapter.deleteMessage) {
+            throw new BotUnsupportedError(
+                `Bot.deleteMessage(): платформа "${ref.platform}" не поддерживает удаление ` +
+                    'сообщений (адаптер не реализовал deleteMessage).',
+            );
+        }
+        return adapter.deleteMessage(ref);
+    }
+
+    /**
+     * Собирает контроллер из сообщения: строка — просто текст; контроллер
+     * передаётся как есть (адресация поверх него всё равно применится);
+     * {@link ISendMessage} — текст, TTS и кнопки.
+     * @param controllerOrText Текст, сообщение или контроллер
+     * @returns Контроллер для отправки
+     */
+    #buildMessage(controllerOrText: BotController | string | ISendMessage): BotController {
+        if (
+            typeof controllerOrText === 'object' &&
+            controllerOrText !== null &&
+            'platformOptions' in controllerOrText
+        ) {
+            return controllerOrText;
+        }
+        const controller = this.#hooks.createController();
+        if (typeof controllerOrText === 'string') {
+            controller.text = controllerOrText;
+            return controller;
+        }
+        controller.text = controllerOrText.text;
+        if (controllerOrText.tts) {
+            controller.tts = controllerOrText.tts;
+        }
+        for (const button of controllerOrText.buttons ?? []) {
             if (typeof button === 'string') {
                 controller.buttons.addBtn(button);
             } else {

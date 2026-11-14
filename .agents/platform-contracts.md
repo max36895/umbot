@@ -9,6 +9,27 @@
 Факты ниже сверены с официальной документацией и проверены в работе. Меняешь контракт — сначала
 перепроверь по источнику платформы и обнови этот файл тем же изменением.
 
+## Сверено с официальной документацией (2026-11)
+
+- **MAX message lifecycle** — edit is `PUT /messages?message_id=<mid>` (body: `NewMessageBody`),
+  delete is `DELETE /messages?message_id=<mid>`; both are addressed by the string `mid`
+  (`body.mid`), NOT by the numeric `seq` — `Max/Adapter.ts` puts `mid` into `controller.messageId`
+  for exactly this reason. Source: tamtam-bot-api-schema (schema.yaml, `/messages` PUT/DELETE
+  operations). There is no `reply_to` in `NewMessageBody` — `bot.replyTo` cannot quote on MAX.
+- **VK message lifecycle** — `IMessageRef.messageIdScope` distinguishes platform IDs (default)
+  and conversation IDs (`message_event.conversation_message_id`). `messages.edit` takes
+  `message_id` or `cmid`; `messages.delete` takes `message_ids` or `cmids` with `peer_id` and
+  `delete_for_all: 1`. The wrapper edits text only; the platform also supports attachments
+  and keyboards. Delete checks the requested item (`response: 1`); legacy ID maps are accepted.
+  `VkRequest.call` unwraps `response`, so sent ID extraction accepts numbers/arrays and envelopes.
+  Source: VKCOM/vk-api-schema messages methods, objects and responses (5.199).
+- **Telegram threads** — `message.message_thread_id` is present on every message in a forum chat
+  (`chat.is_forum`, including the General topic with id 1) and absent in regular chats; sending
+  to a topic requires `message_thread_id` in the params. The adapter forwards `controller.threadId`
+  for text, webhook-reply, photo/media groups, audio and voice messages; edit/delete use message ID.
+- **Telegram reply** — `reply_to_message_id` is a plain param of `sendMessage`/`editMessageText`;
+  used by `bot.replyTo` via `platformOptions.replyToMessageId`.
+
 ## Сверено с официальной документацией (2026-08)
 
 - **Alisa cards** — the docs do NOT mark `image_id` as required in `ItemsList` or

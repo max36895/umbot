@@ -33,6 +33,27 @@ describe('Telegram Sound', () => {
     });
 
     describe('soundProcessing', () => {
+        it('передаёт тему при отправке аудио и синтезированного голоса', async () => {
+            controller.appContext.setLogger({ log: () => {}, warn: () => {}, error: () => {} });
+            controller.threadId = 55;
+            const audio = jest
+                .spyOn(TelegramRequest.prototype, 'sendAudio')
+                .mockResolvedValue({ ok: true, result: null });
+            const voice = jest
+                .spyOn(TelegramRequest.prototype, 'sendVoice')
+                .mockResolvedValue({ ok: true, result: null });
+            jest.spyOn(YandexSpeechKit.prototype, 'getTts').mockResolvedValue({
+                fileName: '/sound.ogg',
+            } as never);
+            await TelegramSound.getSoundInDB(controller, '/sound.mp3');
+            expect(audio).toHaveBeenCalledWith(12345, '/sound.mp3', { message_thread_id: 55 });
+            await TelegramSound.soundProcessing(
+                { usedStandardSound: false, text: 'Ответ в тему', sounds: [] },
+                controller,
+            );
+            expect(voice).toHaveBeenCalledWith(12345, '/sound.ogg', { message_thread_id: 55 });
+        });
+
         it('возвращает массив при наличии звуков', async () => {
             jest.spyOn(TelegramRequest.prototype, 'sendAudio').mockResolvedValue({
                 ok: true,
@@ -140,12 +161,12 @@ describe('Telegram Sound', () => {
             // Протактивная отправка: BasePlatform.send() подставил адресата в userId
             controller.platformOptions.isProactive = true;
             await TelegramSound.getSoundInDB(controller, '/sound.mp3');
-            expect(sendAudioMock).toHaveBeenCalledWith(12345, '/sound.mp3');
+            expect(sendAudioMock).toHaveBeenCalledWith(12345, '/sound.mp3', null);
 
             // Ответ на входящий запрос — в чат запроса (прежнее поведение)
             delete controller.platformOptions.isProactive;
             await TelegramSound.getSoundInDB(controller, '/sound2.mp3');
-            expect(sendAudioMock).toHaveBeenLastCalledWith(-100500, '/sound2.mp3');
+            expect(sendAudioMock).toHaveBeenLastCalledWith(-100500, '/sound2.mp3', null);
         });
     });
 

@@ -186,6 +186,10 @@ VK на техобслуживании).
 
 ### Telegram
 
+Адрес темы из `controller.threadId` передаётся как `message_thread_id` при отправке текста,
+фото, медиагрупп, аудио и голосовых сообщений, а также в конверте webhook-reply.
+Редактирование и удаление адресуются по `chat_id` и `message_id`, без выбора новой темы.
+
 Конверт ответа: `{ok: boolean, result?: T, error_code?: number, description?: string}`
 (док. Bot API). Фреймворк: `TelegramRequest.call()` проверяет `data.data.ok`, возвращает
 `data.data.result` — имена 1:1. 📄 ✅

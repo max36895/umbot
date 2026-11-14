@@ -8,11 +8,14 @@ import {
     IDatabaseAdapter,
     IMenu,
     IMenuOptions,
+    IMessageDestination,
+    IMessageRef,
     IPlatformAdapter,
     IPlugin,
     IPluginFn,
     IPollingOptions,
     ISendMessage,
+    ISendToOptions,
     TActionData,
     TBotAuth,
     TBotContent,
@@ -565,13 +568,16 @@ export class Bot<
         // Контроллер приводим обратно к дженерикам Bot: TQueueRunner типизирован
         // базовым BotController, чтобы не ломать совместимость Bot<T> с plugin(bot)
         // (см. TQueueRunner). UserQueues контроллер только пробрасывает.
-        this.#userQueues = new UserQueues((controller, platformClass, appType, entry) =>
-            this.#runApp(
-                controller as BotController<TUserData, TPlatformState>,
-                platformClass,
-                appType,
-                entry,
-            ),
+        this.#userQueues = new UserQueues(
+            (controller, platformClass, appType, entry, sessionKey) =>
+                this.#runApp(
+                    controller as BotController<TUserData, TPlatformState>,
+                    platformClass,
+                    appType,
+                    entry,
+                    sessionKey,
+                ),
+            this.#appContext,
         );
         this.#defaultAppType = type || T_AUTO;
     }
@@ -1369,7 +1375,7 @@ export class Bot<
             result = typeof plugin === 'function' ? plugin(this) : plugin.destroy?.(this);
         } catch (e) {
             this.#appContext.logError(
-                `Произошла ошибка при уничтожении адаптера! Текст ошибки: ${(e as Error).message}`,
+                `Произошла ошибка при уничтожении адаптера! Текст ошибки: ${e instanceof Error ? e.message : String(e)}`,
                 {
                     error: e,
                 },
@@ -1379,18 +1385,19 @@ export class Bot<
         if (!isPromise(result)) {
             return;
         }
-        const tracked = result.catch((e: Error) => {
+        const tracked = result.catch((e: unknown) => {
             this.#appContext.logError(
-                `Произошла ошибка при уничтожении адаптера! Текст ошибки: ${e.message}`,
+                `Произошла ошибка при уничтожении адаптера! Текст ошибки: ${e instanceof Error ? e.message : String(e)}`,
                 {
                     error: e,
                 },
             );
         });
         this.#pendingDestroys.add(tracked);
-        void tracked.finally(() => {
+        const forget = (): void => {
             this.#pendingDestroys.delete(tracked);
-        });
+        };
+        void tracked.then(forget, forget);
     }
 
     /**
@@ -1823,6 +1830,7 @@ export class Bot<
      * @param botController Контроллер запроса
      * @param userData Модель пользователя (если подключён DB-адаптер)
      * @param localStateData Состояние из локального хранилища платформы
+     * @param storageKey Ключ записи в БД (разговорная сессия, экранированная адаптером)
      * @returns `true` — пользователь новый, `false` — найден, `null` — БД не ответила
      *   (данные пользователя неизвестны, сохранять ответ этого запроса нельзя)
      */
@@ -1830,6 +1838,7 @@ export class Bot<
         botController: BotController<TUserData, TPlatformState>,
         userData?: UsersData,
         localStateData?: unknown,
+        storageKey?: string | null,
     ): boolean | null | Promise<boolean | null> {
         if (botController.platformOptions.usedLocalStorage) {
             botController.state = localStateData as TPlatformState;
@@ -1837,22 +1846,30 @@ export class Bot<
         // Метод вызывается только когда localStorage платформы не используется
         // (выключен в конфиге ИЛИ платформа его не поддерживает — чат-платформы),
         // поэтому источник userData — БД, независимо от appConfig.isLocalStorage.
-        return userData ? this.#loadUserData(botController, userData) : true;
+        return userData
+            ? this.#loadUserData(botController, userData, storageKey ?? botController.userId)
+            : true;
     }
 
     /**
      * Читает запись пользователя из БД (часть {@link #initUserData}).
      * @param botController Контроллер запроса
      * @param userData Модель пользователя
+     * @param storageKey Ключ записи в БД: в группах — пара «пользователь + чат»,
+     *   экранированная адаптером; настоящий `userId` контроллера не затрагивается
      * @returns `true` — пользователь новый, `false` — найден, `null` — БД не ответила
      */
     async #loadUserData(
         botController: BotController<TUserData, TPlatformState>,
         userData: UsersData,
+        storageKey: string | number | null,
     ): Promise<boolean | null> {
+        if (storageKey === null || storageKey === '') {
+            return true;
+        }
         // userId уникален только в пределах платформы.
         const query = {
-            userId: botController.userId,
+            userId: storageKey,
             platform: userData.platform,
         };
         // where(), а не whereOne(): только так «не найдено» отличается от ошибки БД.
@@ -1879,6 +1896,46 @@ export class Bot<
     }
 
     /**
+     * Ключ разговорной сессии запроса: пользователь и чат.
+     *
+     * Личные диалоги и голосовые платформы: ключ прежнего формата (`userId`),
+     * поэтому старые записи БД и memory-сессий читаются без миграции. Группы и
+     * треды: пара «пользователь + чат» (`userId_chatId[_threadId]`) — состояние
+     * одного человека в разных чатах независимо, а настоящий `userId` контроллера
+     * не меняется. Склейка выполняется только когда chatId отличается от userId:
+     * числовые идентификаторы платформ не содержат '_', конфликтов форматов нет.
+     *
+     * Ключ вычисляется один раз после разбора запроса адаптером и передаётся
+     * и в очередь конкурентности, и в хранилище состояния: очередь и состояние
+     * одного разговора не могут разойтись.
+     */
+    #getSessionKey(botController: BotController<TUserData, TPlatformState>): string | null {
+        const custom = this.#appContext.appConfig.conversationKey;
+        if (custom) {
+            return custom(botController);
+        }
+        const userId = botController.userId;
+        if (userId === null || userId === undefined || userId === '') {
+            return null;
+        }
+        const chatId = botController.chatId;
+        const threadId = botController.threadId;
+        if (chatId !== null && chatId !== undefined && chatId !== '') {
+            // Один и тот же разговор может прийти с разнотипными id (число и строка):
+            // строгое сравнение — быстрый путь личного чата, String() — общий случай.
+            const isSameChat = chatId === userId || String(chatId) === String(userId);
+            if (!isSameChat) {
+                const parts = [String(userId), String(chatId)];
+                if (threadId !== null && threadId !== undefined) {
+                    parts.push(String(threadId));
+                }
+                return parts.join('_');
+            }
+        }
+        return typeof userId === 'string' ? userId : String(userId);
+    }
+
+    /**
      * Подготовка storage-состояния запроса: localStorage платформы или БД.
      *
      * Включает диагностику конфигурации (isLocalStorage без поддержки
@@ -1890,6 +1947,9 @@ export class Bot<
      * @param platformClass Адаптер платформы
      * @param userData Модель пользователя (если подключён DB-адаптер)
      * @param appType Тип платформы (для дедупликации предупреждений)
+     * @param sessionKey Ключ разговорной сессии (ключ memory-сессии)
+     * @param storageKey Ключ записи в БД (`sessionKey`, экранированный адаптером);
+     *   `null`, если DB-адаптера нет
      * @returns Флаг локального хранилища, признак нового пользователя (`null` — БД не ответила) и ключ
      * сессии в памяти (`null`, если сессия в памяти не используется). Промис — только
      * если localStorage платформы или БД ответили асинхронно.
@@ -1899,6 +1959,8 @@ export class Bot<
         platformClass: IPlatformAdapter,
         userData: UsersData | undefined,
         appType: TAppType,
+        sessionKey: string | null,
+        storageKey: string | null,
     ): IRequestState | Promise<IRequestState> {
         botController.platformOptions.usedLocalStorage =
             platformClass.isLocalStorage(botController);
@@ -1913,13 +1975,10 @@ export class Bot<
             !botController.platformOptions.usedLocalStorage &&
             !this.#appContext.database.adapter
         ) {
-            const userId = botController.userId;
-            const memorySession = this.#getMemorySession(appType, userId);
-            if (memorySession && userId !== null && userId !== undefined && userId !== '') {
+            const memorySession = this.#getMemorySession(appType, botController.userId);
+            if (memorySession && sessionKey !== null && sessionKey !== '') {
                 memoryStore = memorySession;
-                // String() над строкой вернёт её же без копирования — аллокация
-                // только для числового id.
-                memoryKey = typeof userId === 'string' ? userId : String(userId);
+                memoryKey = sessionKey;
                 // Копия, а не ссылка: после переполнения лимита ожидания UserQueues
                 // параллельные запросы одного пользователя получали один и тот же
                 // объект и мутировали его одновременно. Сохранение в конце запроса
@@ -1940,7 +1999,12 @@ export class Bot<
             }
             botController.userData = localStateData as TUserData;
         } else if (!memoryKey) {
-            const isNewUser = this.#initUserData(botController, userData, botController.state);
+            const isNewUser = this.#initUserData(
+                botController,
+                userData,
+                botController.state,
+                storageKey,
+            );
             if (isPromise(isNewUser)) {
                 return isNewUser.then((res) => ({
                     isLocalStorage,
@@ -2013,7 +2077,7 @@ export class Bot<
             : 'без ограничения по времени';
         return (
             `${prefix} — userData хранится в памяти процесса ` +
-            `(до ${storage.maxSize} пользователей, ${ttl}). ` +
+            `(до ${storage.maxSize} разговоров, ${ttl}). ` +
             'Данные теряются при перезапуске и не разделяются между процессами ' +
             '(кластер, несколько реплик, serverless). ' +
             'Для надёжного хранения подключите DB-адаптер (FileAdapter/MongoAdapter).'
@@ -2031,30 +2095,38 @@ export class Bot<
      * @param platformClass - Экземпляр адаптера платформы, который будет подготавливать корректный ответ в зависимости от платформы
      * @param appType - Тип приложения
      * @param queueEntry - Запись очереди пользователя: освобождается по завершении запроса
+     * @param sessionKey - Ключ разговорной сессии запроса (`#getSessionKey`): он же
+     *   ключ memory-сессии и записи БД
      */
     async #runApp(
         botController: BotController<TUserData, TPlatformState>,
         platformClass: IPlatformAdapter,
         appType: TAppType,
         queueEntry: IUserQueueEntry | null,
+        sessionKey: string | null,
     ): Promise<TRunResult> {
         try {
             const dbAdapter = this.#appContext.database.adapter
                 ? await this.#getDbAdapter(this.#appContext.database.adapter)
                 : undefined;
             let userData: UsersData | undefined;
+            let storageKey: string | null = null;
             if (dbAdapter) {
                 userData = new UsersData(this.#appContext);
-                botController.userId = userData.escapeString(
-                    botController.userId as string | number,
-                );
                 userData.platform = platformClass.platformName;
+                // Ключ записи в БД — разговорная сессия (в группах пара
+                // «пользователь + чат»), экранированная адаптером. Настоящий
+                // userId контроллера не затрагивается: он нужен отправкам и
+                // прикладному коду как идентификатор человека.
+                storageKey = userData.escapeString(sessionKey ?? '');
             }
             const stateRes = this.#initRequestState(
                 botController,
                 platformClass,
                 userData,
                 appType,
+                sessionKey,
+                storageKey,
             );
             const { isLocalStorage, isNewUser, memoryStore, memoryKey } = isPromise(stateRes)
                 ? await stateRes
@@ -2098,6 +2170,7 @@ export class Bot<
                         userData,
                         isNewUser,
                         isLocalStorage,
+                        storageKey,
                     );
                     if (saved) {
                         await saved;
@@ -2151,6 +2224,7 @@ export class Bot<
      * @param isNewUser true, если пользователь новый (ещё не записан в БД); null — данные
      *   не загрузились, и сохранение пустых userData затёрло бы или задублировало запись
      * @param isLocalStorage true, если данные хранятся в локальном хранилище платформы
+     * @param storageKey Ключ записи в БД (разговорная сессия, экранированная адаптером)
      * @returns Промис записи в БД; `undefined`, если сохранять нечего
      */
     #saveUserData(
@@ -2158,10 +2232,13 @@ export class Bot<
         userData: UsersData | undefined,
         isNewUser: boolean | null,
         isLocalStorage: boolean,
+        storageKey: string | null,
     ): Promise<void> | undefined {
         if (
             !userData ||
             isNewUser === null ||
+            storageKey === null ||
+            storageKey === '' ||
             (isLocalStorage &&
                 (!botController.state ||
                     (botController.state as unknown as object) ===
@@ -2169,7 +2246,7 @@ export class Bot<
         ) {
             return undefined;
         }
-        return this.#storeUserData(botController, userData, isNewUser);
+        return this.#storeUserData(botController, userData, isNewUser, storageKey);
     }
 
     /**
@@ -2178,13 +2255,15 @@ export class Bot<
      * @param botController Контроллер с данными текущего запроса
      * @param userData Модель пользователя
      * @param isNewUser true, если пользователь новый
+     * @param storageKey Ключ записи в БД: разговорная сессия, экранированная адаптером
      */
     async #storeUserData(
         botController: BotController<TUserData, TPlatformState>,
         userData: UsersData,
         isNewUser: boolean,
+        storageKey: string | null,
     ): Promise<void> {
-        userData.userId = botController.userId;
+        userData.userId = storageKey;
         userData.data = botController.userData;
         const userId = botController.userId;
         if (isNewUser) {
@@ -2670,7 +2749,14 @@ export class Bot<
         if (botController.platformOptions.sendInInit) {
             return Promise.resolve(botController.platformOptions.sendInInit as TRunResult);
         }
-        return this.#userQueues.run(botController, platformClass, botController.appType as string);
+        // Ключ вычисляется после setQueryData: адаптер уже заполнил chatId/threadId.
+        const sessionKey = this.#getSessionKey(botController);
+        return this.#userQueues.run(
+            botController,
+            platformClass,
+            botController.appType as string,
+            sessionKey,
+        );
     }
 
     #parseContent(content: TBotContent): TBotContent {
@@ -3311,7 +3397,8 @@ export class Bot<
      * 4. очищаются memory-сессии и закрывается БД (`destroy()` DB-адаптера).
      *
      * Асинхронный `destroy()` плагина, который никогда не завершится, удержит и `close()`:
-     * защита от зависшей очистки — таймер принудительного выхода при graceful shutdown.
+     * встроенного предела ожидания нет. Страховочный таймер graceful shutdown включается
+     * только после завершения очистки и не ограничивает время выполнения `destroy()`.
      *
      * Метод безопасен для повторного вызова: `destroy()` каждого плагина вызывается не более одного раза.
      *
@@ -3424,5 +3511,119 @@ export class Bot<
         options: IBroadcastOptions = {},
     ): Promise<IBroadcastResult> {
         return this.#outboundSender.broadcast(userIds, message, platform, options);
+    }
+
+    /**
+     * Отправка сообщения по адресу: в конкретный чат/группу/тред или в личный диалог.
+     *
+     * В отличие от {@link send}, который адресует только пользователя, метод выражает
+     * полный адрес ({@link IMessageDestination}) и возвращает {@link IMessageRef} — ссылку
+     * на доставленное сообщение, с которой работают {@link Bot.editMessage},
+     * {@link Bot.deleteMessage} и {@link Bot.replyTo}. Ref — плоский сериализуемый объект:
+     * его можно сохранить в `userData` и использовать после перезапуска.
+     *
+     * @param destination Адрес: `platform` обязательно, далее `chatId` (чат/группа),
+     *   `userId` (личный диалог) или оба; `threadId` — для тредов
+     * @param controllerOrText Текст, сообщение `{ text, tts?, buttons? }` ({@link ISendMessage})
+     *   или контроллер — для карточек, звуков и всего, что не умещается в сообщение
+     * @param options `replyTo` — сообщение, на которое нужно ответить (адаптеры платформ
+     *   с поддержкой reply проставят цитирование)
+     * @returns Ссылка на доставленное сообщение; `null`, если адаптер не подключён,
+     *   платформа отклонила отправку (причина в логе) или адаптер не вернул идентификатор
+     *   сообщения (не реализовал `getSentMessageId`)
+     *
+     * @example
+     * ```ts
+     * // Напоминание в конкретный чат с сохранением ссылки для будущего edit
+     * const ref = await bot.sendTo(
+     *     { platform: 'telegram', chatId: reminder.chatId },
+     *     { text: 'Через час встреча', buttons: ['Перенести'] },
+     * );
+     * if (ref) {
+     *     ctx.userData.reminderRef = ref;
+     * }
+     * ```
+     */
+    public sendTo(
+        destination: IMessageDestination,
+        controllerOrText: BotController | string | ISendMessage,
+        options: ISendToOptions = {},
+    ): Promise<IMessageRef | null> {
+        return this.#outboundSender.sendTo(destination, controllerOrText, options);
+    }
+
+    /**
+     * Ответ с цитированием на ранее доставленное сообщение — сахар над
+     * {@link Bot.sendTo} с опцией `replyTo`. Поддерживается адаптерами платформ
+     * с нативным reply (Telegram `reply_to_message_id`); на остальных
+     * сообщение уходит без цитирования.
+     *
+     * @param ref Ссылка на сообщение, на которое отвечаем
+     * @param controllerOrText Текст, сообщение или контроллер
+     * @returns Ссылка на доставленное сообщение (см. {@link Bot.sendTo})
+     *
+     * @example
+     * ```ts
+     * await bot.replyTo(savedRef, 'Выполнил задачу из этого сообщения');
+     * ```
+     */
+    public replyTo(
+        ref: IMessageRef,
+        controllerOrText: BotController | string | ISendMessage,
+    ): Promise<IMessageRef | null> {
+        return this.#outboundSender.replyTo(ref, controllerOrText);
+    }
+
+    /**
+     * Изменяет ранее доставленное сообщение (Telegram `editMessageText`, VK `messages.edit`,
+     * MAX edit — у адаптеров, реализовавших capability `editMessage`). Адрес берётся из
+     * {@link IMessageRef}, новое содержимое — из сообщения или контроллера.
+     *
+     * Неподдерживающая платформа получает исключение {@link BotUnsupportedError} —
+     * молчаливого успеха нет. `null` возвращается, когда платформа попыталась, но не смогла
+     * (отказ API, сеть) — попытка и отказ записываются в лог.
+     *
+     * @param ref Ссылка на сообщение (сохраните результат {@link Bot.sendTo} или возьмите
+     *   `controller.messageRef` для сообщения текущего запроса)
+     * @param controllerOrText Новый текст, сообщение или контроллер
+     * @returns Ссылка на изменённое сообщение; `null`, если платформа не смогла
+     *
+     * @example
+     * ```ts
+     * bot.addEvent('callback', async (ctx) => {
+     *     if (ctx.messageRef) {
+     *         await bot.editMessage(ctx.messageRef, { text: 'Готово' });
+     *     }
+     * });
+     * ```
+     */
+    public editMessage(
+        ref: IMessageRef,
+        controllerOrText: BotController | string | ISendMessage,
+    ): Promise<IMessageRef | null> {
+        return this.#outboundSender.editMessage(ref, controllerOrText);
+    }
+
+    /**
+     * Удаляет ранее доставленное сообщение (Telegram `deleteMessage`, VK `messages.delete`,
+     * MAX delete — у адаптеров, реализовавших capability `deleteMessage`).
+     *
+     * Неподдерживающая платформа получает исключение {@link BotUnsupportedError}.
+     *
+     * @param ref Ссылка на сообщение
+     * @returns `true`, если платформа подтвердила удаление; `false` — сообщение уже
+     *   удалено или платформа отказала
+     *
+     * @example
+     * ```ts
+     * bot.addCommand('cleanup', ['убрать'], async (_, ctx) => {
+     *     if (ctx.messageRef) {
+     *         await bot.deleteMessage(ctx.messageRef);
+     *     }
+     * });
+     * ```
+     */
+    public deleteMessage(ref: IMessageRef): Promise<boolean> {
+        return this.#outboundSender.deleteMessage(ref);
     }
 }

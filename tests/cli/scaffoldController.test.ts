@@ -305,4 +305,34 @@ describe('umbot add: каркас компилируется и его тест�
         });
         expect(JSON.parse(stdout)).toEqual({ res: 'ok', calls: 0 });
     });
+
+    it('проактивная отправка каркаса использует нового адресата, а не чат исходного запроса', () => {
+        const script = `
+            const { Bot, BaseBotController } = require('umbot');
+            const { MyChatAdapter } = require('./dist/platforms/MyChatAdapter.js');
+            const bot = new Bot();
+            const adapter = new MyChatAdapter('fake');
+            bot.use(adapter);
+            bot.setLogger({ error() {}, warn() {}, log() {} });
+            const calls = [];
+            bot.getAppContext().httpClient = async (_url, options) => {
+                calls.push(JSON.parse(options.body).chat_id);
+                return Response.json({ message_id: 1 });
+            };
+            const ctx = new BaseBotController(bot.getAppContext());
+            adapter.setQueryData({ type: 'message', user_id: 'actor', chat_id: 'source', text: 'hello' }, ctx);
+            ctx.text = 'Сообщение';
+            (async () => {
+                await bot.send('destination', ctx, 'my_chat');
+                await bot.close();
+                process.stdout.write(JSON.stringify(calls));
+            })().catch((error) => { process.stderr.write(String(error)); process.exitCode = 1; });
+        `;
+        const stdout = execFileSync(process.execPath, ['-e', script], {
+            cwd: dir,
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        expect(JSON.parse(stdout)).toEqual(['destination']);
+    });
 });

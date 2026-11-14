@@ -96,6 +96,12 @@ export interface ITelegramMessage {
     reply_markup?: {
         inline_keyboard?: ITelegramInlineKeyboard[][];
     };
+
+    /**
+     * Идентификатор треда (темы форума), в котором отправлено сообщение.
+     * Присутствует в чатах-форумах (chat.is_forum), включая общий тред (1).
+     */
+    message_thread_id?: number;
 }
 
 /**
@@ -268,6 +274,9 @@ export interface ITelegramParams {
      * - Для каналов: имя с префиксом «@» (например, "@channelname")
      */
     chat_id?: TTelegramChatId;
+
+    /** Идентификатор темы форума, в которую отправляется сообщение. */
+    message_thread_id?: number;
 
     /**
      * Текст отправляемого сообщения.
@@ -489,6 +498,11 @@ export interface ITelegramChat {
      * Возможные значения: "private", "group", "supergroup", "channel"
      */
     type: string;
+
+    /**
+     * Чат является форумом (группой с темами обсуждения)
+     */
+    is_forum?: boolean;
 }
 
 /**

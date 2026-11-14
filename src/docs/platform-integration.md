@@ -232,6 +232,10 @@ class AlisaController extends BotController {
 
 ## Создание бота для Telegram
 
+`controller.threadId` задаёт тему для текстовых и медиаответов. Для проактивной отправки
+передайте `threadId` в адресе `bot.sendTo()`; адаптер добавит `message_thread_id` в запрос
+Telegram. Вне темы параметр не отправляется. Подробности — в [сравнении контрактов](platform-contract-comparison.md#telegram).
+
 ### Требования
 
 - Бот, созданный через [@BotFather](https://t.me/botfather)
@@ -1103,6 +1107,42 @@ await bot.send(
 Telegram не отвечает на исходный inline-запрос, а Viber не возвращает приветствие `conversation_started` телом
 ответа — сообщение уходит адресату обычной отправкой (и если пользователь Viber ещё не подписан, `send()` вернёт
 `false`).
+
+### Адресация сообщений: `sendTo`, `replyTo`, `editMessage`, `deleteMessage`
+
+Сохраняйте `IMessageRef` целиком: необязательный `messageIdScope` различает глобальный ID
+и ID внутри диалога. Без поля используется `platform`; callback VK возвращает
+`conversation`, поэтому edit/delete выбирают `cmid`/`cmids` вместо `message_id`/`message_ids`.
+`sendTo()` и `editMessage()` восстанавливают адрес переданного контроллера после операции;
+для параллельных отправок используйте разные контроллеры либо сообщения-объекты.
+
+`sendTo(destination, message)` отправляет сообщение по полному адресу (чат/группа/тред/личный диалог)
+и возвращает `IMessageRef` — ссылку, с которой работают `replyTo` (цитирование), `editMessage`
+и `deleteMessage`. Ссылка — плоский сериализуемый объект: её можно хранить в `userData` и
+использовать после перезапуска; в обработчике текущего запроса готовый адрес даёт `ctx.messageRef`.
+
+```ts
+const ref = await bot.sendTo({ platform: T_TELEGRAM, chatId: -100123456 }, 'Меню');
+await bot.editMessage({ ...ref!, messageId: ref!.messageId }, 'Обновлённое меню');
+await bot.deleteMessage(ref);
+```
+
+Поддержка операций по платформам:
+
+| Платформа               | `sendTo`                              | `replyTo` (цитирование)    | `editMessage`                                     | `deleteMessage`                             |
+| ----------------------- | ------------------------------------- | -------------------------- | ------------------------------------------------- | ------------------------------------------- |
+| Telegram                | да                                    | да (`reply_to_message_id`) | да (`editMessageText`: текст и inline-клавиатура) | да                                          |
+| VK                      | да                                    | без цитирования            | да (`messages.edit`: только текст)                | да (`messages.delete`, для всех участников) |
+| MAX                     | да                                    | без цитирования            | да (`PUT /messages`: текст и клавиатура)          | да (`DELETE /messages`)                     |
+| Viber                   | да                                    | без цитирования            | нет — `BotUnsupportedError`                       | нет — `BotUnsupportedError`                 |
+| Алиса, Маруся, SmartApp | нет (рассылки платформа не принимает) | —                          | —                                                 | —                                           |
+
+- Неподдерживаемая операция бросает `BotUnsupportedError`; `null`/`false` — платформа попыталась,
+  но не смогла (сеть, отказ API). Молчаливого успеха нет.
+- Редактирование VK ограничено окном 24 часа и только своими сообщениями; MAX идентификатор
+  сообщения — строка `mid` (в `ctx.messageId` он и возвращаетcя).
+- Своему адаптеру — те же операции: опциональные методы контракта `getSentMessageId`,
+  `editMessage`, `deleteMessage` описаны в [Адаптере платформ](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/adapter/platformAdapter).
 
 ### Рассылка многим пользователям (`bot.broadcast`)
 
