@@ -7,6 +7,7 @@
  * (x-viber-content-signature, HMAC от токена). Алиса, Маруся и SmartApp подписи
  * не имеют и в предупреждение не попадают (покрыто в bot.test.ts).
  */
+import { createHmac } from 'node:crypto';
 import { Bot } from '../../src';
 import { MaxAdapter, TelegramAdapter, ViberAdapter, VkAdapter } from '../../src/plugins';
 
@@ -105,6 +106,27 @@ describe('Отклонение запроса с неверной подпись
         expect(rejected.statusCode).toBe(401);
     });
 
+    it('Viber: HMAC подписи x-viber-content-signature от тела → 401 при несовпадении', async () => {
+        const { bot } = createBotWithWarnings();
+        bot.use(new ViberAdapter('viber-token'));
+
+        const body = JSON.stringify({
+            event: 'message',
+            timestamp: 1,
+            message_sender: { id: 'u1' },
+            message: { text: 'привет' },
+        });
+        const sign = (source: string): string =>
+            createHmac('sha256', 'viber-token').update(source).digest('hex');
+
+        const rejected = await bot.webhookEvent(body, {
+            'x-viber-content-signature': sign('другое тело'),
+        });
+        expect(rejected.statusCode).toBe(401);
+
+        const accepted = await bot.webhookEvent(body, { 'x-viber-content-signature': sign(body) });
+        expect(accepted.statusCode).not.toBe(401);
+    });
     it('MAX: неверный x-max-bot-api-secret → 401', async () => {
         const { bot } = createBotWithWarnings();
         bot.use(new MaxAdapter('max-token', { secret: 'max-secret' }));

@@ -26,6 +26,26 @@ const USER_QUEUE_MAX_DEPTH = 32;
  */
 const USER_QUEUE_SWEEP_SIZE = 1024;
 
+/** Единственный заменяемый запрос, ожидающий выполнения в режиме latest. */
+interface ILatestTurn {
+    controller: BotController;
+    adapter: IPlatformAdapter;
+    promise: Promise<TRunResult>;
+    resolve: (result: TRunResult | PromiseLike<TRunResult>) => void;
+    reject: (error: unknown) => void;
+}
+
+/** Создаёт ожидание отдельно от контроллера: отменённый turn не остаётся в цепочке. */
+function createLatestTurn(controller: BotController, adapter: IPlatformAdapter): ILatestTurn {
+    let resolve!: ILatestTurn['resolve'];
+    let reject!: ILatestTurn['reject'];
+    const promise = new Promise<TRunResult>((onResolve, onReject) => {
+        resolve = onResolve;
+        reject = onReject;
+    });
+    return { controller, adapter, promise, resolve, reject };
+}
+
 /**
  * Состояние очереди запросов одного разговора (см. `UserQueues.run`).
  * Запись переиспользуется, пока разговор активен: без удаления и повторной
@@ -38,8 +58,8 @@ export interface IUserQueueEntry {
     owner: object | null;
     /** Общий счётчик ожидающих запросов serial-очереди; создаётся при первой постановке */
     waiters: { count: number } | null;
-    /** Запрос отменён политикой `'latest'`: когда подойдёт его очередь, он не выполняется */
-    cancelled: boolean;
+    /** Заменяемый ожидающий turn; отсутствует вне занятой latest-очереди. */
+    latest?: ILatestTurn | undefined;
 }
 
 /** Уже выполненный промис — начальное значение `IUserQueueEntry.run`. */
@@ -82,7 +102,7 @@ export type TQueueRunner = (
  * Запись очереди освобождает сама обработка запроса (`runner` получает `entry`
  * и сбрасывает `entry.owner` в своём finally — без `.finally` у промиса и без
  * удаления из Map на каждый запрос); свободные записи удаляются пакетно —
- * {@link UserQueues.sweep}.
+ * {@link UserQueues["sweep"]}.
  *
  * Горячий путь (очередь свободна) не зависит от режима: одна проверка `owner`,
  * запуск без ожидания. Логика режимов выполняется только когда разговор занят.
@@ -156,7 +176,6 @@ export class UserQueues {
                 run: RESOLVED_QUEUE,
                 owner: botController,
                 waiters: null,
-                cancelled: false,
             };
             queues.set(sessionKey, fresh);
             this.#size++;
@@ -189,6 +208,17 @@ export class UserQueues {
         this.#sweepAt = Math.max(USER_QUEUE_SWEEP_SIZE, size * 2);
     }
 
+    /** Дожидается хвостов принятых очередей после остановки внешнего входа. */
+    async drain(): Promise<void> {
+        const pending: Promise<unknown>[] = [];
+        for (const queues of this.#queues.values()) {
+            for (const entry of queues.values()) {
+                pending.push(entry.run);
+            }
+        }
+        await Promise.allSettled(pending);
+    }
+
     /**
      * Постановка запроса в занятый разговор: выбор режима `turnConcurrency.mode`.
      * @param botController Контроллер запроса
@@ -206,8 +236,7 @@ export class UserQueues {
         sessionKey: string,
     ): Promise<TRunResult> {
         const mode = this.#appContext.appConfig.turnConcurrency?.mode ?? 'wait';
-        // Голосовая платформа с жёстким сроком ответа: строгие режимы всё равно
-        // не успеют вернуть ответ после ожидания — используем логику 'wait'.
+        // Голосовая платформа с жёстким сроком ответа: строгие режимы всё равно не успеют вернуть ответ после ожидания — используем логику 'wait'.
         const isVoiceLimited = platformClass.getResponseTimeout?.() != null;
         if (mode === 'drop' && !isVoiceLimited) {
             return this.#busy(platformClass, appType, sessionKey, 'drop');
@@ -224,7 +253,6 @@ export class UserQueues {
                 run: RESOLVED_QUEUE,
                 owner: botController,
                 waiters,
-                cancelled: false,
             };
             this.#queues.get(appType)!.set(sessionKey, ownEntry);
             // Ошибка предыдущего запроса не прерывает строгую очередь.
@@ -236,42 +264,35 @@ export class UserQueues {
                 )
                 .then(() => {
                     waiters.count--;
-                    return this.#afterWait(
-                        botController,
-                        platformClass,
-                        appType,
-                        ownEntry,
-                        sessionKey,
-                    );
+                    return this.#begin(botController, platformClass, appType, ownEntry, sessionKey);
                 });
             ownEntry.run = started;
             return started;
         }
         if (mode === 'latest' && !isVoiceLimited) {
-            // Отменяем ожидающий запрос: когда подойдёт его очередь, он вернёт
-            // пустое подтверждение, не выполняя логику. Выполняющийся запрос не
-            // прерывается — асинхронный обработчик нельзя остановить безопасно.
-            entry.cancelled = true;
+            const turn = createLatestTurn(botController, platformClass);
+            if (entry.latest !== undefined) {
+                const cancelled = entry.latest;
+                entry.latest = turn;
+                entry.owner = botController;
+                try {
+                    cancelled.resolve(this.#busy(cancelled.adapter, appType, sessionKey, 'latest'));
+                } catch (error) {
+                    cancelled.reject(error);
+                }
+                return turn.promise;
+            }
+            // Хвост ждёт выполняющийся handler, а ожидающий turn заменяется на месте.
+            // Отменённые контроллеры освобождаются, не дожидаясь handler'а.
             const ownEntry: IUserQueueEntry = {
                 run: RESOLVED_QUEUE,
                 owner: botController,
                 waiters: null,
-                cancelled: false,
+                latest: turn,
             };
             this.#queues.get(appType)!.set(sessionKey, ownEntry);
-            // Ждём завершения выполняющегося запроса: цепочка entry.run доводит
-            // до его конца, даже если промежуточные запросы были отменены.
-            const previous = entry.run;
-            const started = previous
-                .then(
-                    () => undefined,
-                    () => undefined,
-                )
-                .then(() =>
-                    this.#afterWait(botController, platformClass, appType, ownEntry, sessionKey),
-                );
-            ownEntry.run = started;
-            return started;
+            ownEntry.run = this.#startLatest(entry.run, ownEntry, appType, sessionKey);
+            return turn.promise;
         }
         // Режим 'wait' (и голосовые платформы в строгих режимах): ждём предыдущий
         // до предела, затем выполняем параллельно.
@@ -279,47 +300,45 @@ export class UserQueues {
             run: RESOLVED_QUEUE,
             owner: botController,
             waiters: null,
-            cancelled: false,
         };
         this.#queues.get(appType)!.set(sessionKey, ownEntry);
         const previous = entry.run;
         const maxWait = this.#getWait(platformClass, botController);
         const waitStart = this.#appContext.usedMetric ? Date.now() : 0;
-        // Ожидающий получает отказ предыдущего запроса как обычное завершение
-        // (waitWithLimit): ошибка одного запроса не роняет следующие.
+
         const started = waitWithLimit(previous, maxWait).then(() => {
             if (waitStart) {
                 this.#appContext.logMetric(EMetric.QUEUE_WAIT, Date.now() - waitStart, {
                     platform: appType,
                 });
             }
-            return this.#afterWait(botController, platformClass, appType, ownEntry, sessionKey);
+            return this.#begin(botController, platformClass, appType, ownEntry, sessionKey);
         });
         ownEntry.run = started;
         return started;
     }
 
-    /**
-     * Запуск обработки после освобождения очереди. Отменённый политикой
-     * `'latest'` запрос возвращает пустое подтверждение вместо выполнения логики.
-     * @param botController Контроллер запроса
-     * @param platformClass Адаптер платформы
-     * @param appType Тип платформы
-     * @param ownEntry Запись очереди этого запроса
-     * @param sessionKey Ключ разговорной сессии — уходит в раннер вместе с записью
-     * @returns Промис ответа платформы
-     */
-    #afterWait(
-        botController: BotController,
-        platformClass: IPlatformAdapter,
+    /** Запускает актуальный turn после handler'а; хвост остаётся пригодным для drain(). */
+    async #startLatest(
+        previous: Promise<unknown>,
+        entry: IUserQueueEntry,
         appType: string,
-        ownEntry: IUserQueueEntry,
         sessionKey: string,
-    ): Promise<TRunResult> {
-        if (ownEntry.cancelled) {
-            return this.#busy(platformClass, appType, sessionKey, 'latest');
+    ): Promise<void> {
+        try {
+            await previous;
+        } catch {
+            // Ошибка предыдущего handler'а не блокирует следующий turn.
         }
-        return this.#begin(botController, platformClass, appType, ownEntry, sessionKey);
+        const turn = entry.latest!;
+        entry.latest = undefined;
+        try {
+            turn.resolve(
+                await this.#begin(turn.controller, turn.adapter, appType, entry, sessionKey),
+            );
+        } catch (error) {
+            turn.reject(error);
+        }
     }
 
     /**

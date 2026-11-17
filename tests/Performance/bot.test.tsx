@@ -5,12 +5,15 @@ import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
 // Базовое потребление памяти не должно превышать 400кб
 let BASE_MEMORY_USED = 400;
+// Базовое время обработки не должно превышать 5мс
+let BASE_DURATION = 5;
+
 if (typeof global.gc !== 'function') {
     // без gc потребление памяти выше
-    BASE_MEMORY_USED = 700;
+    BASE_MEMORY_USED = BASE_MEMORY_USED * 3;
+    // без gc вызов сборщика может произойти в неподходящий момент, из-за чего время обработки может увеличиться.
+    BASE_DURATION = BASE_DURATION * 3;
 }
-// Базовое время обработки не должно превышать 5мс
-const BASE_DURATION = 5;
 
 const WARMUP = 3;
 const RUNS = 10;

@@ -10,7 +10,7 @@ import {
 import type { TEventType } from '../../../core/events';
 import { isPromise } from '../../../utils/isPromise';
 import { similarText } from '../../../utils/standard/util';
-import { createHmac, timingSafeEqual } from 'crypto';
+import { verifyHmacSha256 } from './utils';
 
 /**
  * Опции, общие для всех адаптеров платформ: `send_rate_limit` — переопределение
@@ -385,16 +385,7 @@ export abstract class BasePlatform<TQuery = unknown>
 
             const token = platformToken.token as string;
             const payload = typeof query === 'string' ? query : JSON.stringify(query);
-            const expected = createHmac('sha256', token).update(payload).digest('hex');
-
-            try {
-                return timingSafeEqual(
-                    Buffer.from(headers[this.signatureName] as string),
-                    Buffer.from(expected),
-                );
-            } catch {
-                return false;
-            }
+            return verifyHmacSha256(token, payload, headers[this.signatureName]);
         }
         return true;
     }

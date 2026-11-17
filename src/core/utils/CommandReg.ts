@@ -8,7 +8,7 @@ import {
 } from '../../utils/standard/RegExp';
 import { isRegexLikelySafe } from './utils';
 import os from 'os';
-import { BotController } from '../../controller';
+import type { BotController } from '../../controller';
 import { TAppPlugin } from '../interfaces/IAppContext';
 import { TCommandGroupMode } from '../interfaces/IBot';
 import { Text } from '../../utils/standard/Text';

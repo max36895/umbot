@@ -15,7 +15,7 @@ import {
 } from './interfaces/ITelegramPlatform';
 import { TelegramRequest, prepareTelegramMessageText } from '../API';
 import { makeTelegramApi } from './apiFacade';
-import { getThreadParams } from './utils';
+import { getMessageAddressParams } from './utils';
 import {
     getChatText,
     getPlatformRequestData,
@@ -24,9 +24,9 @@ import {
     telegramMessageEvent,
     tryParse,
     shouldProcessChatSound,
+    verifyPlainSecret,
 } from '../Base/utils';
 import { POLLING_REQUEST_MARGIN, describePollingError } from '../Base/polling';
-import { timingSafeEqual } from 'crypto';
 
 /** Адрес Bot API (токен дописывается следом). */
 const TELEGRAM_API_URL = 'https://api.telegram.org/bot';
@@ -225,11 +225,7 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
      * @returns Та же ссылка при успехе; `null` при отказе API
      */
     async editMessage(ref: IMessageRef, controller: BotController): Promise<IMessageRef | null> {
-        if (!controller.appContext) {
-            this.appContext?.logWarn('TelegramAdapter.editMessage(): нет контекста приложения.');
-            return null;
-        }
-        const telegramApi = new TelegramRequest(controller.appContext as AppContext);
+        const telegramApi = new TelegramRequest(controller.appContext);
         const params: Record<string, unknown> = { message_id: ref.messageId };
         const text = getChatText(controller.text, controller.tts);
         if (text) {
@@ -331,21 +327,7 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         // Проверка активна ТОЛЬКО если webhookSecret задан явно — иначе пропускаем
         // (не ломаем polling и webhook без secret_token).
         if (webhookSecret && this.signatureName) {
-            const headerValue = headers?.[this.signatureName];
-            if (!headerValue) {
-                return false;
-            }
-            try {
-                // timingSafeEqual требует Buffer одинаковой длины
-                const expected = Buffer.from(String(webhookSecret));
-                const received = Buffer.from(String(headerValue));
-                if (expected.length !== received.length) {
-                    return false;
-                }
-                return timingSafeEqual(expected, received);
-            } catch {
-                return false;
-            }
+            return verifyPlainSecret(String(webhookSecret), headers?.[this.signatureName]);
         }
         return true;
     }
@@ -591,6 +573,9 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
                     chatId;
                 controller.chatId = chatId;
             }
+            // Тема исходного сообщения делает ключ разговорной сессии полным:
+            // нажатие кнопки в форуме попадает в ту же очередь и состояние, что и текст темы
+            controller.threadId = cb.message?.message_thread_id ?? null;
             return true;
         }
         return false;
@@ -799,7 +784,7 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
      * @returns Параметры сообщения Telegram
      */
     #buildMessageParams(controller: BotController): ITelegramParams {
-        const params: ITelegramParams = getThreadParams(controller) ?? {};
+        const params: ITelegramParams = getMessageAddressParams(controller) ?? {};
         const hasButtons = controller.isButtonsInit() && controller.buttons.buttons.length > 0;
         const keyboard = hasButtons
             ? buttonProcessing(controller.buttons.buttons, this.appContext as AppContext)
@@ -817,12 +802,6 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         const parseMode = this._platformOptions?.telegram_parse_mode as string | undefined;
         if (parseMode) {
             params.parse_mode = parseMode;
-        }
-        const replyTo = controller.platformOptions.replyToMessageId;
-        if (replyTo !== undefined) {
-            // Идентификаторы сообщений Telegram числовые; поле платформы допускает
-            // строку ради других платформ, поэтому сужение здесь уместно.
-            params.reply_to_message_id = replyTo as number;
         }
         return params;
     }
@@ -915,7 +894,11 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         if (media) {
             this.checkSendResult(
                 controller,
-                await telegramApi.sendMediaGroup(chatId, media, getThreadParams(controller)),
+                await telegramApi.sendMediaGroup(
+                    chatId,
+                    media,
+                    getMessageAddressParams(controller),
+                ),
             );
         }
     }

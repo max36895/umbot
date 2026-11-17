@@ -13,7 +13,7 @@ import {
     ISearchPlan,
 } from '../core/utils/CommandReg';
 import type { TEventType } from '../core/events';
-import type { IMessageRef } from '../core/interfaces/IBot';
+import type { IAckEarly, IMessageRef } from '../core/interfaces/IBot';
 import { __$usedRe2, type TPatternRegExp } from '../utils/standard/RegExp';
 
 /*
@@ -210,6 +210,21 @@ export interface IPlatformOptions {
      * обычного ответа не участвует, если shortcut не нужен — остаётся null.
      */
     sendInInit?: string | object | null;
+
+    /**
+     * Разрешение на раннее HTTP-подтверждение: адаптер разрешает ядру ответить
+     * платформе до завершения обработки конкретного запроса. Заполняется адаптером
+     * в `setQueryData` для протоколов с жёстким дедлайном и долгих handler'ов:
+     * подтверждение уходит сразу или к
+     * дедлайну, а turn продолжается и отвечает native-способом.
+     *
+     * Отличие от `sendInInit`: тот пропускает обработку целиком, `ackEarly` —
+     * только подтверждает приём. Если ответ пользователю требуется в теле вебхука,
+     * адаптер не заполняет поле:
+     * ранний ack без разрешения адаптера запрещён. Дедлайн задаёт
+     * `getAckDeadline()` адаптера и `webhookAckTimeout` конфигурации.
+     */
+    ackEarly?: IAckEarly;
 
     /**
      * Нейтральные технические данные обработчика запроса.
@@ -600,7 +615,7 @@ export abstract class BotController<
      */
     public get messageRef(): IMessageRef | null {
         // Без платформы адрес неполон: ref доступен только внутри обработки запроса.
-        if (this.appType === null || this.messageId === null || this.messageId === undefined) {
+        if (this.appType === null || this.messageId == null) {
             return null;
         }
         if (this.appContext.platforms[this.appType]?.isVoice) {
@@ -613,13 +628,13 @@ export abstract class BotController<
         if (this.platformOptions.messageIdScope !== undefined) {
             ref.messageIdScope = this.platformOptions.messageIdScope;
         }
-        if (this.chatId !== null && this.chatId !== undefined) {
+        if (this.chatId != null) {
             ref.chatId = this.chatId;
         }
-        if (this.threadId !== null && this.threadId !== undefined) {
+        if (this.threadId != null) {
             ref.threadId = this.threadId;
         }
-        if (this.userId !== null && this.userId !== undefined) {
+        if (this.userId != null) {
             ref.userId = this.userId;
         }
         return ref;

@@ -218,6 +218,7 @@ describe('Bot', () => {
                 },
                 dbTables: [],
                 tokens: {},
+                webhookAckTimeout: 0,
             });
         });
     });

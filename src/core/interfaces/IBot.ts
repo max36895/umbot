@@ -4,8 +4,8 @@
  */
 
 import { AppContext } from '../AppContext';
-import { BotController, IControllerApi } from '../../controller';
-import { IncomingMessage, type ServerResponse } from 'node:http';
+import type { BotController, IControllerApi } from '../../controller';
+import { IncomingHttpHeaders, IncomingMessage, type ServerResponse } from 'node:http';
 import {
     IButtonType,
     Buttons,
@@ -69,12 +69,18 @@ export interface IBotResponse {
      *  - 404 если платформа вернула 'notFound'
      *  - 413 если тело запроса превышает лимит
      *  - 500 в случае ошибки самого сервера
+     *  - 503 если бот закрывается и новые запросы не принимает
      */
     statusCode: number;
     /**
      * Содержимое, которое необходимо отобразить
      */
     body: string | object;
+    /**
+     * Дополнительные HTTP-заголовки ответа. Ответы ингресса (challenge-echo
+     * протокола, ответы форм) могут требовать собственных заголовков.
+     */
+    headers?: Record<string, string>;
 }
 
 /**
@@ -94,12 +100,130 @@ export interface IBotResponseState extends IBotResponse {
  * @param reg - Объект входящего запроса (IncomingMessage или совместимый)
  * @param res - Объект ответа (ServerResponse или совместимый)
  * @param state Состояние выполненного запроса
+ * @returns Синхронное завершение или промис отправки. Промис учитывается в `close()`,
+ *   его отказ обрабатывается фреймворком; остальные результаты колбэка игнорируются.
+ * @example const responseCb: TBotResponseCb = (_req, res, state) => state.defaultSend(res, state);
  */
 export type TBotResponseCb = (
     reg: IncomingMessage,
     res: ServerResponse,
     state: IBotResponseState,
 ) => void;
+
+/**
+ * Запрос HTTP-ингресса: то, что адаптер видит ДО любого разбора тела.
+ * Нужен протоколам, где стандартного POST JSON недостаточно: подпись по сырым
+ * байтам, form-urlencoded и GET-challenge. Алгоритм подписи и формат
+ * подтверждения определяет адаптер по протоколу своей платформы.
+ * @example const request: IIngressRequest = { method: 'POST', url: '/', headers: {}, rawBodyBuffer: Buffer.from('{}'), rawBody: '{}' };
+ */
+export interface IIngressRequest {
+    /** HTTP-метод запроса (`GET`, `POST`, …) */
+    method: string;
+    /** URL запроса как пришёл, включая query-строку — для GET-challenge */
+    url: string;
+    /** HTTP-заголовки запроса (как отдаёт Node, имена в нижнем регистре) */
+    headers: IncomingHttpHeaders;
+    /**
+     * Тело запроса — исходные байты без преобразований. Подписи считаются от них:
+     * повторное кодирование строки не всегда восстанавливает исходные байты.
+     */
+    rawBodyBuffer: Buffer;
+    /** То же тело, декодированное как UTF-8 — для разбора JSON/form */
+    rawBody: string;
+}
+
+/**
+ * Ответ ингресса, завершающий HTTP-запрос на месте. Используется для
+ * проверки адреса (challenge-echo), отказов
+ * по подписи (401/403) и других ответов, после которых логика не выполняется.
+ * Дедупликация на этом пути не участвует: delivery нет.
+ * @example const ack: IIngressAck = { statusCode: 200, body: 'challenge' };
+ */
+export interface IIngressAck {
+    /** Статус ответа; по умолчанию 200 */
+    statusCode?: number;
+    /** Тело ответа; по умолчанию `'ok'` */
+    body?: TBotContent;
+    /** Дополнительные заголовки ответа */
+    headers?: Record<string, string>;
+}
+
+/**
+ * Результат `handleIngress`: либо разобранный payload, продолжающий обычный
+ * pipeline (дедупликация → `run` → ответ), либо ответ, завершающий HTTP-запрос.
+ * @example const result: IIngressResult = { query: { message: 'test' } };
+ */
+export type IIngressResult =
+    | {
+          /** Разобранный адаптером payload (уже после проверки подписи) */
+          query: TBotContent;
+          ack?: never;
+      }
+    | {
+          /** Ответ, завершающий HTTP-запрос: логика не выполняется */
+          ack: IIngressAck;
+          query?: never;
+      };
+
+/**
+ * Раннее HTTP-подтверждение: адаптер разрешает ядру ответить платформе до
+ * завершения обработки запроса. Отличается от `sendInInit`: то пропускает
+ * обработку целиком (ответ — готовый shortcut), а `ackEarly` лишь подтверждает
+ * приём — turn продолжается, и его результат доставляется платформе native-способом
+ * отдельным API-вызовом или другим способом, предусмотренным протоколом.
+ * Разрешение — всегда за адаптером и только для конкретного запроса:
+ * адаптеры, которым ответ нужен в теле вебхука, раннее подтверждение не объявляют.
+ *
+ * Устанавливается адаптером в `setQueryData` через
+ * `controller.platformOptions.ackEarly`.
+ * @example const ack: IAckEarly = { when: 'deadline', body: '' };
+ */
+export interface IAckEarly {
+    /**
+     * `'now'` — подтвердить сразу после разбора запроса. `'deadline'` — подтвердить
+     * не раньше целевого момента дедлайна ({@link IPlatformAdapter.getAckDeadline},
+     * `webhookAckTimeout`); если к дедлайну верификация не пройдена или дескриптор
+     * не появился, успешное подтверждение ради таймера не отправляется.
+     */
+    when: 'now' | 'deadline';
+    /** Статус ответа; по умолчанию 200 */
+    statusCode?: number;
+    /** Тело ответа; по умолчанию `'ok'` */
+    body?: TBotContent;
+    /** Дополнительные заголовки ответа */
+    headers?: Record<string, string>;
+}
+
+/**
+ * Разделение batch-конверта: одно HTTP-тело содержит несколько логических событий.
+ * Подпись всегда проверяется по исходному конверту ДО разделения; проверять
+ * подписи фрагментов вместо исходного тела нельзя.
+ * @example const split: ISplitDeliveryResult = { events: [{ id: '1' }], ack: { when: 'now', body: '' } };
+ */
+export interface ISplitDeliveryResult {
+    /** Логические события конверта */
+    events: unknown[];
+    /**
+     * Раннее подтверждение КОНВЕРТА. Адаптер определяет его явно после
+     * верификации и разбора структуры — не по первому событию. Отсутствует →
+     * ранний ack конверта запрещён. Внутри пачки per-request `ackEarly`
+     * событий для HTTP-ответа не используется: envelope уже подтверждён.
+     */
+    ack?: IAckEarly;
+}
+
+/**
+ * Ответ-отказ: сигнал платформе «доставку не приняли, повторите» — для
+ * batch-события с временной ошибкой и других временных отказов доставки. По умолчанию ядро отвечает 500.
+ * @example const refusal: IWebhookRefusal = { statusCode: 503, body: 'retry' };
+ */
+export interface IWebhookRefusal {
+    /** Статус отказа; по умолчанию 500 */
+    statusCode?: number;
+    /** Тело отказа; по умолчанию `'Internal Server Error'` */
+    body?: TBotContent;
+}
 
 /**
  * Параметры запуска long polling ({@link Bot.startPolling}).
@@ -189,10 +313,9 @@ export interface IPlatformAdapter<TQuery = unknown> extends IPlugin {
     /**
      * Имя http-заголовка, в котором платформа передаёт подпись/секрет вебхука.
      *
-     * Заполняется адаптером для платформ с подписью в http-заголовке
-     * (Telegram, Viber, MAX). VK проверяет секрет в теле запроса и
-     * задаёт только `isSignatureCheckEnabled`. Отсутствие поля означает, что проверка
-     * подписи для платформы недоступна по построению (Alisa, Marusia, SmartApp).
+     * Заполняется адаптером для подписи в http-заголовке. Для проверки в теле
+     * или собственном ingress поле не обязательно: адаптер явно заявляет
+     * поддержку и включение проверки через методы ниже.
      * Используется ядром для предупреждения при старте о вебхуке без защиты.
      */
     signatureName?: string;
@@ -204,15 +327,15 @@ export interface IPlatformAdapter<TQuery = unknown> extends IPlugin {
      * принимает запросы платформы без проверки подлинности. Адаптеры платформ
      * с подписью переопределяют метод: базовая реализация считает проверку
      * включённой при заданных `tokens[platform].token` и `signatureName`
-     * (схема HMAC, например Viber).
+     * при проверке секрета или подписи в HTTP-заголовке.
      */
     isSignatureCheckEnabled?: () => boolean;
     /**
      * Умеет ли платформа подписывать вебхук (секрет в заголовке или в теле).
      *
      * Ядро предупреждает при старте о вебхуке без проверки подписи только для
-     * таких платформ: у Алисы, Маруси и SmartApp подписи нет, и советовать задать
-     * секрет бессмысленно. `BasePlatform` отвечает `true`, если задан `signatureName`
+     * таких платформ: если протокол не предоставляет подпись, предупреждение
+     * бессмысленно. `BasePlatform` отвечает `true`, если задан `signatureName`
      * или переопределён `isSignatureCheckEnabled`. Без метода (прямая реализация
      * интерфейса) ядро судит по тем же признакам.
      *
@@ -236,13 +359,13 @@ export interface IPlatformAdapter<TQuery = unknown> extends IPlugin {
      * принятых доставок (в памяти процесса, 1 час) и на повтор отвечает `200 ok`,
      * не запуская логику повторно. Повтор, пришедший во время обработки исходного
      * запроса, ждёт его исхода и обрабатывается заново, если исходный упал с 500.
-     * Ключ дополняется хэшем тела запроса, поэтому поддельный запрос с угаданным ID
-     * не заблокирует настоящий апдейт.
+     * При включённой проверке подписи ключ — ID доставки; без неё — хэш тела,
+     * поэтому поддельный запрос с угаданным ID не заблокирует настоящий апдейт.
      *
      * Реализуйте, только если ответ платформе не несёт содержимого (ответ уходит
      * через API): повтор получит тело `ok`. Голосовым платформам метод не нужен.
      *
-     * @param query - разобранное тело запроса
+     * @param query - разобранное тело запроса или отдельное событие после `splitDelivery`
      * @returns ID доставки или `null`, если в запросе его нет
      *
      * @example
@@ -253,6 +376,116 @@ export interface IPlatformAdapter<TQuery = unknown> extends IPlugin {
      * ```
      */
     getDeliveryId?: (query: TQuery) => string | null;
+    /**
+     * Вход нестандартного формата: подпись по сырым байтам, form-urlencoded,
+     * GET-challenge. Ядро вызывает метод до любого разбора тела — только для
+     * GET/POST (прочие методы отклоняются) и после проверки лимита размера.
+     *
+     * Контракт:
+     * - `null` — строго «это другой маршрут/протокол»: ядро пробует следующий
+     *   ingress-адаптер, затем обычный JSON-путь. Запрос, распознанный адаптером,
+     *   но не прошедший проверку подписи, — НЕ `null`: верните
+     *   `{ ack: { statusCode: 401 } }`, иначе чужой протокол получит доступ
+     *   к legacy-пути;
+     * - `{ ack }` — ингресс заканчивается на месте (challenge-echo, 401/403);
+     *   логика и дедупликация не выполняются;
+     * - `{ query }` — payload разобран (подпись уже проверена по
+     *   `rawBodyBuffer`), продолжается обычный pipeline: дедупликация → `run` →
+     *   `getContent` → HTTP-ответ. `isCorrectQuery` ядро на этом пути не вызывает —
+     *   верификация выполняется ровно один раз, здесь.
+     *
+     * Метод обязателен только для протоколов с нестандартным входом; JSON-платформам
+     * достаточно `isPlatformOnQuery` + `isCorrectQuery`.
+     *
+     * @param request Запрос до разбора: сырые байты, заголовки, метод, URL
+     * @returns Результат ингресса или `null` — запрос не этого протокола
+     *
+     * @example
+     * ```ts
+     * async handleIngress(request: IIngressRequest): Promise<IIngressResult | null> {
+     *     if (!request.headers['x-my-signature']) return null; // не мой протокол
+     *     if (!this.#verify(request.rawBodyBuffer, request.headers)) {
+     *         return { ack: { statusCode: 401 } }; // распознан, но подпись неверна
+     *     }
+     *     if (request.method === 'GET') {
+     *         return { ack: { statusCode: 200, body: challengeOf(request.url) } };
+     *     }
+     *     return { query: parseBody(request.rawBody) };
+     * }
+     * ```
+     */
+    handleIngress?: (
+        request: IIngressRequest,
+    ) => IIngressResult | null | Promise<IIngressResult | null>;
+    /**
+     * Разделение batch-конверта на логические события: одно HTTP-тело несёт
+     * несколько событий. Ядро обрабатывает их строго последовательно;
+     * дедупликация — по каждому событию
+     * (`getDeliveryId(event)` при включённой подписи, иначе хэш содержимого
+     * самого события). `getDeliveryId` получает отдельное событие и должен
+     * возвращать его стабильный ID, а не общий ID всей пачки.
+     *
+     * @param query Разобранный конверт (после проверки подписи)
+     * @returns События и/или раннее подтверждение конверта; `null`/`undefined` —
+     *   конверт не batch, обрабатывать как одно событие
+     *
+     * @example
+     * ```ts
+     * splitDelivery(query: IMyWebhook): ISplitDeliveryResult | null {
+     *     if (!Array.isArray(query.events)) {
+     *         return null;
+     *     }
+     *     return { events: query.events };
+     * }
+     * ```
+     */
+    splitDelivery?: (query: TQuery) => unknown[] | ISplitDeliveryResult | null | undefined;
+    /**
+     * Предельный срок HTTP-подтверждения платформы, мс.
+     *
+     * Это отдельное понятие, не связанное с `getResponseTimeout` (тот управляет
+     * очередью запросов платформ с ограниченным сроком ответа). Используется вместе с
+     * `platformOptions.ackEarly`: при `when: 'deadline'` ядро подтверждает приём
+     * раньше дедлайна с запасом; `when: 'now'` также допускается только до границы срока.
+     * Конфиг `webhookAckTimeout` дополнительно
+     * ограничивает срок (берётся минимум). Без раннего подтверждения метод ни на
+     * что не влияет: подтверждение ради таймера не отправляется.
+     *
+     * @returns Предельный срок в мс или `null`, если платформа не ограничивает
+     *
+     * @example
+     * ```ts
+     * class MyAdapter extends BasePlatform {
+     *     // Платформа обрывает соединение, если нет ответа за 3 секунды
+     *     getAckDeadline(): number | null {
+     *         return 3000;
+     *     }
+     * }
+     * ```
+     */
+    getAckDeadline?: () => number | null;
+    /**
+     * Ответ-отказ для платформы: сигнал «доставку не приняли, повторите».
+     * Используется, когда batch-событие упало с временной ошибкой (HTTP-ответ ещё
+     * не отправлен) и для ошибок доставки, которые адаптер считает временными. По умолчанию ядро отвечает 500.
+     *
+     * Переопределите сознательно: успешный ответ при ошибке — отказ от
+     * восстановления через повторную доставку. Такой вариант нужен, если протокол
+     * требует успешного подтверждения даже при отказе прикладной обработки.
+     *
+     * @returns Статус и тело отказа или `null` — ответ по умолчанию (500)
+     *
+     * @example
+     * ```ts
+     * class NoRetryAdapter extends BasePlatform {
+     *     // Протокол не допускает повторов через HTTP-ошибку.
+     *     getRetryResponse(): IWebhookRefusal | null {
+     *         return { statusCode: 200, body: 'ok' };
+     *     }
+     * }
+     * ```
+     */
+    getRetryResponse?: () => IWebhookRefusal | null;
     /**
      * Сколько платформа ждёт ответа на запрос, мс.
      *
@@ -351,7 +584,7 @@ export interface IPlatformAdapter<TQuery = unknown> extends IPlugin {
      * @param {Record<string, unknown>} [headers] - HTTP-заголовки запроса
      * @param {unknown} [parsedQuery] - То же тело, уже разобранное из JSON фреймворком.
      *   Передаётся в `webhookHandle`/`webhookEvent`: адаптеру, которому для проверки нужен
-     *   объект (секрет в теле, как у VK), не нужно разбирать JSON второй раз.
+     *   объект (например, секрет в теле), не нужно разбирать JSON второй раз.
      * @returns `true`, если запрос прошёл проверку
      *
      * @example
@@ -877,14 +1110,36 @@ export type TCommandGroupMode = 'auto' | 'no-group' | 'group';
 /**
  * Контекст формы — данные, переданные в {@link Bot.startForm} (например, id комнаты).
  * Хранится в `userData` между шагами, поэтому должен сериализоваться в JSON.
+ * Ключ `history` — служебный путь пройденных полей для back-навигации форм,
+ * его не задают вручную.
  */
-export type TFormContext = Record<string, unknown>;
+export type TFormContext = Record<string, unknown> & { history?: number[] };
 
 /**
  * Результат `parse` поля формы: преобразованное значение либо текст ошибки
  * (тогда вопрос задаётся повторно).
  */
-export type TFormParseResult = { value: unknown } | { error: string };
+export type TFormParseResult<TResult = unknown> = { value: TResult } | { error: string };
+
+/**
+ * Тип для функции валидации
+ */
+export type TValidateCb = (value: string) => boolean | string | Promise<boolean | string>;
+/**
+ * Тип для функции преобразования
+ */
+export type TParseCb<TBotController extends BotController = BotController, TResult = unknown> = (
+    value: string,
+    ctx: TBotController,
+) => TFormParseResult<TResult> | Promise<TFormParseResult<TResult>>;
+
+/**
+ * Имена встроенных правил валидации и преобразования для `validate`/`parse`
+ * поля формы: text, number, int, date, email, phone, time, url, yesNo.
+ * Правило по имени берётся из набора `validators` модуля валидаторов.
+ */
+export type TFormValidatorName =
+    'text' | 'number' | 'int' | 'date' | 'email' | 'phone' | 'time' | 'url' | 'yesNo';
 
 /**
  * Описание одного поля формы в {@link Bot.addForm}.
@@ -944,7 +1199,7 @@ export interface IAddFormField<TBotController extends BotController = BotControl
      * }
      * ```
      */
-    validate?: (value: string) => boolean | string | Promise<boolean | string>;
+    validate?: TFormValidatorName | TValidateCb;
 
     /**
      * Проверка с преобразованием ответа (вызывается после `validate`): вернуть `{ value }` —
@@ -957,7 +1212,19 @@ export interface IAddFormField<TBotController extends BotController = BotControl
      * parse: (v) => (Number.isInteger(+v) && +v > 0 ? { value: +v } : { error: 'Нужно целое число' })
      * ```
      */
-    parse?: (value: string, ctx: TBotController) => TFormParseResult | Promise<TFormParseResult>;
+    parse?: TFormValidatorName | TParseCb<TBotController>;
+
+    /**
+     * Условный переход после поля (opt-in): имя следующего поля или функция от
+     * ответа, возвращающая имя. Форма продолжается с этого поля, пропуская
+     * промежуточные. `null` или пустая строка — переход к следующему полю по
+     * порядку; имя несуществующего поля логируется ошибкой, форма не зависает.
+     * @example
+     * ```ts
+     * next: (answer) => (answer === 'сегодня' ? 'timeToday' : 'timeDate')
+     * ```
+     */
+    next?: string | null | ((answer: unknown, ctx: TBotController) => string | null);
 }
 
 /**
@@ -1030,6 +1297,20 @@ export interface IAddFormOptions<
      * @defaultValue false
      */
     escape?: boolean;
+    /**
+     * Настройки возврата к предыдущему полю (opt-in).
+     * Если не задано, навигация назад запрещена.
+     */
+    back?: {
+        /**
+         * Слово-триггер или массив слов (например, 'назад', '<', 'back').
+         * Кнопка отправляет свой текст как обычное сообщение, поэтому он должен
+         * входить в `command`: пара по умолчанию — кнопка «Назад» + command 'назад'.
+         */
+        command: string | string[];
+        /** Текст кнопки, которая будет добавляться к каждому вопросу (опционально) */
+        text?: string;
+    };
 }
 
 /**
@@ -1132,9 +1413,9 @@ export interface IMessageDestination {
     platform: TAppType;
     /** Получатель личного диалога (для личных чатов `chatId` совпадает с ним) */
     userId?: string | number;
-    /** Чат или группа: Telegram `chat.id`, VK `peer_id`, MAX `chat_id` */
+    /** Идентификатор чата или группы в адресном пространстве адаптера */
     chatId?: string | number;
-    /** Тред внутри чата (Telegram forum topics) */
+    /** Идентификатор темы или ветки внутри чата, если протокол поддерживает их */
     threadId?: string | number;
 }
 
@@ -1158,7 +1439,7 @@ export interface IMessageRef extends IMessageDestination {
     messageId: string | number;
     /**
      * Пространство идентификатора: platform по умолчанию, conversation — номер
-     * внутри диалога (например, VK callback). Сохраняйте вместе с messageId.
+     * внутри диалога. Сохраняйте вместе с messageId.
      */
     messageIdScope?: 'platform' | 'conversation';
 }

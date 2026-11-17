@@ -1,6 +1,6 @@
 {
     "name": "umbot",
-    "version": "3.1.8",
+    "version": "3.2.0",
     "description": "Мультиплатформенный фреймворк для создания голосовых навыков и чат-ботов с единой бизнес-логикой. Встроенная поддержка ВКонтакте, Telegram, Viber, MAX, Яндекс Алисы, Сбер Салюта (SmartApp) и Маруси. Архитектура на адаптерах позволяет подключать любые другие платформы без изменения основного кода.",
     "keywords": [
         "vk",
@@ -95,6 +95,10 @@
         "./utils": {
             "types": "./dist/utils/index.d.ts",
             "default": "./dist/utils/index.js"
+        },
+        "./validate": {
+            "types": "./dist/validate.d.ts",
+            "default": "./dist/validate.js"
         },
         "./test": {
             "types": "./dist/test.d.ts",

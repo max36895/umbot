@@ -210,6 +210,24 @@ function ipInRules(ip: IParsedIp, rules: IParsedRule[]): boolean {
     );
 }
 
+/** Компилирует CIDR один раз при создании фильтра, без разбора правил на запросе. */
+function parseIpRules(list: string[]): IParsedRule[] {
+    const rules: IParsedRule[] = [];
+    for (const cidr of list) {
+        const parsed = parseCidr(cidr);
+        if (!parsed) {
+            continue;
+        }
+        const maxPrefix = parsed.version === 4 ? 32 : 128;
+        const mask =
+            parsed.prefix === 0
+                ? 0n
+                : ((1n << BigInt(parsed.prefix)) - 1n) << BigInt(maxPrefix - parsed.prefix);
+        rules.push({ version: parsed.version, value: parsed.value & mask, mask });
+    }
+    return rules;
+}
+
 /**
  * Middleware для фильтрации входящих запросов по IP-адресу клиента.
  *
@@ -252,28 +270,10 @@ export function ipFilter(
     // Предупреждение о пропуске запросов без IP достаточно вывести один раз
     // на инстанс middleware — иначе консольные приложения замусорят лог.
     let warnedNoIp = false;
-
-    // Правила разбираются один раз на фабрике, а не на каждый запрос
-    const toRules = (list: string[]): IParsedRule[] => {
-        const rules: IParsedRule[] = [];
-        for (const cidr of list) {
-            const parsed = parseCidr(cidr);
-            if (!parsed) {
-                continue;
-            }
-            const maxPrefix = parsed.version === 4 ? 32 : 128;
-            const mask =
-                parsed.prefix === 0
-                    ? 0n
-                    : ((1n << BigInt(parsed.prefix)) - 1n) << BigInt(maxPrefix - parsed.prefix);
-            rules.push({ version: parsed.version, value: parsed.value & mask, mask });
-        }
-        return rules;
-    };
     // Признак «whitelist настроен» отделяём от «есть валидные правила»: если все
     // записи не прошли парсинг, фильтр обязан блокировать всех (fail-closed).
-    const whitelistRules = whitelist && whitelist.length ? toRules(whitelist) : null;
-    const blacklistRules = blacklist ? toRules(blacklist) : null;
+    const whitelistRules = whitelist && whitelist.length ? parseIpRules(whitelist) : null;
+    const blacklistRules = blacklist ? parseIpRules(blacklist) : null;
 
     return async (ctx: BotController, next: MiddlewareNext): Promise<void> => {
         // IP клиента заполняется фреймворком в webhookHandle из сокета HTTP-запроса.
@@ -303,8 +303,6 @@ export function ipFilter(
         }
 
         // Нормализация IPv4-mapped IPv6: "::ffff:127.0.0.1" → "127.0.0.1".
-        // Срезаем только dotted-quad-хвост; hex-форму "::ffff:102:304"
-        // корректно разбирает parseIp.
         const ip =
             remoteIp.startsWith('::ffff:') && remoteIp.slice(7).includes('.')
                 ? remoteIp.slice(7)

@@ -77,6 +77,7 @@ export {
 } from './core';
 export type {
     AnyPluginData,
+    IAckEarly,
     IAddFormField,
     IAddFormOptions,
     IAppConfig,
@@ -107,6 +108,9 @@ export type {
     IMenuScreen,
     IMessageDestination,
     IMessageRef,
+    IIngressAck,
+    IIngressRequest,
+    IIngressResult,
     IPlatform,
     IPlatformAdapter,
     IPlugin,
@@ -116,10 +120,12 @@ export type {
     ISendMessage,
     ISendToOptions,
     ISoundInfo,
+    ISplitDeliveryResult,
     IStepParam,
     ITokenPlatform,
     ITurnConcurrency,
     IWebhookEventResult,
+    IWebhookRefusal,
     MiddlewareFn,
     MiddlewareNext,
     TActionData,
@@ -147,6 +153,9 @@ export type {
     TSlots,
     TSoundProcessing,
     TTurnConcurrencyMode,
+    TParseCb,
+    TValidateCb,
+    TFormValidatorName,
 } from './core';
 
 // ===== Взаимодействие с web api =====

@@ -13,7 +13,7 @@ import {
     getSpeechText,
 } from '../Base/utils';
 import { T_TELEGRAM } from './constants';
-import { getThreadParams, rememberSentMessage } from './utils';
+import { getMessageAddressParams, rememberSentMessage } from './utils';
 
 /**
  * Возвращает ID чата, в котором нужно отправить аудио.
@@ -54,7 +54,11 @@ export async function getSoundInDB(
     let isCbCalled = false;
     const result = await getSoundToken(path, T_TELEGRAM, controller, async (model: SoundTokens) => {
         const api = new TelegramRequest(controller.appContext);
-        const sound = await api.sendAudio(getChatId(controller), path, getThreadParams(controller));
+        const sound = await api.sendAudio(
+            getChatId(controller),
+            path,
+            getMessageAddressParams(controller),
+        );
         rememberSentMessage(controller, sound);
         isCbCalled = true;
         if (!sound) {
@@ -73,7 +77,7 @@ export async function getSoundInDB(
         const sent = await new TelegramRequest(controller.appContext).sendAudio(
             getChatId(controller),
             result,
-            getThreadParams(controller),
+            getMessageAddressParams(controller),
         );
         rememberSentMessage(controller, sent);
         if (!sent) {
@@ -118,7 +122,7 @@ export async function soundProcessing(
             const sent = await new TelegramRequest(controller.appContext).sendVoice(
                 getChatId(controller),
                 content.fileName,
-                getThreadParams(controller),
+                getMessageAddressParams(controller),
             );
             rememberSentMessage(controller, sent);
             if (!sent) {

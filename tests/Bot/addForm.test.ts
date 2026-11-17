@@ -1,4 +1,4 @@
-import { Bot, BotController, type TFormParseResult } from '../../src';
+import { Bot, BotController, type TFormParseResult, type TFormValidatorName } from '../../src';
 
 /**
  * Тесты для addForm — многошаговой формы, добавленной в Bot.
@@ -479,6 +479,368 @@ describe('Bot.startForm и расширенные поля формы', () => {
         expect(ctx.text).toBe('Имя?');
         await reply(bot, ctx, 'Олег');
         expect(completed).toEqual({ name: 'Олег' });
+    });
+
+    it('next: Переход в следующую ветку в зависимости от ответа пользователя', async () => {
+        const bot = makeBot();
+        // Ответы onComplete здесь не проверяются: тест про выбор ветки next
+        let _completed: unknown = null;
+        bot.addForm('slot', {
+            fields: [
+                {
+                    name: 'time',
+                    prompt: 'Когда?',
+                    next: (answer: string): string => {
+                        return answer === 'сегодня' ? 'today' : 'date';
+                    },
+                },
+                { name: 'date', prompt: 'не ок' },
+                { name: 'today', prompt: 'ок' },
+            ],
+            onComplete: (_ctx, answers) => {
+                _completed = answers;
+            },
+        });
+        let ctx = new BotController(bot.getAppContext());
+        bot.startForm(ctx, 'slot');
+
+        await reply(bot, ctx, 'сегодня');
+        expect(ctx.text).toBe('ок');
+
+        bot.removeForm('slot');
+        bot.addForm('slot', {
+            fields: [
+                {
+                    name: 'time',
+                    prompt: 'Когда?',
+                    next: (answer: string): string => {
+                        return answer === 'сегодня' ? 'today' : 'date';
+                    },
+                },
+                { name: 'date', prompt: 'ок' },
+                { name: 'today', prompt: 'не ок' },
+            ],
+            onComplete: (_ctx, answers) => {
+                _completed = answers;
+            },
+        });
+        ctx = new BotController(bot.getAppContext());
+        bot.startForm(ctx, 'slot');
+
+        await reply(bot, ctx, 'завтра');
+        expect(ctx.text).toBe('ок');
+
+        bot.removeForm('slot');
+        bot.addForm('slot', {
+            fields: [
+                {
+                    name: 'time',
+                    prompt: 'Когда?',
+                    next: 'today',
+                },
+                { name: 'date', prompt: 'не ок' },
+                { name: 'today', prompt: 'ок' },
+            ],
+            onComplete: (_ctx, answers) => {
+                _completed = answers;
+            },
+        });
+        ctx = new BotController(bot.getAppContext());
+        bot.startForm(ctx, 'slot');
+
+        await reply(bot, ctx, 'сегодня');
+        expect(ctx.text).toBe('ок');
+    });
+
+    it('next: несуществующее имя поля — предупреждение в лог и переход к следующему по порядку', async () => {
+        const bot = new Bot();
+        const logError = jest.fn();
+        bot.setLogger({ log: () => {}, error: logError, warn: () => {} });
+        let completed: unknown = null;
+        bot.addForm('slot', {
+            fields: [
+                { name: 'time', prompt: 'Когда?', next: 'missing' },
+                { name: 'date', prompt: 'Когда именно?' },
+            ],
+            onComplete: (_ctx, answers) => {
+                completed = answers;
+            },
+        });
+        // Ошибка конфигурации обнаруживается при регистрации формы
+        expect(logError.mock.calls[0]?.[0]).toContain('несуществующее поле "missing"');
+
+        const ctx = new BotController(bot.getAppContext());
+        bot.startForm(ctx, 'slot');
+        await reply(bot, ctx, 'завтра');
+        // Форма не зависает: переход на следующее поле по порядку
+        expect(ctx.text).toBe('Когда именно?');
+        await reply(bot, ctx, 'сегодня');
+        expect(completed).toEqual({ time: 'завтра', date: 'сегодня' });
+    });
+
+    it('next: пустая строка от функции — переход к следующему полю по порядку', async () => {
+        const bot = makeBot();
+        let completed: unknown = null;
+        bot.addForm('slot', {
+            fields: [
+                { name: 'first', prompt: 'Первый?', next: (): string => '' },
+                { name: 'second', prompt: 'Второй?' },
+            ],
+            onComplete: (_ctx, answers) => {
+                completed = answers;
+            },
+        });
+        const ctx = new BotController(bot.getAppContext());
+        bot.startForm(ctx, 'slot');
+        await reply(bot, ctx, 'раз');
+        expect(ctx.text).toBe('Второй?');
+        await reply(bot, ctx, 'два');
+        expect(completed).toEqual({ first: 'раз', second: 'два' });
+    });
+
+    it('next: в ответы попадают только поля пройденной ветки', async () => {
+        const bot = makeBot();
+        let completed: unknown = null;
+        bot.addForm('branch', {
+            fields: [
+                { name: 'mood', prompt: 'Настроение?', options: ['Да', 'Нет'], next: 'final' },
+                { name: 'skipped', prompt: 'не спрашиваем' },
+                { name: 'final', prompt: 'Почему?' },
+            ],
+            onComplete: (_ctx, answers) => {
+                completed = answers;
+            },
+        });
+        const ctx = new BotController(bot.getAppContext());
+        bot.startForm(ctx, 'branch');
+        await reply(bot, ctx, 'Да');
+        expect(ctx.text).toBe('Почему?');
+        await reply(bot, ctx, 'солнце');
+        expect(completed).toEqual({ mood: 'Да', final: 'солнце' });
+    });
+
+    it('validate и parse по имени встроенного валидатора: email', async () => {
+        const bot = makeBot();
+        let completed: unknown = null;
+        bot.addForm('contact', {
+            fields: [
+                {
+                    name: 'email',
+                    prompt: 'Email?',
+                    validate: 'email',
+                    parse: 'email',
+                },
+            ],
+            onComplete: (_ctx, answers) => {
+                completed = answers;
+            },
+        });
+        const ctx = new BotController(bot.getAppContext());
+        bot.startForm(ctx, 'contact');
+
+        await reply(bot, ctx, 'позвони мне');
+        expect(ctx.text).toBe('Похоже, в адресе опечатка. Пример: name@example.com\nEmail?');
+
+        await reply(bot, ctx, 'ivan@test.ru');
+        expect(completed).toEqual({ email: 'ivan@test.ru' });
+    });
+
+    it('validate и parse по имени встроенного валидатора: number', async () => {
+        const bot = makeBot();
+        let completed: unknown = null;
+        bot.addForm('booking', {
+            fields: [
+                { name: 'guests', prompt: 'Сколько гостей?', validate: 'number', parse: 'number' },
+            ],
+            onComplete: (_ctx, answers) => {
+                completed = answers;
+            },
+        });
+        const ctx = new BotController(bot.getAppContext());
+        bot.startForm(ctx, 'booking');
+
+        await reply(bot, ctx, 'abc');
+        expect(ctx.text).toBe('Введите число, например 12\nСколько гостей?');
+
+        await reply(bot, ctx, '12');
+        expect(completed).toEqual({ guests: 12 });
+    });
+
+    it('validate и parse по неизвестному имени — предупреждение в лог, ответ принимается', async () => {
+        const bot = new Bot();
+        const logWarn = jest.fn();
+        bot.setLogger({ log: () => {}, error: () => {}, warn: logWarn });
+        let completed: unknown = null;
+        bot.addForm('slot', {
+            fields: [
+                {
+                    name: 'any',
+                    prompt: 'Ответ?',
+                    // Опечатка в имени правила не должна молча прятать баг конфигурации
+                    validate: 'emails' as TFormValidatorName,
+                    parse: 'emails' as TFormValidatorName,
+                },
+            ],
+            onComplete: (_ctx, answers) => {
+                completed = answers;
+            },
+        });
+        const ctx = new BotController(bot.getAppContext());
+        bot.startForm(ctx, 'slot');
+        // Правило разрешается лениво, при первом ответе на поле
+        await reply(bot, ctx, 'что-то');
+        expect(logWarn.mock.calls[0]?.[0]).toContain('неизвестное имя правила валидации "emails"');
+        // Проверка пропущена, ответ сохранён как есть — но опечатка видна в логе
+        expect(completed).toEqual({ any: 'что-то' });
+    });
+
+    it('next: null от функции — переход к следующему полю по порядку', async () => {
+        const bot = makeBot();
+        let completed: unknown = null;
+        bot.addForm('slot', {
+            fields: [
+                {
+                    name: 'first',
+                    prompt: 'Первый?',
+                    next: (answer: unknown): string | null => (answer === 'ветка' ? 'third' : null),
+                },
+                { name: 'second', prompt: 'Второй?' },
+                { name: 'third', prompt: 'Третий?' },
+            ],
+            onComplete: (_ctx, answers) => {
+                completed = answers;
+            },
+        });
+        const ctx = new BotController(bot.getAppContext());
+        bot.startForm(ctx, 'slot');
+        await reply(bot, ctx, 'обычный');
+        expect(ctx.text).toBe('Второй?');
+        await reply(bot, ctx, 'раз');
+        await reply(bot, ctx, 'два');
+        expect(completed).toEqual({ first: 'обычный', second: 'раз', third: 'два' });
+    });
+
+    it('back: возврат к предыдущему полю с подстановкой старого значения', async () => {
+        const bot = makeBot();
+        let completed: unknown = null;
+        bot.addForm('signup', {
+            fields: [
+                { name: 'name', prompt: 'Имя?' },
+                { name: 'city', prompt: 'Город?' },
+            ],
+            back: { command: 'назад' },
+            onComplete: (_ctx, answers) => {
+                completed = answers;
+            },
+        });
+        const ctx = new BotController(bot.getAppContext());
+        bot.startForm(ctx, 'signup');
+        // Кнопка «Назад» добавляется к каждому вопросу
+        expect(titles(ctx)).toEqual(['Назад']);
+
+        await reply(bot, ctx, 'Иван');
+        expect(ctx.text).toBe('Город?');
+
+        await reply(bot, ctx, 'назад');
+        expect(ctx.thisIntentName).toBe('__form_signup_0');
+        expect(ctx.text).toBe('(Текущее значение: Иван)\nИмя?');
+        // Ответ первого поля сохранён — его отредактируют, а не введут заново
+        expect((ctx.userData as Record<string, unknown>).__formdata_signup).toEqual({
+            name: 'Иван',
+        });
+
+        await reply(bot, ctx, 'Олег');
+        await reply(bot, ctx, 'Москва');
+        expect(completed).toEqual({ name: 'Олег', city: 'Москва' });
+    });
+
+    it('back: зависимые ответы после предыдущего поля очищаются при ветвлении', async () => {
+        const bot = makeBot();
+        let completed: unknown = null;
+        bot.addForm('branch', {
+            fields: [
+                {
+                    name: 'mood',
+                    prompt: 'Настроение?',
+                    options: ['Да', 'Нет'],
+                    next: 'final',
+                },
+                { name: 'skipped', prompt: 'не спрашиваем' },
+                { name: 'final', prompt: 'Почему?' },
+                { name: 'note', prompt: 'Комментарий?' },
+            ],
+            back: { command: 'назад' },
+            onComplete: (_ctx, answers) => {
+                completed = answers;
+            },
+        });
+        const ctx = new BotController(bot.getAppContext());
+        bot.startForm(ctx, 'branch');
+        await reply(bot, ctx, 'Да'); // next уводит на 'final', поле skipped не спрашивается
+        await reply(bot, ctx, 'солнце');
+        expect(ctx.text).toBe('Комментарий?');
+        expect((ctx.userData as Record<string, unknown>).__formdata_branch).toEqual({
+            mood: 'Да',
+            final: 'солнце',
+        });
+
+        // Два возврата: с note на final, с final на mood (через history фактического пути)
+        await reply(bot, ctx, 'назад');
+        expect(ctx.thisIntentName).toBe('__form_branch_2');
+        expect(ctx.text).toBe('(Текущее значение: солнце)\nПочему?');
+        await reply(bot, ctx, 'назад');
+        expect(ctx.thisIntentName).toBe('__form_branch_0');
+        // Ответы полей после mood очищены, ответ mood остался для редактирования
+        expect((ctx.userData as Record<string, unknown>).__formdata_branch).toEqual({
+            mood: 'Да',
+        });
+        expect(ctx.text).toContain('(Текущее значение: Да)');
+        // Форма после возвратов не завершена
+        expect(completed).toBeNull();
+    });
+
+    it('back: на первом поле повторяет вопрос без «Текущее значение»', async () => {
+        const bot = makeBot();
+        let completed: unknown = null;
+        bot.addForm('signup', {
+            fields: [{ name: 'name', prompt: 'Имя?' }],
+            back: { command: 'назад' },
+            onComplete: (_ctx, answers) => {
+                completed = answers;
+            },
+        });
+        const ctx = new BotController(bot.getAppContext());
+        bot.startForm(ctx, 'signup');
+
+        await reply(bot, ctx, 'назад');
+        expect(ctx.thisIntentName).toBe('__form_signup_0');
+        expect(ctx.text).toBe('Имя?');
+        expect(completed).toBeNull();
+    });
+
+    it('back: своя надпись кнопки, триггер — command', async () => {
+        const bot = makeBot();
+        let completed: unknown = null;
+        bot.addForm('signup', {
+            fields: [
+                { name: 'name', prompt: 'Имя?' },
+                { name: 'city', prompt: 'Город?' },
+            ],
+            back: { command: ['назад', 'back'], text: '← Шаг назад' },
+            onComplete: (_ctx, answers) => {
+                completed = answers;
+            },
+        });
+        const ctx = new BotController(bot.getAppContext());
+        bot.startForm(ctx, 'signup');
+        expect(titles(ctx)).toEqual(['← Шаг назад']);
+
+        await reply(bot, ctx, 'Иван');
+        await reply(bot, ctx, 'назад');
+        expect(ctx.thisIntentName).toBe('__form_signup_0');
+        expect(ctx.text).toBe('(Текущее значение: Иван)\nИмя?');
+        // Триггер сработал по command, форма не завершена
+        expect(completed).toBeNull();
     });
 
     it('parse: преобразует ответ, ошибка — повтор вопроса с текстом ошибки', async () => {

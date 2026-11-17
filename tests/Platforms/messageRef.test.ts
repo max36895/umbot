@@ -4,7 +4,7 @@
  * который адаптер извлекает из ответа API (getSentMessageId); неподдерживаемая
  * операция бросает BotUnsupportedError — молчаливого успеха нет.
  */
-import { Bot, BaseBotController, BotUnsupportedError } from '../../src';
+import { Bot, BaseBotController, BotController, BotUnsupportedError } from '../../src';
 import {
     MarusiaAdapter,
     T_MARUSIA,
@@ -12,6 +12,7 @@ import {
     TelegramAdapter,
     TelegramRequest,
 } from '../../src/plugins';
+import { getMessageAddressParams } from '../../src/plugins/platforms/Telegram/utils';
 
 interface ICall {
     url: string;
@@ -49,6 +50,40 @@ const tgSendMessageResult = { ok: true, result: { message_id: 777, chat: { id: -
 afterEach(() => {
     jest.restoreAllMocks();
 });
+
+it.each(['photo', 'album'] as const)(
+    'replyTo сохраняет цитирование и тему для %s',
+    async (kind) => {
+        const message = { message_id: 777, chat: { id: -1001 } };
+        const { bot, calls } = makeBot(
+            json({ ok: true, result: kind === 'album' ? [message] : message }),
+        );
+        bot.use(new TelegramAdapter('test-token'));
+        const controller = new BaseBotController(bot.getAppContext());
+        controller.card.addImage('unused');
+        controller.card.images[0]!.imageToken = 'cached-photo';
+        if (kind === 'album') {
+            controller.card.isOne = false;
+            controller.card.addImage('unused-2');
+            controller.card.images[1]!.imageToken = 'cached-photo-2';
+        }
+        try {
+            const ref = await bot.replyTo(
+                { platform: T_TELEGRAM, chatId: -1001, messageId: 55, threadId: 9 },
+                controller,
+            );
+            expect(ref?.messageId).toBe(777);
+            const method = kind === 'photo' ? 'sendPhoto' : 'sendMediaGroup';
+            const sent = calls.find((call) => call.url.endsWith(method));
+            expect(sent).toBeDefined();
+            const fields = JSON.parse(sent!.body) as Record<string, unknown>;
+            expect(String(fields.reply_to_message_id)).toBe('55');
+            expect(String(fields.message_thread_id)).toBe('9');
+        } finally {
+            await bot.close();
+        }
+    },
+);
 
 describe('bot.sendTo(): Telegram', () => {
     it('возвращает ссылку на доставленное сообщение', async () => {
@@ -313,5 +348,86 @@ describe('controller.messageRef: адрес сообщения текущего 
         });
         const ref = await bot.sendTo({ platform: T_TELEGRAM, chatId: -1001 }, 'Через спай');
         expect(ref?.messageId).toBe(9);
+    });
+
+    it('callback в теме форума даёт полный ключ разговорной сессии (chatId + threadId)', async () => {
+        const { bot } = makeBot(json({ ok: true, result: {} }));
+        bot.use(new TelegramAdapter('1:t'));
+        const seen: Record<string, unknown> = {};
+        class CallbackController extends BaseBotController {
+            action(): void {
+                seen.chatId = this.chatId;
+                seen.threadId = this.threadId;
+                seen.userId = this.userId;
+            }
+        }
+        bot.initBotController(CallbackController);
+        await bot.webhookEvent(
+            JSON.stringify({
+                update_id: 1,
+                callback_query: {
+                    id: 'cb-1',
+                    from: { id: 42, is_bot: false, first_name: 'U' },
+                    // Кнопка под сообщением внутри темы форума
+                    message: {
+                        message_id: 55,
+                        message_thread_id: 9,
+                        chat: { id: -1001, type: 'supergroup' },
+                        date: 1700000000,
+                    },
+                    data: 'buy',
+                },
+            }),
+            {},
+        );
+        // Без темы callback попал бы в другую очередь и другое разговорное состояние
+        expect(seen).toEqual({ chatId: -1001, threadId: 9, userId: 42 });
+    });
+
+    it('апдейт message без chat — некорректный: 200 без обработки, handler не вызван', async () => {
+        const { bot } = makeBot(json({ ok: true, result: {} }));
+        bot.use(new TelegramAdapter('1:t'));
+        let handled = false;
+        class ShouldNotRunController extends BaseBotController {
+            action(): void {
+                handled = true;
+            }
+        }
+        bot.initBotController(ShouldNotRunController);
+        const result = await bot.webhookEvent(
+            JSON.stringify({
+                update_id: 1,
+                message: { message_id: 55, text: 'привет' },
+            }),
+            {},
+        );
+        // 200, а не 5xx: на ошибку Telegram повторил бы апдейт бесконечно
+        expect(result.statusCode).toBe(200);
+        expect(handled).toBe(false);
+    });
+});
+
+describe('getMessageAddressParams: приведение адресов Telegram к числам', () => {
+    it('строковые threadId и replyTo приводятся к Integer, битые отфильтровываются', () => {
+        // IMessageRef хранит messageId строкой или числом: Telegram требует Integer
+        expect(
+            getMessageAddressParams({
+                threadId: '9',
+                platformOptions: { replyToMessageId: '55' },
+            } as unknown as BotController),
+        ).toEqual({ message_thread_id: 9, reply_to_message_id: 55 });
+        expect(
+            getMessageAddressParams({
+                threadId: 5,
+                platformOptions: {},
+            } as unknown as BotController),
+        ).toEqual({ message_thread_id: 5 });
+        // Оба битых — параметров нет вообще, а не мусорные NaN в запросе
+        expect(
+            getMessageAddressParams({
+                threadId: 'не число',
+                platformOptions: { replyToMessageId: 'abc' },
+            } as unknown as BotController),
+        ).toBeNull();
     });
 });

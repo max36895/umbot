@@ -9,6 +9,7 @@ import {
     INluThisUser,
 } from './interfaces/INlu';
 import { Text } from '../../utils';
+import { localDate, parseDateTime, parseDate, parseTime } from './utils/dateParse';
 
 /**
  * @class Nlu
@@ -504,7 +505,7 @@ export class Nlu {
      * ```ts
      * const fio = nlu.getFio();
      * if (fio.status) {
-     *     const person = fio.result?.[0];
+     *     const person = fio.result[0];
      *     console.log('Имя:', person?.first_name);
      *     console.log('Фамилия:', person?.last_name);
      *     console.log('Отчество:', person?.patronymic_name);
@@ -513,11 +514,7 @@ export class Nlu {
      */
     public getFio(): INluResult<INluFIO[]> {
         const fio = this.#getData<INluFIO>(Nlu.T_FIO);
-        const status = !!fio;
-        return {
-            status,
-            result: fio,
-        };
+        return Nlu.#getNluResult(!!fio, fio) as INluResult<INluFIO[]>;
     }
 
     /**
@@ -529,7 +526,7 @@ export class Nlu {
      * ```ts
      * const geo = nlu.getGeo();
      * if (geo.status) {
-     *     const location = geo.result?.[0];
+     *     const location = geo.result[0];
      *     console.log('Страна:', location?.country);
      *     console.log('Город:', location?.city);
      *     console.log('Улица:', location?.street);
@@ -540,11 +537,7 @@ export class Nlu {
      */
     public getGeo(): INluResult<INluGeo[]> {
         const geo = this.#getData<INluGeo>(Nlu.T_GEO);
-        const status = !!geo;
-        return {
-            status,
-            result: geo,
-        };
+        return Nlu.#getNluResult(!!geo, geo) as INluResult<INluGeo[]>;
     }
 
     /**
@@ -556,7 +549,7 @@ export class Nlu {
      * ```ts
      * const dateTime = nlu.getDateTime();
      * if (dateTime.status) {
-     *     const dt = dateTime.result?.[0];
+     *     const dt = dateTime.result[0];
      *     if (dt?.year) console.log('Год:', dt.year);
      *     if (dt?.month) console.log('Месяц:', dt.month);
      *     if (dt?.day) console.log('День:', dt.day);
@@ -568,11 +561,7 @@ export class Nlu {
      */
     public getDateTime(): INluResult<INluDateTime[]> {
         const dateTime = this.#getData<INluDateTime>(Nlu.T_DATETIME);
-        const status = !!dateTime;
-        return {
-            status,
-            result: dateTime,
-        };
+        return Nlu.#getNluResult(!!dateTime, dateTime) as INluResult<INluDateTime[]>;
     }
 
     /**
@@ -584,7 +573,7 @@ export class Nlu {
      * ```ts
      * const number = nlu.getNumber();
      * if (number.status) {
-     *     const value = number.result?.[0];
+     *     const value = number.result[0];
      *     console.log('Число:', value);
      *     // Проверка типа числа
      *     if (value !== undefined && Number.isInteger(value)) {
@@ -597,11 +586,7 @@ export class Nlu {
      */
     public getNumber(): INluResult<number[]> {
         const number = this.#getData<number>(Nlu.T_NUMBER);
-        const status = !!number;
-        return {
-            status,
-            result: number,
-        };
+        return Nlu.#getNluResult(!!number, number) as INluResult<number[]>;
     }
 
     /**
@@ -730,6 +715,16 @@ export class Nlu {
         return null;
     }
 
+    static #getNluResult<T>(status: boolean, data: T): INluResult<T> {
+        if (status) {
+            return {
+                status: true,
+                result: data,
+            };
+        }
+        return { status: false };
+    }
+
     /**
      * Извлекает ссылки из текста.
      *
@@ -745,7 +740,7 @@ export class Nlu {
      * }
      * ```
      */
-    public static getLink(query: string): INluResult<string[] | null> {
+    public static getLink(query: string): INluResult<string[]> {
         const matches: string[] = [];
         for (const m of query.matchAll(Nlu.LINK_REGEX)) {
             const link = m[0];
@@ -758,10 +753,7 @@ export class Nlu {
                 matches.push(link.slice(0, end));
             }
         }
-        return {
-            status: matches.length > 0,
-            result: matches.length ? matches : null,
-        };
+        return Nlu.#getNluResult(matches.length > 0, matches);
     }
 
     /**
@@ -779,15 +771,12 @@ export class Nlu {
      * }
      * ```
      */
-    public static getPhone(query: string): INluResult<string[] | null> {
+    public static getPhone(query: string): INluResult<string[]> {
         const matches: string[] = [];
         for (const m of query.matchAll(Nlu.PHONE_REGEX)) {
             matches.push(m[0]);
         }
-        return {
-            status: matches.length > 0,
-            result: matches.length ? matches : null,
-        };
+        return Nlu.#getNluResult(matches.length > 0, matches);
     }
 
     /**
@@ -805,14 +794,75 @@ export class Nlu {
      * }
      * ```
      */
-    public static getEMail(query: string): INluResult<string[] | null> {
+    public static getEMail(query: string): INluResult<string[]> {
         const matches: string[] = [];
         for (const m of query.matchAll(Nlu.EMAIL_REGEX)) {
             matches.push(m[0]);
         }
-        return {
-            status: matches.length > 0,
-            result: matches.length ? matches : null,
-        };
+        return Nlu.#getNluResult(matches.length > 0, matches);
+    }
+
+    /**
+     * Извлекает дату из текста: «27 декабря», «27.12», «27.12.2026», «2026-12-27»,
+     * «сегодня», «завтра». Без года берётся ближайшая такая дата не раньше сегодня.
+     *
+     * @param query Текст пользователя
+     * @param today «Сегодняшняя» дата YYYY-MM-DD; по умолчанию — локальная дата
+     *   процесса. Задайте свою, если сервер живёт в другой таймзоне, чем пользователь
+     * @returns Результат поиска: дата YYYY-MM-DD или статус «не найдено»
+     *
+     * @example
+     * ```ts
+     * const date = Nlu.getDate('27 декабря');
+     * if (date.status) {
+     *     console.log('Дата:', date.result); // '2026-12-27' или следующий год, если дата уже прошла
+     * }
+     * ```
+     */
+    public static getDate(query: string, today?: string): INluResult<string> {
+        const date = parseDate(query, today ?? localDate());
+        return Nlu.#getNluResult(!!date, date as string);
+    }
+
+    /**
+     * Извлекает время в конце текста: «19:00», «в 19:00», «с 09.30», «в 9».
+     * Часы и минуты дополняются нулём.
+     *
+     * @param query Текст пользователя
+     * @returns Результат поиска: время HH:MM или статус «не найдено»
+     *
+     * @example
+     * ```ts
+     * const time = Nlu.getTime('в 19:00');
+     * if (time.status) {
+     *     console.log('Время:', time.result); // '19:00'
+     * }
+     * ```
+     */
+    public static getTime(query: string): INluResult<string> {
+        const time = parseTime(query);
+        return Nlu.#getNluResult(!!time, time as string);
+    }
+
+    /**
+     * Извлекает дату со временем: «14 марта 19:00», «14.03 19:00», «сегодня в 22:00»,
+     * «завтра 9:00». Без даты подразумевается сегодня.
+     *
+     * @param query Текст пользователя
+     * @param today «Сегодняшняя» дата YYYY-MM-DD; по умолчанию — локальная дата
+     *   процесса. Задайте свою, если сервер живёт в другой таймзоне, чем пользователь
+     * @returns Результат поиска: дата и время YYYY-MM-DDTHH:MM или статус «не найдено»
+     *
+     * @example
+     * ```ts
+     * const dt = Nlu.getDateTime('завтра в 19:00');
+     * if (dt.status) {
+     *     console.log('Когда:', dt.result); // '2026-11-18T19:00'
+     * }
+     * ```
+     */
+    public static getDateTime(query: string, today?: string): INluResult<string> {
+        const dateTime = parseDateTime(query, today ?? localDate());
+        return Nlu.#getNluResult(!!dateTime, dateTime as string);
     }
 }

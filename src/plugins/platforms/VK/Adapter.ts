@@ -17,9 +17,9 @@ import {
     setThisUserToNlu,
     tryParse,
     shouldProcessChatSound,
+    verifyPlainSecret,
 } from '../Base/utils';
 import { POLLING_REQUEST_MARGIN, describePollingError } from '../Base/polling';
-import { timingSafeEqual } from 'crypto';
 
 /** Адрес методов VK API. */
 const VK_API_URL = 'https://api.vk.ru/method/';
@@ -324,10 +324,7 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
      * @returns Та же ссылка при успехе; `null` при отказе API
      */
     async editMessage(ref: IMessageRef, controller: BotController): Promise<IMessageRef | null> {
-        if (!controller.appContext) {
-            return null;
-        }
-        const vkApi = new VkRequest(controller.appContext as AppContext);
+        const vkApi = new VkRequest(controller.appContext);
         const text = getChatText(controller.text, controller.tts);
         if (!text) {
             this.appContext?.logWarn(
@@ -632,11 +629,9 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
         if (!content.secret) {
             return false;
         }
-        // Сравнение через timingSafeEqual: plain !== уязвимо к тайминг-оракулу,
+        // timingSafeEqual внутри хелпера: plain !== уязвимо к тайминг-оракулу,
         // позволяющему побайтово восстановить секрет по времени ответа.
-        const a = Buffer.from(String(content.secret));
-        const b = Buffer.from(String(expectedSecret));
-        if (a.length !== b.length || !timingSafeEqual(a, b)) {
+        if (!verifyPlainSecret(String(expectedSecret), String(content.secret))) {
             this.appContext?.logWarn(
                 'VkAdapter.isCorrectQuery(): secret в теле запроса не совпадает с secret_key из конфигурации.',
             );

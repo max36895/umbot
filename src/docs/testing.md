@@ -323,3 +323,46 @@ bot.use(adapter);
 - Отладки логики
 - Замеров скорости
 - Автоматизированных unit-тестов
+
+## Conformance kit внешнего адаптера (3.2)
+
+`runAdapterConformance(suite)` из `umbot/test` возвращает JSON-отчёт `passed`, `failed`,
+`skipped`, `capabilities`. Типы suite/fixtures/request/report/capabilities и
+`TConformanceScenario` экспортируются из той же точки входа.
+
+```ts
+import { runAdapterConformance } from 'umbot/test';
+const report = await runAdapterConformance({
+    adapter: new MyAdapter('test-token'),
+    createAdapter: () => new MyAdapter('test-token'),
+    fixtures: { text: { body: JSON.stringify(validUpdate) } },
+});
+if (report.failed.length) throw new Error(JSON.stringify(report.failed));
+```
+
+Передавайте `createAdapter` для нового экземпляра на каждый сценарий с init/destroy.
+`capabilities` снимаются с первого инициализированного экземпляра, до его `destroy`.
+Даже при `scenarios: []` kit инициализирует и закрывает экземпляр для отчёта.
+Проверки обнаружения платформы, ingress, подписи и голосового timeout используют
+инициализированный экземпляр: настройки из `init` доступны как в обычном pipeline.
+`runAdapterConformance` выводит тип payload из адаптера. Для явно типизированной переменной
+suite можно указать `IAdapterConformanceSuite<MyPayload>`; значение по умолчанию — `unknown`.
+Каждый прогон изолирует контроллеры; параллельные suite не разделяют состояние.
+Сценарий `batch-retry` проверяет завершение HTTP-ответа, учитывает статус отказа из
+`getRetryResponse` и подтверждения 2xx, затем проверяет повтор только неуспешного события.
+`getRetryResponse` вызывается конвейером обработки; kit записывает его результат для проверки.
+Kit использует моки HTTP-входа и глушит автоответ контроллера. Сетевые вызовы внутри
+`setQueryData`/init адаптера должен замокать сам пакет; без этого offline-режим не гарантируется.
+Фикстуры `badSignature` и `missingSignature` проверяют 401/403 без handler;
+`serviceEvent` — 200 без handler; `group` — заполненный chatId; `batch` — конверт и eventCount.
+Доступны обнаружение платформы, private-text, signature, group-chat, service-events,
+duplicate-delivery, duplicate-in-flight, duplicate-takeover, batch, batch-retry, batch-order,
+shutdown-batch, ack-queue-modes, unsupported-ui, shutdown-drain. Для batch-retry/order
+нужны минимум три события; немедленный ack не обещает takeover после ошибки.
+Неприменимые сценарии отмечаются skipped: пустой failed не означает полное покрытие API платформы.
+
+В CI внешнего пакета отдельно запускайте `tsc --noEmit` против установленного umbot 3.2:
+используйте только публичные импорты umbot/umbot/plugins/umbot/test. В репозитории этот
+контракт проверяет `tests/helpers/typecheck.ts`; snapshot `tests/PublicApi` фиксирует символы
+каждого exports entry по dist/*.d.ts. Snapshot обновляют только после ревью изменения API.
+Live smoke запускается отдельно с тестовым workspace платформы и секретами из окружения.

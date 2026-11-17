@@ -198,11 +198,12 @@ isSignatureCheckEnabled(): boolean {
 запроса, поэтому поддельный запрос с угаданным ID не заблокирует настоящий.
 
 Повтор часто приходит, пока исходный запрос ещё обрабатывается (платформа не дождалась ответа). Такой повтор ждёт
-исхода исходного запроса, но не дольше 30 секунд:
+исхода исходного запроса или явно разрешённого раннего ack:
 
-- исходный обработан (ответ 2xx или 400) — повтор получает `200 ok`;
-- исходный упал с 500 — повтор обрабатывается заново, апдейт не теряется;
-- исходный не завершился за 30 секунд — повтор получает `200 ok`, в лог пишется предупреждение.
+- исходный обработан — повтор получает сохранённый ack (включая заголовки), иначе `200 ok`;
+- исходный упал — один ожидающий повтор берёт обработку на себя, остальные ждут его;
+- исходный ещё выполняется и ack не разрешён — повтор продолжает ждать; успешного ответа по таймеру нет;
+- клиент отключился — его ожидание освобождается, исходный handler продолжает работу.
 
 ```ts
 getDeliveryId(query: IMyUpdate): string | null {
@@ -1202,3 +1203,68 @@ async function callMyApi(appContext: AppContext, url: string): Promise<unknown |
 > В собственном HTTP-клиенте платформы всегда задавайте тайм-аут — запрос без ограничения времени
 > подвешивает обработку вебхука. Встроенные клиенты построены на классе `Request` из `umbot`, у
 > которого тайм-аут задан по умолчанию (подробности — в документе `http-client.md`).
+
+## HTTP ingress, ранний ack и batch (3.2)
+
+Все новые методы `IPlatformAdapter` опциональны. Типы `IIngressRequest`, `IIngressResult`,
+`IIngressAck`, `IAckEarly`, `ISplitDeliveryResult`, `IWebhookRefusal` экспортируются из `umbot`.
+
+`handleIngress(request)` получает GET/POST, URL, заголовки, исходные `rawBodyBuffer` и UTF-8
+`rawBody` после проверки лимита тела. Для подписи используйте байты. `null` означает только
+чужой маршрут: ядро пробует следующий ingress в порядке регистрации, затем legacy POST JSON.
+Распознанный запрос с неверной или отсутствующей подписью обязан вернуть `{ ack: { statusCode: 401 } }`,
+без fallthrough. `{ ack }` завершает HTTP-вход (challenge/ошибка); `{ query }` продолжает pipeline.
+Подпись проверяет сам ingress; ядро не вызывает `isCorrectQuery` повторно. Без ingress JSON-вход сохранён.
+
+```ts
+import type { IIngressRequest, IIngressResult } from 'umbot';
+import { pUtils } from 'umbot/plugins';
+
+// Методы внутри класса адаптера; секрет поступает из окружения приложения.
+function handleIngress(request: IIngressRequest, secret: string): IIngressResult | null {
+    if (request.url !== '/my-platform') return null;
+    if (!pUtils.verifyHmacSha256(secret, request.rawBodyBuffer, request.headers['x-signature'])) {
+        return { ack: { statusCode: 401 } };
+    }
+    return { query: JSON.parse(request.rawBody) as object };
+}
+```
+
+`pUtils.verifyHmacSha256(secret, body, signature, { encoding?: 'hex' | 'base64', prefix? })`
+и `verifyPlainSecret(expected, received)` сравнивают секреты timing-safe. `parseFormBody(rawBody)`
+декодирует percent-encoding и `+`, исключает прототипные ключи; вложенный `payload` разбирайте JSON.parse.
+Протокольные префиксы и свежесть timestamp проверяет адаптер.
+
+`controller.platformOptions.ackEarly = { when: 'now' | 'deadline', statusCode?, body?, headers? }`
+ставится в `setQueryData`: `now` подтверждает после разбора, `deadline` — перед предельным сроком.
+В отличие от `sendInInit`, turn продолжается и отправляет результат native API.
+Голосовые платформы и reply-through-webhook не должны разрешать ранний ack.
+`getAckDeadline()` задаёт срок HTTP-подтверждения в мс и не влияет на очередь голосовых платформ:
+`getResponseTimeout()` — отдельный контракт. Эффективный срок — минимум из `getAckDeadline()` и `webhookAckTimeout`.
+Запас до границы: min(500 мс, 25% срока). Отсчёт начинается до чтения тела.
+Позднее разрешение до границы подтверждается немедленно; после границы ранний ack запрещён.
+Без срока `deadline` невозможен. Без дескриптора успешного ack по таймеру нет.
+HTTP-ответ имеет одного владельца; после ack поздние результаты не отвечают повторно.
+
+`splitDelivery(query)` вызывается после проверки подписи конверта. `null`/`undefined` сохраняют
+одиночный путь; массив событий или `{ events, ack? }` включают batch. Все события, включая
+асинхронный `setQueryData`, обрабатываются строго последовательно. Ack конверта задаётся явно,
+per-event `ackEarly` не управляет HTTP-ответом пачки. Для пустой и быстрой пачки сохраняется
+тело/статус/заголовки ack конверта; без него — `200 ok`.
+
+Дедупликация batch выполняется по событиям, без дедупликации конверта: при подписи нужен
+стабильный `getDeliveryId(event)`, без подписи ключ — хэш JSON события. Ключи живут час,
+до 10 000 записей в процессе: это защита от обычных повторов, не exactly-once.
+`BotBadRequestError` означает rejected, служебное событие — skipped; оба исхода запоминаются.
+Временная ошибка удаляет запись события, остальные события продолжаются.
+
+| Исход                           | HTTP-поведение                                                               |
+| ------------------------------- | ---------------------------------------------------------------------------- |
+| Все processed/rejected/skipped  | Ack конверта или 200 ok                                                      |
+| Есть retryable, раннего ack нет | 500; адаптер может задать `getRetryResponse(): IWebhookRefusal`              |
+| getRetryResponse возвращает 2xx | Сознательный отказ от восстановления через HTTP-повтор                       |
+| Ранний ack отправлен            | Ошибка логируется, метрика `umbot_turn_batch_failed`; повтор не гарантирован |
+
+Если протокол требует успешного HTTP-ответа даже при отказе обработки, адаптер выбирает его явно.
+Недолговечный ack может потерять событие при падении процесса; долговечная очередь/outbox — отдельная интеграция.
+`webhookEvent` в 3.2 остаётся legacy JSON-входом: ingress/early ack/batch доступны в `webhookHandle`.

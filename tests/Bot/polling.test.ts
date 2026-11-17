@@ -28,7 +28,7 @@ class ScriptedAdapter extends TelegramAdapter {
     async getUpdates(signal: AbortSignal): Promise<unknown[] | null> {
         this.lastSignal = signal;
         const index = this.calls++;
-        const step = index < this.steps.length ? this.steps[index] : 'block';
+        const step = index < this.steps.length ? (this.steps[index] as TStep) : 'block';
         if (step === 'block') {
             return blockUntilAbort(signal);
         }
@@ -98,6 +98,26 @@ beforeEach(() => {
 });
 
 describe('Bot.startPolling()', () => {
+    it('не запускает новый цикл после начала close()', async () => {
+        const adapter = new ScriptedAdapter(['block']);
+        const { bot } = createBot(adapter);
+        bot.setLogger({ log: () => {}, warn: () => {}, error: () => {} });
+        const closing = bot.close();
+        let reason: unknown;
+        const attempt = bot.startPolling().catch((error: unknown) => {
+            reason = error;
+        });
+        try {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            expect(adapter.calls).toBe(0);
+            expect(reason).toBeInstanceOf(Error);
+            expect((reason as Error).message).toContain('Bot закрывается');
+        } finally {
+            await bot.stopPolling();
+            await Promise.all([closing, attempt]);
+        }
+    });
+
     it('обрабатывает полученные обновления и завершается по stopPolling()', async () => {
         const adapter = new ScriptedAdapter([
             [tgUpdate(1, 10, 'alpha'), tgUpdate(2, 20, 'beta')],

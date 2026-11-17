@@ -3,15 +3,31 @@ import type { ITelegramParams } from './interfaces/ITelegramPlatform';
 import { T_TELEGRAM } from './constants';
 
 /**
- * Параметры темы для текстовых и медиаответов Telegram.
- * @param controller Контроллер с адресом темы
- * @returns Параметры Bot API либо null для сообщения без темы
+ * Общая адресация текстовых и медиаответов Telegram: тема и цитируемое сообщение.
+ * @param controller Контроллер с адресом ответа
+ * @returns Параметры Bot API либо null без темы и цитирования
  */
-export function getThreadParams(controller: BotController): ITelegramParams | null {
+export function getMessageAddressParams(controller: BotController): ITelegramParams | null {
     const threadId = controller.threadId;
-    return threadId === null || threadId === undefined
-        ? null
-        : { message_thread_id: Number(threadId) };
+    const replyTo = controller.platformOptions.replyToMessageId;
+    if (threadId == null && replyTo === undefined) {
+        return null;
+    }
+    // Telegram принимает оба поля только целыми числами: приводим и отфильтровываем
+    // битые значения (например, строковый messageId из сохранённой IMessageRef)
+    const thread = threadId == null ? NaN : Number(threadId);
+    const reply = replyTo === undefined ? NaN : Number(replyTo);
+    if (Number.isNaN(thread) && Number.isNaN(reply)) {
+        return null;
+    }
+    const params: ITelegramParams = {};
+    if (!Number.isNaN(thread)) {
+        params.message_thread_id = thread;
+    }
+    if (!Number.isNaN(reply)) {
+        params.reply_to_message_id = reply;
+    }
+    return params;
 }
 
 /**

@@ -112,16 +112,20 @@ class Bot<
 | webhookHandle            | req: IncomingMessage, res: ServerResponse, responseCb?: TBotResponseCb                                                                                                   | Promise\<void\>                | Обработчик HTTP-запроса (для Express/Fastify интеграции)                                                                                                                                                |
 | webhookEvent             | data: string \| object \| null, headers?: Record\<string, unknown\>, clientIp?: string                                                                                   | Promise\<IWebhookEventResult\> | Обработка события serverless-платформы (Yandex Cloud Functions, AWS Lambda) с проверкой подписи вебхука. Возвращает `{ statusCode, body }` для возврата из cloud-функции                                |
 | start                    | hostname?: string, port?: number, responseCb?: TBotResponseCb                                                                                                            | Server                         | Запуск HTTP-сервера (возвращает экземпляр Server)                                                                                                                                                       |
-| startPolling             | options?: IPollingOptions (`{ platforms?: TAppType[] }`)                                                                                                                 | Promise\<void\>                | Запуск long polling (Telegram, VK, MAX) вместо вебхука. Промис выполняется после остановки; отклоняется, если ни один адаптер не поддерживает polling                                                   |
+| startPolling             | options?: IPollingOptions (`{ platforms?: TAppType[] }`)                                                                                                                 | Promise\<void\>                | Запуск long polling (Telegram, VK, MAX) вместо вебхука. Промис выполняется после остановки; отклоняется, если ни один адаптер не поддерживает polling или начат close()                                 |
 | stopPolling              | -                                                                                                                                                                        | Promise\<void\>                | Остановка long polling: обрывает текущие запросы обновлений и ждёт обработки уже полученных                                                                                                             |
 | connect                  | -                                                                                                                                                                        | Promise\<boolean\>             | Подключение к БД и `ensureSchema()` без входящего запроса (cron, скрипты); после него `close()` закрывает БД                                                                                            |
-| close                    | -                                                                                                                                                                        | Promise\<void\>                | Остановка HTTP-сервера и long polling, ожидание `destroy()` плагинов, очистка ресурсов и БД                                                                                                             |
+| close                    | -                                                                                                                                                                        | Promise\<void\>                | Остановка приёма запросов и polling, drain принятых операций и async responseCb, ожидание destroy плагинов и закрытие БД; повторный запуск требует нового Bot                                           |
 | send                     | userId: string \| number, controllerOrText: BotController \| string \| ISendMessage, platform: TAppType                                                                  | Promise\<unknown \| boolean\>  | Отправка сообщения пользователю первым (Telegram, VK, MAX, Viber). `false` — не доставлено (ошибка API, сеть, таймаут) или платформа без рассылок; иначе `'ok'`                                         |
 | broadcast                | userIds: (string \| number)[], message: string \| ISendMessage \| ((userId) => BotController \| string \| ISendMessage), platform: TAppType, options?: IBroadcastOptions | Promise\<IBroadcastResult\>    | Рассылка многим получателям с лимитом платформы; `{ sent, failed }` и `onResult(userId, ok)` по каждому                                                                                                 |
 | sendTo                   | destination: IMessageDestination, controllerOrText: BotController \| string \| ISendMessage, options?: ISendToOptions                                                    | Promise\<IMessageRef \| null\> | Отправка по адресу (чат/группа/тред/личный диалог) с возвратом ссылки на сообщение; `null` — адаптер не подключён, отправка отклонена или адаптер не вернул идентификатор сообщения                     |
-| replyTo                  | ref: IMessageRef, controllerOrText: BotController \| string \| ISendMessage                                                                                              | Promise\<IMessageRef \| null\> | Ответ с цитированием (Telegram `reply_to_message_id`; остальные платформы отправляют без цитирования)                                                                                                   |
-| editMessage              | ref: IMessageRef, controllerOrText: BotController \| string \| ISendMessage                                                                                              | Promise\<IMessageRef \| null\> | Редактирование доставленного сообщения (Telegram, VK — текст, MAX). Неподдерживающая платформа бросает `BotUnsupportedError`                                                                            |
-| deleteMessage            | ref: IMessageRef                                                                                                                                                         | Promise\<boolean\>             | Удаление доставленного сообщения (Telegram, VK, MAX). Неподдерживающая платформа бросает `BotUnsupportedError`                                                                                          |
+| replyTo                  | ref: IMessageRef, controllerOrText: BotController \| string \| ISendMessage                                                                                              | Promise\<IMessageRef \| null\> | Ответ по ссылке на сообщение; цитирование зависит от возможностей адаптера                                                                                                                              |
+| editMessage              | ref: IMessageRef, controllerOrText: BotController \| string \| ISendMessage                                                                                              | Promise\<IMessageRef \| null\> | Редактирование доставленного сообщения; возможности определяет адаптер. Неподдерживающий адаптер бросает `BotUnsupportedError`                                                                          |
+| deleteMessage            | ref: IMessageRef                                                                                                                                                         | Promise\<boolean\>             | Удаление доставленного сообщения. Неподдерживающий адаптер бросает `BotUnsupportedError`                                                                                                                |
+
+`responseCb` в `webhookHandle` и `start` может быть асинхронным: фреймворк обрабатывает
+отказ возвращённого промиса, а `close()` дожидается завершения отправки.
+Синхронные возвращаемые значения колбэка не используются.
 
 #### Сообщения вне ответа: `send`, `broadcast`, `connect`
 
@@ -189,13 +193,13 @@ const { sent, failed } = await bot.broadcast(userIds, 'Вышел новый в�
 interface IMessageDestination {
     platform: TAppType;
     userId?: string | number; // получатель личного диалога
-    chatId?: string | number; // чат/группа: Telegram chat.id, VK peer_id, MAX chat_id
-    threadId?: string | number; // тред (Telegram forum topics; передаётся как message_thread_id)
+    chatId?: string | number; // адрес чата/группы в пространстве имён адаптера
+    threadId?: string | number; // адрес темы внутри чата, если адаптер поддерживает
 }
 
 interface IMessageRef extends IMessageDestination {
     messageId: string | number; // идентификатор сообщения на платформе
-    messageIdScope?: 'platform' | 'conversation'; // без поля — platform; VK callback использует conversation
+    messageIdScope?: 'platform' | 'conversation'; // без поля — platform; conversation ограничивает ID чатом
 }
 ```
 
@@ -793,10 +797,15 @@ interface IAddFormField<TBotController extends BotController = BotController> {
     prompt: string | ((ctx: TBotController, context: TFormContext) => string); // Вопрос пользователю
     options?: string[]; // Варианты — кнопками; ответ должен совпасть с одним из них (без учёта регистра)
     optional?: boolean; // Кнопка «Пропустить»; пропущенного поля нет в ответах
+    // Имя встроенного правила ('email', 'number', …) или функция:
     // true — принято; false — повторить prompt; string — текст ошибки пользователю
-    validate?: (value: string) => boolean | string | Promise<boolean | string>;
-    // Преобразование ответа: { value } — в ответы попадёт value; { error } — вопрос повторяется
-    parse?: (value: string, ctx: TBotController) => TFormParseResult | Promise<TFormParseResult>;
+    validate?: TFormValidatorName | TValidateCb;
+    // Имя встроенного правила или функция преобразования:
+    // { value } — в ответы попадёт value; { error } — вопрос повторяется
+    parse?: TFormValidatorName | TParseCb<TBotController>;
+    // Условный переход: имя следующего поля или функция от ответа.
+    // null / '' — обычный переход к следующему по порядку (см. «Условные переходы»)
+    next?: string | null | ((answer: unknown, ctx: TBotController) => string | null);
 }
 
 // Параметры addForm
@@ -815,26 +824,113 @@ interface IAddFormOptions<TBotController, TAnswers = Record<string, string>> {
     // Callback-кнопка или текст, равный команде (не вариант ответа), — выход из формы,
     // запрос уходит обычному конвейеру. Без опции такой ввод — ответ на вопрос
     escape?: boolean;
+    // Возврат к предыдущему полю (см. «Возврат к предыдущему полю»)
+    back?: { command: string | string[]; text?: string };
 }
 ```
 
-Порядок проверки ответа: команда отмены → выход по `escape` → пропуск → `options` → `validate` → `parse`.
+Порядок проверки ответа: команда отмены → триггер `back` → выход по `escape` → пропуск → `options` → `validate` → `parse`.
+
+#### Готовые правила валидации (`umbot/validate`)
+
+Типовой ввод — email, номер, дата — не нужно писать каждый раз: `validate` и `parse` поля принимают имя встроенного правила. Правило одновременно и проверяет, и преобразует: `parse: 'number'` вернёт в ответах число, `parse: 'email'` — вычищенный адрес.
+
+| Имя      | Что делает                                 | В ответах                   |
+| -------- | ------------------------------------------ | --------------------------- |
+| `text`   | непустой текст, границы длины              | строка без крайних пробелов |
+| `number` | число (запятая и пробелы-разделители — ок) | число                       |
+| `int`    | целое число                                | число                       |
+| `date`   | «25.03.1990», «27 декабря», «завтра»       | строка `YYYY-MM-DD`         |
+| `time`   | «19:00», «в 19:00», «в 9»                  | строка `HH:MM`              |
+| `email`  | адрес email                                | строка                      |
+| `phone`  | номер телефона                             | строка                      |
+| `url`    | ссылка с протоколом                        | строка                      |
+| `yesNo`  | «да» / «нет»                               | `boolean`                   |
+
+Правила с ограничениями (`min`/`max`, `past`/`future`) задаются фабрикой из набора `validators` — готовая пара `validate`/`parse` подставляется в поле:
 
 ```ts
+import { validators } from 'umbot/validate';
+
 bot.addForm('registration', {
     fields: [
-        { name: 'name', prompt: 'Как вас зовут?' },
+        // Правило по имени — без опций
+        { name: 'email', prompt: 'Укажите email', validate: 'email', parse: 'email' },
+        // Правило с опциями: возраст 14–99, в ответах число
         {
-            name: 'email',
-            prompt: 'Укажите email',
-            validate: (v) => /\S+@\S+/.test(v) || 'Некорректный email',
+            name: 'age',
+            prompt: 'Сколько вам лет?',
+            validate: validators.int({ min: 14, max: 99 }).validate,
+            parse: validators.int({ min: 14, max: 99 }).parse,
         },
     ],
     onComplete: (ctx, answers) => {
-        ctx.text = `Спасибо, ${answers.name}! Мы записали ваш email: ${answers.email}`;
+        ctx.text = `Спасибо! Ваш email: ${answers.email}, возраст: ${answers.age}`;
     },
 });
 ```
+
+Для `date` доступны ограничения календаря (`validators.date({ past: true })`, `{ min, max }`). Даты и время под этими правилами разбирают `Nlu.getDate`/`getTime`/`getDateTime`; когда платформа размечает дату сама (нативный NLU голосовых платформ), используется её сущность, иначе — текстовый разбор. «Сегодня» для относительных дат и ограничений — локальная дата процесса; если сервер живёт в другой таймзоне, чем пользователь, передайте свою дату: параметром `today` в `Nlu.getDate`/`getDateTime` или опцией `today` (строкой или функцией) в фабрику `date`.
+
+Свои проверки пишутся так же, как раньше, — функция прямо в поле:
+
+```ts
+{
+    name: 'promo',
+    prompt: 'Промокод?',
+    validate: async (v) => (await hasPromo(v) ? true : 'Такого промокода нет'),
+}
+```
+
+Неизвестное имя правила логируется предупреждением при первом ответе на поле — опечатку в конфигурации видно в логах, форма при этом не ломается.
+
+#### Условные переходы: `next` у поля
+
+По умолчанию поля обрабатываются по порядку. `next` задаёт маршрут вручную: строкой — имя следующего поля, функцией — выбор ветки по ответу пользователя. Пропущенные поля в `onComplete` не попадают.
+
+```ts
+bot.addForm<BotController, { contact: string; time: string; date: string }>('slot', {
+    fields: [
+        {
+            name: 'contact',
+            prompt: 'Как с вами связаться?',
+            options: ['Звонок', 'Сообщение'],
+            // Ветвление по ответу: «Звонок» → спросить дату, иначе — время
+            next: (answer) => (answer === 'Звонок' ? 'date' : 'time'),
+        },
+        { name: 'time', prompt: 'Во сколько?' },
+        { name: 'date', prompt: 'На какой день?' },
+    ],
+    onComplete: (_ctx, answers) => {
+        // В answers только contact и пройденная ветка (time или date)
+    },
+});
+```
+
+Вернуть `null` или пустую строку — значит «перейди к следующему по порядку». Несуществующее имя поля логируется ошибкой при регистрации формы и не ломает её в рантайме.
+
+#### Возврат к предыдущему полю: `back`
+
+Опция `back` включает навигацию назад: реплика-триггер (или кнопка) возвращает пользователя к предыдущему полю. В вопрос подставляется старое значение — пользователь редактирует его, а не вводит заново; ответы зависимых полей после него очищаются. Путь возврата учитывает ветвления `next`: назад пользователь приходит по своей фактической истории.
+
+```ts
+bot.addForm('booking', {
+    // Кнопка «Назад» добавляется к каждому вопросу; клик по ней отправляет
+    // её текст как сообщение, поэтому текст кнопки входит в command
+    back: { command: ['назад', 'back'], text: '← Назад' },
+    fields: [
+        { name: 'name', prompt: 'Как вас зовут?' },
+        { name: 'city', prompt: 'Откуда вы?' },
+    ],
+    onComplete: (_ctx, answers) => {
+        /* … */
+    },
+});
+// Пользователь ответил «Иван», увидел «Откуда вы?», написал «назад» —
+// бот вернулся к «Как вас зовут?» с подсказкой «(Текущее значение: Иван)».
+```
+
+В начале формы шаг назад просто повторяет первый вопрос — за пределы формы триггер не выходит.
 
 ```ts
 bot.addForm<BotController, { guests: number; time?: string }>('booking', {
@@ -1753,6 +1849,10 @@ import {
 // Утилиты (Text доступен и из 'umbot')
 import { loadEnvFile } from 'umbot/utils';
 
+// Готовые правила валидации ввода для форм
+import { validators } from 'umbot/validate';
+import type { TValidateRule, IMinMaxOptions, IDateOptions } from 'umbot/validate';
+
 // Локальное тестирование
 import { BotTest, IBotTestParams } from 'umbot/test';
 
@@ -1777,3 +1877,19 @@ import { run, IConfig, TMode } from 'umbot/build';
 | `T_VK`                | `'vk'`        | ВКонтакте                                 |
 | `T_VIBER`             | `'viber'`     | Viber                                     |
 | `T_MAX_APP`           | `'max_app'`   | MAX                                       |
+
+## Транспортный контракт 3.2
+
+| Поверхность                                                             | Назначение                                                                      |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `IAppConfig.webhookAckTimeout?: number`                                 | Верхний срок раннего HTTP ack, мс; 0 отключает конфигурационный предел          |
+| `IPlatformAdapter.handleIngress?`                                       | Исходные байты/GET/form/challenge; `IIngressRequest` → `IIngressResult \| null` |
+| `splitDelivery?` / `ISplitDeliveryResult`                               | Последовательная обработка событий и ack конверта                               |
+| `getAckDeadline?` / `IAckEarly`                                         | Протокольный срок и разрешение раннего ack конкретного запроса                  |
+| `getRetryResponse?` / `IWebhookRefusal`                                 | Явная политика HTTP-отказа при частичной ошибке batch                           |
+| `IBotResponse.headers` / `IIngressAck`                                  | HTTP-заголовки и ответ ingress                                                  |
+| `EMetric.WEBHOOK_ACK_EARLY`, `WEBHOOK_ACK_BLOCKED`, `TURN_BATCH_FAILED` | Отправленный/просроченный ack и ошибка события batch                            |
+
+Типы доступны из `umbot`, хелперы подписи/форм — через `pUtils` из `umbot/plugins`.
+Семантика и ограничения — [контракт адаптера](./adapter/platformAdapter.md#http-ingress-ранний-ack-и-batch-32).
+`close()` дожидается всех принятых операций; новые внешние операции отклоняются.

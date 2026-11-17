@@ -1,7 +1,15 @@
 import type { AppContext } from '../AppContext';
 import type { BotController } from '../../controller';
-import type { IAddFormField, IAddFormOptions, TFormContext } from '../interfaces/IBot';
+import type {
+    IAddFormField,
+    IAddFormOptions,
+    TFormContext,
+    TParseCb,
+    TValidateCb,
+} from '../interfaces/IBot';
 import type { IStepParam } from './CommandReg';
+import { validators } from '../../components/validate/validators';
+import { Text } from '../../utils';
 
 /**
  * Зарегистрированная форма с подготовленными настройками (для шагов addForm).
@@ -51,6 +59,11 @@ export class FormWizard {
      * Зарегистрированные формы (addForm): нужны startForm, чтобы задать первый вопрос.
      */
     readonly #forms = new Map<string, IAddFormOptions<BotController, Record<string, unknown>>>();
+    /**
+     * Индекс полей зарегистрированных форм для переходов `next` и back-навигации:
+     * ключ `<имя формы>_<имя поля>` → номер поля.
+     */
+    readonly #keyMap = new Map<string, number>();
 
     constructor(appContext: AppContext, hooks: IFormWizardHooks) {
         this.#appContext = appContext;
@@ -73,11 +86,29 @@ export class FormWizard {
             cancelText: form.cancelText ?? 'Форма отменена.',
             skipText: (form.skipText ?? 'Пропустить').toLowerCase(),
         };
-        form.fields.forEach((_field, index) => {
+        let usedNext = false;
+        form.fields.forEach((field, index) => {
+            this.#keyMap.set(`${formName}_${field.name}`, index);
+            if (field.next) {
+                usedNext = true;
+            }
             this.#hooks.addStep(`__form_${formName}_${index}`, (ctx: BotController) =>
                 this.#runFormStep(ctx, runtime, index),
             );
         });
+        if (usedNext) {
+            form.fields.forEach((field) => {
+                const nextProp = field.next;
+                if (typeof nextProp === 'string') {
+                    if (!this.#keyMap.has(`${formName}_${nextProp}`)) {
+                        // Критическая ошибка: форма настроена неверно
+                        this.#appContext.logError(
+                            `Form "${formName}": поле "${field.name}" ссылается на несуществующее поле "${nextProp}" в next.`,
+                        );
+                    }
+                }
+            });
+        }
     }
 
     /**
@@ -103,6 +134,7 @@ export class FormWizard {
         if (Object.keys(context).length) {
             dataRec[contextKey] = context;
         } else if (dataRec[contextKey] !== undefined) {
+            // null, а не delete: Алиса очищает поле user_state_update только значением null
             dataRec[contextKey] = null;
         }
         ctx.thisIntentName = `__form_${formName}_0`;
@@ -116,6 +148,9 @@ export class FormWizard {
      * @param formName Имя формы
      */
     remove(formName: string): void {
+        this.#forms.get(formName)?.fields.forEach((field) => {
+            this.#keyMap.delete(`${formName}_${field.name}`);
+        });
         this.#forms.delete(formName);
         const stepPrefix = `__form_${formName}_`;
         this.#appContext.steps.forEach((step) => {
@@ -130,6 +165,53 @@ export class FormWizard {
      */
     clear(): void {
         this.#forms.clear();
+        this.#keyMap.clear();
+    }
+
+    /**
+     * Возврат к предыдущему полю по `back.command`: снимает текущий шаг с пути
+     * (`history`), очищает ответы полей после предыдущего и повторяет вопрос со
+     * старым значением — пользователь его редактирует, а не вводит заново.
+     * В начале формы просто повторяет первый вопрос, дальше назад хода нет.
+     * @param ctx Контроллер
+     * @param runtime Форма
+     */
+    #goBack(ctx: BotController, runtime: IFormRuntime): void {
+        const { form, name } = runtime;
+        if (!form || !form?.fields[0]) {
+            return;
+        }
+        const dataRec = ctx.userData as unknown as Record<string, unknown>;
+        const formCtx = this.#formContext(ctx, name) as { history?: number[] };
+        const answers = (dataRec[`__formdata_${name}`] ?? {}) as Record<string, unknown>;
+
+        // Если истории нет или мы в самом начале (history.length <= 1)
+        if (!formCtx.history || formCtx.history.length <= 1) {
+            // Не даем выйти за начало формы, просто показываем первый вопрос снова
+            // или можно написать "Вы уже в начале формы"
+            ctx.thisIntentName = `__form_${name}_0`;
+            this.#askFormField(ctx, form, form.fields[0], formCtx, null);
+            return;
+        }
+
+        formCtx.history.pop(); // Удаляем текущий шаг
+        const prevIndex = formCtx.history[formCtx.history.length - 1] || 0;
+        const prevField = form.fields[prevIndex] as IAddFormField;
+
+        for (let i = prevIndex + 1; i < form.fields.length; i++) {
+            const fieldName = (form.fields[i] as IAddFormField).name;
+            if (answers[fieldName] !== undefined) {
+                delete answers[fieldName];
+            }
+        }
+        dataRec[`__formdata_${name}`] = answers;
+        dataRec[`__formctx_${name}`] = formCtx;
+
+        // Переходим на предыдущий шаг
+        ctx.thisIntentName = `__form_${name}_${prevIndex}`;
+        // Задаем вопрос, подставляя СТАРОЕ значение, чтобы пользователь мог его отредактировать
+        const oldAnswer = answers[prevField.name];
+        this.#askFormField(ctx, form, prevField, formCtx, null, oldAnswer);
     }
 
     /**
@@ -151,6 +233,11 @@ export class FormWizard {
             this.#finishForm(ctx, runtime.name);
             ctx.text = runtime.cancelText;
             return;
+        }
+        if (runtime.form.back) {
+            if (Text.isSayText(runtime.form.back.command, userText)) {
+                return this.#goBack(ctx, runtime);
+            }
         }
         // Исходная реплика нужна для вариантов со знаками препинания: Алиса убирает их из command.
         const originalText = (ctx.originalUserCommand ?? '').trim().toLowerCase();
@@ -192,6 +279,45 @@ export class FormWizard {
     }
 
     /**
+     * Колбек валидации поля: по имени — из встроенных `validators`, иначе —
+     * функция, заданная в поле. Неизвестное имя даёт `undefined` — проверка
+     * пропускается, но конфигурация формы статична, поэтому опечатка видна
+     * в предупреждении лога.
+     * @param validate Имя встроенного правила или функция поля
+     */
+    #getValidateCb(validate: IAddFormField['validate']): TValidateCb | undefined {
+        if (typeof validate !== 'string') {
+            return validate;
+        }
+        if (!validators[validate]) {
+            this.#appContext.logWarn(
+                `Form: неизвестное имя правила валидации "${validate}" — поле принято без проверки.`,
+            );
+            return undefined;
+        }
+        return validators[validate]().validate;
+    }
+
+    /**
+     * Колбек преобразования поля: по имени — из встроенных `validators`, иначе —
+     * функция, заданная в поле. Неизвестное имя даёт `undefined` — ответ
+     * сохраняется как есть (с предупреждением в логе).
+     * @param parse Имя встроенного правила или функция поля
+     */
+    #getParseCb(parse: IAddFormField['parse']): TParseCb | undefined {
+        if (typeof parse !== 'string') {
+            return parse;
+        }
+        if (!validators[parse]) {
+            this.#appContext.logWarn(
+                `Form: неизвестное имя правила преобразования "${parse}" — ответ сохраняется без изменений.`,
+            );
+            return undefined;
+        }
+        return validators[parse]().parse;
+    }
+
+    /**
      * Проверяет ответ на поле: вариант из `options`, `validate`, затем `parse`.
      * @param ctx Контроллер
      * @param runtime Форма
@@ -214,13 +340,19 @@ export class FormWizard {
             }
             answerText = field.options[optionIndex] as string;
         }
-        if (field.validate) {
-            const isValid = await field.validate(answerText);
+        const validate = this.#getValidateCb(field.validate);
+        if (validate) {
+            const isValid = await validate(answerText);
             if (isValid !== true) {
                 return { error: typeof isValid === 'string' ? isValid : null };
             }
         }
-        return field.parse ? field.parse(answerText, ctx) : { value: answerText };
+
+        const parse = this.#getParseCb(field.parse);
+        if (parse) {
+            return parse(answerText, ctx);
+        }
+        return { value: answerText };
     }
 
     /**
@@ -246,14 +378,49 @@ export class FormWizard {
         }
         dataRec[`__formdata_${name}`] = answers;
         const context = this.#formContext(ctx, name);
-        const nextField = form.fields[index + 1];
+
+        const nextCb = form.fields[index]?.next;
+        let nextIndex = index + 1;
+
+        if (nextCb) {
+            let targetFieldName: string | null | undefined;
+
+            if (typeof nextCb === 'function') {
+                // Передаем значение и ctx, не кастуем к string
+                targetFieldName = nextCb(answer?.value, ctx);
+            } else {
+                targetFieldName = nextCb;
+            }
+            // Если функция осознанно вернула null/undefined, значит перехода нет
+            if (targetFieldName) {
+                const key = `${name}_${targetFieldName}`;
+                const newIndex = this.#keyMap.get(key);
+
+                if (newIndex !== undefined) {
+                    nextIndex = newIndex;
+                } else {
+                    // Ошибка в рантайме: динамическая функция вернула то, чего нет
+                    this.#appContext.logError(
+                        `Form "${name}": переход на несуществующее поле "${targetFieldName}".`,
+                    );
+                }
+            }
+        }
+        const nextField = form.fields[nextIndex];
         if (!nextField) {
             this.#finishForm(ctx, name);
             // Возвращаем промис onComplete: шаг дождётся его, иначе async-колбек не успеет
             // выставить ctx.text до формирования ответа.
             return form.onComplete(ctx, answers, context);
         }
-        ctx.thisIntentName = `__form_${name}_${index + 1}`;
+        if (nextIndex !== index) {
+            if (!context.history) {
+                context.history = [0];
+            }
+            context.history.push(nextIndex);
+            dataRec[`__formctx_${name}`] = context;
+        }
+        ctx.thisIntentName = `__form_${name}_${nextIndex}`;
         this.#askFormField(ctx, form, nextField, context, null);
     }
 
@@ -292,6 +459,8 @@ export class FormWizard {
      * @param field Поле
      * @param context Контекст формы
      * @param error Текст ошибки прошлого ответа или null
+     * @param oldAnswer Прошлый ответ поля: показывается в вопросе для
+     *   редактирования при back-навигации
      */
     #askFormField(
         ctx: BotController,
@@ -299,15 +468,22 @@ export class FormWizard {
         field: IAddFormField,
         context: TFormContext,
         error: string | null,
+        oldAnswer?: unknown,
     ): void {
-        const promptText =
+        let promptText =
             typeof field.prompt === 'function' ? field.prompt(ctx, context) : field.prompt;
+        if (oldAnswer !== undefined && oldAnswer !== null) {
+            promptText = `(Текущее значение: ${oldAnswer})\n${promptText}`;
+        }
         ctx.text = (error ? `${error}\n` : '') + promptText;
         for (const option of field.options ?? []) {
             ctx.buttons.addBtn(option);
         }
         if (field.optional) {
             ctx.buttons.addBtn(form.skipText ?? 'Пропустить');
+        }
+        if (form.back) {
+            ctx.buttons.addBtn(form.back.text ?? 'Назад');
         }
     }
 }

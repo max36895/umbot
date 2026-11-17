@@ -7,6 +7,7 @@
  * - Контекст приложения, в котором хранится вся настройка
  */
 export type {
+    IAckEarly,
     IAddFormField,
     IAddFormOptions,
     IBotResponse,
@@ -18,6 +19,9 @@ export type {
     IDatabaseAdapter,
     IDatabaseInfo,
     IDbResult,
+    IIngressAck,
+    IIngressRequest,
+    IIngressResult,
     IMenu,
     IMenuButton,
     IMenuOptions,
@@ -33,7 +37,9 @@ export type {
     ISendMessage,
     ISendToOptions,
     ISoundInfo,
+    ISplitDeliveryResult,
     ITurnConcurrency,
+    IWebhookRefusal,
     TActionData,
     TBotAuth,
     TBotContent,
@@ -48,6 +54,9 @@ export type {
     TRunResult,
     TSoundProcessing,
     TTurnConcurrencyMode,
+    TValidateCb,
+    TFormValidatorName,
+    TParseCb,
 } from './interfaces/IBot';
 export type { ILogger, TLoggerCb } from './interfaces/ILogger';
 export { EMetric } from './interfaces/IAppContext';

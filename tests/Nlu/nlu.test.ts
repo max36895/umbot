@@ -252,7 +252,8 @@ describe('Nlu test', () => {
 
 describe('Nlu.getLink: граничные случаи', () => {
     it('схема без адреса ссылкой не считается', () => {
-        expect(Nlu.getLink('http://...').result).toBeNull();
+        // Без находки результата в ответе нет: INluResult — дискриминируемый union
+        expect(Nlu.getLink('http://...').status).toBe(false);
         expect(Nlu.getLink('см. https://). и дальше http://ok.ru').result).toEqual([
             'http://ok.ru',
         ]);

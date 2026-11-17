@@ -7,7 +7,7 @@ import { TelegramRequest } from '../API';
 import { ITelegramMedia, ITelegramResult, TTelegramChatId } from './interfaces/ITelegramPlatform';
 import { getImageToken, getPlatformRequestData, cacheMediaToken } from '../Base/utils';
 import { T_TELEGRAM } from './constants';
-import { getThreadParams, rememberSentMessage } from './utils';
+import { getMessageAddressParams, rememberSentMessage } from './utils';
 
 const MAX_TELEGRAM_MEDIA_GROUP_ITEMS = 10;
 
@@ -45,7 +45,7 @@ async function sendPhotoChecked(
         getChatId(controller),
         photo,
         caption,
-        getThreadParams(controller),
+        getMessageAddressParams(controller),
     );
     rememberSentMessage(controller, result);
     if (!result) {

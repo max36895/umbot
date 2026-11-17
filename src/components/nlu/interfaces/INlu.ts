@@ -68,6 +68,32 @@ export interface IBaseNlu {
 }
 
 /**
+ * Интерфейс удачного результата поиска в NLU
+ *
+ * @template T - Тип возвращаемого результата (по умолчанию object)
+ */
+export interface INluResultFound<T = object> {
+    /**
+     * Статус поиска.
+     */
+    readonly status: true;
+    /**
+     * Результат поиска.
+     */
+    readonly result: T;
+}
+
+/**
+ * Интерфейс неудачного результата поиска в NLU
+ */
+export interface INluResultNotFound {
+    /**
+     * Статус поиска.
+     */
+    readonly status: false;
+}
+
+/**
  * @interface INluResult
  * Интерфейс результата поиска в NLU
  *
@@ -84,20 +110,10 @@ export interface IBaseNlu {
  * // Пример неудачного результата
  * const failResult: INluResult<string> = {
  *     status: false,
- *     result: null
  * };
  * ```
  */
-export interface INluResult<T = object> {
-    /**
-     * Статус поиска. true если значение найдено, false если не найдено
-     */
-    status: boolean;
-    /**
-     * Результат поиска. null если значение не найдено
-     */
-    result: T | null;
-}
+export type INluResult<T = object> = INluResultFound<T> | INluResultNotFound;
 
 /**
  * @interface INluFIO

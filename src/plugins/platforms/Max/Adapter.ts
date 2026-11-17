@@ -11,7 +11,6 @@ import { T_MAX_APP } from './constants';
 import { IMaxButtonObject, IMaxRequestContent } from './interfaces/IMaxPlatform';
 import { makeMaxApi } from './apiFacade';
 import { POLLING_REQUEST_MARGIN, describePollingError } from '../Base/polling';
-import { timingSafeEqual } from 'crypto';
 import {
     getChatText,
     getPlatformRequestData,
@@ -19,6 +18,7 @@ import {
     setThisUserToNlu,
     shouldProcessChatSound,
     tryParse,
+    verifyPlainSecret,
 } from '../Base/utils';
 
 type IMaxRequestData = Record<string, unknown> & {
@@ -152,10 +152,7 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
      * @returns Та же ссылка при успехе; `null` при отказе API
      */
     async editMessage(ref: IMessageRef, controller: BotController): Promise<IMessageRef | null> {
-        if (!controller.appContext) {
-            return null;
-        }
-        const maxApi = new MaxRequest(controller.appContext as AppContext);
+        const maxApi = new MaxRequest(controller.appContext);
         const params = await this.#buildParams(controller);
         if (
             controller.isCardInit() &&
@@ -245,13 +242,7 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
         if (!expectedSecret || !this.signatureName) {
             return true;
         }
-        const headerSecret = headers?.[this.signatureName];
-        if (typeof headerSecret !== 'string') {
-            return false;
-        }
-        const expected = Buffer.from(String(expectedSecret));
-        const received = Buffer.from(headerSecret);
-        return expected.length === received.length && timingSafeEqual(expected, received);
+        return verifyPlainSecret(String(expectedSecret), headers?.[this.signatureName]);
     }
 
     /**

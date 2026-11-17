@@ -226,12 +226,15 @@ describe('Bot: сессия в памяти на чат-платформе бе�
         expect(warns.some((m) => m.includes('в памяти процесса'))).toBe(false);
     });
 
-    it('bot.close() очищает сессию', async () => {
+    it('bot.close() очищает сессию; новые запросы при закрытии отклоняются', async () => {
         bot = createBot({ isLocalStorage: true });
         await bot.run('telegram', tgUpdate('начать', 1));
+        const clearSpy = jest.spyOn(MemorySessionStorage.prototype, 'clear');
         await bot.close();
+        // Сессия очищена до освобождения ресурсов — данные не утекут в destroy.
+        expect(clearSpy).toHaveBeenCalled();
+        // Приём новых внешних операций остановлен: run() отклоняется явно.
         bot.use(new TelegramAdapter('tg-token'));
-        await bot.run('telegram', tgUpdate('Иван', 2));
-        expect(lastTelegramText()).toBe('fallback');
+        await expect(bot.run('telegram', tgUpdate('Иван', 2))).rejects.toThrow('Bot закрывается');
     });
 });

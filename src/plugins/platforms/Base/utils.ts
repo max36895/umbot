@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from 'crypto';
 import { ImageTokens, SoundTokens } from '../../../models';
 import { BotController } from '../../../controller';
 import { ISoundInfo } from '../../../core';
@@ -837,4 +838,123 @@ export function viberMessageEvent(type: string | undefined): TEventType {
             // 'text', 'rich_media', undefined и будущие типы — обычное сообщение.
             return 'message';
     }
+}
+
+/**
+ * Проверяет HMAC-SHA256 подпись вебхука за постоянное время (timing-safe).
+ * Общий хелпер для адаптеров платформ с подписью в заголовке или теле: длина
+ * подписи различается — кодируйте её в том же виде, в котором передаёте `encoding`.
+ * Подпись считается от ИСХОДНЫХ байтов тела: передавайте `rawBodyBuffer` из
+ * `IIngressRequest`, а не строку, повторно закодированную из разбранного payload.
+ *
+ * Префикс версии, timestamp и проверку его свежести собирайте в адаптере:
+ * формат подписываемого сообщения задаёт протокол платформы.
+ *
+ * @param secret Секрет вебхука платформы
+ * @param body Тело запроса — исходные байты
+ * @param signature Значение заголовка/поля подписи
+ * @param options Кодировка подписи (`hex` — по умолчанию, или `base64`) и её префикс
+ *   (`prefix` — например, `v0=`, отбрасывается перед сравнением)
+ * @returns `true`, если подпись совпадает
+ *
+ * @example
+ * ```ts
+ * // HMAC-SHA256 от исходного тела, подпись в hex-заголовке.
+ * const ok = verifyHmacSha256(token, request.rawBodyBuffer, headerValue);
+ * ```
+ */
+export function verifyHmacSha256(
+    secret: string,
+    body: Buffer | string,
+    signature: unknown,
+    options: { encoding?: 'hex' | 'base64'; prefix?: string } = {},
+): boolean {
+    if (typeof signature !== 'string' || signature === '') {
+        return false;
+    }
+    let received = signature;
+    if (options.prefix) {
+        if (!received.startsWith(options.prefix)) {
+            return false;
+        }
+        received = received.slice(options.prefix.length);
+    }
+    const expected = createHmac('sha256', secret)
+        .update(body)
+        .digest(options.encoding ?? 'hex');
+    return verifyPlainSecret(expected, received);
+}
+
+/**
+ * Сравнивает два секрета за постоянное время (timing-safe). Общий хелпер
+ * адаптеров, чья платформа передаёт секрет значением, а не HMAC от тела
+ * в HTTP-заголовке или теле запроса.
+ * @param expected Ожидаемый секрет
+ * @param received Секрет из запроса
+ * @returns `true`, если секреты совпадают
+ *
+ * @example
+ * ```ts
+ * return verifyPlainSecret(webhookSecret, headers['x-webhook-secret']);
+ * ```
+ */
+export function verifyPlainSecret(expected: string, received: unknown): boolean {
+    if (typeof received !== 'string') {
+        return false;
+    }
+    const expectedBuffer = Buffer.from(expected);
+    const receivedBuffer = Buffer.from(received);
+    if (expectedBuffer.length !== receivedBuffer.length) {
+        return false;
+    }
+    return timingSafeEqual(expectedBuffer, receivedBuffer);
+}
+
+/**
+ * Разбирает тело `application/x-www-form-urlencoded`.
+ * Ключи с прототипно-опасными именами (`__proto__`, `constructor`, `prototype`)
+ * пропускаются: тело формы приходит от отправителя запроса, а присваивание
+ * по ключу `__proto__` подменяет прототип объекта.
+ *
+ * @param rawBody Тело запроса; percent-encoding и `+` декодируются
+ * @returns Пары ключ-значение формы
+ *
+ * @example
+ * ```ts
+ * const form = parseFormBody(request.rawBody);
+ * const payload = JSON.parse(String(form.payload ?? '{}'));
+ * ```
+ */
+export function parseFormBody(rawBody: string): Record<string, string> {
+    const form: Record<string, string> = {};
+    if (!rawBody) {
+        return form;
+    }
+    for (const pair of rawBody.split('&')) {
+        if (!pair) {
+            continue;
+        }
+        const eq = pair.indexOf('=');
+        const rawKey = eq === -1 ? pair : pair.slice(0, eq);
+        const rawValue = eq === -1 ? '' : pair.slice(eq + 1);
+        let key: string;
+        try {
+            key = decodeURIComponent(rawKey.replace(/\+/g, ' '));
+        } catch {
+            // Некорректная percent-последовательность — ключ пропускаем:
+            // подбирать её значение в объект не нужно.
+            continue;
+        }
+        if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+            continue;
+        }
+        let value: string;
+        try {
+            value = decodeURIComponent(rawValue.replace(/\+/g, ' '));
+        } catch {
+            value = rawValue;
+        }
+        form[key] = value;
+    }
+    return form;
 }

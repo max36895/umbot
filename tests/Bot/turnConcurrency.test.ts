@@ -6,7 +6,8 @@
  */
 global.fetch = jest.fn();
 
-import { Bot, BotController } from '../../src';
+import { BaseBotController, Bot, BotController } from '../../src';
+import type { ITurnConcurrency } from '../../src';
 import { TelegramAdapter } from '../../src/plugins';
 import { UserQueues, TQueueRunner, IUserQueueEntry } from '../../src/core/utils/UserQueues';
 
@@ -26,15 +27,16 @@ interface IMakeBotResult {
     release: () => void;
 }
 
-function makeBot(mode: string, extra: Record<string, unknown> = {}): IMakeBotResult {
+function makeBot(
+    mode: NonNullable<ITurnConcurrency['mode']>,
+    extra: Pick<ITurnConcurrency, 'maxWait' | 'maxQueue'> = {},
+): IMakeBotResult {
     const bot = new Bot();
     bot.setLogger(noopLogger);
     bot.setAppConfig({
         isLocalStorage: true,
         memorySession: { maxSize: 1000, ttl: 0 },
-        turnConcurrency: { mode: mode as 'wait', ...extra } as Parameters<
-            typeof bot.setAppConfig
-        >[0]['turnConcurrency'],
+        turnConcurrency: { mode, ...extra },
         tokens: { telegram: { token: '1:x' } },
     });
     bot.use(new TelegramAdapter());
@@ -55,7 +57,7 @@ function makeBot(mode: string, extra: Record<string, unknown> = {}): IMakeBotRes
         answers.push(answer);
         ctx.text = answer;
     });
-    bot.initBotController(BotController);
+    bot.initBotController(BaseBotController);
     bot.getAppContext().httpClient = (async () =>
         new Response(JSON.stringify({ ok: true, result: {} }), { status: 200 })) as typeof fetch;
     return { bot, executions, answers, release };
@@ -86,6 +88,36 @@ function failUpdate(): object {
 }
 
 describe('turnConcurrency: режимы очереди разговоров', () => {
+    it('latest освобождает отменённые запросы до завершения занятого handler и дренирует последний', async () => {
+        const { bot, executions, release } = makeBot('latest');
+        const first = bot.run(null, groupUpdate(-1001, 42, 1));
+        const pending: Promise<unknown>[] = [];
+        const settled: number[] = [];
+        try {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            for (let id = 2; id <= 101; id++) {
+                pending.push(
+                    bot.run(null, groupUpdate(-1001, 42, id)).then((result) => {
+                        settled.push(id);
+                        return result;
+                    }),
+                );
+            }
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            expect(executions).toHaveLength(1);
+            expect(settled).toHaveLength(99);
+            expect(settled).not.toContain(101);
+            const closing = bot.close();
+            release();
+            await closing;
+            expect(executions).toHaveLength(2);
+            expect(settled).toContain(101);
+        } finally {
+            release();
+            await Promise.allSettled([first, ...pending]);
+            await bot.close();
+        }
+    });
     it('wait (default): после истечения maxWait запрос выполняется параллельно', async () => {
         const { bot, executions, release } = makeBot('wait', { maxWait: 40 });
         const run1 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 1)));
@@ -257,6 +289,78 @@ describe('turnConcurrency: режимы очереди разговоров', ()
         await Promise.all([run1, run2]);
         await bot.close();
     });
+});
+
+describe('UserQueues: отказы в latest-очереди', () => {
+    it.each(['handler', 'busy-response'] as const)(
+        'ошибка %s не блокирует последний turn',
+        async (failure) => {
+            const appContext = new Bot().getAppContext();
+            appContext.setLogger(noopLogger);
+            appContext.appConfig.turnConcurrency = { mode: 'latest' };
+            let release!: () => void;
+            const gate = new Promise<void>((resolve) => {
+                release = resolve;
+            });
+            const executed: number[] = [];
+            const error = new Error(failure);
+            const runner: TQueueRunner = async (controller, _adapter, _type, entry) => {
+                executed.push(Number(controller.userId));
+                try {
+                    if (controller.userId === 1) {
+                        await gate;
+                        if (failure === 'handler') {
+                            throw error;
+                        }
+                    }
+                    return 'ok';
+                } finally {
+                    if (entry) {
+                        entry.owner = null;
+                    }
+                }
+            };
+            const adapter = {
+                platformName: 'stub',
+                getBusyResponse: (): string => {
+                    if (failure === 'busy-response') {
+                        throw error;
+                    }
+                    return 'ok';
+                },
+            } as unknown as Parameters<TQueueRunner>[1];
+            const queues = new UserQueues(runner, appContext);
+            const controller = (id: number): BotController => {
+                const value = new BaseBotController(appContext);
+                value.userId = id;
+                return value;
+            };
+            const first = queues
+                .run(controller(1), adapter, 'telegram', 'conversation')
+                .catch((cause: unknown) => cause);
+            let cancelledSettled = false;
+            const cancelled = queues
+                .run(controller(2), adapter, 'telegram', 'conversation')
+                .catch((cause: unknown) => cause)
+                .then((result) => {
+                    cancelledSettled = true;
+                    return result;
+                });
+            const last = queues.run(controller(3), adapter, 'telegram', 'conversation');
+            try {
+                await new Promise<void>((resolve) => setImmediate(resolve));
+                expect(cancelledSettled).toBe(true);
+                expect(executed).toEqual([1]);
+            } finally {
+                release();
+                await queues.drain();
+            }
+            expect(await cancelled).toBe(failure === 'busy-response' ? error : 'ok');
+            expect(await first).toBe(failure === 'handler' ? error : 'ok');
+            expect(await last).toBe('ok');
+            expect(executed).toEqual([1, 3]);
+        },
+    );
 });
 
 describe('UserQueues: голосовая платформа с ограниченным сроком ответа', () => {

@@ -123,9 +123,15 @@ const regYandexIam = /\bt1\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
  * (`db: {host, user, pass}`) не покрывался.
  */
 const SECRET_KEY_PATTERN =
-    /token|secret|password|passwd|pass\b|api[_-]?key|private[_-]?key|authorization|credential|access[_-]?key|client[_-]?secret/i;
+    /token|secret|password|passwd|pass\b|api[_-]?key|private[_-]?key|authorization|response[_-]?url|credential|access[_-]?key|client[_-]?secret/i;
+
+// response_url — bearer-секрет; путь не должен попадать в метрики HTTP-клиента.
+const regSlackResponseUrl = /https:\/\/hooks\.slack\.com\/actions\/[^\s"'<>]+/g;
+const regSlackToken = /\bxox[baprs]-[A-Za-z0-9-]+/g;
 
 const PATTERNS = [
+    { regex: regSlackResponseUrl, replacement: 'https://hooks.slack.com/actions/***' },
+    { regex: regSlackToken, replacement: 'xox*-***' },
     { regex: regBot, replacement: 'bot***' },
     { regex: regTelegramBare, replacement: '***' },
     { regex: regVk, replacement: 'vk1.a.***' },
@@ -324,6 +330,8 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
         Omit<IAppConfig, 'memorySession' | 'turnConcurrency' | 'conversationKey'>
     > &
         Pick<IAppConfig, 'memorySession' | 'turnConcurrency' | 'conversationKey'> = {
+        // 0 — deadline-подтверждение вебхука невозможно (поведение прежних версий)
+        webhookAckTimeout: 0,
         error_log: join(process.cwd(), 'logs'),
         json: join(process.cwd(), 'json'),
         db: { host: '', user: '', pass: '', database: '' },

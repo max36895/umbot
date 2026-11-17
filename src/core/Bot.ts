@@ -1,6 +1,10 @@
+import { WebhookClientSignal } from './utils/WebhookClientSignal';
+import { routeIngress } from './utils/IngressRouter';
+import { createAckContext, type IAckContext } from './utils/AckContext';
 import { IAppConfig, IAppParam, TAppType, EMetric, TAppMode } from './interfaces/IAppContext';
 import {
     IAddFormOptions,
+    IAckEarly,
     IBotResponseState,
     IBroadcastOptions,
     IBroadcastResult,
@@ -16,6 +20,7 @@ import {
     IPollingOptions,
     ISendMessage,
     ISendToOptions,
+    ISplitDeliveryResult,
     TActionData,
     TBotAuth,
     TBotContent,
@@ -35,7 +40,7 @@ import {
 } from './utils/CommandReg';
 import { ALL_EVENT_TYPES, isEventType, type TEventType } from './events';
 import { MemorySessionStorage } from './utils/MemorySessionStorage';
-import { DeliveryDedup, type IDelivery } from './utils/DeliveryDedup';
+import { DeliveryDedup, type IDelivery, type IDuplicateDelivery } from './utils/DeliveryDedup';
 import { UserQueues, type IUserQueueEntry } from './utils/UserQueues';
 import { PollingRunner } from './utils/PollingRunner';
 import { BotBadRequestError } from './utils/errors';
@@ -45,7 +50,15 @@ import { FormWizard } from './utils/FormWizard';
 import { MenuFactory } from './utils/menu';
 import { ActionFactory } from './utils/actions';
 import { OutboundSender } from './utils/outbound';
-import { MAX_REQUEST_SIZE, defaultSend, getBearerToken, readRequestData, send } from './utils/http';
+import {
+    MAX_REQUEST_SIZE,
+    defaultSend,
+    getBearerToken,
+    readRequestData,
+    send,
+    normalizeWebhookHeaders,
+    type IRequestData,
+} from './utils/http';
 import { IncomingMessage, ServerResponse, type Server } from 'node:http';
 import type { BotController, IControllerApi, IPlatformData, IUserData } from '../controller';
 import { AppContext, T_AUTO } from './AppContext';
@@ -65,6 +78,38 @@ const DEFAULT_HELP_INTENT_NAME = HELP_INTENT_NAME;
 const DEFAULT_HELP_INTENT_SLOTS = HELP_INTENT_SLOTS;
 const DEFAULT_WELCOME_INTENT_NAME = WELCOME_INTENT_NAME;
 const DEFAULT_WELCOME_INTENT_SLOTS = WELCOME_INTENT_SLOTS;
+
+interface IBatchDelivery {
+    req: IncomingMessage;
+    res: ServerResponse;
+    responseCb: TBotResponseCb | undefined;
+    appType: string;
+    adapter: IPlatformAdapter;
+    auth: TBotAuth;
+    clientIp: string | undefined;
+    startTimer: number;
+    deadlineMs: number | null;
+    receiptMs: number;
+    split: unknown[] | ISplitDeliveryResult;
+    clientAbort: () => AbortSignal;
+}
+
+/** Состояние одной принятой HTTP-доставки; не разделяется между запросами. */
+interface IWebhookExchange {
+    req: IncomingMessage;
+    res: ServerResponse;
+    responseCb: TBotResponseCb | undefined;
+    appType: string | null;
+    adapter: IPlatformAdapter | undefined;
+    query: TBotContent;
+    receiptMs: number;
+    startTimer: number;
+    delivery: IDelivery | null;
+    serverError: boolean;
+    queryParsed: boolean;
+    acked: boolean;
+    ackContext: IAckContext | null;
+}
 
 /**
  * Тип для класса контроллера приложения
@@ -494,6 +539,41 @@ export class Bot<
     readonly #deliveryDedup: DeliveryDedup;
 
     /**
+     * Регистрирует операцию в реестре close(). Запись удаляется после
+     * завершения — набор не растёт на длинных сессиях. Промису сразу
+     * навешиваются оба обработчика: производный промис никогда не отклоняется,
+     * unhandled rejection из реестра исключён.
+     */
+    #track<T>(promise: Promise<T>): Promise<T> {
+        this.#operations.add(promise);
+        promise.then(
+            () => this.#operations.delete(promise),
+            () => this.#operations.delete(promise),
+        );
+        return promise;
+    }
+
+    /**
+     * Флаг закрытия: устанавливается синхронно в начале `close()`, до любых await.
+     * Новые внешние операции (входящие вебхуки, прямой `run()`) отклоняются
+     * немедленно; продолжения уже принятых (остаток batch, очередь разговоров)
+     * выполняются до конца.
+     */
+    #closing = false;
+    #closePromise: Promise<void> | null = null;
+    #activeOperations = 0;
+    #onOperationsDrained: (() => void) | null = null;
+
+    /**
+     * Принятые доставки вебхуков и асинхронный разбор: close() дожидается
+     * реестра до пустого перед уничтожением плагинов и БД — иначе acked-запрос,
+     * чей HTTP-ответ уже отправлен, продолжал бы работу по уничтоженным
+     * зависимостям. Записи удаляются после завершения операции.
+     */
+    readonly #operations = new Set<Promise<unknown>>();
+    readonly #webhookResponses = new WeakSet<ServerResponse>();
+
+    /**
      * Получение корректного контроллера
      * @param botController — Класс контроллера (если не передан, используется BaseBotController)
      */
@@ -564,7 +644,7 @@ export class Bot<
     constructor(type?: TAppType, botController?: TBotControllerClass<TUserData, TPlatformState>) {
         this.#botControllerClass = this.#getBotController(botController);
         this.#appContext = new AppContext();
-        this.#deliveryDedup = new DeliveryDedup(this.#appContext);
+        this.#deliveryDedup = new DeliveryDedup();
         // Контроллер приводим обратно к дженерикам Bot: TQueueRunner типизирован
         // базовым BotController, чтобы не ломать совместимость Bot<T> с plugin(bot)
         // (см. TQueueRunner). UserQueues контроллер только пробрасывает.
@@ -2105,6 +2185,7 @@ export class Bot<
         queueEntry: IUserQueueEntry | null,
         sessionKey: string | null,
     ): Promise<TRunResult> {
+        this.#activeOperations++;
         try {
             const dbAdapter = this.#appContext.database.adapter
                 ? await this.#getDbAdapter(this.#appContext.database.adapter)
@@ -2190,6 +2271,7 @@ export class Bot<
             if (queueEntry !== null && queueEntry.owner === botController) {
                 queueEntry.owner = null;
             }
+            this.#finishOperation();
         }
     }
 
@@ -2654,6 +2736,15 @@ export class Bot<
         auth: TBotAuth = null,
         clientIp?: string,
     ): Promise<TRunResult> {
+        // Новые внешние операции при закрытии отклоняются; продолжения уже
+        // принятых доставок идут через внутренний #runRequest мимо этой проверки.
+        if (this.#closing) {
+            return Promise.reject(
+                new Error(
+                    'Bot закрывается: новые запросы не принимаются. close() дожидается только уже принятых операций.',
+                ),
+            );
+        }
         // Не async: собственный async-кадр run() стоил аллокаций на каждом запросе.
         // Контракт прежний — ошибка всегда приходит отклонённым промисом.
         try {
@@ -2664,12 +2755,14 @@ export class Bot<
     }
 
     /**
-     * Синхронная часть {@link run}: разбор запроса адаптером и постановка в очередь
-     * пользователя. Ошибки бросает синхронно — run() превращает их в отказ промиса.
+     * Внутренний запуск принятого turn: close() дожидается разбора, очереди
+     * и выполнения. Продолжения batch не проходят проверку внешнего входа.
      * @param appType Тип приложения
      * @param content Входные данные запроса
      * @param auth Авторизационный токен
      * @param clientIp IP-адрес клиента
+     * @param onAckEarly Хук раннего подтверждения: вызывается, когда адаптер
+     *   разрешил ackEarly в setQueryData
      * @returns Промис ответа платформы
      */
     #runRequest(
@@ -2677,6 +2770,27 @@ export class Bot<
         content: string | object | null,
         auth: TBotAuth,
         clientIp: string | undefined,
+        onAckEarly?: (ack: IAckEarly) => void,
+    ): Promise<TRunResult> {
+        return this.#runTurn(appType, content, auth, clientIp, onAckEarly);
+    }
+
+    /**
+     * Синхронная часть {@link run}: разбор запроса адаптером и постановка в очередь
+     * пользователя. Ошибки бросает синхронно — run() превращает их в отказ промиса.
+     * @param appType Тип приложения
+     * @param content Входные данные запроса
+     * @param auth Авторизационный токен
+     * @param clientIp IP-адрес клиента
+     * @param onAckEarly Хук раннего подтверждения
+     * @returns Промис ответа платформы
+     */
+    #runTurn(
+        appType: TAppType | null,
+        content: string | object | null,
+        auth: TBotAuth,
+        clientIp: string | undefined,
+        onAckEarly?: (ack: IAckEarly) => void,
     ): Promise<TRunResult> {
         if (!this.#botControllerClass) {
             const errMsg =
@@ -2715,11 +2829,13 @@ export class Bot<
             platformClass.updateTimeStart(botController);
             const res = platformClass.setQueryData(correctContent, botController);
             if (isPromise(res)) {
-                return (res as Promise<boolean>).then((parsed) =>
-                    this.#afterQueryData(parsed, botController, platformClass),
+                return this.#track(
+                    res.then((parsed) =>
+                        this.#afterQueryData(parsed, botController, platformClass, onAckEarly),
+                    ),
                 );
             }
-            return this.#afterQueryData(res, botController, platformClass);
+            return this.#afterQueryData(res, botController, platformClass, onAckEarly);
         }
         const msg =
             'Не удалось определить платформу, от которой пришел запрос. Дальнейшая обработка невозможна.';
@@ -2732,12 +2848,14 @@ export class Bot<
      * @param parsed Результат `setQueryData`: `false` — адаптер не смог разобрать запрос
      * @param botController Контроллер запроса
      * @param platformClass Адаптер платформы
+     * @param onAckEarly Хук раннего подтверждения
      * @returns Промис ответа платформы
      */
     #afterQueryData(
         parsed: boolean,
         botController: BotController<TUserData, TPlatformState>,
         platformClass: IPlatformAdapter,
+        onAckEarly?: (ack: IAckEarly) => void,
     ): Promise<TRunResult> {
         if (!parsed) {
             const msg =
@@ -2748,6 +2866,12 @@ export class Bot<
         }
         if (botController.platformOptions.sendInInit) {
             return Promise.resolve(botController.platformOptions.sendInInit as TRunResult);
+        }
+        // Раннее подтверждение разрешено адаптером для этого запроса — сообщаем
+        // до постановки в очередь: ожидание очереди не задерживает ack. У sendInInit
+        // приоритет: shortcut уже является ответом, подтверждать нечего.
+        if (onAckEarly && botController.platformOptions.ackEarly) {
+            onAckEarly(botController.platformOptions.ackEarly);
         }
         // Ключ вычисляется после setQueryData: адаптер уже заполнил chatId/threadId.
         const sessionKey = this.#getSessionKey(botController);
@@ -2792,7 +2916,15 @@ export class Bot<
         res: ServerResponse,
         state: IBotResponseState,
         responseCb?: TBotResponseCb,
+        trackResponse = true,
     ): void {
+        if (res.writableEnded || (responseCb && this.#webhookResponses.has(res))) {
+            return;
+        }
+        // Владение фиксируется до callback: async-отправка ещё не завершила сокет.
+        if (responseCb) {
+            this.#webhookResponses.add(res);
+        }
         let result: unknown;
         try {
             result = send(req, res, state, responseCb);
@@ -2809,7 +2941,7 @@ export class Bot<
             typeof result === 'object' &&
             typeof (result as PromiseLike<unknown>).then === 'function'
         ) {
-            (result as Promise<void>).catch((error: unknown) => {
+            const response = (result as Promise<void>).catch((error: unknown) => {
                 this.#appContext.logError(
                     'Bot:webhookHandle(): Пользовательский responseCb завершился ошибкой.',
                     { error },
@@ -2821,6 +2953,9 @@ export class Bot<
                     this.#fallbackSend(res, state);
                 }
             });
+            if (trackResponse) {
+                void this.#track(response);
+            }
         }
     }
 
@@ -2845,7 +2980,16 @@ export class Bot<
         res: ServerResponse,
         responseCb?: TBotResponseCb,
     ): boolean {
-        if (req.method !== 'POST') {
+        const method = req.method ?? '';
+        // GET разрешён только протоколам с ingress-хуком для проверки адреса;
+        // прочие методы ядро не принимает вовсе.
+        if (
+            method !== 'POST' &&
+            !(
+                method === 'GET' &&
+                Object.values(this.#appContext.platforms).some((adapter) => adapter.handleIngress)
+            )
+        ) {
             this.#webhookHandleError(req, res, 400, responseCb);
             return true;
         }
@@ -2863,6 +3007,7 @@ export class Bot<
         code: number,
         responseCb?: TBotResponseCb,
         customBody?: string,
+        trackResponse = true,
     ): void {
         let body = 'Bad Request';
         let statusCode = code;
@@ -2883,6 +3028,9 @@ export class Bot<
             case 404:
                 body = 'Not found';
                 break;
+            case 503:
+                body = 'Service Unavailable';
+                break;
             case 500:
                 body = 'Internal Server Error';
                 break;
@@ -2896,6 +3044,7 @@ export class Bot<
                 defaultSend,
             },
             responseCb,
+            trackResponse,
         );
     }
 
@@ -2961,103 +3110,548 @@ export class Bot<
      *
      * ```
      */
-    public async webhookHandle(
+    public webhookHandle(
         req: IncomingMessage,
         res: ServerResponse,
         responseCb?: TBotResponseCb,
     ): Promise<void> {
-        if (this.#isWebhookError(req, res, responseCb)) {
-            return;
+        // Флаг закрытия проверяется синхронно, до любых await: новые внешние
+        // операции отклоняются, даже если вызывающий не ждёт промис.
+        if (this.#closing) {
+            this.#webhookHandleError(req, res, 503, responseCb, 'Service Unavailable', false);
+            return Promise.resolve();
         }
-        let appType: string | null = null;
-        let delivery: IDelivery | null = null;
-        let serverError = false;
-        try {
-            if (this.#appContext.usedMetric) {
-                this.#appContext.logMetric(EMetric.START_WEBHOOK, Date.now(), {});
-            }
-            const startTimer = this.#appContext.usedMetric ? performance.now() : 0;
-            const data = await readRequestData(req);
-            const query = JSON.parse(data) as string | null;
-            if (!query) {
-                return this.#webhookHandleError(req, res, 400, responseCb);
-            }
-            const auth = getBearerToken(req.headers?.authorization);
+        if (this.#isWebhookError(req, res, responseCb)) {
+            return Promise.resolve();
+        }
+        // Вся обработка доставки — одна принятая операция: ingress, чтение тела,
+        // очередь и весь последовательный цикл batch. close() дожидается её.
+        return this.#webhookHandleImpl(req, res, responseCb);
+    }
 
-            appType = this.#getAppType(query, req.headers);
-            const platformAdapter = appType ? this.#appContext.platforms[appType] : undefined;
-            if (appType && platformAdapter) {
-                if (!platformAdapter.isCorrectQuery(data, req.headers, query)) {
-                    // В лог уходит только мета-информация: сериализация всего
-                    // req/res тащила бы в логи сырые sockets и заголовки с cookies.
-                    this.#appContext.logError(
-                        `Bot:webhookHandle(): Для платформы "${appType}", пришел запрос с неверным токеном. Дальнейшая обработка запроса остановлена.`,
-                        {
-                            method: req.method,
-                            url: req.url,
-                            // Маскируем потенциально чувствительные заголовки явно
-                            remoteAddress: req.socket?.remoteAddress,
-                            userAgent: req.headers?.['user-agent'],
-                        },
-                    );
-                    return this.#webhookHandleError(req, res, 401, responseCb);
-                }
-                const accepted = await this.#deliveryDedup.accept(platformAdapter, query, data);
-                if (accepted === false) {
-                    return this.#sendWebhookResponse(
-                        req,
-                        res,
-                        { statusCode: 200, body: 'ok', defaultSend },
-                        responseCb,
-                    );
-                }
-                delivery = accepted;
+    /**
+     * Реализация {@link webhookHandle}: pipeline ingress → верификация →
+     * дедупликация → (batch | run) → ack → ответ. Ровно один владелец
+     * HTTP-ответа: после раннего подтверждения последующие ответы не отправляются.
+     * TODO(perf): исследовать остаточный overhead JSON-входа; стенд — benchmark/comparison/ingress.js.
+     */
+    async #webhookHandleImpl(
+        req: IncomingMessage,
+        res: ServerResponse,
+        responseCb?: TBotResponseCb,
+    ): Promise<void> {
+        const exchange: IWebhookExchange = {
+            req,
+            res,
+            responseCb,
+            receiptMs: Date.now(),
+            startTimer: 0,
+            appType: null,
+            adapter: undefined,
+            query: null,
+            delivery: null,
+            serverError: false,
+            queryParsed: false,
+            acked: false,
+            ackContext: null,
+        };
+        let clientAbort: WebhookClientSignal | null = null;
+        const getClientSignal = (): AbortSignal =>
+            (clientAbort ??= new WebhookClientSignal(res)).signal;
+        this.#activeOperations++;
+        try {
+            exchange.startTimer = this.#startWebhookTimer();
+            const data = await readRequestData(req);
+            const auth = getBearerToken(req.headers?.authorization);
+            const clientIp = req.socket?.remoteAddress;
+            const routed = routeIngress(this.#appContext.platforms, req, data);
+            const ingress = isPromise(routed) ? await routed : routed;
+            if (!this.#resolveWebhookInput(exchange, data, ingress)) {
+                return;
             }
-            const result = await this.run(appType, query, auth, req.socket?.remoteAddress);
-            const statusCode = result === 'notFound' ? 404 : 200;
+            const split = exchange.adapter?.splitDelivery?.(exchange.query);
+            if (split !== null && split !== undefined && exchange.adapter) {
+                return await this.#processBatchDelivery(
+                    this.#createBatchDelivery(exchange, split, getClientSignal, auth, clientIp),
+                );
+            }
+            if (exchange.appType && exchange.adapter) {
+                const acceptance = this.#deliveryDedup.accept(
+                    exchange.adapter,
+                    exchange.query,
+                    data.text,
+                    getClientSignal,
+                );
+                const accepted = isPromise(acceptance) ? await acceptance : acceptance;
+                if (!this.#acceptWebhookDelivery(exchange, accepted)) {
+                    return;
+                }
+            }
+            const result = await this.#runRequest(
+                exchange.appType,
+                exchange.query,
+                auth,
+                clientIp,
+                (ack) => {
+                    exchange.ackContext = this.#scheduleWebhookAck(exchange, ack);
+                },
+            );
+            this.#completeWebhookTurn(exchange, result);
+        } catch (error) {
+            exchange.serverError = this.#handleWebhookFailure(exchange, error);
+        } finally {
+            (clientAbort as WebhookClientSignal | null)?.dispose();
+            exchange.ackContext?.dispose();
+            this.#deliveryDedup.finish(exchange.delivery, !exchange.serverError);
+            this.#finishOperation();
+        }
+    }
+
+    /** Фиксирует принятую доставку либо завершает повтор готовым подтверждением. */
+    #acceptWebhookDelivery(
+        exchange: IWebhookExchange,
+        accepted: IDelivery | IDuplicateDelivery | null,
+    ): boolean {
+        if (accepted && 'duplicate' in accepted) {
+            this.#sendAckResponse(
+                exchange.req,
+                exchange.res,
+                accepted.respond,
+                exchange.responseCb,
+            );
+            return false;
+        }
+        exchange.delivery = accepted;
+        return true;
+    }
+
+    /** Разрешает ingress или JSON-вход и завершает challenge/отказы до запуска логики. */
+    #resolveWebhookInput(
+        exchange: IWebhookExchange,
+        data: IRequestData,
+        ingress: Awaited<ReturnType<typeof routeIngress>>,
+    ): boolean {
+        if (ingress?.result.ack) {
             if (this.#appContext.usedMetric) {
-                this.#appContext.logMetric(EMetric.END_WEBHOOK, performance.now() - startTimer, {
-                    appType,
-                    success: statusCode === 200,
-                });
+                this.#recordWebhookEnd(
+                    ingress.appType,
+                    exchange.startTimer,
+                    (ingress.result.ack.statusCode ?? 200) < 400,
+                );
             }
+            this.#sendAckResponse(
+                exchange.req,
+                exchange.res,
+                ingress.result.ack,
+                exchange.responseCb,
+            );
+            return false;
+        }
+        exchange.query = ingress ? ingress.result.query! : JSON.parse(data.text);
+        // Ingress-адаптер по контракту возвращает payload; null вместо него —
+        // нарушение контракта, такому запросу честный 400, а не путь через #runTurn
+        if (!exchange.query) {
+            this.#webhookHandleError(exchange.req, exchange.res, 400, exchange.responseCb);
+            return false;
+        }
+        exchange.appType = ingress
+            ? ingress.appType
+            : this.#getAppType(exchange.query, exchange.req.headers);
+        exchange.adapter = ingress
+            ? ingress.adapter
+            : exchange.appType
+              ? this.#appContext.platforms[exchange.appType]
+              : undefined;
+        // Ingress уже проверил подлинность; повторная проверка нужна только JSON-пути.
+        if (
+            !ingress &&
+            exchange.adapter &&
+            !this.#verifyWebhookQuery(
+                exchange.appType!,
+                exchange.adapter,
+                exchange.req,
+                data.text,
+                exchange.query,
+            )
+        ) {
+            this.#webhookHandleError(exchange.req, exchange.res, 401, exchange.responseCb);
+            return false;
+        }
+        exchange.queryParsed = true;
+        return true;
+    }
+
+    /** Формирует контекст пачки только для адаптеров, разделяющих доставку на события. */
+    #createBatchDelivery(
+        exchange: IWebhookExchange,
+        split: unknown[] | ISplitDeliveryResult,
+        clientAbort: () => AbortSignal,
+        auth: TBotAuth,
+        clientIp: string | undefined,
+    ): IBatchDelivery {
+        return {
+            req: exchange.req,
+            res: exchange.res,
+            responseCb: exchange.responseCb,
+            appType: exchange.appType!,
+            adapter: exchange.adapter!,
+            auth,
+            clientIp,
+            startTimer: exchange.startTimer,
+            deadlineMs: this.#getAckDeadlineFor(exchange.adapter, exchange.receiptMs),
+            receiptMs: exchange.receiptMs,
+            split,
+            clientAbort,
+        };
+    }
+
+    /** Завершает принятую операцию и будит close(), когда активных операций больше нет. */
+    #finishOperation(): void {
+        if (--this.#activeOperations === 0 && this.#onOperationsDrained) {
+            this.#onOperationsDrained();
+            this.#onOperationsDrained = null;
+        }
+    }
+
+    #startWebhookTimer(): number {
+        if (!this.#appContext.usedMetric) {
+            return 0;
+        }
+        this.#appContext.logMetric(EMetric.START_WEBHOOK, Date.now(), {});
+        return performance.now();
+    }
+
+    #recordWebhookEnd(appType: string | null, startTimer: number, success: boolean): void {
+        this.#appContext.logMetric(EMetric.END_WEBHOOK, performance.now() - startTimer, {
+            appType,
+            success,
+        });
+    }
+
+    /** Проверяет legacy JSON-подпись, не записывая тело и секретные заголовки в лог. */
+    #verifyWebhookQuery(
+        appType: string,
+        adapter: IPlatformAdapter,
+        req: IncomingMessage,
+        body: string,
+        query: TBotContent,
+    ): boolean {
+        if (adapter.isCorrectQuery(body, req.headers, query)) {
+            return true;
+        }
+        this.#appContext.logError(
+            `Bot:webhookHandle(): Для платформы "${appType}", пришел запрос с неверным токеном. Дальнейшая обработка запроса остановлена.`,
+            {
+                method: req.method,
+                url: req.url,
+                remoteAddress: req.socket?.remoteAddress,
+                userAgent: req.headers?.['user-agent'],
+            },
+        );
+        return false;
+    }
+
+    /** Разрешённый адаптером ack: таймер и уведомление ожидающих повторов. */
+    #scheduleWebhookAck(exchange: IWebhookExchange, ack: IAckEarly): IAckContext {
+        const { req, res, responseCb, appType, adapter, receiptMs, delivery } = exchange;
+        const context = createAckContext(this.#getAckDeadlineFor(adapter, receiptMs), receiptMs);
+        context.mark(ack);
+        context.promise
+            .then((allowed) => {
+                exchange.acked = true;
+                this.#deliveryDedup.setDeliveryAck(delivery, allowed);
+                if (this.#appContext.usedMetric) {
+                    this.#appContext.logMetric(EMetric.WEBHOOK_ACK_EARLY, 1, { appType });
+                }
+                this.#sendAckResponse(req, res, allowed, responseCb);
+            })
+            .catch((error: unknown) => {
+                this.#appContext.logError('Bot:webhookHandle(): Ошибка отправки раннего ack.', {
+                    error,
+                });
+            });
+        return context;
+    }
+
+    /** Завершает метрики и отправляет результат, если ранний ack ещё не занял ответ. */
+    #completeWebhookTurn(exchange: IWebhookExchange, result: TRunResult): void {
+        if (exchange.ackContext && exchange.ackContext.blocked() && this.#appContext.usedMetric) {
+            this.#appContext.logMetric(EMetric.WEBHOOK_ACK_BLOCKED, 1, {
+                appType: exchange.appType,
+            });
+        }
+        const statusCode = result === 'notFound' ? 404 : 200;
+        if (this.#appContext.usedMetric && exchange.startTimer) {
+            this.#appContext.logMetric(
+                EMetric.END_WEBHOOK,
+                performance.now() - exchange.startTimer,
+                {
+                    appType: exchange.appType,
+                    success: statusCode === 200,
+                },
+            );
+        }
+        if (!exchange.acked && !exchange.res.writableEnded) {
             return this.#sendWebhookResponse(
-                req,
-                res,
+                exchange.req,
+                exchange.res,
                 {
                     statusCode,
                     body: result,
                     defaultSend,
                 },
+                exchange.responseCb,
+            );
+        }
+        // Ack уже ушёл: turn завершился, его результат доставляется
+        // native-способом (чат-платформы отвечают через API).
+    }
+
+    /** Классифицирует отказ до/после разбора; возвращает признак повторяемой серверной ошибки. */
+    #handleWebhookFailure(exchange: IWebhookExchange, error: unknown): boolean {
+        const canRespond = !exchange.acked && !exchange.res.writableEnded;
+        if (error instanceof SyntaxError && !exchange.queryParsed) {
+            this.#appContext.logError(
+                `Bot:webhookHandle(): Невозможно распарсить тело запроса как JSON. Убедитесь, что платформа "${exchange.appType}" отправляет корректные данные: ${error.message}`,
+                { file: 'Bot:webhookHandle()', error },
+            );
+            if (canRespond) {
+                this.#webhookHandleError(exchange.req, exchange.res, 422, exchange.responseCb);
+            }
+            return false;
+        }
+        if (error instanceof BotBadRequestError) {
+            if (canRespond) {
+                this.#webhookHandleError(
+                    exchange.req,
+                    exchange.res,
+                    400,
+                    exchange.responseCb,
+                    'Bad Request',
+                );
+            }
+            return false;
+        }
+        this.#appContext.logError(
+            `Bot:webhookHandle(): Произошла ошибка при работе приложения для платформы "${exchange.appType}": ${error instanceof Error ? error.message : String(error)}`,
+            { error },
+        );
+        if (canRespond) {
+            this.#webhookHandleError(exchange.req, exchange.res, 500, exchange.responseCb);
+        }
+        return true;
+    }
+
+    /**
+     * Отправляет ответ раннего подтверждения (или повтора) с заголовками.
+     * @param req HTTP-запрос
+     * @param res HTTP-ответ
+     * @param ack Дескриптор подтверждения: статус, тело, заголовки
+     * @param responseCb Пользовательская обработка ответа
+     */
+    #sendAckResponse(
+        req: IncomingMessage,
+        res: ServerResponse,
+        ack: { statusCode?: number; body?: TBotContent; headers?: Record<string, string> } | null,
+        responseCb?: TBotResponseCb,
+    ): void {
+        if (ack === null) {
+            return;
+        }
+        this.#sendWebhookResponse(
+            req,
+            res,
+            {
+                statusCode: ack.statusCode ?? 200,
+                body: ack.body ?? 'ok',
+                ...(ack.headers ? { headers: ack.headers } : {}),
+                defaultSend,
+            },
+            responseCb,
+        );
+    }
+
+    /**
+     * Эффективный ack-дедлайн платформы для конкретного запроса: минимум из
+     * конфигурации `webhookAckTimeout` и протокольного срока адаптера
+     * (`getAckDeadline`). Ни один не задан — `null`, deadline-подтверждение
+     * невозможно. Дедлайн — отдельное понятие и на `getResponseTimeout`
+     * (очередь голосовых платформ) не влияет.
+     * @param adapter Адаптер распознанной платформы
+     * @param receiptMs Момент начала приёма запроса
+     * @returns Абсолютный дедлайн (`Date.now()`-шкала) или `null`
+     */
+    #getAckDeadlineFor(adapter: IPlatformAdapter | undefined, receiptMs: number): number | null {
+        const config = this.#appContext.appConfig.webhookAckTimeout;
+        let deadline = typeof config === 'number' && config > 0 ? receiptMs + config : null;
+        const protocol = adapter?.getAckDeadline?.() ?? null;
+        if (protocol !== null && protocol > 0) {
+            deadline =
+                deadline === null ? receiptMs + protocol : Math.min(deadline, receiptMs + protocol);
+        }
+        return deadline;
+    }
+
+    /**
+     * Гонит работу против раннего подтверждения. Ошибка работы превращается
+     * в результат гонки — unhandled rejection из параллельной ветки гонки
+     * недопустим. После отправки ack работа дожидается до конца: от исхода
+     * зависит дедупликация.
+     * @param work Промис работы (turn или цикл batch)
+     * @param ackContext Контекст раннего подтверждения
+     * @returns Разрешённый ack или `null`, если работа завершилась раньше
+     */
+    #awaitWorkWithAck(work: Promise<unknown>, ackContext: IAckContext): Promise<IAckEarly | null> {
+        // Резолв по первому исходу: подтверждение отправляется вызвающим сразу,
+        // работа дожидается отдельно — ack не может ждать завершения handler'а.
+        return new Promise((resolve) => {
+            const completed = (): void => resolve(null);
+            ackContext.promise.then(resolve, completed);
+            work.then(completed, completed);
+        });
+    }
+
+    /**
+     * Batch-конверт: одно HTTP-тело несёт несколько логических событий.
+     * Подпись проверена по исходному конверту ДО разделения; события
+     * обрабатываются строго последовательно (setQueryData до очереди и
+     * асинхронно — параллельный запуск не гарантирует порядок). Сбой одного
+     * события не останавливает остальные; HTTP-ответ отправляется один раз.
+     */
+    async #processBatchDelivery(params: IBatchDelivery): Promise<void> {
+        const { req, res, responseCb, appType, deadlineMs } = params;
+        const split = params.split;
+        const events = Array.isArray(split) ? split : split.events;
+        const envelopeAck = Array.isArray(split) ? undefined : split.ack;
+        let ackContext: IAckContext | null = null;
+        let acked = false;
+        if (events.length === 0) {
+            // Конверт без событий — пустое подтверждение.
+            return this.#sendAckResponse(req, res, envelopeAck ?? {}, responseCb);
+        }
+        try {
+            ackContext = createAckContext(deadlineMs, params.receiptMs);
+            // Ack конверта адаптер определяет явно после верификации и разбора
+            // структуры — не по первому событию. Per-request ackEarly событий
+            // для HTTP-ответа не используется (hook не передаётся).
+            if (envelopeAck) {
+                ackContext.mark(envelopeAck);
+            }
+            const loop = this.#runBatchEvents(params, events);
+            const earlyAck = await this.#awaitWorkWithAck(loop, ackContext);
+            if (earlyAck) {
+                acked = true;
+                if (this.#appContext.usedMetric) {
+                    this.#appContext.logMetric(EMetric.WEBHOOK_ACK_EARLY, 1, { appType });
+                }
+                this.#sendAckResponse(req, res, earlyAck, responseCb);
+            } else if (ackContext.blocked()) {
+                if (this.#appContext.usedMetric) {
+                    this.#appContext.logMetric(EMetric.WEBHOOK_ACK_BLOCKED, 1, { appType });
+                }
+            }
+            // Цикл дожидается после ack: сбои событий уже обработаны внутри.
+            const retryable = await loop;
+            this.#completeBatchDelivery(params, acked, envelopeAck, retryable);
+        } finally {
+            ackContext?.dispose();
+        }
+    }
+
+    /** Завершает метрики пачки и выбирает единственный итоговый ответ конверта. */
+    #completeBatchDelivery(
+        params: IBatchDelivery,
+        acked: boolean,
+        envelopeAck: IAckEarly | undefined,
+        retryable: number,
+    ): void {
+        const { req, res, responseCb, appType, adapter, startTimer } = params;
+        if (this.#appContext.usedMetric && startTimer) {
+            this.#appContext.logMetric(EMetric.END_WEBHOOK, performance.now() - startTimer, {
+                appType,
+                success: retryable === 0,
+            });
+        }
+        if (acked || res.writableEnded) {
+            // Ack уже отправлен: ошибки обработаны в приложении (лог и
+            // метрика), повтор платформы на весь конверт не предусмотрен.
+            return;
+        }
+        if (retryable > 0) {
+            // Сигнал повторной доставки: успешные события при повторе
+            // пропускаются по per-event дедупликации. Переопределяется
+            // адаптером, если протокол требует успешного HTTP-ответа
+            // даже при отказе прикладной обработки.
+            const refused = adapter.getRetryResponse?.() ?? null;
+            return this.#sendAckResponse(
+                req,
+                res,
+                {
+                    statusCode: refused?.statusCode ?? 500,
+                    body: refused?.body ?? 'Internal Server Error',
+                },
                 responseCb,
             );
-        } catch (error) {
-            if (error instanceof SyntaxError) {
-                this.#appContext.logError(
-                    `Bot:webhookHandle(): Невозможно распарсить тело запроса как JSON. Убедитесь, что платформа "${appType}" отправляет корректные данные: ${error.message}`,
-                    {
-                        file: 'Bot:webhookHandle()',
-                        error,
-                    },
-                );
-                return this.#webhookHandleError(req, res, 422, responseCb);
-            }
-            if (error instanceof BotBadRequestError) {
-                // Некорректный запрос — 400, см. BotBadRequestError. Доставка считается
-                // обработанной: повтор того же запроса подтвердится 200 без обработки.
-                return this.#webhookHandleError(req, res, 400, responseCb, 'Bad Request');
-            }
-            this.#appContext.logError(
-                `Bot:webhookHandle(): Произошла ошибка при работе приложения для платформы "${appType}": ${error instanceof Error ? error.message : String(error)}`,
-                {
-                    error,
-                },
-            );
-            serverError = true;
-            return this.#webhookHandleError(req, res, 500, responseCb);
-        } finally {
-            this.#deliveryDedup.finish(delivery, !serverError);
         }
+        // Все события processed/rejected/skipped — подтверждение конверта.
+        return this.#sendAckResponse(req, res, envelopeAck ?? {}, responseCb);
+    }
+
+    /** Выполняет события последовательно и считает только временные отказы. */
+    async #runBatchEvents(params: IBatchDelivery, events: unknown[]): Promise<number> {
+        const { appType, adapter, auth, clientIp, clientAbort } = params;
+        let retryable = 0;
+        for (const event of events) {
+            if (event === null || typeof event !== 'object') {
+                // Событие-не-объект в пачке — некорректное: пропускаем
+                // без дедупликации (доставки у него нет).
+                this.#appContext.logWarn(
+                    `Bot:batch(): событие конверта платформы "${appType}" не является JSON-объектом и пропущено.`,
+                    { platform: appType },
+                );
+                continue;
+            }
+            const accepted = await this.#deliveryDedup.acceptEvent(adapter, event, clientAbort);
+            if (accepted && 'duplicate' in accepted) {
+                if (accepted.respond === null || accepted.respond.statusCode >= 400) {
+                    retryable++;
+                }
+                // Событие уже обработано или его исходная операция
+                // подтверждена ранним ack — пропускаем без повторной логики.
+                continue;
+            }
+            try {
+                await this.#runRequest(appType, event, auth, clientIp);
+                this.#deliveryDedup.finish(accepted, true);
+            } catch (error) {
+                if (error instanceof BotBadRequestError) {
+                    // Некорректное событие: повтор бесполезен, доставка
+                    // считается обработанной.
+                    this.#deliveryDedup.finish(accepted, true);
+                    this.#appContext.logWarn(
+                        `Bot:batch(): событие конверта платформы "${appType}" отклонено как некорректное: ${error.message}`,
+                        { platform: appType, error },
+                    );
+                    continue;
+                }
+                // Временная ошибка: запись дедупликации забывается —
+                // повтор доставит событие заново. Соседние события не
+                // останавливаются.
+                this.#deliveryDedup.finish(accepted, false);
+                retryable++;
+                if (this.#appContext.usedMetric) {
+                    this.#appContext.logMetric(EMetric.TURN_BATCH_FAILED, 1, {
+                        appType,
+                    });
+                }
+                this.#appContext.logError(
+                    `Bot:batch(): событие конверта платформы "${appType}" завершилось ошибкой: ${error instanceof Error ? error.message : String(error)}`,
+                    { platform: appType, error },
+                );
+            }
+        }
+
+        return retryable;
     }
 
     /**
@@ -3101,7 +3695,24 @@ export class Bot<
      * };
      * ```
      */
-    public async webhookEvent(
+    public webhookEvent(
+        data: string | object | null,
+        headers: Record<string, unknown> = {},
+        clientIp?: string,
+    ): Promise<IWebhookEventResult> {
+        // Флаг закрытия — синхронно: новые внешние операции отклоняются сразу.
+        if (this.#closing) {
+            return Promise.resolve({ statusCode: 503, body: 'Service Unavailable' });
+        }
+        return this.#track(this.#webhookEventImpl(data, headers, clientIp));
+    }
+
+    /**
+     * Реализация {@link webhookEvent}: JSON-путь без ingress-хука. Serverless-платформа
+     * не расширяется в 3.2: после возврата ответа процесс может быть заморожен,
+     * фоновое продолжение turn'а (ackEarly) и ingress там бессмысленны.
+     */
+    async #webhookEventImpl(
         data: string | object | null,
         headers: Record<string, unknown> = {},
         clientIp?: string,
@@ -3127,25 +3738,7 @@ export class Bot<
             return { statusCode: 400, body: 'Empty request' };
         }
 
-        // Имена HTTP-заголовков регистронезависимы. Node отдаёт их в нижнем регистре,
-        // а Yandex Cloud Functions и API Gateway — как прислал клиент
-        // (`X-Telegram-Bot-Api-Secret-Token`). Адаптеры ищут заголовки подписи
-        // в нижнем регистре, поэтому приводим имена к нему.
-        const normalizedHeaders: Record<string, unknown> = {};
-        for (const name in headers) {
-            const lowerName = name.toLowerCase();
-            // Прототипные ключи не копируем: заголовки serverless-события приходят
-            // от отправителя запроса, а присваивание по ключу __proto__ подменяло
-            // прототип объекта и подсовывало проверким адаптеров чужие значения.
-            if (
-                lowerName === '__proto__' ||
-                lowerName === 'constructor' ||
-                lowerName === 'prototype'
-            ) {
-                continue;
-            }
-            normalizedHeaders[lowerName] = headers[name];
-        }
+        const normalizedHeaders = normalizeWebhookHeaders(headers);
 
         const auth = getBearerToken(normalizedHeaders.authorization);
 
@@ -3166,7 +3759,12 @@ export class Bot<
                 query,
                 data ?? query,
             );
-            if (accepted === false) {
+            if (accepted && 'duplicate' in accepted) {
+                // Повтор доставки: подтверждение протокола или ответ-отказ
+                // (предел ожидания истёк без разрешения раннего ack).
+                if (accepted.respond) {
+                    return accepted.respond;
+                }
                 return { statusCode: 200, body: 'ok' };
             }
             delivery = accepted;
@@ -3174,7 +3772,7 @@ export class Bot<
 
         let serverError = false;
         try {
-            const result = await this.run(appType, query, auth, clientIp);
+            const result = await this.#runRequest(appType, query, auth, clientIp);
             return { statusCode: result === 'notFound' ? 404 : 200, body: result };
         } catch (error) {
             if (error instanceof BotBadRequestError) {
@@ -3210,6 +3808,7 @@ export class Bot<
      * @param {number} port - Порт
      * @param responseCb - Callback, для пользовательской обработки ответа пользователю. Стоит использовать в том случае, если есть необходимость переопределить стандартный ответ фреймворка.
      * @returns {Server} Экземпляр http.Server для управления сервером
+     * @throws {Error} Если начат close(): для нового запуска нужен новый Bot.
      *
      * @example
      * ```ts
@@ -3248,6 +3847,9 @@ export class Bot<
         port: number = 3000,
         responseCb?: TBotResponseCb,
     ): Server {
+        if (this.#closing) {
+            throw new Error('Bot закрывается: запуск HTTP-сервера запрещён. Создайте новый Bot.');
+        }
         this.#webhookServer ??= new WebhookServer(
             this.#appContext,
             (req, res, cb) => this.webhookHandle(req, res, cb),
@@ -3279,7 +3881,7 @@ export class Bot<
      *   (по умолчанию — все подключённые адаптеры с поддержкой polling).
      * @returns Промис, который выполняется, когда polling остановлен: {@link stopPolling},
      *   {@link close}, сигнал SIGINT/SIGTERM или отказ всех платформ (причина — в логе).
-     *   Отклоняется, если ни один выбранный адаптер не поддерживает polling.
+     *   Отклоняется, если ни один выбранный адаптер не поддерживает polling или начат close().
      *
      * @example
      * ```ts
@@ -3301,9 +3903,14 @@ export class Bot<
      * ```
      */
     public startPolling(options: IPollingOptions = {}): Promise<void> {
+        if (this.#closing) {
+            return Promise.reject(
+                new Error('Bot закрывается: запуск long polling запрещён. Создайте новый Bot.'),
+            );
+        }
         this.#pollingRunner ??= new PollingRunner(
             this.#appContext,
-            (appType, update) => this.run(appType, update),
+            (appType, update) => this.#runRequest(appType, update, null, undefined),
             () => this.#shutdownSignals.ensure(),
         );
         return this.#pollingRunner.start(options);
@@ -3388,13 +3995,19 @@ export class Bot<
      * все активные асинхронные операции, связанные с жизненным циклом приложения.
      *
      * Порядок завершения:
-     * 1. сервер перестаёт принимать новые соединения (синхронно);
-     * 2. останавливается long polling — обрываются запросы за обновлениями,
+     * 1. флаг закрытия устанавливается синхронно — новые внешние операции
+     *    (входящие вебхуки, прямой `run()`) отклоняются сразу;
+     * 2. сервер перестаёт принимать новые соединения (синхронно);
+     * 3. останавливается long polling — обрываются запросы за обновлениями,
      *    уже полученная пачка обрабатывается до конца;
-     * 3. дожидается выполнения `destroy()` всех плагинов (транспорты закрывают
+     * 4. дожидается принятых операций до пустого реестра: продолжения
+     *    уже принятых доставок (остаток batch, очередь разговоров, acked-запросы
+     *    с уже отправленным HTTP-ответом), включая async responseCb, завершаются до уничтожения их
+     *    зависимостей;
+     * 5. дожидается выполнения `destroy()` всех плагинов (транспорты закрывают
      *    соединения, сохраняют позицию). Ошибка `destroy()` логируется,
      *    но не отменяет завершение остальных;
-     * 4. очищаются memory-сессии и закрывается БД (`destroy()` DB-адаптера).
+     * 6. очищаются memory-сессии и закрывается БД (`destroy()` DB-адаптера).
      *
      * Асинхронный `destroy()` плагина, который никогда не завершится, удержит и `close()`:
      * встроенного предела ожидания нет. Страховочный таймер graceful shutdown включается
@@ -3413,7 +4026,19 @@ export class Bot<
      * await bot.close();
      * ```
      */
-    public async close(): Promise<void> {
+    public close(): Promise<void> {
+        if (this.#closePromise) {
+            // Graceful shutdown может взвести страховку выхода после drain.
+            this.#shutdownSignals.remove();
+            return this.#closePromise;
+        }
+        return (this.#closePromise ??= this.#closeImpl());
+    }
+
+    async #closeImpl(): Promise<void> {
+        // Флаг закрытия — синхронно, до любых await: входящие вебхуки и прямой
+        // run() отказываются немедленно, пока идут остановка источников и дрейн.
+        this.#closing = true;
         // close() сервера внутри вызывает server.close() синхронно, до первого await:
         // сервер перестаёт принимать соединения сразу, даже если вызывающий не ждёт close().
         const serverClosed = this.#webhookServer?.close();
@@ -3421,6 +4046,22 @@ export class Bot<
         // Дожидаемся завершения активных запросов — иначе процесс может
         // завершиться до того, как сервер отпустит сокеты.
         await serverClosed;
+        // Приём новых внешних операций закрыт — реестр пополняется только
+        // продолжениями принятых (остаток batch, очередь разговоров). Дрейн до
+        // пустого: снимок текущих промисов недостаточен, продолжения добавляются
+        // позже (например, acked-запрос, чей HTTP-ответ уже отправлен, и события
+        // batch, ещё не дошедшие до своей очереди).
+        await this.#userQueues.drain();
+        while (this.#operations.size > 0 || this.#activeOperations > 0) {
+            if (this.#operations.size > 0) {
+                await Promise.allSettled([...this.#operations]);
+            }
+            if (this.#activeOperations > 0) {
+                await new Promise<void>((resolve) => {
+                    this.#onOperationsDrained = resolve;
+                });
+            }
+        }
         // Удаляем обработчики сигналов
         this.#shutdownSignals.remove();
         // Также необходимо почистить все подключенные плагины.
