@@ -135,6 +135,18 @@ describe('Bot.startPolling()', () => {
         await bot.close();
     });
 
+    it('считает null после отмены штатной остановкой', async () => {
+        const adapter = new ScriptedAdapter([]);
+        jest.spyOn(adapter, 'getUpdates').mockImplementation((signal) =>
+            blockUntilAbort(signal).catch(() => null),
+        );
+        const { bot, errors } = createBot(adapter);
+        const stopped = expect(bot.startPolling()).resolves.toBeUndefined();
+        await bot.stopPolling();
+        await stopped;
+        expect(errors).toEqual([]);
+    });
+
     it('после ошибки запроса повторяет его с паузой и пишет причину в лог', async () => {
         const adapter = new ScriptedAdapter([new Error('network down'), [tgUpdate(1, 1, 'ok')]]);
         const { bot, errors } = createBot(adapter);
@@ -148,11 +160,14 @@ describe('Bot.startPolling()', () => {
         await bot.close();
     });
 
-    it('останавливает цикл, когда адаптер вернул null', async () => {
+    it('полный отказ всех циклов отклоняет startPolling с причиной', async () => {
         const adapter = new ScriptedAdapter([null]);
         const { bot, errors } = createBot(adapter);
 
-        await expect(bot.startPolling()).resolves.toBeUndefined();
+        // Единственная платформа не может получать обновления — это полный отказ,
+        // а не штатная остановка: вызывающий должен иметь возможность сообщить
+        // об ошибке (в т.ч. выставить ненулевой код выхода).
+        await expect(bot.startPolling()).rejects.toThrow('не может получать обновления');
         expect(adapter.calls).toBe(1);
         expect(errors.some((e) => e.includes('long polling "telegram" остановлен'))).toBe(true);
         await bot.close();

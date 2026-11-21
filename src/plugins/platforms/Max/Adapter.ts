@@ -20,6 +20,7 @@ import {
     tryParse,
     verifyPlainSecret,
 } from '../Base/utils';
+import { queryExampleUserId } from '../Base/queryExampleUserId';
 
 type IMaxRequestData = Record<string, unknown> & {
     callbackId?: string;
@@ -350,15 +351,17 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
     }
 
     /**
-     * Заполняет контроллер данными служебного события MAX без автоматического ответа.
+     * Разбирает служебный апдейт MAX: `bot_started` — событие start (в конвейере,
+     * приветствие), `message_edited` — eventType для addEvent (в конвейере без
+     * автоответа), остальные — подтверждение sendInInit без бизнес-логики.
      */
     #setServiceData(query: IMaxRequestContent, controller: BotController): void {
-        controller.userId = query.user?.user_id ?? 0;
         // bot_started — пользователь нажал «Начать»: это первое касание, и ему
         // отвечают приветствием (как conversation_started у Viber или RUN_APP у
         // SmartApp), поэтому skipAutoReply не ставится.
         // Параметр deep-link приходит в payload события.
         if (query.update_type === 'bot_started') {
+            controller.userId = query.user?.user_id ?? 0;
             controller.eventType = 'start';
             controller.userCommand = '';
             controller.messageId = 0;
@@ -370,15 +373,25 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
             }
             return;
         }
-        // Остальные служебные события ответа не требуют, но несут тип для
-        // addEvent: message_edited — редактирование. Прочие (bot_added,
-        // dialog_*) пока не имеют универсального события ('message').
-        controller.skipAutoReply = true;
-        switch (query.update_type) {
-            case 'message_edited':
-                controller.eventType = 'message_edited';
-                break;
+        // Служебные апдейты без универсального события подтверждаются до очереди и команд.
+        if (query.update_type !== 'message_edited') {
+            controller.skipAutoReply = true;
+            controller.platformOptions.sendInInit = 'ok';
+            if (query.user?.user_id !== undefined) {
+                controller.userId = query.user.user_id;
+            }
+            if (query.chat_id !== undefined) {
+                getPlatformRequestData<IMaxRequestData>(controller, this.platformName).chatId =
+                    query.chat_id;
+                controller.chatId = query.chat_id;
+            }
+            return;
         }
+        // Редактирование обрабатывается через addEvent.
+        controller.skipAutoReply = true;
+        controller.platformOptions.eventHandlersOnly = true;
+        controller.eventType = 'message_edited';
+        controller.userId = query.user?.user_id ?? 0;
         if (query.chat_id !== undefined) {
             getPlatformRequestData<IMaxRequestData>(controller, this.platformName).chatId =
                 query.chat_id;
@@ -563,7 +576,9 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
             update_type: 'message_created',
             message: {
                 sender: {
-                    user_id: +userId,
+                    user_id: queryExampleUserId(userId, this.platformName, (m) =>
+                        this.appContext?.logWarn(m),
+                    ),
                 },
                 body: {
                     text: query,

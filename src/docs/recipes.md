@@ -5,9 +5,9 @@ HTTP-запрос с тайм-аутом, авторизация Алисы, к�
 свои таблицы в БД, рассылка по расписанию, меню из экранов.
 
 Во всех рецептах `bot` — экземпляр `Bot`, созданный и настроенный как в
-[минимальном примере](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/GUIDE#минимальный-рабочий-пример); импорты показаны там, где рецепт
-использует что-то сверх `Bot` и `BotController`. Объяснение понятий — в [руководстве](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/GUIDE),
-полные сигнатуры — в [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/api-reference).
+[минимальном примере](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE#минимальный-рабочий-пример); импорты показаны там, где рецепт
+использует что-то сверх `Bot` и `BotController`. Объяснение понятий — в [руководстве](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE),
+полные сигнатуры — в [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference).
 
 ## Рецепты
 
@@ -189,7 +189,7 @@ bot.addCommand('weather', ['погода'], async (_, bc) => {
 
 То же через встроенный `Request`: тайм-аут (2 секунды по умолчанию) уже стоит, исключений нет — результат проверяется по
 `status`, а в тестах запрос подменяется моком `appContext.httpClient` (пример — в
-[Кастомизации HTTP-слоя](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/http-client#пример-мок-в-тестах)):
+[Кастомизации HTTP-слоя](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/http-client#пример-мок-в-тестах)):
 
 ```ts
 import { Request } from 'umbot';
@@ -208,7 +208,7 @@ bot.addCommand('weather', ['погода'], async (_, bc) => {
 ```
 
 Поля `Request` (тело, заголовки, метод, загрузка файла) — в
-[справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/api-reference#request).
+[справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#request).
 
 ### Рецепт 8: Авторизация Алисы (полный flow)
 
@@ -295,7 +295,7 @@ bot.initBotController(
 >
 > Нажатие кнопки проще обработать через `bot.addAction('buy', cb)`, а кнопку с данными — через
 > `bot.defineAction<{ id: number }>('buy')`: обработчик получит `{ id }` уже разобранным. Payload `'buy'`,
-> `{"action":"buy"}` или `{"command":"buy"}` адаптер превращает в имя действия (см. [справочник API](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/api-reference#действия-кнопок-addaction)).
+> `{"action":"buy"}` или `{"command":"buy"}` адаптер превращает в имя действия (см. [справочник API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#действия-кнопок-addaction)).
 
 ### Рецепт 10: Средство безопасности — rate limiter
 
@@ -491,7 +491,7 @@ bot.addEvent('inline', async (ctx) => {
 
 ### Рецепт 18: Свои таблицы приложения
 
-Своя модель наследуется от `Model` (пример — в [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/api-reference#model)),
+Своя модель наследуется от `Model` (пример — в [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#model)),
 а её таблицу описывает `IDbTableSchema`. Передайте описание в `appConfig.dbTables`: после подключения к БД ядро
 отдаст его в `ensureSchema()` адаптера вместе со встроенными таблицами — SQL-адаптер создаст таблицу и индексы,
 MongoDB — индексы. Отдельный middleware или ручной `connect()` для этого не нужен.
@@ -615,11 +615,11 @@ main().catch((e) => {
 - Таблица UsersData читается целиком — нормально для тысяч пользователей. Для большой базы выберите их на стороне БД:
   с MongoAdapter — `query()` с условием по полю времени, либо храните подписчиков в своей таблице с индексом
   ([рецепт 18](#рецепт-18-свои-таблицы-приложения), условия выборки — в
-  [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/api-reference#условия-where--whereone)).
+  [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#условия-where--whereone)).
 - Повторный запуск не должен слать сообщение второй раз: отметьте отправку (`onResult` у `broadcast`) или выбирайте
   по окну времени, как здесь.
 - Где запускать задачи (сервер, Docker, Yandex Cloud) и почему не `setInterval` внутри бота с несколькими репликами —
-  [Развертывание, «Фоновые задачи»](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/deployment#фоновые-задачи-cron-таймеры-рассылки).
+  [Развертывание, «Фоновые задачи»](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment#фоновые-задачи-cron-таймеры-рассылки).
 
 Не вызывайте `connect()` у самого адаптера: ядро о таком подключении не знает, `bot.close()` его не закроет, а первый
 запрос подключится повторно (у некоторых адаптеров это пересоздаёт пул соединений).
@@ -670,7 +670,7 @@ bot.addCommand('menu', ['меню', '/start'], (_, ctx) => menu.show(ctx));
 - Имена меню и экранов входят в payload кнопки (Telegram принимает до 64 байт) — держите их короткими; о слишком
   длинных `defineMenu` предупредит в логе.
 
-Все параметры — в [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/api-reference#меню-из-экранов-definemenu).
+Все параметры — в [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#меню-из-экранов-definemenu).
 
 ## Сценарии, требующие своей реализации
 
@@ -682,7 +682,7 @@ bot.addCommand('menu', ['меню', '/start'], (_, ctx) => menu.show(ctx));
 В serverless вместо `bot.start()` используйте `bot.webhookEvent(body, headers, clientIp)`: он проверяет подпись
 вебхука и возвращает готовый `{ statusCode, body }` для облачной функции. Проект с готовым обработчиком и скриптом
 деплоя генерирует `npx umbot create from-flow flow.json --usecloud`; ручной обработчик — в
-[Развертывании](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/deployment#serverless).
+[Развертывании](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment#serverless).
 
 ### Account linking с backend-интеграцией
 
@@ -867,7 +867,7 @@ bot.addAction('refresh', async (_, ctx) => {
    пользователю: `bot.send(userId, 'Оплата получена, премиум включён', platform)`.
 4. Платный раздел проверяет дату окончания (`until > Date.now()`), а не флаг — просрочка отработает на первом же
    запросе без фоновых задач. Удобно сделать это своим middleware, который не вызывает `next()` для платных команд
-   без подписки (как писать свои — в [Middleware](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/middleware)).
+   без подписки (как писать свои — в [Middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware)).
 
 ### i18n с плюрализацией
 
@@ -915,4 +915,4 @@ bot.addCommand('repost', ['репост'], async (_, bc) => {
 ### Alice-специфичный сценарий: показать список с пагинацией и обработать выбор
 
 Распространённая задача, для которой нет готового примера. Используйте `Navigation` + `card.addImage` (см. рецепт 6 и
-раздел про карточки в [руководстве](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/GUIDE#card--карточки)).
+раздел про карточки в [руководстве](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE#card--карточки)).

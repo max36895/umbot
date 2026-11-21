@@ -6,7 +6,7 @@
 
 > Начать удобнее с каркаса: `npx umbot add platform <Name>` в корне проекта создаёт
 > `src/platforms/<Name>Adapter.ts` и тест к нему. Каркас компилируется и проходит тест сразу, места под API платформы
-> отмечены `TODO` (подробнее — в [описании CLI](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/cli/README)).
+> отмечены `TODO` (подробнее — в [описании CLI](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/cli/README)).
 
 Адаптер наследуется от базового класса `BasePlatformAdapter<TQuery>` из `umbot/plugins` (в исходниках фреймворка
 класс называется `BasePlatform` — `BasePlatformAdapter` это его публичный алиас при реэкспорте). Для примеров ниже

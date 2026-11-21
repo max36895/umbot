@@ -7,6 +7,7 @@ import { TAppType } from './interfaces/IAppContext';
 import { BotController, IUserData, BaseBotController } from '../controller';
 import { Bot, TBotControllerClass } from './Bot';
 import type { TRunResult } from './interfaces/IBot';
+import type { IButtonType } from '../components/button/Button';
 import { stdin } from '../utils/';
 import { performance } from 'node:perf_hooks';
 
@@ -24,6 +25,33 @@ import { performance } from 'node:perf_hooks';
  * @returns Конфигурация для пользовательского приложения
  */
 export type TUserBotConfigCb = (query: string, userId: string, count: number) => unknown;
+
+/**
+ * Детали ответа бота из `BotTest.simulate(..., { withDetails: true })`.
+ *
+ * `result` — то, что вернул `run()` для платформы (у голосовых это готовый
+ * JSON-ответ), `text`/`tts` — поля контроллера после обработки, `buttons` —
+ * добавленные кнопки в универсальном виде (до платформенной конвертации):
+ * этого достаточно, чтобы ассертить ответ чат-платформы, который сам `run()`
+ * не возвращает ('ok').
+ */
+export interface IBotTestDetails {
+    /** Прямой результат `run()` платформы */
+    result: TRunResult;
+    /** Текст ответа контроллера */
+    text: string;
+    /** TTS-текст ответа контроллера */
+    tts: string | null;
+    /** Добавленные кнопки (до конвертации в формат платформы) */
+    buttons: IButtonType[];
+}
+
+interface ISimulateOptions {
+    platform?: TAppType;
+    userId?: string;
+    count?: number;
+    state?: Record<string, unknown> | string;
+}
 
 /**
  * Параметры для тестирования приложения.
@@ -320,21 +348,38 @@ export class BotTest extends Bot {
      * // а текст ответа доступен через контроллер
      * tester.use(new TelegramAdapter('token'));
      * await tester.simulate('привет', { platform: 'telegram' }); // 'ok'
+     *
+     * // Ассерт ответа чат-платформы без доступа к контроллеру:
+     * const details = await tester.simulate('привет', {
+     *     platform: 'telegram',
+     *     withDetails: true,
+     * });
+     * console.log(details.text); // 'Привет!'
+     * console.log(details.buttons.map((b) => b.title)); // заголовки кнопок
      * ```
      *
      * @param query Текст пользователя (например, "привет")
-     * @param options Параметры симуляции: platform, userId, count, state
-     * @returns Ответ платформы (результат `run()`)
+     * @param options Параметры симуляции: platform, userId, count, state,
+     *   withDetails
+     * @returns Ответ платформы (результат `run()`), либо с `withDetails: true` —
+     *   детали ответа ({@link IBotTestDetails}: результат, текст, TTS и кнопки)
      */
+    public simulate(
+        query: string,
+        options?: ISimulateOptions & { withDetails?: false },
+    ): Promise<TRunResult>;
+    public simulate(
+        query: string,
+        options: ISimulateOptions & { withDetails: true },
+    ): Promise<IBotTestDetails>;
+    public simulate(
+        query: string,
+        options: ISimulateOptions & { withDetails?: boolean },
+    ): Promise<TRunResult | IBotTestDetails>;
     public async simulate(
         query: string,
-        options: {
-            platform?: TAppType;
-            userId?: string;
-            count?: number;
-            state?: Record<string, unknown> | string;
-        } = {},
-    ): Promise<TRunResult> {
+        options: ISimulateOptions & { withDetails?: boolean } = {},
+    ): Promise<TRunResult | IBotTestDetails> {
         const {
             platform = this.appType !== 'auto' ? (this.appType as TAppType) : undefined,
             userId = 'test_user',
@@ -359,12 +404,22 @@ export class BotTest extends Bot {
         // отправляли бы сообщение в API платформы прямо из локального теста
         // (по аналогии с флагом в test(), который выставляется на каждом ходе).
         const oldSkipAutoReply = this._botController.skipAutoReply;
+        this._botController.clearStoreData();
         this._botController.skipAutoReply = true;
         try {
-            return await this.run(
+            const result = await this.run(
                 targetPlatform,
                 typeof content === 'string' ? content : JSON.stringify(content),
             );
+            if (!options.withDetails) {
+                return result;
+            }
+            return {
+                result,
+                text: this._botController.text,
+                tts: this._botController.tts,
+                buttons: this._botController.buttons.buttons,
+            };
         } finally {
             this._botController.skipAutoReply = oldSkipAutoReply;
         }

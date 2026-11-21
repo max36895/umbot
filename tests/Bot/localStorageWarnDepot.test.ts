@@ -54,6 +54,55 @@ describe('Bot: депонирование localStorage-warn', () => {
         expect(storageWarns).toHaveLength(1);
     });
 
+    it('предупреждает при первом переходе на шаг без хранилища', async () => {
+        const bot = new Bot('telegram');
+        const warn = jest.fn();
+        bot.setLogger({ log: jest.fn(), error: jest.fn(), warn });
+        bot.initBotController(WarnDepotController);
+        bot.use(new TelegramAdapter());
+        bot.addStep('next', () => {});
+        bot.addCommand('start', ['start'], (_, ctx) => {
+            ctx.skipAutoReply = true;
+            ctx.thisIntentName = 'next';
+        });
+
+        await bot.run('telegram', tgUpdate('start', 1));
+        await bot.run('telegram', tgUpdate('start', 2));
+        expect(
+            warn.mock.calls.filter(([message]) =>
+                String(message).includes('хранить состояние некуда'),
+            ),
+        ).toHaveLength(1);
+    });
+
+    it.each([false, true])('принимает null из getLocalStorage (async=%s)', async (asyncStorage) => {
+        class NullStorageAdapter extends TelegramAdapter {
+            isLocalStorage(): boolean {
+                return true;
+            }
+
+            getLocalStorage<TStorageResult = unknown>(): TStorageResult | Promise<TStorageResult> {
+                const result = null as TStorageResult;
+                return asyncStorage ? Promise.resolve(result) : result;
+            }
+        }
+
+        const bot = new Bot('telegram');
+        const warn = jest.fn();
+        bot.setLogger({ log: jest.fn(), error: jest.fn(), warn });
+        bot.initBotController(WarnDepotController);
+        bot.use(new NullStorageAdapter());
+        bot.setAppConfig({ isLocalStorage: true });
+
+        await expect(bot.run('telegram', tgUpdate('привет', 1))).resolves.toBe('ok');
+        await expect(bot.run('telegram', tgUpdate('привет', 2))).resolves.toBe('ok');
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledWith(
+            expect.stringContaining('вернул null из getLocalStorage()'),
+            undefined,
+        );
+    });
+
     it('после депонирования запросы обрабатываются без warn (горячий путь чист)', async () => {
         const bot = new Bot('telegram');
         bot.initBotController(WarnDepotController);

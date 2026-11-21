@@ -120,7 +120,7 @@ describe('A3: ingress-хук адаптера', () => {
         expect(trace).toEqual([]);
     });
 
-    it('прочие HTTP-методы отклоняются 400 даже при наличии ingress-адаптера', async () => {
+    it('прочие HTTP-методы отклоняются 404 даже при наличии ingress-адаптера', async () => {
         const adapter = new IngressTestAdapter();
         const bot = createBot(adapter);
         const res = createMockRes();
@@ -128,30 +128,31 @@ describe('A3: ingress-хук адаптера', () => {
             createMockReq('{}', { method: 'PUT', headers: { 'x-test-ingress': '1' } }),
             res,
         );
-        expect(res.statusCode).toBe(400);
+        // У не-POST запроса payload нет по определению: 404 вместо «плохого тела».
+        expect(res.statusCode).toBe(404);
         expect(adapter.ingressCalls).toHaveLength(0);
     });
 
-    it('GET при ingress-адаптере, вернувшем null: JSON-путь на пустом теле даёт 400', async () => {
+    it('GET при ingress-адаптере, вернувшем null: не-POST на JSON-пути даёт 404', async () => {
         const adapter = new IngressTestAdapter();
         const bot = createBot(adapter);
         const res = createMockRes();
         await bot.webhookHandle(createMockReq('', { method: 'GET' }), res);
-        // null — строго «другой протокол»: ядро пробует legacy-путь,
-        // а тот не может разобрать пустое тело
-        expect(res.statusCode).toBe(400);
+        // null — строго «другой протокол», но GET не несёт payload: 404 до
+        // JSON.parse, чтобы пробы мониторинга не получали ошибку разбора тела.
+        expect(res.statusCode).toBe(404);
         expect(adapter.ingressCalls).toHaveLength(1);
         await bot.close();
     });
 
-    it('без ingress-адаптеров GET отклоняется 400, как раньше', async () => {
+    it('без ingress-адаптеров GET отклоняется 404 (не-POST не несёт payload)', async () => {
         const adapter = new IngressTestAdapter();
         const bot = createBot(adapter);
         // Убираем ingress-хук: остаётся legacy-адаптер без нестандартного входа.
         Object.defineProperty(adapter, 'handleIngress', { value: undefined });
         const res = createMockRes();
         await bot.webhookHandle(createMockReq('', { method: 'GET' }), res);
-        expect(res.statusCode).toBe(400);
+        expect(res.statusCode).toBe(404);
         expect(adapter.ingressCalls).toHaveLength(0);
     });
 

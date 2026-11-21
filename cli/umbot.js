@@ -29,7 +29,7 @@ if (argv[2]) {
                     // Проверяем name сразу при парсинге — с понятным сообщением.
                     if (!jsonParam.name) {
                         console.error(
-                            `В файле "${argv[3]}" отсутствует поле "name" (имя проекта). Проект не создан.`,
+                            `В файле "${argv[3]}" отсутствует поле "name" (имя проекта). Проект не создан. / The file "${argv[3]}" has no "name" field (project name). The project was not created.`,
                         );
                         process.exit(1);
                     }
@@ -42,11 +42,11 @@ if (argv[2]) {
                         param.port = jsonParam.port;
                     }
                 } catch (e) {
-                    console.error(`Ошибка чтения файла: ${e.message}`);
+                    console.error(`Ошибка чтения файла / Error reading file: ${e.message}`);
                     process.exit(1);
                 }
             } else {
-                console.error(`Не удалось найти файл "${argv[3]}"`);
+                console.error(`Не удалось найти файл / File not found: "${argv[3]}"`);
                 process.exit(1);
             }
         } else {
@@ -58,7 +58,7 @@ if (argv[2]) {
     try {
         await consoleController.main(param, argv);
     } catch (e) {
-        console.error(`Ошибка: ${e.message}`);
+        console.error(`Ошибка / Error: ${e.message}`);
         process.exit(1);
     }
 })();

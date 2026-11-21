@@ -498,6 +498,19 @@ export class Bot<
     readonly #warnedNoLocalStoragePlatforms = new Set<TAppType>();
 
     /**
+     * Платформы, для которых уже предупреждали о `null` из `getLocalStorage()`
+     * при включённом isLocalStorage. Предупреждение дедуплицируется — один раз
+     * на платформу за жизнь процесса.
+     */
+    readonly #warnedNullLocalStorage = new Set<string>();
+
+    /**
+     * Платформы, для которых уже предупреждали об использовании шагов/форм
+     * без настроенной персистентности — один раз на платформу за жизнь процесса.
+     */
+    readonly #warnedNoStatePersistence = new Set<TAppType>();
+
+    /**
      * Сессии userData в памяти процесса — по одному хранилищу на платформу:
      * `isLocalStorage: true`, платформа без локального хранилища, DB-адаптер
      * не подключён. Создаются лениво — конфигурации с БД или localStorage
@@ -2073,11 +2086,11 @@ export class Bot<
             const localStateData: unknown = platformClass.getLocalStorage(botController);
             if (isPromise(localStateData)) {
                 return localStateData.then((data) => {
-                    botController.userData = data as TUserData;
+                    botController.userData = this.#acceptLocalStateData(data, platformClass);
                     return { isLocalStorage, isNewUser: true, memoryStore, memoryKey };
                 });
             }
-            botController.userData = localStateData as TUserData;
+            botController.userData = this.#acceptLocalStateData(localStateData, platformClass);
         } else if (!memoryKey) {
             const isNewUser = this.#initUserData(
                 botController,
@@ -2096,6 +2109,30 @@ export class Bot<
             return { isLocalStorage, isNewUser, memoryStore, memoryKey };
         }
         return { isLocalStorage, isNewUser: true, memoryStore, memoryKey };
+    }
+
+    /**
+     * Принимает данные локального хранилища платформы с защитой от `null`:
+     * контракт `getLocalStorage` допускает `null` (хранилище недоступно), но
+     * разыменование `userData` на конвейере превратило бы его в TypeError
+     * и 500 на каждый запрос. Предупреждение — один раз на платформу.
+     * @param data Данные из `getLocalStorage` (значение, промис или `null`)
+     * @param platformClass Адаптер платформы
+     * @returns Данные пользователя либо пустой объект
+     */
+    #acceptLocalStateData(data: unknown, platformClass: IPlatformAdapter): TUserData {
+        if (data !== null && data !== undefined) {
+            return data as TUserData;
+        }
+        if (!this.#warnedNullLocalStorage.has(platformClass.platformName)) {
+            this.#warnedNullLocalStorage.add(platformClass.platformName);
+            this.#appContext.logWarn(
+                `Bot:run(): адаптер "${platformClass.platformName}" вернул null из getLocalStorage() ` +
+                    'при включённом isLocalStorage — userData будет пустым объектом на каждый запрос. ' +
+                    'Реализуйте getLocalStorage/setLocalStorage в адаптере или выключите isLocalStorage.',
+            );
+        }
+        return {} as TUserData;
     }
 
     /**
@@ -2248,6 +2285,7 @@ export class Bot<
                 } else {
                     const saved = this.#saveUserData(
                         botController,
+                        appType,
                         userData,
                         isNewUser,
                         isLocalStorage,
@@ -2273,6 +2311,28 @@ export class Bot<
             }
             this.#finishOperation();
         }
+    }
+
+    /**
+     * Предупреждает (один раз на платформу), когда шаг или форма использовались
+     * в запросе, а персистентности нет: ни DB-адаптера, ни localStorage платформы,
+     * ни сессии в памяти. Существующее предупреждение памяти (`#getMemorySessionWarning`)
+     * срабатывает только в ветке `isLocalStorage: true` — дефолтный конфиг молчал,
+     * и форма «не работала» без объяснения.
+     * @param appType Платформа запроса
+     */
+    #warnNoStatePersistence(appType: TAppType): void {
+        if (this.#warnedNoStatePersistence.has(appType)) {
+            return;
+        }
+        this.#warnedNoStatePersistence.add(appType);
+        this.#appContext.logWarn(
+            `Bot:run(): на платформе "${appType}" использовались шаги или формы, но хранить состояние некуда: ` +
+                'DB-адаптер не подключён, localStorage платформы недоступен, сессия в памяти не активна — ' +
+                'прогресс не сохранится между запросами. Подключите DB-адаптер (FileAdapter/MongoAdapter), ' +
+                'задайте isLocalStorage: true или оставьте сессию в памяти включённой.',
+            { platform: appType },
+        );
     }
 
     /**
@@ -2302,6 +2362,7 @@ export class Bot<
      * Если пользователь новый — выполняется insert, иначе — update.
      * При использовании localStorage и отсутствии DB-адаптера сохранение пропускается.
      * @param botController Контроллер с данными текущего запроса
+     * @param appType Платформа запроса
      * @param userData Экземпляр модели для работы с данными пользователя
      * @param isNewUser true, если пользователь новый (ещё не записан в БД); null — данные
      *   не загрузились, и сохранение пустых userData затёрло бы или задублировало запись
@@ -2311,11 +2372,15 @@ export class Bot<
      */
     #saveUserData(
         botController: BotController<TUserData, TPlatformState>,
+        appType: TAppType,
         userData: UsersData | undefined,
         isNewUser: boolean | null,
         isLocalStorage: boolean,
         storageKey: string | null,
     ): Promise<void> | undefined {
+        if (!userData && !isLocalStorage && botController.thisIntentName !== null) {
+            this.#warnNoStatePersistence(appType);
+        }
         if (
             !userData ||
             isNewUser === null ||
@@ -2867,6 +2932,12 @@ export class Bot<
         if (botController.platformOptions.sendInInit) {
             return Promise.resolve(botController.platformOptions.sendInInit as TRunResult);
         }
+        if (
+            botController.platformOptions.eventHandlersOnly &&
+            !this.#appContext.command.events.get(botController.eventType)?.length
+        ) {
+            return Promise.resolve('ok');
+        }
         // Раннее подтверждение разрешено адаптером для этого запроса — сообщаем
         // до постановки в очередь: ожидание очереди не задерживает ack. У sendInInit
         // приоритет: shortcut уже является ответом, подтверждать нечего.
@@ -2990,7 +3061,9 @@ export class Bot<
                 Object.values(this.#appContext.platforms).some((adapter) => adapter.handleIngress)
             )
         ) {
-            this.#webhookHandleError(req, res, 400, responseCb);
+            // 404, а не «плохое тело»: у не-POST запроса payload нет по определению —
+            // так пробы мониторинга получают честный «метод не поддерживается».
+            this.#webhookHandleError(req, res, 404, responseCb);
             return true;
         }
         const contentLength = req.headers['content-length'];
@@ -3245,6 +3318,13 @@ export class Bot<
                 ingress.result.ack,
                 exchange.responseCb,
             );
+            return false;
+        }
+        // Не-POST запросы (GET/HEAD-пробы мониторинга, health-check сторонних
+        // систем) на JSON-пути не несут payload: честный 404 вместо падения
+        // в JSON.parse пустого тела и 422 «Невозможно распарсить тело».
+        if (!ingress && (exchange.req.method ?? '') !== 'POST') {
+            this.#webhookHandleError(exchange.req, exchange.res, 404, exchange.responseCb);
             return false;
         }
         exchange.query = ingress ? ingress.result.query! : JSON.parse(data.text);
@@ -3880,8 +3960,10 @@ export class Bot<
      * @param options Параметры запуска: `platforms` — для каких платформ запустить polling
      *   (по умолчанию — все подключённые адаптеры с поддержкой polling).
      * @returns Промис, который выполняется, когда polling остановлен: {@link stopPolling},
-     *   {@link close}, сигнал SIGINT/SIGTERM или отказ всех платформ (причина — в логе).
-     *   Отклоняется, если ни один выбранный адаптер не поддерживает polling или начат close().
+     *   {@link close}, сигнал SIGINT/SIGTERM. Отклоняется, если ни один выбранный адаптер
+     *   не поддерживает polling, начат close() или все платформы не смогли получать
+     *   обновления (невалидный токен, занятый вебхук — причины в логе): полный отказ —
+     *   не штатная остановка, и `.catch()` вызывающего обязан сработать.
      *
      * @example
      * ```ts

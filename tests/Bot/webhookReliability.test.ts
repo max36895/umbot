@@ -115,11 +115,21 @@ describe('Очередь запросов одного пользователя'
         }
         bot.initBotController(SlowController);
 
-        await Promise.all([bot.webhookEvent(tgUpdate(1), {}), bot.webhookEvent(tgUpdate(2), {})]);
-
-        expect(started).toHaveLength(2);
-        // Без срока второй запрос стартовал бы через 500 мс, после первого
-        expect((started[1] ?? 0) - (started[0] ?? 0)).toBeLessThan(300);
+        jest.useFakeTimers({ doNotFake: ['nextTick'] });
+        try {
+            const requests = Promise.all([
+                bot.webhookEvent(tgUpdate(1), {}),
+                bot.webhookEvent(tgUpdate(2), {}),
+            ]);
+            await jest.advanceTimersByTimeAsync(49);
+            expect(started).toHaveLength(1);
+            await jest.advanceTimersByTimeAsync(1);
+            expect(started).toHaveLength(2);
+            await jest.advanceTimersByTimeAsync(500);
+            await requests;
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     it('срок ответа есть только у голосовых платформ', () => {

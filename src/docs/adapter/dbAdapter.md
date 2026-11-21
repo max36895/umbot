@@ -5,7 +5,7 @@
 > Начать удобнее с каркаса: `npx umbot add db <Name>` создаёт `src/db/<Name>DbAdapter.ts` — рабочий адаптер,
 > который хранит данные в памяти процесса, — и тест к нему. Методы по одному заменяются вызовами драйвера своей базы;
 > тест проверяет ответы, которых ждёт фреймворк (подробнее — в
-> [описании CLI](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/cli/README)).
+> [описании CLI](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/cli/README)).
 
 ## Архитектура: Template Method
 
@@ -53,14 +53,14 @@
 поля с типами (`string` с `maxLength` / `text`) и наборы полей для индексов. Метод должен быть идемпотентным
 (`CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`); при сбое верните `false` или бросьте исключение —
 фреймворк запишет ошибку в лог и продолжит работу. Полный пример для PostgreSQL — в
-[спецификации внешних адаптеров](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/adapter/external-db-adapter-spec).
+[спецификации внешних адаптеров](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/external-db-adapter-spec).
 
 > **FileAdapter и публичные боты.** Таблица `FileAdapter` растёт на каждого нового пользователя и целиком
 > перезаписывается при каждом сохранении. На платформах без подписи вебхуков (Алиса, Маруся, SmartApp)
 > `userId` приходит в теле запроса, поэтому поток подделанных запросов с уникальными идентификаторами
 > раздувает таблицу неограниченно. Для публичных ботов используйте `MongoAdapter` или сетевую изоляцию
 > (секретный путь вебхука, reverse-proxy с проверкой source IP) — см. раздел Алисы в
-> [platform-integration.md](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/platform-integration).
+> [platform-integration.md](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration).
 > Правила модели (`query.rules`) ограничивают размер записи: строковые значения обрезаются по `max`,
 > а вставка/обновление с ключевым полем длиннее `max` отклоняется целиком — ключ записи никогда не
 > обрезается, иначе запись нельзя было бы найти по исходному идентификатору.

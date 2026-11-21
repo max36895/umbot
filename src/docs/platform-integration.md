@@ -35,7 +35,7 @@
 | Любая другая платформа | `...`         | ✅ Через адаптеры                                                             |
 
 Что входит в базовый набор мессенджеров по каждой платформе — в разделах ниже и в
-[«Сравнении контрактов платформ»](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/platform-contract-comparison).
+[«Сравнении контрактов платформ»](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-contract-comparison).
 
 Выбор платформы происходит автоматически в зависимости от запроса, который пришел в приложение, главное не забыть
 подключить адаптеры для платформ.
@@ -234,7 +234,7 @@ class AlisaController extends BotController {
 
 `controller.threadId` задаёт тему для текстовых и медиаответов. Для проактивной отправки
 передайте `threadId` в адресе `bot.sendTo()`; адаптер добавит `message_thread_id` в запрос
-Telegram. Вне темы параметр не отправляется. Подробности — в [сравнении контрактов](platform-contract-comparison.md#telegram).
+Telegram. Вне темы параметр не отправляется. Подробности — в [сравнении контрактов](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-contract-comparison#telegram).
 
 ### Требования
 
@@ -281,7 +281,7 @@ bot.use(new TelegramAdapter('YOUR_BOT_TOKEN')); // Способ 1: токен в
 > выполнения логики). **Без `webhookSecret` адаптер принимает любой запрос с полем `update_id`** —
 > любой, кто узнает URL вебхука, сможет слать сообщения от имени любого пользователя; это допустимо
 > только для локальной отладки. Подробнее — в
-> [configuration.md → Проверка подписи вебхука](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/configuration#проверка-подписи-вебхука-обязательно-для-production).
+> [configuration.md → Проверка подписи вебхука](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/configuration#проверка-подписи-вебхука-обязательно-для-production).
 
 ### Особенности
 
@@ -414,7 +414,7 @@ bot.use(new MaxAdapter('YOUR_BOT_TOKEN', { secret: 'YOUR_WEBHOOK_SECRET' })); //
 > заголовком (401). **Без секрета адаптер принимает любой запрос с полями `update_type` +
 > `timestamp`** — любой, кто узнает URL вебхука, сможет слать сообщения от имени любого
 > пользователя; допустимо только для локальной отладки. Подробнее — в
-> [configuration.md → Проверка подписи вебхука](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/configuration#проверка-подписи-вебхука-обязательно-для-production).
+> [configuration.md → Проверка подписи вебхука](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/configuration#проверка-подписи-вебхука-обязательно-для-production).
 
 ### Особенности
 
@@ -531,7 +531,7 @@ bot.setAppConfig({
 умеет загружать аудиофайлы в Марусю (`marusia.getAudioUploadLink` → upload → `marusia.createAudio`),
 поэтому кастомные звуки работают у обеих голосовых платформ — у Алисы и Маруси. Предзагрузка — через
 `Preload.loadSounds(paths, [T_ALISA, T_MARUSIA])`: токены звуков кэшируются в БД (как у Алисы),
-маршрут тот же, что и в [контрактной сверке](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/platform-contract-comparison#маруся-исходящие-картинки-аудио)
+маршрут тот же, что и в [контрактной сверке](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-contract-comparison#маруся-исходящие-картинки-аудио)
 (раздел 6, «Исходящие API-запросы Маруси»).
 В обработчике достаточно работать с `controller.sound` — адаптер сам подберёт токен по пути к файлу.
 
@@ -541,7 +541,7 @@ bot.setAppConfig({
 выдавать себя за любого пользователя. Опция `marusia_verify_signature` включает проверку заголовка
 `x-marusia-signature` на основе `tokens.marusia.webhookSecret`. При включённой опции отсутствие ключа
 приводит к HTTP 401. Формат подписи и порядок проверки совместимости описаны в
-[configuration.md, «Маруся: opt-in проверка подписи»](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/configuration#маруся-opt-in-проверка-подписи).
+[configuration.md, «Маруся: opt-in проверка подписи»](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/configuration#маруся-opt-in-проверка-подписи).
 
 ```ts
 bot.setAppConfig({ tokens: { marusia: { webhookSecret: '<секрет вебхука навыка>' } } });
@@ -928,7 +928,7 @@ botMd.addCommand('whoami', ['кто я'], (_, ctx) => {
   в `MaxRequest.answerCallback()` даёт `null` и предупреждение без обращения к API.
 - **API.** Базовый URL — `platform-api2.max.ru`; авторизация заголовком `Authorization: <token>`
   (query-параметры платформа больше не поддерживает). Детальное сравнение контракта —
-  в [platform-contract-comparison.md](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/platform-contract-comparison#4-max).
+  в [platform-contract-comparison.md](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-contract-comparison#4-max).
 
 ### SmartApp (Сбер)
 
@@ -961,7 +961,7 @@ botMd.addCommand('whoami', ['кто я'], (_, ctx) => {
 
 Две кросс-платформенные возможности 3.1.0 закрывают то, что раньше требовало ручного разбора
 `requestObject` под каждую платформу. Полный справочник API (сигнатуры, примеры) —
-в [api-reference.md](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/api-reference); здесь — привязка к платформам.
+в [api-reference.md](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference); здесь — привязка к платформам.
 
 ### Событийный роутинг (`bot.addEvent`)
 
@@ -1037,13 +1037,18 @@ class MyAdapter extends BasePlatformAdapter {
 
 ### Пример для Express
 
+⚠️ **Не подключайте `express.json()` (или другой body-parser) перед `webhookHandle`.** Парсер
+потребляет поток запроса целиком, и `webhookHandle` не может прочитать тело — каждый вебхук висит до
+30-секундного тайм-аута. `webhookHandle` читает тело сам и работает с любым `Content-Type`.
+
 ```ts
 import express from 'express';
 import { Bot } from 'umbot';
 import { fullPlatforms } from 'umbot/plugins';
 
 const app = express();
-app.use(express.json({ type: '*/*' })); // важно для Алисы/Сбера
+// ВАЖНО: без express.json() — webhookHandle читает raw-тело сам
+// (подписи вебхуков считаются от исходных байтов).
 
 // Инициализация приложения
 const bot = new Bot();
@@ -1156,7 +1161,7 @@ await bot.deleteMessage(ref);
 - Редактирование VK ограничено окном 24 часа и только своими сообщениями; MAX идентификатор
   сообщения — строка `mid` (в `ctx.messageId` он и возвращается).
 - Своему адаптеру — те же операции: опциональные методы контракта `getSentMessageId`,
-  `editMessage`, `deleteMessage` описаны в [Адаптере платформ](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/adapter/platformAdapter).
+  `editMessage`, `deleteMessage` описаны в [Адаптере платформ](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter).
 
 ### Рассылка многим пользователям (`bot.broadcast`)
 
@@ -1214,4 +1219,4 @@ bot.use(new TelegramAdapter(token, { send_rate_limit: 20 }));
 `webhookHandle` поддерживает опциональный ingress адаптера для GET challenge, сырых подписей и форм.
 Legacy JSON-адаптеры работают по прежнему контракту. Внешние адаптеры могут использовать
 этот же контракт из самостоятельных npm-пакетов, без изменения ядра.
-Подробности — [контракт адаптера](./adapter/platformAdapter.md#http-ingress-ранний-ack-и-batch-32).
+Подробности — [контракт адаптера](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter#http-ingress-ранний-ack-и-batch-32).

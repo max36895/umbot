@@ -2500,7 +2500,7 @@ function generateGitIgnore() {
 }
 
 /** Документация по подключению платформ (webhook, токены, проверка подписи). */
-const PLATFORM_DOCS_URL = 'https://www.maxim-m.ru/docs/umbot/v-3.1/guides/platform-integration';
+const PLATFORM_DOCS_URL = 'https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration';
 
 /** Как подключить платформу: где взять токен и куда указать адрес вебхука. */
 const PLATFORM_README = {
@@ -3152,8 +3152,8 @@ try {
         fs.writeFileSync(path.join(scriptsDir, 'deploy.js'), deployScript, 'utf8');
     }
 
-    console.log(`Проект успешно создан в: ${outputPath}`);
-    console.log(`Файлы:`);
+    console.log(`Проект успешно создан в / Project created successfully at: ${outputPath}`);
+    console.log(`Файлы / Files:`);
     console.log(`  src/index.ts`);
     console.log(`  src/utils.ts`);
     console.log(`  package.json`);
@@ -3161,12 +3161,14 @@ try {
     console.log(`  README.md`);
     if (!options.useCloud) console.log(`  scripts/bundle.js`);
     console.log('');
-    console.log('Дальше:');
+    console.log('Дальше / Next steps:');
     console.log(`  cd ${outputPath}`);
     console.log('  npm install');
-    console.log('  впишите токены платформ в .env');
+    console.log('  впишите токены платформ в .env / fill in platform tokens in .env');
     console.log(options.useCloud ? '  npm run deploy' : '  npm run build && npm start');
-    console.log('Подробности (публичный адрес, подключение платформ) — в README.md');
+    console.log(
+        'Подробности (публичный адрес, подключение платформ) — в README.md / Details (public URL, platform setup) — see README.md',
+    );
 }
 
 /**

@@ -30,10 +30,10 @@ npm start
 проект без класса-контроллера, `--prod` добавляет Dockerfile и файл деплоя. Проект из визуального редактора
 собирается командой `npx umbot create from-flow flow.json --output ./my-bot`.
 Флаг `--usecloud` добавляет сборку `npm run build:cloud` и деплой в
-[Yandex Cloud Functions](./deployment.md#яндекс-cloud-functions).
+[Yandex Cloud Functions](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment#яндекс-cloud-functions).
 `npm run build` в сгенерированном проекте собирает esbuild-бандл: `dist/index.js` — один файл
 с кодом бота и umbot, который стартует быстрее рассыпанного вывода tsc
-([«Холодный старт и сборка»](./deployment.md#холодный-старт-и-сборка)).
+([«Холодный старт и сборка»](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment#холодный-старт-и-сборка)).
 
 Если хотите собрать проект сами, установите пакет:
 
@@ -409,7 +409,7 @@ npx umbot webhook max https://ваш-домен/webhook
 Если приложение получает переменные из окружения (Docker, serverless), перенесите туда и секрет из `.env`.
 
 Что за что отвечает каждая платформа и как сгенерировать секрет — в
-[configuration.md → Проверка подписи вебхука](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/configuration#проверка-подписи-вебхука-обязательно-для-production).
+[configuration.md → Проверка подписи вебхука](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/configuration#проверка-подписи-вебхука-обязательно-для-production).
 У Алисы, SmartApp и Маруси подписи вебхука нет в принципе (ограничение платформ): не считайте
 `userId` этих платформ аутентифицированной идентичностью.
 
@@ -501,7 +501,7 @@ bot.setAppConfig({ isLocalStorage: false });
 
 **Причина:** Используете `BotController` вместо `BaseBotController`. Автоматическая установка `empty_text` работает только через `BaseBotController`. Если вы наследуетесь от `BotController` напрямую, задайте `this.text` в `action()`. Адаптеры не придумывают ответ: Алиса и Маруся сохранят пустые поля и запишут предупреждение, а чат-платформы не станут отправлять недопустимое пустое сообщение.
 
-Подробнее об этом механизме — в разделе [«Порядок диспетчера»](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/GUIDE#порядок-диспетчера) в GUIDE.md.
+Подробнее об этом механизме — в разделе [«Порядок диспетчера»](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE#порядок-диспетчера) в GUIDE.md.
 
 ```ts
 // Решение: вручную обрабатывайте default-case в action()
@@ -542,7 +542,7 @@ bot.setAppMode('strict_prod'); // ← обязательно включите!
 
 ### Как добавить поддержку новой платформы?
 
-Достаточно создать адаптер для нужной платформы согласно [документации по созданию адаптера платформы](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/adapter/platformAdapter) и после подключить его к приложению.
+Достаточно создать адаптер для нужной платформы согласно [документации по созданию адаптера платформы](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter) и после подключить его к приложению.
 Если все сделано верно, то при получении запроса от новой платформы, фреймворк корректно отработает запрос, и вернет
 данные в нужном для платформы виде.
 
@@ -631,4 +631,4 @@ this.card
     .setTitle('Галерея изображений');
 ```
 
-Больше вопросов и ответов можно найти в [разделе FAQ](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/FAQ).
+Больше вопросов и ответов можно найти в [разделе FAQ](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/FAQ).

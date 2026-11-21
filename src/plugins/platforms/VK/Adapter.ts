@@ -19,6 +19,7 @@ import {
     shouldProcessChatSound,
     verifyPlainSecret,
 } from '../Base/utils';
+import { queryExampleUserId } from '../Base/queryExampleUserId';
 import { POLLING_REQUEST_MARGIN, describePollingError } from '../Base/polling';
 
 /** Адрес методов VK API. */
@@ -1038,7 +1039,9 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
             group_id: 1,
             object: {
                 message: {
-                    from_id: +userId,
+                    from_id: queryExampleUserId(userId, this.platformName, (m) =>
+                        this.appContext?.logWarn(m),
+                    ),
                     text: query,
                     id: count,
                 },

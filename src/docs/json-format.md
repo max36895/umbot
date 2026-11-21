@@ -33,14 +33,14 @@ npm start
 
 Флаг CLI `--usecloud` генерирует экспорт `handler` для Yandex Cloud Functions и команды
 `npm run build:cloud` и `npm run deploy`. Облачная сборка объединяет обработчик и umbot
-в `dist/cloud/index.js`. Подробности — в [руководстве по деплою](./deployment.md#яндекс-cloud-functions).
+в `dist/cloud/index.js`. Подробности — в [руководстве по деплою](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment#яндекс-cloud-functions).
 
 Сборка по умолчанию тоже даёт бандл: `npm run build` выполняет `tsc` и затем `scripts/bundle.js`
 (esbuild), после чего `dist/index.js` — один файл с кодом бота и umbot. Node.js загружает его
 быстрее сотен модулей из `node_modules`, поэтому старт процесса (pm2 restart, запуск контейнера)
-экономит ~100 мс. Зачем это и когда не важно — [руководство по деплою](./deployment.md#холодный-старт-и-сборка).
+экономит ~100 мс. Зачем это и когда не важно — [руководство по деплою](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment#холодный-старт-и-сборка).
 
-Подробнее о CLI: [документация umbot CLI](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/cli/README)
+Подробнее о CLI: [документация umbot CLI](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/cli/README)
 
 ---
 

@@ -2,7 +2,7 @@ import { Text, BotController, Request, IRequestSend } from '../../../index';
 import type { TEventType } from '../../../core/events';
 import { BasePlatform, EMPTY_QUERY_ERROR } from '../Base/Base';
 import { buttonProcessing, SMART_APP_DEFAULT_ACTION_ID } from './Button';
-import { normalizeActionPayload } from '../Base/utils';
+import { normalizeActionPayload, verifyPlainSecret } from '../Base/utils';
 import { soundProcessing } from './Sound';
 import { cardProcessing } from './Card';
 import { T_SMART_APP, DEVICE, ANNOTATIONS, SMART_APP_STORAGE_URL } from './constants';
@@ -137,10 +137,13 @@ export class SmartAppAdapter extends BasePlatform<string | ISberSmartAppWebhookR
             return true;
         }
         const body = (parsedQuery ?? query) as ISberSmartAppWebhookRequest;
+        // Сравнение за постоянное время: application_id — секрет, отсекающий
+        // чужой трафик; plain-сравнение теоретически позволяет подобрать его
+        // по времени отклика.
         return (
             typeof body === 'object' &&
             body !== null &&
-            body.payload?.app_info?.applicationId === expected
+            verifyPlainSecret(expected, body.payload?.app_info?.applicationId)
         );
     }
 
@@ -568,7 +571,10 @@ export class SmartAppAdapter extends BasePlatform<string | ISberSmartAppWebhookR
     getQueryExample(query: string, userId: string, count: number): Record<string, unknown> {
         return {
             messageName: 'MESSAGE_TO_SKILL',
-            uuid: { userId: `${+userId}`, userChannel: '', sub: '' },
+            // uuid.userId — строковое поле протокола SmartApp: идентификатор
+            // передаётся как есть (+userId раньше превращал нечисловые
+            // идентификаторы в "NaN").
+            uuid: { userId, userChannel: '', sub: '' },
             messageId: count,
             sessionId: `${userId}`,
             payload: {

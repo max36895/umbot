@@ -188,5 +188,5 @@ bot.addCommand('save_data', ['сохрани'], (text, controller) => {
 
 Платформенный адаптер может принимать нестандартный HTTP-вход через `handleIngress`,
 разрешать ранний `ackEarly` и разделять batch через `splitDelivery`. Всё это опционально:
-существующий JSON-контракт сохранён. См. [HTTP ingress, ack и batch](./platformAdapter.md#http-ingress-ранний-ack-и-batch-32).
-Внешние адаптеры проверяются [conformance kit](../testing.md#conformance-kit-внешнего-адаптера-32).
+существующий JSON-контракт сохранён. См. [HTTP ingress, ack и batch](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter#http-ingress-ранний-ack-и-batch-32).
+Внешние адаптеры проверяются [conformance kit](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing#conformance-kit-внешнего-адаптера-32).

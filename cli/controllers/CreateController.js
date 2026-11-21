@@ -187,7 +187,7 @@ class CreateController {
             configContent = '';
         }
         this._generateFile(configContent, configFile);
-        console.log('Создан файл с конфигурацией');
+        console.log('Создан файл с конфигурацией / Created config file');
     }
 
     /**
@@ -206,7 +206,7 @@ class CreateController {
             paramsContent = '';
         }
         this._generateFile(paramsContent, paramsFile);
-        console.log('Создан файл с параметрами');
+        console.log('Создан файл с параметрами / Created params file');
     }
 
     createDockerFile(dirPath) {
@@ -215,7 +215,7 @@ class CreateController {
         this.#assertFileCanBeWritten(dockerFile);
         const dockerContent = this._getFileContent(`${standardPath}/docker/DockerFile.text`);
         this._generateFile(dockerContent, dockerFile);
-        console.log('Создан файл Dockerfile');
+        console.log('Создан файл Dockerfile / Created Dockerfile');
 
         // .dockerignore не даёт секретам (.env), логам и node_modules попасть
         // в слои образа при COPY . . на этапе сборки.
@@ -225,7 +225,7 @@ class CreateController {
             `${standardPath}/docker/.dockerignore.text`,
         );
         this._generateFile(dockerIgnoreContent, dockerIgnoreFile);
-        console.log('Создан файл .dockerignore');
+        console.log('Создан файл .dockerignore / Created .dockerignore');
     }
 
     createDeployFile(dirPath) {
@@ -236,7 +236,7 @@ class CreateController {
         fs.mkdirSync(`${dirPath}/.github/workflows`, { recursive: true });
         const deployContent = this._getFileContent(`${standardPath}/github/deploy.yml`);
         this._generateFile(deployContent, deployFile);
-        console.log('Создан файл deploy.yml');
+        console.log('Создан файл deploy.yml / Created deploy.yml');
     }
 
     /**
@@ -246,7 +246,9 @@ class CreateController {
      */
     _create(type = CreateController.T_DEFAULT) {
         if (![CreateController.T_DEFAULT, CreateController.T_QUIZ].includes(type)) {
-            console.warn('Не удалось создать проект: неизвестный тип приложения');
+            console.warn(
+                'Не удалось создать проект: неизвестный тип приложения / Could not create project: unknown app type',
+            );
         } else {
             const standardPath = path.join(__dirname, '..', 'template');
             const srcPath = `${this.#path}/src`;
@@ -272,7 +274,7 @@ class CreateController {
                     `${standardPath}/controller/${type}Controller.ts.text`,
                 );
                 this._generateFile(controllerContent, controllerFile);
-                console.log('Создан класс с логикой приложения');
+                console.log('Создан класс с логикой приложения / Created application logic class');
             }
 
             let indexTemplate = 'index';
@@ -290,17 +292,17 @@ class CreateController {
             const indexFile = `${srcPath}/index.ts`;
             const indexContent = this._getFileContent(`${standardPath}/${indexTemplate}.ts.text`);
             this._generateFile(indexContent, indexFile);
-            console.log('Создан файл index.ts');
+            console.log('Создан файл index.ts / Created index.ts');
 
             const packageFile = `${this.#path}/package.json`;
             const packageContent = this._getFileContent(`${standardPath}/package.json.text`);
             this._generateFile(packageContent, packageFile);
-            console.log('Создан файл package.json');
+            console.log('Создан файл package.json / Created package.json');
 
             const tsconfigFile = `${this.#path}/tsconfig.json`;
             const tsconfigContent = this._getFileContent(`${standardPath}/tsconfig.json`);
             this._generateFile(tsconfigContent, tsconfigFile);
-            console.log('Создан файл tsconfig.json');
+            console.log('Создан файл tsconfig.json / Created tsconfig.json');
 
             // package.json собирает бандл (build = tsc && node ./scripts/bundle.js):
             // без этого файла сборка проекта падала бы на отсутствующем скрипте.
@@ -317,7 +319,7 @@ class CreateController {
             const bundleFile = `${scriptsDir}/bundle.js`;
             this.#assertFileCanBeWritten(bundleFile);
             this._generateFile(bundleContent, bundleFile);
-            console.log('Создан файл scripts/bundle.js');
+            console.log('Создан файл scripts/bundle.js / Created scripts/bundle.js');
 
             const gitignoreFile = `${this.#path}/.gitignore`;
             // Шаблон называется gitignore.text: файлы `.gitignore` npm вырезает из пакета.
@@ -329,14 +331,14 @@ class CreateController {
                 );
             }
             this._generateFile(gitignoreContent, gitignoreFile);
-            console.log('Создан файл .gitignore');
+            console.log('Создан файл .gitignore / Created .gitignore');
 
             if (this.flags.includes('--prod')) {
                 this.createDeployFile(this.#path);
                 this.createDockerFile(this.#path);
             }
 
-            console.log(`Проект создан в директории: ${this.#path}`);
+            console.log(`Проект создан в директории / Project created in directory: ${this.#path}`);
         }
     }
 
@@ -347,7 +349,7 @@ class CreateController {
      */
     generateFile(fileName, content) {
         utils.write(`${this.#path}/${fileName}`, content);
-        console.log(`Создан файл ${fileName}`);
+        console.log(`Создан файл ${fileName} / File created: ${fileName}`);
     }
 
     /**
@@ -385,7 +387,7 @@ class CreateController {
                 timeout: 30000,
             });
         } catch {
-            console.warn('Не удалось отформатировать код');
+            console.warn('Не удалось отформатировать код / Could not format the code');
         }
     }
 
@@ -445,7 +447,7 @@ class CreateController {
                     path.isAbsolute(relative)
                 ) {
                     console.warn(
-                        `ВНИМАНИЕ: params.path указывает вне текущего каталога: ${JSON.stringify(projectPath)}.`,
+                        `ВНИМАНИЕ / WARNING: params.path указывает вне текущего каталога / points outside the current directory: ${JSON.stringify(projectPath)}.`,
                     );
                 }
                 this.#path = projectPath;
@@ -459,7 +461,7 @@ class CreateController {
             this._create(type);
             return this.#path;
         } else {
-            console.error('Не указано имя проекта');
+            console.error('Не указано имя проекта / Project name is not specified');
         }
     }
 }

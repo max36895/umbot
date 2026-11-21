@@ -957,13 +957,14 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
             this.#errWarnData.warnings.push(`[${new Date().toISOString()}]: ${msg}`);
         }
         if (!this.#errWarnData.timeout) {
+            // Таймер удерживает процесс до записи буфера, даже если polling остановлен.
             this.#errWarnData.timeout = setTimeout(() => {
                 this.#errWarnData.timeout = null;
                 this.#saveErrorData().catch(() => {
                     // Сбои записи обрабатываются внутри #writeErrorData;
                     // логировать их здесь нельзя — новый цикл ошибок.
                 });
-            }, 200).unref();
+            }, 200);
         }
     }
 

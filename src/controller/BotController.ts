@@ -212,6 +212,12 @@ export interface IPlatformOptions {
     sendInInit?: string | object | null;
 
     /**
+     * Служебное событие передаётся только обработчикам `addEvent`.
+     * @internal
+     */
+    eventHandlersOnly?: boolean;
+
+    /**
      * Разрешение на раннее HTTP-подтверждение: адаптер разрешает ядру ответить
      * платформе до завершения обработки конкретного запроса. Заполняется адаптером
      * в `setQueryData` для протоколов с жёстким дедлайном и долгих handler'ов:
@@ -2197,6 +2203,22 @@ export abstract class BotController<
         if (eventResult !== null) {
             return eventResult;
         }
+        return this.#continueAfterEvents();
+    }
+
+    /**
+     * Продолжение обработки после исчерпания событийных обработчиков.
+     *
+     * Для служебного события адаптер может разрешить только обработчики
+     * `addEvent`, чтобы событие без реплики не запускало шаги и команды.
+     *
+     * @returns Результат обработки либо `undefined` — событие завершено
+     *   без конвейера
+     */
+    #continueAfterEvents(): void | Promise<void> {
+        if (this.platformOptions.eventHandlersOnly) {
+            return undefined;
+        }
         return this.#runPipeline();
     }
 
@@ -2312,7 +2334,7 @@ export abstract class BotController<
                             // (это значение читает #eventResolver → run()).
                             const rest = this.#runEventHandlers(handlers, i + 1);
                             if (rest === null) {
-                                return this.#runPipeline();
+                                return this.#continueAfterEvents();
                             }
                             return rest;
                         }

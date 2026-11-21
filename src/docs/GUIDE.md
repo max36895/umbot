@@ -3,7 +3,7 @@
 > **О руководстве**
 > Руководство ведёт от установки до рабочего бота: как устроен фреймворк, как писать команды и шаги, где хранятся
 > данные пользователя, как отвечать кнопками, карточками и звуками и как не наступить на типичные грабли.
-> Полные сигнатуры и таблицы — в [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/api-reference), подробности по отдельным темам — в профильных
+> Полные сигнатуры и таблицы — в [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference), подробности по отдельным темам — в профильных
 > разделах (ссылки в конце каждой главы и в таблице ниже).
 >
 > **Версия фреймворка:** `umbot@3.1.x`
@@ -12,14 +12,14 @@
 
 | Нужно                                                          | Раздел                                                                                      |
 | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| Создать первый проект за 5 минут                               | [Быстрый старт](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/getting-started)             |
-| Полные сигнатуры `Bot`, `BotController`, компонентов, констант | [Справочник API](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/api-reference)              |
-| Токены, `.env`, режимы, проверка подписи вебхука               | [Конфигурация и безопасность](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/configuration) |
-| Особенности и лимиты каждой платформы                          | [Подключение платформ](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/platform-integration) |
-| Middleware и встроенные `rateLimiter`, `authGuard`, `ipFilter` | [Middleware](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/middleware)                     |
-| `BotTest`, `simulate()`, Jest                                  | [Тестирование](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/testing)                      |
-| HTTPS, Docker, PM2, serverless, масштабирование                | [Развертывание](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/deployment)                  |
-| Готовые решения типовых задач                                  | [Рецепты](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/recipes)                           |
+| Создать первый проект за 5 минут                               | [Быстрый старт](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/getting-started)             |
+| Полные сигнатуры `Bot`, `BotController`, компонентов, констант | [Справочник API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference)              |
+| Токены, `.env`, режимы, проверка подписи вебхука               | [Конфигурация и безопасность](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/configuration) |
+| Особенности и лимиты каждой платформы                          | [Подключение платформ](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration) |
+| Middleware и встроенные `rateLimiter`, `authGuard`, `ipFilter` | [Middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware)                     |
+| `BotTest`, `simulate()`, Jest                                  | [Тестирование](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing)                      |
+| HTTPS, Docker, PM2, serverless, масштабирование                | [Развертывание](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment)                  |
+| Готовые решения типовых задач                                  | [Рецепты](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/recipes)                           |
 
 ---
 
@@ -62,7 +62,7 @@ Telegram, VK, MAX, Viber). Главная идея: **пишете логику 
 есть в `controller.api` и API-клиентах платформ (`TelegramRequest.sendPoll`, `VkRequest`, `MaxRequest`,
 `ViberRequest`); любой метод Telegram Bot API без отдельной обёртки вызывается через
 `TelegramRequest.call(метод, chatId, параметры)` — пример с редактированием сообщения есть в
-[Рецептах](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/recipes#редактирование-отправленного-сообщения).
+[Рецептах](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/recipes#редактирование-отправленного-сообщения).
 
 Ключевые свойства:
 
@@ -191,10 +191,10 @@ await bot.startPolling(); // { platforms: ['telegram'] } — только выб
 ```
 
 Ограничения платформ (вебхук у Telegram, настройка Long Poll API у VK) — в
-[platform-integration](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/platform-integration#приём-обновлений-вебхук-или-long-polling).
+[platform-integration](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration#приём-обновлений-вебхук-или-long-polling).
 
 При перезапуске процесса часть событий может прийти повторно, а курсор VK/MAX — потеряться: границы
-повторов и защита бизнес-записей в БД — в [Развертывании](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/deployment#long-polling-и-перезапуск-что-повторится-а-что-потеряется).
+повторов и защита бизнес-записей в БД — в [Развертывании](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment#long-polling-и-перезапуск-что-повторится-а-что-потеряется).
 
 ### CLI
 
@@ -202,7 +202,7 @@ await bot.startPolling(); // { platforms: ['telegram'] } — только выб
 (`validate`), регистрировать вебхук с секретом (`webhook`), проверять токены и вебхуки (`doctor`), добавлять
 Dockerfile и CI (`add docker`, `add deploy`), создавать каркас своего адаптера платформы, адаптера БД или middleware
 с готовым тестом (`add platform`, `add db`, `add middleware`). Полный список команд, флагов и формат JSON-конфига для `create` —
-в [описании CLI](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/cli/README).
+в [описании CLI](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/cli/README).
 
 ### Ручная установка
 
@@ -329,7 +329,7 @@ await bot.test(); // запустит интерактивный диалог в
 | `umbot/utils`      | `Text`, `loadEnvFile`, работа с файлами и регулярными выражениями                                             |
 
 Полный список экспортов и значения констант (`WELCOME_INTENT_NAME`, `T_TELEGRAM`, …) — в
-[справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/api-reference#точки-входа-и-импорты).
+[справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#точки-входа-и-импорты).
 
 ---
 
@@ -617,7 +617,7 @@ bot.setPlatformParams({
 поэтому вызывайте его **до** `addCommand` и `setPlatformParams`.
 
 Все поля, переменные окружения, приоритет токенов и проверка подписи вебхука — в
-[Конфигурации и безопасности](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/configuration).
+[Конфигурации и безопасности](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/configuration).
 
 ---
 
@@ -659,7 +659,7 @@ bot.addCommand(
 > bot.addCommand('weather', ['погода'], async (userCommand, bc) => {
 >     const city = userCommand.replace('погода', '').trim() || 'москва';
 >     // Обязательно ставьте таймаут — внешний API может зависнуть и съесть
->     // весь лимит времени ответа платформы (подробнее — [рецепт 7](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/recipes#рецепт-7-http-запрос-к-внешнему-api))
+>     // весь лимит времени ответа платформы (подробнее — [рецепт 7](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/recipes#рецепт-7-http-запрос-к-внешнему-api))
 >     const res = await fetch(`https://api.weather.example.com/current?city=${city}`, {
 >         signal: AbortSignal.timeout(3000),
 >     });
@@ -811,7 +811,7 @@ bot.addStep('ask_name', (bc) => {
 > (email, число, дата) проверяют готовые правила из `umbot/validate` — по имени поля или фабрикой с опциями.
 > Форма умеет ветвиться (`next` у поля) и возвращать пользователя к предыдущему полю с редактированием (`back`).
 > Подробнее — в
-> [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/api-reference#формы-addform).
+> [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#формы-addform).
 
 ### Пример: регистрация пользователя
 
@@ -955,7 +955,7 @@ public action(intentName: string | null, isCommand?: boolean, isStep?: boolean):
 - В групповых чатах `userData` у одного человека отдельный на каждый чат — это не потеря, а
   изоляция разговоров (так же работают grammY и aiogram).
 - Конфигурация `conversationKey` переопределяет ключ, если нужна другая область (например,
-  состояние на весь чат) — см. [Конфигурацию](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/configuration).
+  состояние на весь чат) — см. [Конфигурацию](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/configuration).
 
 ### Главное правило — откуда берётся `userData`
 
@@ -1259,7 +1259,7 @@ this.buttons.addBtn('Купить', '', { action: 'buy', id: 42 });
 
 Проще всего — описать действие кнопки через `bot.defineAction`: одно описание создаёт кнопку и регистрирует
 обработчик, который получает данные уже разобранными (подробнее — в
-[справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/api-reference#кнопки-с-данными-defineaction)):
+[справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#кнопки-с-данными-defineaction)):
 
 ```ts
 const buy = bot.defineAction<{ id: number }>('buy');
@@ -1694,8 +1694,8 @@ bot.addCommand('menu', ['меню', '/start'], (_, ctx) => menu.show(ctx));
 только среди кнопок показанного экрана, остальной текст уходит командам. Ручная кнопка «Назад» и проверка payload
 не нужны. Экран может быть динамическим (`text: (ctx) => ...`), показывать карточки или список (`onShow`), вести в
 действие `defineAction`. Параметры — в
-[справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/api-reference#меню-из-экранов-definemenu), полный
-пример — [рецепт «Меню из экранов»](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/recipes#рецепт-20-меню-из-экранов).
+[справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#меню-из-экранов-definemenu), полный
+пример — [рецепт «Меню из экранов»](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/recipes#рецепт-20-меню-из-экранов).
 
 ### API платформы — `controller.api`
 
@@ -1723,12 +1723,12 @@ bot.addCommand('фото', ['фото'], async (_, ctx) => {
 
 - `answerCallback(text, showAlert?)` — ответ на нажатие callback-кнопки (вне callback-запроса — warn и `null`).
   Особенности MAX и обработка пустого ответа описаны в разделе «Callback-кнопки»
-  [platform-integration.md](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/platform-integration).
+  [platform-integration.md](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration).
 - `can(method)` — проверка поддержки метода платформой (у Viber возвращает `false`).
 - Своя платформа подключает фасад переопределением метода адаптера `createApi(controller)` — как, см.
-  [platform-integration.md](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/platform-integration), раздел «API платформы».
-- Полная матрица и сигнатуры — в [api-reference.md](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/api-reference), раздел «API платформы», и в
-  [platform-integration.md](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/platform-integration).
+  [platform-integration.md](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration), раздел «API платформы».
+- Полная матрица и сигнатуры — в [api-reference.md](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference), раздел «API платформы», и в
+  [platform-integration.md](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration).
 
 ---
 
@@ -1769,7 +1769,7 @@ bot.use(new SmartAppAdapter()); // без токена — аутентифик�
 
 > Нужна своя платформа (Discord, Slack, WhatsApp, корпоративный мессенджер)? `umbot` поддерживает добавление кастомных
 > адаптеров через `BasePlatformAdapter`. Подробное руководство —
-> в [официальной документации](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/adapter/platformAdapter).
+> в [официальной документации](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter).
 
 `Bot` сам определяет, от какой платформы пришёл запрос, — один webhook-эндпоинт принимает запросы всех платформ.
 Лимиты платформ (длина текста, число кнопок, размер state) адаптеры соблюдают сами: лишнее обрезается с
@@ -1777,7 +1777,7 @@ bot.use(new SmartAppAdapter()); // без токена — аутентифик�
 голосовым платформам: фреймворк предупреждает после 2 с обработки и пишет ошибку после 2,9 с.
 
 Что поддерживает каждая платформа (сводная таблица), как переопределить определение платформы
-(`setPlatformResolver`) и особенности каждой платформы — в [Подключении платформ](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/platform-integration).
+(`setPlatformResolver`) и особенности каждой платформы — в [Подключении платформ](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration).
 
 ---
 
@@ -1839,7 +1839,7 @@ multi-process safe. Подходит для production-нагрузок.
 
 Нужна другая БД? `umbot` поддерживает кастомные адаптеры через `BaseDbAdapter` — реализуйте 5 методов (`_select`,
 `_insert`, `_update`, `_remove`, `isConnected`) и зарегистрируйте через `bot.use(new MyAdapter())`. Пример реализации —
-в [официальной документации](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/adapter/dbAdapter) и
+в [официальной документации](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter) и
 в `examples/skills/userDbConnect/` репозитория.
 
 ### Что фреймворк хранит в БД автоматически
@@ -1855,9 +1855,9 @@ multi-process safe. Подходит для production-нагрузок.
 
 Если помимо `userData` нужна отдельная таблица (рекорды, каталог, логи), создайте модель через `Model<TState>`.
 Для простых навыков обычно хватает `userData`. Пример модели, её методы и условия выборки (`where`) — в
-[справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/api-reference#model). Таблицу своей модели в SQL-базе
+[справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#model). Таблицу своей модели в SQL-базе
 (и индексы в MongoDB) фреймворк создаст сам, если описать её в `appConfig.dbTables` —
-[рецепт «Свои таблицы приложения»](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/recipes#рецепт-18-свои-таблицы-приложения).
+[рецепт «Свои таблицы приложения»](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/recipes#рецепт-18-свои-таблицы-приложения).
 
 ---
 
@@ -1896,7 +1896,7 @@ bot.use(rateLimiter());
 ответит платформе 200, но команды не выполнятся.
 
 Встроенные middleware (`rateLimiter`, `authGuard`, `requestId`, `maintenance`, `ipFilter`), их опции и правила
-написания своих — в [Middleware](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/middleware).
+написания своих — в [Middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware).
 
 ---
 
@@ -1919,7 +1919,7 @@ bot.start('0.0.0.0', 3000);
 ```
 
 Алисе нужен `alisaSkillId`, Telegram — `telegramUseId` (пользователь, которому придёт файл для получения `file_id`).
-Методы, возвращаемые значения и удаление медиа — в [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/api-reference#preload).
+Методы, возвращаемые значения и удаление медиа — в [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#preload).
 
 ---
 
@@ -1944,7 +1944,7 @@ await bot.test({ isShowResult: true, isShowStorage: true });
 const res = await bot.simulate('привет', { platform: 'alisa' });
 ```
 
-Параметры `test()`, `simulate()`, тесты через `run()`, моки HTTP-клиента и БД — в [Тестировании](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/testing).
+Параметры `test()`, `simulate()`, тесты через `run()`, моки HTTP-клиента и БД — в [Тестировании](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing).
 
 ---
 
@@ -1958,7 +1958,7 @@ const res = await bot.simulate('привет', { platform: 'alisa' });
   `{ statusCode, body }`; проект с обработчиком генерирует `npx umbot create from-flow flow.json --usecloud`.
 - **Long polling** (Telegram, VK, MAX) — `bot.startPolling()`, публичный адрес не нужен.
 
-HTTPS и nginx, Docker, PM2, CI/CD, несколько процессов и чеклист перед запуском — в [Развертывании](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/deployment).
+HTTPS и nginx, Docker, PM2, CI/CD, несколько процессов и чеклист перед запуском — в [Развертывании](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment).
 
 ---
 
@@ -1994,16 +1994,16 @@ console.log(`Доставлено ${sent.length}, не доставлено ${fa
 - Чтобы написать пользователю позже, сохраните его `ctx.userId` вместе с `ctx.appType` — `send` нужны оба.
 
 Ссылки-приглашения (`t.me/<бот>?start=<код>`) приходят событием `start` с кодом в `ctx.payload` — см.
-[справочник API](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/api-reference#ссылка-приглашение-событие-start).
+[справочник API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#ссылка-приглашение-событие-start).
 
 **Задачи по расписанию.** Встроенного планировщика нет: напоминание или еженедельную рассылку запускает cron,
 systemd timer или таймер-триггер облака — отдельным скриптом, который подключается к БД через `bot.connect()`,
-делает работу и закрывается `bot.close()`. Готовый скрипт — [рецепт «Рассылка по расписанию»](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/recipes#рецепт-19-рассылка-по-расписанию);
+делает работу и закрывается `bot.close()`. Готовый скрипт — [рецепт «Рассылка по расписанию»](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/recipes#рецепт-19-рассылка-по-расписанию);
 где и как его запускать, почему `setTimeout` не переживает serverless и рестарт —
-[Развертывание, «Фоновые задачи»](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/deployment#фоновые-задачи-cron-таймеры-рассылки).
+[Развертывание, «Фоновые задачи»](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment#фоновые-задачи-cron-таймеры-рассылки).
 
-Сигнатуры и типы сообщений — в [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/api-reference#сообщения-вне-ответа-send-broadcast-connect),
-доставка и лимиты по платформам — в [Подключении платформ](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/platform-integration#активные-рассылки-метод-send).
+Сигнатуры и типы сообщений — в [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#сообщения-вне-ответа-send-broadcast-connect),
+доставка и лимиты по платформам — в [Подключении платформ](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration#активные-рассылки-метод-send).
 
 ---
 
@@ -2012,7 +2012,7 @@ systemd timer или таймер-триггер облака — отдельн
 ### Про лимиты платформ
 
 Лимиты платформ (длина текста, число кнопок, размер карточек) **адаптеры берут на себя** — подробнее в
-[Подключении платформ](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/platform-integration#лимиты-что-адаптер-делает-сам). Вам не нужно их запоминать: фреймворк сам обрежет лишнее.
+[Подключении платформ](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration#лимиты-что-адаптер-делает-сам). Вам не нужно их запоминать: фреймворк сам обрежет лишнее.
 
 Единственное, за что вы отвечаете:
 
@@ -2058,7 +2058,7 @@ systemd timer или таймер-триггер облака — отдельн
 ### Производительность
 
 Внутренняя обработка запроса — меньше 30 мс даже при 1000 команд; цифры, методика замеров и советы по большим базам
-команд — в [Производительности и гарантиях](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/performance-and-guarantees).
+команд — в [Производительности и гарантиях](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/performance-and-guarantees).
 
 ---
 
@@ -2184,7 +2184,7 @@ bot.setLogger({
 });
 ```
 
-Список метрик (`EMetric`) и что каждая измеряет — в [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/api-reference#метрики).
+Список метрик (`EMetric`) и что каждая измеряет — в [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#метрики).
 
 ---
 
@@ -2278,5 +2278,5 @@ bot.setLogger({
 на challenge через ingress. Для долгой работы адаптер явно разрешает ранний ack; batch-события
 выполняются последовательно с отдельной дедупликацией. Приложение отвечает native API и учитывает,
 что ack в памяти процесса не гарантирует восстановление после падения.
-Контракт и примеры — [адаптер платформы](./adapter/platformAdapter.md#http-ingress-ранний-ack-и-batch-32),
-проверка внешнего пакета — [conformance kit](./testing.md#conformance-kit-внешнего-адаптера-32).
+Контракт и примеры — [адаптер платформы](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter#http-ingress-ранний-ack-и-batch-32),
+проверка внешнего пакета — [conformance kit](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing#conformance-kit-внешнего-адаптера-32).

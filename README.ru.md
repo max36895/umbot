@@ -1,6 +1,6 @@
 # umbot
 
-[English](./README.md) | **Русский**
+[English](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/README) | **Русский**
 
 `umbot` — это TypeScript-фреймворк для разработки голосовых навыков и чат-ботов. Он даёт единую бизнес-логику для всех
 платформ — но одинаково эффективен, даже если вы работаете только с одной.
@@ -16,7 +16,7 @@
 [![npm version](https://badge.fury.io/js/umbot.svg)](https://badge.fury.io/js/umbot)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Ready-blue)](https://www.typescriptlang.org/)
-[![Supported Platforms](https://img.shields.io/badge/Platforms-7+-green)](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/platform-integration)
+[![Supported Platforms](https://img.shields.io/badge/Platforms-7+-green)](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration)
 
 **English:** [documentation in English](https://www.maxim-m.ru/docs/umbot/en/) (machine-translated from Russian).
 
@@ -36,7 +36,7 @@
   команд, занимает **менее 30 мс даже в самом сложном случае (fallback)**; в большинстве случаев — единицы–десятки
   миллисекунд. На бизнес-логику остаётся практически весь бюджет голосовых платформ: фреймворк пишет предупреждение
   при обработке дольше 2000 мс и ошибку — дольше 2900 мс, практический ориентир — ~3 секунды (подробнее — в
-  [«Производительность и гарантии»](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/performance-and-guarantees)).
+  [«Производительность и гарантии»](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/performance-and-guarantees)).
 - При первичной загрузке медиафайлов время ответа может вырасти на 200–1000 мс на файл — поэтому `umbot` рекомендует
   заранее загружать необходимые ресурсы через класс `Preload`.
 - Безопасная обработка регулярных выражений с защитой от ReDoS из коробки
@@ -166,8 +166,8 @@ const bot = new Bot()
 
 Хотите написать свой адаптер? Технические задания с контрактами и чек-листами готовности:
 
-- [Адаптер платформы](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/adapter/platformAdapter)
-- [Адаптер базы данных](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/adapter/external-db-adapter-spec)
+- [Адаптер платформы](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter)
+- [Адаптер базы данных](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/external-db-adapter-spec)
 
 ---
 
@@ -223,7 +223,7 @@ export class EchoController extends BotController {
 
 Протестируйте приложение, и в случае необходимости опубликуйте его.
 
-👉 [Подробное руководство по запуску](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/getting-started)
+👉 [Подробное руководство по запуску](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/getting-started)
 
 ## Производительность
 
@@ -235,14 +235,14 @@ export class EchoController extends BotController {
   (максимальная скорость одного потока)
 - **Под непрерывным потоком** (1000 команд, 200 запросов in-flight) — **580 000–760 000 RPS**, в 28–3 000 раз
   больше, чем у grammy, telegraf, vk-io, viber-bot, max-bot-api и yandex-dialogs-sdk в том же стенде
-  ([BENCHMARKS](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/BENCHMARKS))
+  ([BENCHMARKS](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/BENCHMARKS))
 
 **Важно:**
 
 - Тесты проводились без сетевых вызовов и операций с базами данных, поэтому цифры показывают потенциал ядра фреймворка.
 - В реальном проекте итоговый RPS будет определяться внешними факторами (сеть, БД, логика приложения).
 - На реальном сервере (2 ядра / 4 ГБ RAM) с фоновой нагрузкой фреймворк показывает **16 000+ RPS** — подробнее
-  в [Производительность и гарантии](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/performance-and-guarantees).
+  в [Производительность и гарантии](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/performance-and-guarantees).
 
 Длительное тестирование (48 часов) не выявило утечек памяти или снижения производительности: средняя пропускная
 способность в последовательном сценарии осталась на уровне **~67 000 RPS**, а потребление памяти стабильно.
@@ -251,21 +251,21 @@ export class EchoController extends BotController {
 
 Подробная документация доступна в следующих разделах:
 
-- [Быстрый старт](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/getting-started) - Подробное
+- [Быстрый старт](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/getting-started) - Подробное
   описание, для быстрого старта проекта
-- [Подробная инструкция по созданию приложений](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/GUIDE)
-- [Рецепты](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/recipes) - Готовые решения типовых задач
-- [API Reference](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/api-reference) - Подробное
+- [Подробная инструкция по созданию приложений](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE)
+- [Рецепты](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/recipes) - Готовые решения типовых задач
+- [API Reference](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference) - Подробное
   описание всех классов, методов и интерфейсов
-- [Поддерживаемые платформы](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/platform-integration) -
+- [Поддерживаемые платформы](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration) -
   Руководство по интеграции с различными платформами
-- [Конфигурация и безопасность](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/configuration)
-- [Кастомизация HTTP-клиента](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/http-client)
-- [Производительность и гарантии](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/performance-and-guarantees)
-- [Тестирование](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/testing)
-- [Развертывание](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/deployment)
-- [Middleware](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/middleware)
-- [FAQ](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/FAQ)
+- [Конфигурация и безопасность](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/configuration)
+- [Кастомизация HTTP-клиента](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/http-client)
+- [Производительность и гарантии](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/performance-and-guarantees)
+- [Тестирование](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing)
+- [Развертывание](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment)
+- [Middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware)
+- [FAQ](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/FAQ)
 
 ### Полезные ссылки
 
@@ -276,11 +276,11 @@ export class EchoController extends BotController {
 - [Создание навыка "Я никогда не"](https://www.maxim-m.ru/article/sozdanie-navyika-ya-nikogda-ne)
 - [Примеры проектов](https://github.com/max36895/umbot/tree/main/examples)
 - [Список изменений](https://github.com/max36895/umbot/blob/main/CHANGELOG.md)
-- [Миграция с umbot 2.x на 3.0](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/migration-2x-to-3x)
+- [Миграция с umbot 2.x на 3.0](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/migration-2x-to-3x)
 
 ## 🛠 Инструменты разработчика
 
-- [CLI](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/cli/README) команды
+- [CLI](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/cli/README) команды
 
 ### Визуальный редактор (Umbot Flow)
 
@@ -304,7 +304,7 @@ export class EchoController extends BotController {
     ```
 5. Готовый проект в папке `my-bot`
 
-[Описание JSON-формата](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/json-format) — полная
+[Описание JSON-формата](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/json-format) — полная
 спецификация всех типов узлов, связей и правил генерации кода.
 
 ## 📝 Лицензия

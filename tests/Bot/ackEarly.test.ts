@@ -134,30 +134,48 @@ describe('A4: раннее подтверждение ackEarly', () => {
     });
 
     it("'deadline' без дедлайна (конфиг и getAckDeadline не заданы) — ack невозможен", async () => {
-        const adapter = new AckTestAdapter();
-        adapter.ackEarly = { when: 'deadline', body: { early: true } };
-        setHandlerDelay(50);
-        const bot = createBot(adapter);
-        const res = createMockRes();
-        await bot.webhookHandle(createMockReq(ackUpdate(1)), res);
-        expect(res.ends).toHaveLength(1);
-        expect(res.ends[0]).toBe('ok');
-        expect(metricCalls.some((m) => m.name === EMetric.WEBHOOK_ACK_EARLY)).toBe(false);
+        // Fake timers: под полной нагрузкой сюит реальные 50 мс гонки дают
+        // редкие ложные падения; здесь тайминг не тестируется — только факт
+        // отсутствия ack.
+        jest.useFakeTimers({ doNotFake: ['nextTick'] });
+        try {
+            const adapter = new AckTestAdapter();
+            adapter.ackEarly = { when: 'deadline', body: { early: true } };
+            setHandlerDelay(50);
+            const bot = createBot(adapter);
+            const res = createMockRes();
+            const handled = bot.webhookHandle(createMockReq(ackUpdate(1)), res);
+            await jest.advanceTimersByTimeAsync(50);
+            await handled;
+            expect(res.ends).toHaveLength(1);
+            expect(res.ends[0]).toBe('ok');
+            expect(metricCalls.some((m) => m.name === EMetric.WEBHOOK_ACK_EARLY)).toBe(false);
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     it('протокольный дедлайн <= 0 игнорируется: deadline-ack не отправляется', async () => {
-        // Адаптер вернул 0 вместо null: толкование «срока нет», а не «немедленно»
-        const adapter = new AckTestAdapter();
-        adapter.ackEarly = { when: 'deadline', body: { early: true } };
-        adapter.protocolDeadline = 0;
-        setHandlerDelay(50);
-        const bot = createBot(adapter);
-        const res = createMockRes();
-        await bot.webhookHandle(createMockReq(ackUpdate(1)), res);
-        // Ответ один — по завершении handler'а; раннего ack не было
-        expect(res.ends).toHaveLength(1);
-        expect(res.ends[0]).toBe('ok');
-        expect(metricCalls.some((m) => m.name === EMetric.WEBHOOK_ACK_EARLY)).toBe(false);
+        // Адаптер вернул 0 вместо null: толкование «срока нет», а не «немедленно».
+        // Fake timers — по той же причине, что и в предыдущем тесте.
+        jest.useFakeTimers({ doNotFake: ['nextTick'] });
+        try {
+            const adapter = new AckTestAdapter();
+            adapter.ackEarly = { when: 'deadline', body: { early: true } };
+            adapter.protocolDeadline = 0;
+            setHandlerDelay(50);
+            const bot = createBot(adapter);
+            const res = createMockRes();
+            const handled = bot.webhookHandle(createMockReq(ackUpdate(1)), res);
+            await jest.advanceTimersByTimeAsync(50);
+            await handled;
+            // Ответ один — по завершении handler'а; раннего ack не было
+            expect(res.ends).toHaveLength(1);
+            expect(res.ends[0]).toBe('ok');
+            expect(metricCalls.some((m) => m.name === EMetric.WEBHOOK_ACK_EARLY)).toBe(false);
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     it('протокольный дедлайн адаптера работает без конфигурации', async () => {

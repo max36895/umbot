@@ -291,14 +291,13 @@ export class Request {
                 // VK — error_msg). Без него в логах остаётся только код статуса,
                 // по которому невозможно понять, что именно не понравилось API.
                 this.#httpStatus = response.status;
-                this.#errorBody = await this.#readErrorBody(response);
-                this.#error = `Не удалось получить данные с "${this.url}". Статус: ${response.status}. Ответ: ${this.#errorBody}`;
+                const token = this.#telegramTokenInUrl(this.url);
+                this.#errorBody = await this.#readErrorBody(response, token);
+                this.#error =
+                    `Не удалось получить данные с "${this.#redactToken(this.url, token)}". ` +
+                    `Статус: ${response.status}. Ответ: ${this.#errorBody}`;
             } catch (e) {
-                // fetch в Node может бросить не только Error (строки, DOMException
-                // от AbortSignal.timeout). Потребители читают err.message — без
-                // нормализации строковое исключение маскировалось бы под Error
-                // и превращалось в undefined в логах.
-                this.#error = e instanceof Error ? e : String(e);
+                this.#error = this.#normalizeClientError(e, this.#telegramTokenInUrl(this.url));
             } finally {
                 this.#unlinkSignal?.();
                 this.#unlinkSignal = null;
@@ -310,15 +309,39 @@ export class Request {
     }
 
     /**
+     * Извлекает токен из пути Bot API Telegram независимо от формата токена.
+     */
+    #telegramTokenInUrl(url: string): string | undefined {
+        return /^https:\/\/api\.telegram\.org\/bot([^/?#]+)/i.exec(url)?.[1];
+    }
+
+    /** Убирает известный токен из диагностического текста до передачи логгеру. */
+    #redactToken(text: string, token: string | undefined): string {
+        return token ? text.replaceAll(token, '***') : text;
+    }
+
+    /** Сохраняет тип исключения и удаляет токен из диагностического сообщения. */
+    #normalizeClientError(error: unknown, token: string | undefined): Error | string {
+        if (!(error instanceof Error)) {
+            return this.#redactToken(String(error), token);
+        }
+        const message = this.#redactToken(error.message, token);
+        return message === error.message && (!token || !error.stack?.includes(token))
+            ? error
+            : new Error(message);
+    }
+
+    /**
      * Безопасно читает тело ошибочного ответа для диагностики.
      * Тело обрезается, чтобы большой HTML страницы ошибки не раздул лог.
      *
      * @param response Ответ сервера со статусом, отличным от 2xx
+     * @param token Токен из пути Telegram Bot API
      * @returns Текст ответа либо пояснение, почему прочитать не удалось
      */
-    async #readErrorBody(response: Response): Promise<string> {
+    async #readErrorBody(response: Response, token: string | undefined): Promise<string> {
         try {
-            const body = await response.text();
+            const body = this.#redactToken(await response.text(), token);
             if (!body) {
                 return '<пустое тело>';
             }

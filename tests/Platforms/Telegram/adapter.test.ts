@@ -439,7 +439,7 @@ describe('TelegramAdapter', () => {
     });
 
     describe('setQueryData — chosen_inline_result', () => {
-        it('подтверждает служебное событие без автоматического ответа', async () => {
+        it('подтверждает служебное событие без запуска логики и автоответа', async () => {
             const result = await adapter.setQueryData(
                 {
                     update_id: 2,
@@ -454,7 +454,10 @@ describe('TelegramAdapter', () => {
 
             expect(result).toBe(true);
             expect(controller.skipAutoReply).toBe(true);
-            expect(controller.userCommand).toBe('поиск');
+            // sendInInit отсекает бизнес-логику: текст inline-запроса не матчится
+            // командами — на chosen_inline_result ответить нельзя.
+            expect(controller.platformOptions.sendInInit).toBe('ok');
+            expect(controller.userCommand).toBeNull();
         });
     });
 

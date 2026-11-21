@@ -199,6 +199,7 @@ export class ViberAdapter extends BasePlatform<IViberContent | string> {
         // гарантированную ошибку API на каждую отписку.
         if (query.event === 'unsubscribed') {
             controller.skipAutoReply = true;
+            controller.platformOptions.eventHandlersOnly = true;
         }
         return true;
     }

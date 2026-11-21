@@ -119,7 +119,7 @@ const server = bot.start('0.0.0.0', 3000);
 
 ### 2. Интеграция в существующее приложение (Express/Fastify)
 
-Смотри раздел: [Универсальный webhook-обработчик](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/platform-integration#🌐-универсальный-webhook-обработчик) в руководстве по платформам.
+Смотри раздел: [Универсальный webhook-обработчик](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration#🌐-универсальный-webhook-обработчик) в руководстве по платформам.
 
 ## Корректное завершение
 
@@ -376,7 +376,7 @@ export const handler = async (event: Record<string, unknown>) => {
 > всего [umbot-ydb-adapter](https://github.com/max36895/umbot-ydb-adapter): YDB в режиме Serverless, вход по
 > сервисному аккаунту функции без паролей, таблицы адаптер создаёт сам.
 
-Готовые рецепты — в разделе [Рецепты](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/recipes).
+Готовые рецепты — в разделе [Рецепты](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/recipes).
 
 ## Холодный старт и сборка
 
@@ -434,7 +434,7 @@ require-замер на свежем процессе. Машина локаль
 ### Когда одного процесса достаточно
 
 Накладные расходы фреймворка на один запрос невелики (цифры — в
-[Производительности и гарантиях](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/performance-and-guarantees)). Узкое место на практике почти никогда
+[Производительности и гарантиях](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/performance-and-guarantees)). Узкое место на практике почти никогда
 не сам фреймворк, а внешние вызовы (БД, API платформ). Если бот работает на
 одном сервере и нагрузка умеренная — одного процесса достаточно, и это самая
 простая конфигурация.
@@ -466,7 +466,7 @@ pm2 start dist/index.js -i max
 в multi-process и multi-server конфигурациях используйте `MongoAdapter`, внешние адаптеры
 [umbot-knex-adapter](https://github.com/max36895/umbot-knex-adapter) (PostgreSQL, MySQL, SQLite) и
 [umbot-ydb-adapter](https://github.com/max36895/umbot-ydb-adapter) (YDB) или свой
-(см. [адаптеры БД](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/adapter/dbAdapter)).
+(см. [адаптеры БД](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter)).
 
 Кэши токенов медиа (`ImageTokens`, `SoundTokens`) хранятся в той же БД, поэтому
 все инстансы используют общие токены и не пере-загружают картинки и звуки
@@ -517,7 +517,7 @@ bot.start('0.0.0.0', 3002);
 Обработчик живёт ровно один запрос. Всё, что должно случиться позже или без пользователя — напоминание, недельная
 рассылка, закрытие брошенной игры, очистка старых записей, — запускается отдельно. Встроенного планировщика в umbot
 нет: задачу запускает внешний планировщик, а код задачи — обычный скрипт на том же `Bot`
-([рецепт «Рассылка по расписанию»](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/recipes#рецепт-19-рассылка-по-расписанию)):
+([рецепт «Рассылка по расписанию»](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/recipes#рецепт-19-рассылка-по-расписанию)):
 
 ```ts
 const bot = createBot(); // те же адаптеры, БД и токены, что у сервера, но без bot.start()
@@ -560,7 +560,7 @@ try {
    расписанию: выбирает записи с истёкшим сроком и вызывает `bot.send()`.
 
 Точность — шаг планировщика (обычно минута). Пример для игры на двоих — в
-[рецептах](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/recipes#игра-на-двоих-общее-состояние-и-таймаут-хода).
+[рецептах](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/recipes#игра-на-двоих-общее-состояние-и-таймаут-хода).
 
 ### Общее состояние нескольких пользователей
 
@@ -580,7 +580,7 @@ try {
 - [ ] **Проверка подписи вебхука включена** — задан `TELEGRAM_WEBHOOK_SECRET` / `MAX_WEBHOOK_SECRET` / `VK_SECRET_KEY`;
       при старте в логе нет предупреждения о вебхуке без проверки подписи (у Алисы, SmartApp и Маруси подписи нет —
       не считайте их `userId` аутентифицированной идентичностью). Подробнее — [Конфигурация → Проверка подписи
-      вебхука](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/configuration#проверка-подписи-вебхука-обязательно-для-production)
+      вебхука](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/configuration#проверка-подписи-вебхука-обязательно-для-production)
 - [ ] **`npx umbot doctor` без ошибок** — токены рабочие, вебхуки зарегистрированы
 - [ ] **Токены в переменных окружения** — не в коде, не в .env в контейнере
 - [ ] **MongoAdapter** — вместо FileAdapter (FileAdapter хранит данные в памяти)

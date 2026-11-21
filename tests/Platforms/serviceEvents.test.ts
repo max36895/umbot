@@ -1,4 +1,4 @@
-import { AppContext, BotController } from '../../src';
+import { AppContext, Bot, BotController } from '../../src';
 import {
     MaxAdapter,
     TelegramAdapter,
@@ -168,5 +168,26 @@ describe('Служебные события платформ', () => {
             ),
         ).toBe(true);
         expect(controller.skipAutoReply).toBe(true);
+    });
+
+    it('MAX подтверждает редактирование без шагов и команд, сохраняя addEvent', async () => {
+        const bot = new Bot();
+        bot.setLogger({ log: jest.fn(), error: jest.fn(), warn: jest.fn() });
+        bot.initBotController(TestController);
+        bot.use(new MaxAdapter('max-token'));
+        const middleware = jest.fn((_ctx, next: () => Promise<void>) => next());
+        const fallback = jest.fn();
+        bot.use(middleware);
+        bot.addCommand('fallback', ['*'], fallback);
+        const edit = { update_type: 'message_edited', timestamp: 1 };
+
+        await expect(bot.run(T_MAX_APP, edit)).resolves.toBe('ok');
+        expect(middleware).not.toHaveBeenCalled();
+
+        const onEdit = jest.fn(async (): Promise<false> => false);
+        bot.addEvent('message_edited', onEdit);
+        await expect(bot.run(T_MAX_APP, edit)).resolves.toBe('ok');
+        expect(onEdit).toHaveBeenCalledTimes(1);
+        expect(fallback).not.toHaveBeenCalled();
     });
 });

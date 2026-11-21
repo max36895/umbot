@@ -2,6 +2,7 @@ import { Text, BotController, AppContext, IButtonType, INlu } from '../../../ind
 import type { TEventType } from '../../../core/events';
 import { keysCount } from '../../../utils';
 import { BasePlatform, EMPTY_QUERY_ERROR } from '../Base/Base';
+import { initUserCommand, hasAnyNluKey, verifyPlainSecret } from '../Base/utils';
 import { buttonProcessing } from './Button';
 import { cardProcessing } from './Card';
 import { soundProcessing } from './Sound';
@@ -51,7 +52,6 @@ function resizeAlisaTts(tts: string | null): string {
     }
     return result + tts.slice(cursor, cursor + ALISA_TTS_MAX_LENGTH - visibleLength);
 }
-import { initUserCommand, hasAnyNluKey } from '../Base/utils';
 
 interface IState {
     user_state_update: object;
@@ -195,7 +195,13 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
             return true;
         }
         const body = (parsedQuery ?? query) as IAlisaWebhookRequest;
-        return typeof body === 'object' && body !== null && body.session?.skill_id === expected;
+        // Сравнение за постоянное время: skill_id — это секрет, отсекающий чужой
+        // трафик, и plain-сравнение теоретически позволяет его подобрать по времени.
+        return (
+            typeof body === 'object' &&
+            body !== null &&
+            verifyPlainSecret(expected, body.session?.skill_id)
+        );
     }
 
     /**

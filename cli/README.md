@@ -31,7 +31,7 @@ npm start
 Node.js быстрее сотен модулей из `node_modules`, поэтому перезапуск процесса (pm2, Docker)
 экономит ~100 мс на require. Если бандл не нужен — уберите вызов из скрипта `build`:
 без него `dist/index.js` остаётся обычным tsc-выводом. Зачем это и цифры —
-[«Холодный старт и сборка»](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/deployment#холодный-старт-и-сборка).
+[«Холодный старт и сборка»](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment#холодный-старт-и-сборка).
 
 ### 📋 Команды CLI
 
@@ -86,9 +86,9 @@ npm run build && node --test dist/platforms/DiscordAdapter.test.js
 
 CLI не меняет `src/index.ts`: строки подключения (`bot.use(...)`) он печатает в консоль. Существующие файлы без
 `--force` не перезаписываются. Как устроен каждый метод, описано в руководствах по
-[адаптеру платформы](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/adapter/platformAdapter),
-[адаптеру БД](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/adapter/dbAdapter) и
-[middleware](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/middleware).
+[адаптеру платформы](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter),
+[адаптеру БД](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter) и
+[middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware).
 
 ### Команда `webhook`
 
@@ -297,7 +297,7 @@ interface ProjectConfig {
 
 **Цепочка:** Визуальный редактор → JSON-конфигурация → `npx umbot create from-flow` → TypeScript-проект
 
-> Подробное описание JSON-формата: [src/docs/json-format.md](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/json-format)
+> Подробное описание JSON-формата: [src/docs/json-format.md](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/json-format)
 
 #### Использование
 
@@ -335,7 +335,7 @@ my-bot/
 
 Строковые слоты генерируются в нижнем регистре: реплика пользователя приходит в бот уже в нижнем, и слот «Погода»
 из редактора иначе не сработал бы. Слоты-регулярки (`isPattern`) остаются как есть — пишите их под текст в нижнем
-регистре. Подробнее — в [описании JSON-формата](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/json-format).
+регистре. Подробнее — в [описании JSON-формата](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/json-format).
 
 #### Старт диалога
 

@@ -14,7 +14,7 @@
  * @module test
  */
 export { BotTest } from './core/BotTest';
-export type { TUserBotConfigCb, IBotTestParams } from './core/BotTest';
+export type { TUserBotConfigCb, IBotTestParams, IBotTestDetails } from './core/BotTest';
 export { runAdapterConformance } from './core/AdapterConformanceKit';
 export type {
     IAdapterCapabilities,

@@ -1,6 +1,6 @@
 # umbot
 
-**English** | [Русский](./README.ru.md)
+**English** | [Русский](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/README.ru)
 
 A TypeScript framework for chatbots and voice skills. Write your conversation logic once and connect it to
 Telegram, VK, MAX, Viber, Yandex Alice, or Sber Salute through adapters. You can also use it with a single platform
@@ -27,7 +27,9 @@ npm install
 ```
 
 For a local Telegram bot, put your bot token in the generated `.env` file as `TELEGRAM_TOKEN`. The CLI uses mode `0600` when writing `.env` files on POSIX.
-Keep this file out of version control. Replace the generated `src/index.ts` with:
+Keep this file out of version control. The generated project uses a controller class and a webhook server; this quick
+start replaces it with a smaller polling example so the first run works locally. Both styles are equivalent — commands
+(`bot.addCommand`) for small bots, a controller class for larger ones. Replace the generated `src/index.ts` with:
 
 ```ts
 import { Bot } from 'umbot';

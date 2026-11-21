@@ -419,7 +419,7 @@ bot.use(new MarusiaAdapter(undefined, { marusia_verify_signature: true }));
 выдавать себя за любого пользователя. Остальные рекомендации из раздела выше (не считать `userId`
 аутентифицированной идентичностью) для Маруси без включённой проверки действуют так же.
 
-Дополнительный слой для любых платформ — `ipFilter` (см. [middleware.md](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/middleware)): ограничение входящих
+Дополнительный слой для любых платформ — `ipFilter` (см. [middleware.md](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware)): ограничение входящих
 запросов по диапазонам IP платформ (например, только для Telegram: `149.154.160.0/20`, `91.108.4.0/22`).
 
 ---
@@ -445,7 +445,7 @@ npm install re2
 оперативной памяти. Для публичных ботов на платформах без подписи вебхуков (Алиса, Маруся, SmartApp) это
 особенно важно: каждый запрос с уникальным `user_id` добавляет строку в таблицу, а идентификатор приходит
 в теле запроса — используйте `MongoAdapter` или сетевую изоляцию (см. раздел Алисы в
-[platform-integration.md](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/platform-integration)). Приближение размера файла к 300 и 400 МБ адаптер
+[platform-integration.md](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration)). Приближение размера файла к 300 и 400 МБ адаптер
 логирует предупреждением и ошибкой.
 
 Для корректного сохранения данных в БД:
@@ -482,7 +482,7 @@ npm install re2
 
 ---
 
-Подробнее о конфигурации (`IAppConfig`, `IAppParam`), приоритете токенов и содержимом `.env` — в разделе [Конфигурация: IAppConfig и IAppParam](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/GUIDE#конфигурация-iappconfig-и-iappparam).
+Подробнее о конфигурации (`IAppConfig`, `IAppParam`), приоритете токенов и содержимом `.env` — в разделе [Конфигурация: IAppConfig и IAppParam](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE#конфигурация-iappconfig-и-iappparam).
 
 ## Срок HTTP-подтверждения (3.2)
 
@@ -490,4 +490,4 @@ npm install re2
 По умолчанию конфигурационный предел отключён (`0`); если адаптер задаёт `getAckDeadline()`,
 его предел работает самостоятельно. При обоих берётся минимум. Без `ackEarly` настройка
 не разрешает ранний ответ и не меняет конкурентность turn. Это не timeout обработчика и не
-долговечная очередь. Контракт: [HTTP ingress и ack](./adapter/platformAdapter.md#http-ingress-ранний-ack-и-batch-32).
+долговечная очередь. Контракт: [HTTP ingress и ack](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter#http-ingress-ранний-ack-и-batch-32).

@@ -26,6 +26,7 @@ import {
     shouldProcessChatSound,
     verifyPlainSecret,
 } from '../Base/utils';
+import { queryExampleUserId } from '../Base/queryExampleUserId';
 import { POLLING_REQUEST_MARGIN, describePollingError } from '../Base/polling';
 
 /** Адрес Bot API (токен дописывается следом). */
@@ -598,7 +599,7 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
     }
 
     /**
-     * Сохраняет выбранный inline-результат как служебное событие без автоответа.
+     * Подтверждает уведомление о выборе inline-результата без запуска команд.
      */
     #setChosenInlineResult(query: ITelegramContent, controller: BotController): boolean {
         const result = query.chosen_inline_result;
@@ -606,10 +607,8 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
             return false;
         }
         controller.userId = result.from.id;
-        controller.userCommand = result.query.toLowerCase().trim();
-        controller.originalUserCommand = result.query;
-        controller.payload = result.result_id;
         controller.skipAutoReply = true;
+        controller.platformOptions.sendInInit = 'ok';
         return true;
     }
 
@@ -1085,7 +1084,9 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
             update_id: count,
             message: {
                 chat: {
-                    id: +userId,
+                    id: queryExampleUserId(userId, this.platformName, (m) =>
+                        this.appContext?.logWarn(m),
+                    ),
                 },
                 text: query,
                 message_id: count,

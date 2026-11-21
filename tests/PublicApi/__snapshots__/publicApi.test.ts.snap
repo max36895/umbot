@@ -485,6 +485,7 @@ exports[`фиксирует публичные символы каждой то�
     "IAdapterCapabilities",
     "IAdapterConformanceFixtures",
     "IAdapterConformanceSuite",
+    "IBotTestDetails",
     "IBotTestParams",
     "IConformanceReport",
     "IConformanceRequest",

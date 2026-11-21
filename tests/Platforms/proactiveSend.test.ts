@@ -373,10 +373,20 @@ describe('Лимит рассылки и bot.broadcast', () => {
 
     it('broadcast на неподключённую платформу — все в failed', async () => {
         const { bot } = makeBot(okTelegram);
-        await expect(bot.broadcast(['1'], 'Привет', T_VK)).resolves.toEqual({
+        const warn = jest.fn();
+        bot.setLogger({ warn });
+        const onResult = jest.fn();
+        const message = jest.fn(() => 'Привет');
+        await expect(bot.broadcast(['1', '2'], message, T_VK, { onResult })).resolves.toEqual({
             sent: [],
-            failed: ['1'],
+            failed: ['1', '2'],
         });
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(onResult.mock.calls).toEqual([
+            ['1', false],
+            ['2', false],
+        ]);
+        expect(message.mock.calls).toEqual([['1'], ['2']]);
     });
 });
 

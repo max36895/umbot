@@ -11,16 +11,22 @@ permissions:
 
 jobs:
     unitTest:
-        name: unitTest
+        name: unitTest (Node ${{ matrix.node-version }})
         runs-on: ubuntu-latest
+        strategy:
+            # Нижняя граница engines (>=20.20.2) проверяется CI-ом: без матрицы
+            # минимально поддерживаемая версия непроверяема.
+            fail-fast: false
+            matrix:
+                node-version: [20, 24]
         steps:
             - name: Checkout repository
               uses: actions/checkout@v4
 
-            - name: Install Node
+            - name: Install Node ${{ matrix.node-version }}
               uses: actions/setup-node@v4
               with:
-                  node-version: 24
+                  node-version: ${{ matrix.node-version }}
 
             - name: Install dependencies
               run: npm install
@@ -28,3 +34,7 @@ jobs:
               run: npm run build
             - name: Run test
               run: npm test -- --ci
+            - name: Lint
+              run: npm run lint
+            - name: Check formatting
+              run: npx prettier --check .

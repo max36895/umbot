@@ -79,6 +79,20 @@ describe('Событийный роутинг (bot.addEvent / controller.eventTy
         expect(controller.text).toBe('pong');
     });
 
+    it('skipAutoReply оставляет обработку команды на пользовательском событии', () => {
+        const context = createContext();
+        const command = jest.fn();
+        context.command.addCommand('ping', ['ping'], command);
+        const controller = new TestController(context);
+        controller.eventType = 'callback';
+        controller.userCommand = 'ping';
+        controller.skipAutoReply = true;
+
+        controller.run();
+
+        expect(command).toHaveBeenCalledTimes(1);
+    });
+
     it('async-хендлер с false передаёт запрос конвейеру', async () => {
         const context = createContext();
         context.command.addCommand('ping', ['ping'], (_t, ctx) => {

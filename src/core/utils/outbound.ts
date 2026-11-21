@@ -56,6 +56,11 @@ export class OutboundSender {
     ): Promise<unknown | boolean> {
         const adapter = this.#appContext.platforms?.[platform];
         if (!adapter) {
+            // Молчаливый false здесь превращал бы рассылки «в никуда»: опечатка
+            // в имени платформы оставалась бы незамеченной ни в логе, ни в результате.
+            this.#appContext.logWarn(
+                `Bot.send(): адаптер платформы "${platform}" не подключён — сообщение не отправлено.`,
+            );
             return false;
         }
         return adapter.send(
@@ -84,6 +89,13 @@ export class OutboundSender {
         options: IBroadcastOptions = {},
     ): Promise<IBroadcastResult> {
         const result: IBroadcastResult = { sent: [], failed: [] };
+        // При отсутствии адаптера предупреждаем один раз за рассылку.
+        const hasAdapter = !!this.#appContext.platforms?.[platform];
+        if (!hasAdapter && userIds.length > 0) {
+            this.#appContext.logWarn(
+                `Bot.broadcast(): адаптер платформы "${platform}" не подключён — рассылка не отправлена.`,
+            );
+        }
         let next = 0;
         const worker = async (): Promise<void> => {
             while (next < userIds.length) {
@@ -91,7 +103,9 @@ export class OutboundSender {
                 let ok = false;
                 try {
                     const content = typeof message === 'function' ? message(userId) : message;
-                    ok = (await this.send(userId, content, platform)) !== false;
+                    if (hasAdapter || this.#appContext.platforms?.[platform]) {
+                        ok = (await this.send(userId, content, platform)) !== false;
+                    }
                 } catch (e) {
                     this.#appContext.logError(
                         `Bot.broadcast(): не удалось отправить сообщение пользователю "${userId}": ${(e as Error).message}`,

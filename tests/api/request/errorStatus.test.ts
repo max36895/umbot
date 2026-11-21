@@ -39,6 +39,26 @@ describe('Request: статус и тело ответа с ошибкой', () 
         expect(res).not.toHaveProperty('errorBody');
     });
 
+    it('скрывает токен Telegram в тексте ошибки клиента и в теле ответа', async () => {
+        const token = 'test-telegram-token';
+        const url = `https://api.telegram.org/bot${token}/getMe`;
+        const httpClient = jest
+            .fn()
+            .mockRejectedValueOnce(new Error(`Ошибка запроса ${url}`))
+            .mockResolvedValueOnce(new Response(`Токен ${token} отклонён`, { status: 401 }));
+        const request = new Request(makeContext(httpClient));
+
+        const networkError = await request.send(url);
+        expect(networkError.err).toBeInstanceOf(Error);
+        expect(String(networkError.err)).toContain('/bot***/getMe');
+        expect(String(networkError.err)).not.toContain(token);
+
+        const httpError = await request.send(url);
+        expect(httpError.errorBody).toBe('Токен *** отклонён');
+        expect(String(httpError.err)).toContain('/bot***/getMe');
+        expect(String(httpError.err)).not.toContain(token);
+    });
+
     it('статус предыдущего вызова не протекает в следующий', async () => {
         const httpClient = jest
             .fn()

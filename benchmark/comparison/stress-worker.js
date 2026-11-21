@@ -66,6 +66,10 @@ async function main() {
     let totalSent = 0;
     let totalFailed = 0;
 
+    // Равномерная выборка ограничивает память и не привязана к порядку запросов.
+    const MAX_LATENCY_SAMPLES = 100_000;
+    let maxLatency = 0;
+
     // Прогрев отсутствует намеренно: стресс отвечает на вопрос «как фреймворк
     // ведёт себя под потоком с самого начала», включая JIT-прогрев.
     const startMs = performance.now();
@@ -87,13 +91,45 @@ async function main() {
         } catch {
             totalFailed++;
         }
-        latencies.push(performance.now() - t0);
+        const latency = performance.now() - t0;
+        maxLatency = Math.max(maxLatency, latency);
+        const completed = totalSent + totalFailed;
+        if (completed <= MAX_LATENCY_SAMPLES) {
+            latencies.push(latency);
+        } else {
+            const index = Math.floor(Math.random() * completed);
+            if (index < MAX_LATENCY_SAMPLES) {
+                latencies[index] = latency;
+            }
+        }
     };
+
+    // Разрыв цепочки микрозадач: fw.run быстрого фреймворка резолвится, не
+    // выходя в macrotask, и бесконечная цепочка launchOne().then(pump) не
+    // отдавала event loop никому — GC и setInterval-сэмплер памяти голодали,
+    // куча росла без сборки мусора до OOM, а график выглядел как «16→16 МБ».
+    // Раз в YIELD_INTERVAL_MS pump отдаёт управление через setImmediate
+    // (macrotask): сэмплер и GC работают честно на любой длительности.
+    const YIELD_INTERVAL_MS = 10;
+    let lastYieldMs = performance.now();
+    let yieldPending = false;
 
     // Скользящее окно: держим до INFLIGHT задач; завершение одной
     // немедленно запускает следующую, пока не наступит дедлайн.
     const pump = () => {
+        if (yieldPending) {
+            return;
+        }
         while (inflight < INFLIGHT && performance.now() < deadline) {
+            if (performance.now() - lastYieldMs > YIELD_INTERVAL_MS) {
+                yieldPending = true;
+                setImmediate(() => {
+                    yieldPending = false;
+                    lastYieldMs = performance.now();
+                    pump();
+                });
+                return;
+            }
             inflight++;
             launchOne().then(() => {
                 inflight--;
@@ -116,8 +152,7 @@ async function main() {
 
     const wallMs = performance.now() - startMs;
     // Квантили считаем ДО замера retained и затем освобождаем массив задержек:
-    // он растёт на 8 байт на запрос и, оставаясь живым к финальному GC, попал бы
-    // в «утечку» участника пропорционально числу запросов.
+    // живой к финальному GC массив попал бы в «утечку» участника.
     latencies.sort((a, b) => a - b);
     const q = (p) =>
         latencies.length
@@ -127,7 +162,7 @@ async function main() {
         p50Us: q(0.5) * 1000,
         p95Us: q(0.95) * 1000,
         p99Us: q(0.99) * 1000,
-        maxUs: (latencies[latencies.length - 1] || 0) * 1000,
+        maxUs: maxLatency * 1000,
     };
     latencies.length = 0;
 

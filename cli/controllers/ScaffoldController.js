@@ -234,11 +234,15 @@ function runAddScaffold(kind, argv) {
     const rawName = argv.slice(4).find((arg) => !arg.startsWith('--'));
     try {
         const res = addScaffold(kind, rawName, { force: argv.includes('--force') });
-        console.log(`Созданы файлы:\n${res.files.map((file) => `  ${file}`).join('\n')}`);
+        console.log(
+            `Созданы файлы / Files created:\n${res.files.map((file) => `  ${file}`).join('\n')}`,
+        );
         res.warnings.forEach((warning) => console.warn(warning));
-        console.log(`\nПодключите в src/index.ts:\n\n${res.hint}\n`);
-        console.log(`Проверить:\n  ${res.testCommand}`);
-        console.log('Места, которые нужно заполнить под свою задачу, отмечены комментарием TODO.');
+        console.log(`\nПодключите в src/index.ts / Connect in src/index.ts:\n\n${res.hint}\n`);
+        console.log(`Проверить / Verify:\n  ${res.testCommand}`);
+        console.log(
+            'Места, которые нужно заполнить под свою задачу, отмечены комментарием TODO. / Places to fill in for your task are marked with a TODO comment.',
+        );
         return true;
     } catch (e) {
         console.error(e.message);

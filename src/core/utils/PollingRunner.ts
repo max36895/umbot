@@ -26,6 +26,12 @@ const POLLING_CONCURRENCY = 32;
 export type TPollingRun = (appType: TAppType, update: object) => Promise<TRunResult>;
 
 /**
+ * Итог цикла long polling одной платформы: `failed` — адаптер сообщил о
+ * невозможности получать обновления; `aborted` — цикл остановлен остановкой.
+ */
+type TPollLoopStatus = 'aborted' | 'failed';
+
+/**
  * Циклы long polling платформ: бот сам запрашивает обновления у платформ вместо
  * приёма вебхука. Polling работает на платформах, адаптер которых реализует
  * `getUpdates`: Telegram, VK и MAX.
@@ -36,6 +42,11 @@ export type TPollingRun = (appType: TAppType, update: object) => Promise<TRunRes
  * запускал новый цикл. Пауза между попытками — `delayUnlessAborted` (держит
  * процесс, прерывается сигналом). Обработка пачки параллельна, но ограничена
  * (`POLLING_CONCURRENCY`) и сохраняет порядок событий одного пользователя.
+ *
+ * Если все циклы завершились отказом адаптера (невалидный токен, занятый
+ * вебхук), промис `start` отклоняется: полный отказ — не «штатная остановка»,
+ * и `bot.startPolling().catch(...)` должен получить возможность сообщить об
+ * ошибке (в т.ч. выставить ненулевой код выхода).
  *
  * Внутренний класс ядра: вызывается из `Bot.startPolling`/`Bot.stopPolling`.
  * Создаётся лениво — бот на вебхуках не платит аллокацией за polling.
@@ -72,7 +83,8 @@ export class PollingRunner {
      * @param options Параметры запуска: `platforms` — для каких платформ запустить
      *   polling (по умолчанию — все подключённые адаптеры с поддержкой polling)
      * @returns Промис, который выполняется, когда polling остановлен, и отклоняется,
-     *   если ни один выбранный адаптер не поддерживает polling
+     *   если ни один выбранный адаптер не поддерживает polling или если все циклы
+     *   завершились отказом адаптера (невалидный токен и т.п.)
      */
     start(options: IPollingOptions = {}): Promise<void> {
         const platforms = options.platforms;
@@ -101,10 +113,20 @@ export class PollingRunner {
         );
         const done = Promise.all(
             adapters.map((adapter) => this.#pollLoop(adapter, abort.signal)),
-        ).then(() => {
+        ).then((results) => {
             if (this.#abort === abort) {
                 this.#abort = null;
                 this.#done = null;
+            }
+            if (results.every((status) => status === 'failed')) {
+                // Полный отказ: все платформы не могут получать обновления.
+                // Резолв здесь выглядел бы как «штатная остановка» — вызывающий
+                // не отличил бы мёртвый polling от работающего.
+                throw new Error(
+                    `Bot:startPolling(): long polling остановлен: ни одна из платформ ` +
+                        `(${adapters.map((a) => a.platformName).join(', ')}) не может получать ` +
+                        'обновления. Причины — выше в логе.',
+                );
             }
         });
         this.#done = done;
@@ -114,6 +136,8 @@ export class PollingRunner {
     /**
      * Останавливает long polling: обрывает текущие запросы за обновлениями и ждёт,
      * пока обработаются уже полученные. Без запущенного polling ничего не делает.
+     * Отказ polling (отклонённый промис `start`) здесь проглатывается: причина уже
+     * доставлена вызывающему через промис `start`.
      * @returns Промис, выполненный после остановки всех циклов polling
      */
     async stop(): Promise<void> {
@@ -127,18 +151,20 @@ export class PollingRunner {
         this.#abort = null;
         this.#done = null;
         abort.abort();
-        await done;
+        await done.catch(() => undefined);
         this.#appContext.log('Bot: long polling остановлен.');
     }
 
     /**
      * Цикл long polling одной платформы: запрос обновлений, обработка пачки, повтор.
      * Ошибка запроса — повтор с растущей паузой; `null` от адаптера — остановка цикла.
-     * Не бросает исключений: промис всех циклов в {@link start} не отклоняется.
+     * Не бросает исключений: итог цикла возвращается статусом.
      * @param adapter Адаптер платформы с `getUpdates`
      * @param signal Сигнал остановки
+     * @returns `failed` — адаптер сообщил о невозможности получать обновления,
+     *   `aborted` — цикл остановлен остановкой polling
      */
-    async #pollLoop(adapter: IPlatformAdapter, signal: AbortSignal): Promise<void> {
+    async #pollLoop(adapter: IPlatformAdapter, signal: AbortSignal): Promise<TPollLoopStatus> {
         let failures = 0;
         while (!signal.aborted) {
             const startedAt = Date.now();
@@ -147,7 +173,7 @@ export class PollingRunner {
                 updates = (await adapter.getUpdates?.(signal)) ?? null;
             } catch (error) {
                 if (signal.aborted) {
-                    break;
+                    return 'aborted';
                 }
                 failures++;
                 const delay = Math.min(
@@ -164,12 +190,13 @@ export class PollingRunner {
                 continue;
             }
             if (updates === null) {
-                if (!signal.aborted) {
-                    this.#appContext.logError(
-                        `Bot: long polling "${adapter.platformName}" остановлен: адаптер не может получать обновления (причина — выше в логе).`,
-                    );
+                if (signal.aborted) {
+                    return 'aborted';
                 }
-                break;
+                this.#appContext.logError(
+                    `Bot: long polling "${adapter.platformName}" остановлен: адаптер не может получать обновления (причина — выше в логе).`,
+                );
+                return 'failed';
             }
             failures = 0;
             if (updates.length > 0) {
@@ -179,6 +206,7 @@ export class PollingRunner {
                 await delayUnlessAborted(POLLING_MIN_EMPTY_INTERVAL, signal);
             }
         }
+        return 'aborted';
     }
 
     /**

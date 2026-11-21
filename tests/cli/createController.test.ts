@@ -104,7 +104,9 @@ describe('CreateController', () => {
             const ctrl = new CreateController();
             const consoleSpy = jest.spyOn(console, 'error').mockImplementation();
             ctrl.init(null, CreateController.T_DEFAULT);
-            expect(consoleSpy).toHaveBeenCalledWith('Не указано имя проекта');
+            expect(consoleSpy).toHaveBeenCalledWith(
+                'Не указано имя проекта / Project name is not specified',
+            );
             consoleSpy.mockRestore();
         });
 
@@ -112,7 +114,9 @@ describe('CreateController', () => {
             const ctrl = new CreateController();
             const consoleSpy = jest.spyOn(console, 'error').mockImplementation();
             ctrl.init(undefined, CreateController.T_DEFAULT);
-            expect(consoleSpy).toHaveBeenCalledWith('Не указано имя проекта');
+            expect(consoleSpy).toHaveBeenCalledWith(
+                'Не указано имя проекта / Project name is not specified',
+            );
             consoleSpy.mockRestore();
         });
 
@@ -449,7 +453,9 @@ describe('CreateController', () => {
             ctrl._resolvePrettier = (): string => fakeBin;
             const warnSpy = jest.spyOn(console, 'warn').mockImplementation();
             ctrl.format();
-            expect(warnSpy).toHaveBeenCalledWith('Не удалось отформатировать код');
+            expect(warnSpy).toHaveBeenCalledWith(
+                'Не удалось отформатировать код / Could not format the code',
+            );
             warnSpy.mockRestore();
         });
     });

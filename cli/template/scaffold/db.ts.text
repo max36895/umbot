@@ -12,7 +12,7 @@ type TRow = Record<string, unknown>;
  * не меняя смысла ответов (что и когда возвращать, описано в JSDoc каждого метода).
  * Тесты рядом проверяют этот смысл: пока они зелёные, фреймворк работает с адаптером правильно.
  *
- * Контракт и форматы данных: https://www.maxim-m.ru/docs/umbot/v-3.1/guides/adapter/dbAdapter
+ * Контракт и форматы данных: https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter
  *
  * @example
  * ```ts
