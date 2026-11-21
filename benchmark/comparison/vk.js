@@ -25,8 +25,6 @@
 const path = require('path');
 const { runBench, slotFor, asRegExp } = require('./runner');
 
-const { VkAdapter } = require(path.join(__dirname, '..', '..', 'dist', 'plugins.js'));
-
 // Callback API-апдейт VK: message_new. client_info обязателен для vk-io
 // (без него текст сообщения ленивый и пустой), umbot его просто игнорирует.
 // userId попадает в from_id/peer_id — стресс-стенд ротирует 1000 разных
@@ -82,6 +80,7 @@ function competitors() {
  * Описание стенда (см. telegram.js — зачем отдельный экспорт).
  */
 function buildBenchOptions() {
+    const { VkAdapter } = require(path.join(__dirname, '..', '..', 'dist', 'plugins.js'));
     return {
         platform: 'VK (vk-io, @vk-io/hear)',
         makeUpdate: vkUpdate,
@@ -99,4 +98,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { buildBenchOptions };
+module.exports = { buildBenchOptions, vkUpdate };

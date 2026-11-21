@@ -1,3 +1,5 @@
+import { setImmediate as yieldToLoop } from 'node:timers/promises';
+import { defaultSaveFileData, saveJsonFile } from '../../../core/AppContext';
 import { Base } from '../Base/Base';
 import {
     AppContext,
@@ -71,6 +73,12 @@ const FORCE_DELAY_SAVE_TIME = 60 * 1000 * 3;
 // созданные за секунды до запуска адаптера.
 const EXTERNAL_CHANGE_GRACE_MS = 5000;
 
+const SAVE_CHUNK_ROWS = 500;
+const MEDIA_TABLES = new Set(['ImageTokens', 'SoundTokens']);
+
+/** Запросы встроенного кэша медиа, которые не передают приложению строки FileAdapter. */
+export const fileMediaQueries = new WeakSet<object>();
+
 /**
  * Адаптер для файловой базы данных.
  * Стоит использовать только для быстрого старта, либо для приложений, у которых объем базы не будет превышать несколько сотен мегабайт.
@@ -98,6 +106,13 @@ export class FileAdapter extends Base<IFileDbInfo> {
      * @private
      */
     #inFlightSaves = new Map<string, Promise<boolean>>();
+    #queuedSaves = new Set<string>();
+
+    #mediaIndexes = new WeakMap<TFileData, Map<string, Map<string, IQueryData>>>();
+    #ownedTables = new WeakMap<IDBFileInfo, TFileData>();
+    #sharedTables = new WeakSet<TFileData>();
+    #sharedRows = new WeakSet<IQueryData>();
+    #rowExposure = new WeakMap<TFileData, number>();
 
     /**
      * Время старта адаптера (init). Используется для детекции внешних изменений
@@ -130,9 +145,9 @@ export class FileAdapter extends Base<IFileDbInfo> {
     connect(): Promise<boolean> | boolean {
         // Предварительная загрузка данных из файлов при подключении,
         // чтобы избежать одновременного чтения одного файла под нагрузкой
-        this.getFileData('UsersData');
-        this.getFileData('SoundTokens');
-        this.getFileData('ImageTokens');
+        this.#readTable('UsersData');
+        this.#readTable('SoundTokens');
+        this.#readTable('ImageTokens');
         return true;
     }
 
@@ -170,16 +185,12 @@ export class FileAdapter extends Base<IFileDbInfo> {
     getCachedFileData(tableName: string): IDBFileInfo {
         if (this._appContext?.database.databaseInfo) {
             if (!this._appContext.database.databaseInfo[tableName]) {
-                this._appContext.database.databaseInfo[tableName] = {
-                    version: 0,
-                    data: {},
-                    isFileRead: false,
-                };
+                this._appContext.database.databaseInfo[tableName] = this.#createCache({}, 0, false);
             }
             return this._appContext.database.databaseInfo[tableName];
         }
         this.#cachedFileData ??= {};
-        return this.#cachedFileData[tableName] as IDBFileInfo;
+        return (this.#cachedFileData[tableName] ??= this.#createCache({}, 0, false));
     }
 
     /**
@@ -197,6 +208,59 @@ export class FileAdapter extends Base<IFileDbInfo> {
         const cachedData = this.getCachedFileData(tableName);
         cachedData[field] = data;
         this.setCachedFileData(tableName, cachedData);
+    }
+
+    #createCache(initialRows: TFileData, version: number, isFileRead: boolean): IDBFileInfo {
+        let rows = initialRows;
+        const owned = this.#ownedTables;
+        const shared = this.#sharedTables;
+        const indexes = this.#mediaIndexes;
+        const expose = (): void => {
+            if (rows && typeof rows === 'object') {
+                shared.add(rows);
+                indexes.delete(rows);
+            }
+        };
+        const cache = {
+            version,
+            isFileRead,
+            get data(): TFileData {
+                expose();
+                return rows;
+            },
+            set data(value: TFileData) {
+                expose();
+                owned.delete(cache);
+                rows = value;
+            },
+        };
+        owned.set(cache, rows);
+        return cache;
+    }
+
+    #getRows(cache: IDBFileInfo): TFileData | undefined {
+        return this.#ownedTables.get(cache) ?? cache.data;
+    }
+
+    #exposeTable(rows: TFileData): void {
+        if (rows && typeof rows === 'object') {
+            this.#sharedTables.add(rows);
+            this.#mediaIndexes.delete(rows);
+        }
+    }
+
+    #hasOwnedRows(tableName: string, rows: TFileData): boolean {
+        return (
+            this.#ownedTables.get(this.getCachedFileData(tableName)) === rows &&
+            !this.#sharedTables.has(rows)
+        );
+    }
+
+    #exposeRow(rows: TFileData, row: IQueryData): void {
+        if (row && typeof row === 'object' && !this.#sharedRows.has(row)) {
+            this.#sharedRows.add(row);
+            this.#rowExposure.set(rows, (this.#rowExposure.get(rows) ?? 0) + 1);
+        }
     }
 
     #isForbiddenKey(key: string): boolean {
@@ -268,8 +332,115 @@ export class FileAdapter extends Base<IFileDbInfo> {
         }
         data[key] = legacyRow;
         delete data[legacyKey];
+        this.#mediaIndexes.delete(data);
         this.#update(query.tableName);
         return key;
+    }
+
+    /** Копирует значения строки, которую вызывающий может изменить между чанками. */
+    #snapshotSharedRow(row: IQueryData): IQueryData | null {
+        if (!row || Object.getPrototypeOf(row) !== Object.prototype) {
+            return null;
+        }
+        const copy: IQueryData = Object.create(null) as IQueryData;
+        const descriptors = Object.getOwnPropertyDescriptors(row);
+        for (const [field, descriptor] of Object.entries(descriptors)) {
+            const value: unknown = descriptor.value;
+            if (
+                !Object.hasOwn(descriptor, 'value') ||
+                (value !== null && typeof value === 'object') ||
+                typeof value === 'function' ||
+                typeof value === 'bigint'
+            ) {
+                return null;
+            }
+            if (descriptor.enumerable) {
+                copy[field] = value;
+            }
+        }
+        return copy;
+    }
+
+    async #saveTable(tableName: string, data: TFileData): Promise<boolean> {
+        const context = this._appContext;
+        const fileName = `${tableName}.json`;
+        if (
+            context.saveFileData !== defaultSaveFileData ||
+            !this.#hasOwnedRows(tableName, data) ||
+            Array.isArray(data) ||
+            Object.getOwnPropertyDescriptor(Object.prototype, 'toJSON')
+        ) {
+            return context.saveFileData(fileName, data);
+        }
+        const keys = Object.keys(data);
+        if (keys.length <= SAVE_CHUNK_ROWS) {
+            return context.saveFileData(fileName, data);
+        }
+
+        const exposure = this.#rowExposure.get(data);
+        // Записи адаптера заменяют строку целиком. Ссылки, переданные приложению,
+        // копируем до первой уступки event loop.
+        const rows: IQueryData[] = [];
+        for (const key of keys) {
+            const row = data[key]!;
+            const snapshot = this.#sharedRows.has(row) ? this.#snapshotSharedRow(row) : row;
+            if (!snapshot) {
+                return context.saveFileData(fileName, data);
+            }
+            rows.push(snapshot);
+        }
+
+        const chunks: string[] = ['{'];
+        for (let offset = 0; offset < keys.length; offset += SAVE_CHUNK_ROWS) {
+            let chunk = offset === 0 ? '' : ',';
+            const end = Math.min(offset + SAVE_CHUNK_ROWS, keys.length);
+            for (let index = offset; index < end; index++) {
+                if (index > offset) {
+                    chunk += ',';
+                }
+                chunk += `${JSON.stringify(keys[index])}:${JSON.stringify(rows[index])}`;
+            }
+            chunks.push(chunk);
+            if (end < keys.length) {
+                await yieldToLoop();
+                if (this.#sharedTables.has(data) || exposure !== this.#rowExposure.get(data)) {
+                    return context.saveFileData(fileName, data);
+                }
+            }
+        }
+        chunks.push('}');
+        return saveJsonFile(context.appConfig, fileName, chunks.join(''), (message, meta) => {
+            context.logError(message, meta);
+        });
+    }
+
+    #queueSave(tableName: string): void {
+        if (this.#queuedSaves.has(tableName)) {
+            return;
+        }
+        const save = async (): Promise<boolean> => {
+            this.#queuedSaves.delete(tableName);
+            const data = this.#getRows(this.getCachedFileData(tableName));
+            return data ? this.#saveTable(tableName, data) : false;
+        };
+        const previous = this.#inFlightSaves.get(tableName);
+        if (previous) {
+            this.#queuedSaves.add(tableName);
+        }
+        const write = (previous ? previous.then(save, save) : save())
+            .catch((error: unknown) => {
+                this._appContext.logError('Произошла ошибка при записи таблицы FileAdapter.', {
+                    tableName,
+                    error,
+                });
+                return false;
+            })
+            .finally(() => {
+                if (this.#inFlightSaves.get(tableName) === write) {
+                    this.#inFlightSaves.delete(tableName);
+                }
+            });
+        this.#inFlightSaves.set(tableName, write);
     }
 
     /**
@@ -281,28 +452,7 @@ export class FileAdapter extends Base<IFileDbInfo> {
     #update(tableName: string, force: boolean = false): void {
         // data не нужен, так как все данные редактируются в объекте по ссылке
         const cb = (): void => {
-            const data = this.getCachedFileData(tableName).data;
-            if (data) {
-                // close()/destroy() дожидаются этих промисов, чтобы процесс
-                // не завершился посреди записи.
-                const savePromise = this._appContext
-                    ?.saveFileData(`${tableName}.json`, data)
-                    .catch((e: Error) => {
-                        this._appContext?.logError(
-                            `Произошла ошибка при записи в файл: ${e.message}`,
-                            { error: e },
-                        );
-                        return false;
-                    })
-                    .finally(() => {
-                        // Убираем из реестра только если это всё ещё наша запись:
-                        // за время полёта могла начаться новая (Map-перезапись).
-                        if (this.#inFlightSaves.get(tableName) === savePromise) {
-                            this.#inFlightSaves.delete(tableName);
-                        }
-                    });
-                this.#inFlightSaves.set(tableName, savePromise);
-            }
+            this.#queueSave(tableName);
             this.#setCachedFileData(tableName, 'timeOutId', null);
             const forceTimeOutId = this.getCachedFileData(tableName).forceTimeOutId;
             if (forceTimeOutId) {
@@ -369,29 +519,11 @@ export class FileAdapter extends Base<IFileDbInfo> {
      * @private
      */
     async #forceSave(tableName: string): Promise<void> {
-        // Снимаем отложенные записи сразу, чтобы за время ожидания ниже
-        // debounce-таймер не запустил ещё одну запись того же файла.
         this.#clearTimeOutFileData(tableName);
-        // Сначала дожидаемся выполняемой записи: если начать финальную параллельно,
-        // старый снимок может записаться позже и перезаписать итоговые данные.
-        // Её сбой или обрыв по shutdown тоже означал бы потерю изменений,
-        // которые cb() уже считал сохранёнными.
-        const inFlight = this.#inFlightSaves.get(tableName);
-        if (inFlight) {
-            await inFlight;
-        }
-        // Данные читаем после ожидания: кэш редактируется по ссылке, и за это
-        // время в него могли попасть новые изменения.
-        const data = this.getCachedFileData(tableName).data;
-        if (data) {
-            try {
-                await this._appContext?.saveFileData(`${tableName}.json`, data);
-            } catch (e) {
-                this._appContext?.logError(
-                    `Произошла ошибка при записи в файл: ${(e as Error).message}`,
-                    { error: e },
-                );
-            }
+        this.#queueSave(tableName);
+        const write = this.#inFlightSaves.get(tableName);
+        if (write) {
+            await write;
         }
     }
 
@@ -501,7 +633,7 @@ export class FileAdapter extends Base<IFileDbInfo> {
     public _update(updateData: IQuery): boolean {
         const update = updateData.data;
         const select = updateData.query;
-        const data = this.getFileData(updateData.tableName);
+        const data = this.#readTable(updateData.tableName);
         if (select) {
             this.#applyRules(updateData, update);
             // Условие не валидируем: ключ ищется по исходному значению, как в
@@ -523,6 +655,8 @@ export class FileAdapter extends Base<IFileDbInfo> {
                 const rowKey = this.#resolveRowKey(updateData, select, data);
                 if (rowKey !== null && data[rowKey] !== undefined) {
                     data[rowKey] = this.#mergeRow(data[rowKey], update);
+                    this.#sharedRows.add(data[rowKey]);
+                    this.#mediaIndexes.delete(data);
                     this.#update(updateData.tableName);
                 }
                 return true;
@@ -539,7 +673,7 @@ export class FileAdapter extends Base<IFileDbInfo> {
      */
     public _insert(insertData: IQuery): boolean {
         const insert = insertData.data;
-        const data = this.getFileData(insertData.tableName);
+        const data = this.#readTable(insertData.tableName);
         if (insert) {
             this.#applyRules(insertData, insert);
             // Ключ длиннее max не обрезается, а отклоняет вставку: обрезанный
@@ -564,7 +698,18 @@ export class FileAdapter extends Base<IFileDbInfo> {
                     );
                     return false;
                 }
-                data[this.#getStorageKey(insertData, insert) ?? idVal] = insert;
+                const storageKey = this.#getStorageKey(insertData, insert) ?? idVal;
+                if (fileMediaQueries.has(insertData) && MEDIA_TABLES.has(insertData.tableName)) {
+                    data[storageKey] = { ...insert };
+                    this.#sharedRows.add(data[storageKey]);
+                } else {
+                    data[storageKey] = insert;
+                    this.#sharedRows.add(insert);
+                    if (MEDIA_TABLES.has(insertData.tableName)) {
+                        this.#exposeTable(data);
+                    }
+                }
+                this.#mediaIndexes.delete(data);
                 this.#update(insertData.tableName);
                 return true;
             }
@@ -579,7 +724,7 @@ export class FileAdapter extends Base<IFileDbInfo> {
      */
     public _remove(removeData: IQuery): boolean {
         const remove = removeData.query;
-        const data = this.getFileData(removeData.tableName);
+        const data = this.#readTable(removeData.tableName);
         if (remove) {
             const idVal = remove[removeData.primaryKeyName as string] as string;
             if (idVal !== undefined) {
@@ -589,6 +734,7 @@ export class FileAdapter extends Base<IFileDbInfo> {
                 }
                 const rowKey = this.#resolveRowKey(removeData, remove, data);
                 if (rowKey !== null && data[rowKey] !== undefined) {
+                    this.#mediaIndexes.delete(data);
                     delete data[rowKey];
                     this.#update(removeData.tableName);
                 }
@@ -631,19 +777,42 @@ export class FileAdapter extends Base<IFileDbInfo> {
                 status: false,
             };
         }
-        if (keysCount(where) > 1) {
-            for (const data in where) {
-                if (!Object.hasOwn(row, data) || row[data] !== where[data]) {
-                    return {
-                        status: false,
-                    };
-                }
-            }
+        if (keysCount(where) > 1 && !this.#matches(row, where)) {
+            return { status: false };
         }
         return {
             status: true,
             data: isOne ? row : [row],
         };
+    }
+
+    #selectMedia(content: TFileData, platform: string, path: string): IModelRes {
+        let index = this.#mediaIndexes.get(content);
+        if (!index) {
+            index = new Map();
+            for (const key in content) {
+                const row = content[key];
+                if (
+                    typeof row?.platform !== 'string' ||
+                    typeof row.path !== 'string' ||
+                    !Object.hasOwn(row, 'platform') ||
+                    !Object.hasOwn(row, 'path')
+                ) {
+                    continue;
+                }
+                let paths = index.get(row.platform);
+                if (!paths) {
+                    paths = new Map();
+                    index.set(row.platform, paths);
+                }
+                if (!paths.has(row.path)) {
+                    paths.set(row.path, row);
+                }
+            }
+            this.#mediaIndexes.set(content, index);
+        }
+        const row = index.get(platform)?.get(path);
+        return row ? { status: true, data: row } : { status: false };
     }
 
     /**
@@ -661,68 +830,77 @@ export class FileAdapter extends Base<IFileDbInfo> {
         where: IQueryData | null,
         isOne: boolean = false,
     ): IModelRes {
-        let result: Record<string, unknown> | Record<string, unknown>[] | null = null;
-        const content = this.getFileData(selectData.tableName);
-        if (where) {
-            // Зарезервированные ключи в условиях выборки недопустимы: чтение по ним
-            // возвращало унаследованные свойства Object.prototype как «найденную запись».
-            for (const whereField in where) {
-                if (this.#isForbiddenKey(whereField)) {
-                    this._appContext?.logError(
-                        `Попытка использовать запрещённый ключ: ${whereField}`,
-                    );
-                    return { status: false };
-                }
+        const { tableName } = selectData;
+        const content = this.#readTable(tableName);
+        if (!where) {
+            if (!isOne) {
+                this.#exposeTable(content);
+                return { status: true, data: content };
             }
-            const whereKey = where[selectData.primaryKeyName as string];
-            // Поиск по ключу строки возможен, только если в условии есть все поля
-            // составного ключа. Иначе (например, UsersData.whereOne({userId}))
-            // запись ищется перебором по значениям полей.
-            if (
-                whereKey &&
-                this.#getUniqueKeys(selectData).every(
-                    (key) => where[key] !== undefined && where[key] !== null,
-                )
-            ) {
-                return this.#selectInPrimaryKey(selectData, where, isOne, content);
-            }
-            for (const key in content) {
-                const row = content[key];
-                if (!row) {
-                    continue;
-                }
-                let allMatch = true;
-                for (const data in where) {
-                    if (!Object.hasOwn(row, data) || row[data] !== where[data]) {
-                        allMatch = false;
-                        break;
-                    }
-                }
-                if (allMatch) {
-                    if (isOne) {
-                        result = row;
-                        return {
-                            status: true,
-                            data: result,
-                        };
-                    }
-                    result ??= [];
-                    result.push(row);
-                }
-            }
-        } else if (isOne) {
             const firstKey = Object.keys(content)[0];
-            result = firstKey !== undefined ? (content[firstKey] ?? null) : null;
-        } else {
-            result = content;
+            const first = firstKey === undefined ? undefined : content[firstKey];
+            return first
+                ? this.#exposeSelection(content, tableName, { status: true, data: first })
+                : { status: false };
         }
-        if (result) {
-            return {
-                status: true,
-                data: result,
-            };
+        for (const field in where) {
+            if (this.#isForbiddenKey(field)) {
+                this._appContext.logError(`Попытка использовать запрещённый ключ: ${field}`);
+                return { status: false };
+            }
         }
-        return { status: false };
+        const whereKey = where[selectData.primaryKeyName as string];
+        if (whereKey && this.#getUniqueKeys(selectData).every((key) => where[key] != null)) {
+            return this.#exposeSelection(
+                content,
+                tableName,
+                this.#selectInPrimaryKey(selectData, where, isOne, content),
+            );
+        }
+        if (
+            isOne &&
+            MEDIA_TABLES.has(tableName) &&
+            fileMediaQueries.has(where) &&
+            this.#hasOwnedRows(tableName, content)
+        ) {
+            return this.#selectMedia(content, where.platform as string, where.path as string);
+        }
+        return this.#exposeSelection(content, tableName, this.#scan(content, where, isOne));
+    }
+
+    #scan(content: TFileData, where: IQueryData, isOne: boolean): IModelRes {
+        const matches: IQueryData[] = [];
+        for (const key in content) {
+            const row = content[key];
+            if (!row || !this.#matches(row, where)) {
+                continue;
+            }
+            if (isOne) {
+                return { status: true, data: row };
+            }
+            matches.push(row);
+        }
+        return matches.length ? { status: true, data: matches } : { status: false };
+    }
+
+    #matches(row: IQueryData, where: IQueryData): boolean {
+        for (const field in where) {
+            if (!Object.hasOwn(row, field) || row[field] !== where[field]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    #exposeSelection(content: TFileData, tableName: string, result: IModelRes): IModelRes {
+        if (result.data) {
+            if (Array.isArray(result.data) || MEDIA_TABLES.has(tableName)) {
+                this.#exposeTable(content);
+            } else {
+                this.#exposeRow(content, result.data);
+            }
+        }
+        return result;
     }
 
     /**
@@ -748,13 +926,27 @@ export class FileAdapter extends Base<IFileDbInfo> {
      * @returns Данные таблицы из кэша либо прочитанные из JSON-файла (при повреждении файла — {})
      */
     public getFileData(tableName: string): TFileData {
+        const data = this.#loadTable(tableName);
+        this.#exposeTable(data);
+        return data;
+    }
+
+    #readTable(tableName: string): TFileData {
+        return this.getFileData === FileAdapter.prototype.getFileData
+            ? this.#loadTable(tableName)
+            : this.getFileData(tableName);
+    }
+
+    #loadTable(tableName: string): TFileData {
+        const cache = this.getCachedFileData(tableName);
+        if (cache.isFileRead) {
+            return this.#getRows(cache) as TFileData;
+        }
         const path = this._appContext?.appConfig.json;
         const file = `${path}/${tableName}.json`;
         // Так как именно модель управляет файлом, то не нужно постоянно обращаться к файлу, так как извне никто не может поменять содержимое. По крайней мере не должен!
 
-        const fileInfo = this.getCachedFileData(tableName).isFileRead
-            ? null
-            : getFileInfoSync(file).data;
+        const fileInfo = getFileInfoSync(file).data;
         if (fileInfo?.isFile()) {
             // Файл менялся уже после старта этого адаптера — его пишет кто-то ещё:
             // второй воркер (PM2 cluster), другой процесс с той же директорией
@@ -791,7 +983,7 @@ export class FileAdapter extends Base<IFileDbInfo> {
                 const cachedFileData = this.getCachedFileData(tableName);
                 let fileData;
                 if (cachedFileData && cachedFileData.version >= fileInfo.mtimeMs && !isForce) {
-                    fileData = cachedFileData.data;
+                    fileData = this.#getRows(cachedFileData);
                 } else {
                     const readResult = freadSync(file);
                     if (!readResult.success) {
@@ -803,12 +995,9 @@ export class FileAdapter extends Base<IFileDbInfo> {
                     fileData = readResult.data;
                 }
 
-                const data = typeof fileData === 'string' ? JSON.parse(fileData) : fileData;
-                this.setCachedFileData(tableName, {
-                    data,
-                    version: fileInfo.mtimeMs,
-                    isFileRead: true,
-                });
+                const data: TFileData =
+                    (typeof fileData === 'string' ? JSON.parse(fileData) : fileData) ?? {};
+                this.setCachedFileData(tableName, this.#createCache(data, fileInfo.mtimeMs, true));
                 return data;
             };
             try {
@@ -830,7 +1019,7 @@ export class FileAdapter extends Base<IFileDbInfo> {
             }
         } else {
             this.#setCachedFileData(tableName, 'isFileRead', true);
-            return this.getCachedFileData(tableName).data as TFileData;
+            return this.#getRows(this.getCachedFileData(tableName)) as TFileData;
         }
     }
 
@@ -877,7 +1066,7 @@ export class FileAdapter extends Base<IFileDbInfo> {
         // кэш уже сброшен и данные потеряны — форсить запись здесь означало бы
         // перезапись файла пустым объектом. Просто дожидаемся in-flight записи.
         const cached = this.getCachedFileData(tableName);
-        const hasData = Object.keys(cached.data ?? {}).length > 0;
+        const hasData = Object.keys(this.#getRows(cached) ?? {}).length > 0;
         if (cached.isFileRead || hasData) {
             await this.#forceSave(tableName);
         } else {

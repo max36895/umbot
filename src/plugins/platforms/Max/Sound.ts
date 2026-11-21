@@ -1,9 +1,10 @@
 /**
  * Обработка звуков MAX: TTS через Yandex SpeechKit и отправка аудиофайлов через /uploads.
  */
-import { ISoundInfo, isFile, Text, unlink, BotController } from '../../../index';
+import { ISoundInfo, isFile, Text, BotController } from '../../../index';
 import { getSoundToken, cacheMediaToken, getSpeechText, consumeUploadRate } from '../Base/utils';
-import { IMaxAudio, MaxRequest, YandexSpeechKit } from '../API';
+import { IMaxAudio, MaxRequest } from '../API';
+import { withSpeechKitAudio } from '../API/YandexSpeechKit';
 import { T_MAX_APP } from './constants';
 
 /**
@@ -79,22 +80,15 @@ export async function soundProcessing(
             controller.appContext.logWarn('Max: speech_kit_token не настроен, TTS недоступен');
             return data.length ? data : null;
         }
-        const speechKit = new YandexSpeechKit(token as string, controller.appContext);
-        // Разметку звуков голосовых платформ SpeechKit зачитал бы вслух.
         const speechText = getSpeechText(text);
-        const content = speechText ? await speechKit.getTts(speechText) : null;
-        let sText = null;
-        if (content) {
-            // Токен TTS не кэшируем: путь временного файла уникален для каждого
-            // ответа, и запись в SoundTokens на каждую озвучку бесконечно
-            // раздувала бы таблицу.
-            sText = await uploadAudio(controller, content.fileName);
-            try {
-                await unlink(content.fileName);
-            } catch {
-                // Игнорируем ошибку удаления временного файла
-            }
-        }
+        const sText = speechText
+            ? await withSpeechKitAudio(
+                  token as string,
+                  controller.appContext,
+                  speechText,
+                  (fileName) => uploadAudio(controller, fileName),
+              )
+            : null;
         if (sText) {
             data.push({ type: 'audio', payload: { token: sText } });
         }

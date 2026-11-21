@@ -2,8 +2,9 @@
  * Обработка звуков Telegram: TTS-часть синтезируется через Yandex SpeechKit и отправляется
  * голосовым сообщением (sendVoice, OGG/Opus); звуковые файлы — через sendAudio.
  */
-import { ISoundInfo, SoundTokens, unlink, BotController } from '../../../index';
-import { TelegramRequest, YandexSpeechKit } from '../API';
+import { ISoundInfo, SoundTokens, BotController } from '../../../index';
+import { TelegramRequest } from '../API';
+import { withSpeechKitAudio } from '../API/YandexSpeechKit';
 import { TTelegramChatId } from './interfaces/ITelegramPlatform';
 import {
     getBaseDataSoundProcessing,
@@ -107,31 +108,22 @@ export async function soundProcessing(
             controller.appContext.logWarn('Telegram: speech_kit_token не настроен, TTS недоступен');
             return data;
         }
-        const speechKit = new YandexSpeechKit(token as string, controller.appContext);
-        // Разметку звуков голосовых платформ SpeechKit зачитал бы вслух.
         const speechText = getSpeechText(text);
-        const content = speechText ? await speechKit.getTts(speechText) : null;
-        if (!content && speechText) {
-            // Синтез не удался: при ответе из одного tts пользователю не уйдёт
-            // ничего — недоставка, а не «ok»
-            markSoundSendFailed(controller);
-        }
-        if (content) {
-            // SpeechKit синтезирует OGG/Opus — это формат голосового сообщения
-            // (sendVoice). sendAudio по Bot API принимает только MP3/M4A.
-            const sent = await new TelegramRequest(controller.appContext).sendVoice(
-                getChatId(controller),
-                content.fileName,
-                getMessageAddressParams(controller),
+        if (speechText) {
+            const sent = await withSpeechKitAudio(
+                token as string,
+                controller.appContext,
+                speechText,
+                (fileName) =>
+                    new TelegramRequest(controller.appContext).sendVoice(
+                        getChatId(controller),
+                        fileName,
+                        getMessageAddressParams(controller),
+                    ),
             );
             rememberSentMessage(controller, sent);
             if (!sent) {
                 markSoundSendFailed(controller);
-            }
-            try {
-                await unlink(content.fileName);
-            } catch {
-                // Игнорируем ошибку удаления временного файла
             }
         }
     }

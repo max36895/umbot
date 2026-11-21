@@ -26,7 +26,7 @@ cd echo
 npm install
 ```
 
-For a local Telegram bot, put your bot token in the generated `.env` file as `TELEGRAM_TOKEN`.
+For a local Telegram bot, put your bot token in the generated `.env` file as `TELEGRAM_TOKEN`. The CLI uses mode `0600` when writing `.env` files on POSIX.
 Keep this file out of version control. Replace the generated `src/index.ts` with:
 
 ```ts
@@ -160,6 +160,9 @@ a TypeScript project:
 ```bash
 npx umbot create from-flow flow.json --output ./my-bot
 ```
+
+Add `--usecloud` to generate a Yandex Cloud Functions project. Its `npm run deploy` builds
+the handler and umbot into one JavaScript file before uploading it.
 
 See the [flow format](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/json-format) for node types and generation rules.
 

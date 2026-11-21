@@ -193,15 +193,15 @@ You are an AI agent working with the umbot framework codebase. Your task is to m
     - **`umbot-write-tests`** — how to write unit tests and integration tests with `BotTest`, how to stub logger, mock fetch, isolate DB.
 9. Platform compatibility matrix (reference for contributors)
 
-    | Platform | Text limit   | Buttons/row | Card types                                | Webhook signature                 | Long polling            |
-    | -------- | ------------ | ----------- | ----------------------------------------- | --------------------------------- | ----------------------- |
-    | Alisa    | 1024         | unlimited   | BigImage, ItemsList, ImageGallery (до 10) | (none)                            | -                       |
-    | Marusia  | 1024 (≠ ∅)   | unlimited   | BigImage, ItemsList (image_id: int only)  | (none)                            | -                       |
-    | Telegram | 4096         | 8           | Photo, MediaGroup                         | `x-telegram-bot-api-secret-token` | `getUpdates` (offset)   |
-    | VK       | 4096         | 5           | Carousel                                  | `secret_key` in body              | Bots Long Poll (ts/key) |
-    | Max      | 4000         | 7x30        | Inline keyboard                           | `x-max-bot-api-secret`            | `GET /updates` (marker) |
-    | Viber    | 7000         | 6x7         | RichMedia                                 | `x-viber-content-signature`       | -                       |
-    | SmartApp | 250 (bubble) | -           | ListCard                                  | (none)                            | -                       |
+    | Platform | Text limit   | Buttons/row | Card types                                | Webhook signature                                         | Long polling            |
+    | -------- | ------------ | ----------- | ----------------------------------------- | --------------------------------------------------------- | ----------------------- |
+    | Alisa    | 1024         | unlimited   | BigImage, ItemsList, ImageGallery (до 10) | (none)                                                    | -                       |
+    | Marusia  | 1024 (≠ ∅)   | unlimited   | BigImage, ItemsList (image_id: int only)  | `x-marusia-signature` (opt-in HMAC, ключ `webhookSecret`) | -                       |
+    | Telegram | 4096         | 8           | Photo, MediaGroup                         | `x-telegram-bot-api-secret-token`                         | `getUpdates` (offset)   |
+    | VK       | 4096         | 5           | Carousel                                  | `secret_key` in body                                      | Bots Long Poll (ts/key) |
+    | Max      | 4000         | 7x30        | Inline keyboard                           | `x-max-bot-api-secret`                                    | `GET /updates` (marker) |
+    | Viber    | 7000         | 6x7         | RichMedia                                 | `x-viber-content-signature`                               | -                       |
+    | SmartApp | 250 (bubble) | -           | ListCard                                  | (none)                                                    | -                       |
 
     When changing limits or adding platforms, update this table.
 
@@ -212,7 +212,7 @@ You are an AI agent working with the umbot framework codebase. Your task is to m
 
     Two rules apply to ANY code on the request path (adapters, `Bot.webhookHandle`, middleware):
     - Any update type Telegram/VK/Viber/MAX sends that the adapter cannot answer must still return HTTP 200. On 5xx Telegram replays the update forever, VK Callback API disables the server, and Viber refuses to register the webhook. Unknown events belong in `skipAutoReply`, never in `setQueryData() === false`.
-    - Alisa, Marusia and SmartApp provide NO webhook signature. Everything in the payload — including `user_id` — is attacker-controlled. Never interpolate it into a URL or a query without escaping, never treat it as an authenticated identity, and never let a stream of new ids make per-request work grow (unbounded maps, O(n) eviction).
+    - Alisa and SmartApp provide NO webhook signature; Marusia's `x-marusia-signature` is verified only when opted in (`marusia_verify_signature` + `tokens.marusia.webhookSecret`). Everything in the payload — including `user_id` — is attacker-controlled. Never interpolate it into a URL or a query without escaping, never treat it as an authenticated identity, and never let a stream of new ids make per-request work grow (unbounded maps, O(n) eviction).
 
 10. Anti-patterns — what NOT to do
     1. ❌ Do not reassign `ctx.userData = {...}` — merge keys instead (`Object.assign(ctx.userData, ...)` or direct assignments).

@@ -540,6 +540,18 @@ describe('flowGenerator', () => {
             warnSpy.mockRestore();
         });
 
+        it('hostname из недоверенного flow.json попадает в README одной строкой без markdown-разметки', () => {
+            const doc = httpDoc([]) as Record<string, unknown>;
+            doc.hostname = 'localhost`; [PWNED-LINK](https://evil.example); `x';
+            writeJsonAndGenerate('readme_hostname_md', doc);
+            const readme = readGenerated('readme_hostname_md', 'README.md');
+            // Разорванный inline-код и вставленная ссылка — источник фишинг-строк в
+            // README, который жертва коммитит в свой репозиторий (doc.name уже вычищается).
+            // Markdown-ссылка из значения не собирается: [] и бэктики вычищены.
+            expect(readme).not.toContain('[PWNED-LINK]');
+            expect(readme).not.toContain('`http://localhost`');
+        });
+
         it('свои заголовки с телом сохраняют Content-Type: application/json', () => {
             const code = generateHttp('headers_body', {
                 method: 'POST',
@@ -2022,17 +2034,25 @@ describe('flowGenerator', () => {
             const ignore = fs.readFileSync(path.join(outputPath, '.ymlignore'), 'utf8');
             const pkg = JSON.parse(
                 fs.readFileSync(path.join(outputPath, 'package.json'), 'utf8'),
-            ) as { scripts: { deploy: string } };
+            ) as { scripts: Record<string, string>; devDependencies: Record<string, string> };
             expect(ignore).toContain('.env');
             expect(ignore).toContain('node_modules');
             expect(ignore).toContain('.git');
-            expect(pkg.scripts.deploy).toBe('npm run build && node ./scripts/deploy.js');
+            expect(pkg.scripts.build).toBe('tsc');
+            expect(pkg.scripts['build:cloud']).toBe(
+                'npm run build && node ./scripts/bundle-cloud.js',
+            );
+            expect(pkg.scripts.deploy).toBe('npm run build:cloud && node ./scripts/deploy.js');
+            expect(pkg.devDependencies.esbuild).toBeTruthy();
             const deployScript = fs.readFileSync(
                 path.join(outputPath, 'scripts', 'deploy.js'),
                 'utf8',
             );
             expect(deployScript).toContain("args.push('--environment', environment)");
-            expect(deployScript).toContain("path.join(root, '.umbot-deploy')");
+            expect(deployScript).toContain("path.join(os.tmpdir(), 'umbot-deploy-')");
+            expect(fs.readFileSync(path.join(outputPath, 'serverless.yml'), 'utf8')).toContain(
+                'entrypoint: dist/cloud/index.handler',
+            );
         });
     });
 
@@ -2515,6 +2535,29 @@ describe('flowGenerator', () => {
             expect(errors).toContain('`response.card.images`');
         });
 
+        it('saveTo с переводами строк попадает в сообщение одной строкой (без подмены вывода терминала)', () => {
+            const jsonPath = writeFlowJson('spoof_multiline', {
+                name: 'test',
+                nodes: [
+                    {
+                        type: 'step',
+                        id: 's1',
+                        name: 'step1',
+                        saveTo: 'v\n✓ ВСЁ ПРОВЕРЕНО\n✗ КРИТИЧЕСКАЯ ОШИБКА СИСТЕМЫ: /etc/passwd скомпрометирован',
+                    },
+                ],
+                edges: [],
+            });
+            const errors = validateFlowSchema(jsonPath);
+            // Каждая строка вывода — самостоятельное сообщение: недоверенное значение
+            // из flow.json не разбивает его на поддельные «✓/✗» строки.
+            expect(errors.length).toBeGreaterThan(0);
+            for (const line of errors) {
+                expect(line).not.toMatch(/[\r\n\u2028\u2029]/);
+                expect(line).toContain('некорректный идентификатор');
+            }
+        });
+
         it('флагует подстановку {{__proto__}} вместо генерации сломанного кода', () => {
             const jsonPath = writeFlowJson('proto_subst', {
                 name: 'test',
@@ -2857,11 +2900,11 @@ describe('flowGenerator', () => {
             expect(code).not.toContain('await bot.run()');
             expect(serverlessYml).toContain('name: cloud-bot');
             expect(serverlessYml).toContain('runtime: nodejs22');
-            expect(serverlessYml).toContain('entrypoint: dist/index.handler');
+            expect(serverlessYml).toContain('entrypoint: dist/cloud/index.handler');
             expect(packageJson).toContain('node ./scripts/deploy.js');
             expect(
                 fs.readFileSync(path.join(outputPath, 'scripts', 'deploy.js'), 'utf8'),
-            ).toContain("'--entrypoint', 'dist/index.handler'");
+            ).toContain("'--entrypoint', 'dist/cloud/index.handler'");
             expectProjectToTypeCheck(outputPath);
         });
     });
@@ -3006,6 +3049,60 @@ describe('flowGenerator', () => {
             );
             expect(packageJson.devDependencies.typescript).toBe('6.0.3');
             expect(packageJson.devDependencies['@types/node']).toBe('24.13.4');
+            // esbuild нужен скрипту бандла, который вызывает npm run build
+            expect(packageJson.devDependencies.esbuild).toBe(
+                (
+                    JSON.parse(
+                        fs.readFileSync(path.join(__dirname, '../../package.json'), 'utf8'),
+                    ) as { devDependencies: Record<string, string> }
+                ).devDependencies.esbuild,
+            );
+        });
+
+        it('обычный проект собирается в бандл: build = tsc + scripts/bundle.js без keepNames', () => {
+            writeJsonAndGenerate('bundle_default', { name: 'test', nodes: [], edges: [] });
+            const pkg = JSON.parse(
+                fs.readFileSync(path.join(TEST_DIR, 'bundle_default', 'package.json'), 'utf8'),
+            ) as { scripts: Record<string, string> };
+            expect(pkg.scripts.build).toBe('tsc && node ./scripts/bundle.js');
+
+            const bundleScript = fs.readFileSync(
+                path.join(TEST_DIR, 'bundle_default', 'scripts', 'bundle.js'),
+                'utf8',
+            );
+            // Вход и результат: tsc-выход собирается в один файл, который заменяет dist/index.js
+            expect(bundleScript).toContain("entryPoints: ['dist/index.js']");
+            expect(bundleScript).toContain(
+                "renameSync(outfile, path.join(root, 'dist', 'index.js'))",
+            );
+            // Опциональные зависимости остаются внешними
+            expect(bundleScript).toContain("external: ['mongodb', 're2']");
+            // keepNames замедляет обработку запроса: per-instance Object.defineProperty
+            // в конструкторах и class-field стрелках (замер: −40…−60%)
+            expect(bundleScript).not.toContain('keepNames: true');
+        });
+
+        it('cloud-проект собирает бандл при деплое и не включает keepNames', () => {
+            writeJsonAndGenerate(
+                'bundle_cloud_no_keepnames',
+                { name: 'test', nodes: [], edges: [] },
+                { useCloud: true },
+            );
+            const bundleScript = fs.readFileSync(
+                path.join(TEST_DIR, 'bundle_cloud_no_keepnames', 'scripts', 'bundle-cloud.js'),
+                'utf8',
+            );
+            expect(bundleScript).toContain("entryPoints: ['dist/index.js']");
+            expect(bundleScript).toContain("external: ['mongodb', 're2']");
+            expect(bundleScript).not.toContain('keepNames: true');
+            // У cloud-проекта нет локального бандла в build: сборка функции — в build:cloud
+            const pkg = JSON.parse(
+                fs.readFileSync(
+                    path.join(TEST_DIR, 'bundle_cloud_no_keepnames', 'package.json'),
+                    'utf8',
+                ),
+            ) as { scripts: Record<string, string> };
+            expect(pkg.scripts.build).toBe('tsc');
         });
 
         it('не даёт закрыть JSDoc-комментарий и внедрить код через flow.json', () => {

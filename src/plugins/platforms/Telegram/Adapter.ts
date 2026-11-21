@@ -620,9 +620,10 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         message: NonNullable<ITelegramContent['message']>,
         controller: BotController,
     ): boolean {
-        // Апдейт без chat — некорректный, отвечаем 200, чтобы Telegram
-        // не крутил его повторной доставкой.
-        if (!message.chat) {
+        // Апдейт без chat (или с message:null) — некорректный, отвечаем 200, чтобы
+        // Telegram не крутил его повторной доставкой: исключение здесь превращается
+        // в 500 и вечный цикл доставки.
+        if (!message?.chat) {
             this.appContext?.logWarn(
                 'TelegramAdapter.setQueryData(): апдейт message без объекта chat пропущен как некорректный.',
             );

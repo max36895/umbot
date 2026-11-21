@@ -8,13 +8,15 @@
  */
 import { writeFileSync } from 'fs';
 import { join } from 'path';
-import { AppContext } from '../../src';
+import { AppContext, BaseBotController } from '../../src';
 import { FileAdapter } from '../../src/plugins';
+import { cacheMediaToken, getImageToken } from '../../src/plugins/platforms/Base/utils';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
 describe('FileAdapter: защита от зарезервированных ключей в select', () => {
     let dir: string;
     let adapter: FileAdapter;
+    let appContext: AppContext;
 
     beforeEach(() => {
         dir = createTestDir('filedb');
@@ -23,7 +25,7 @@ describe('FileAdapter: защита от зарезервированных кл
             JSON.stringify({ '123': { userId: '123', data: '{"score":1}' } }),
             'utf8',
         );
-        const appContext = new AppContext();
+        appContext = new AppContext();
         appContext.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
         appContext.appConfig.json = dir;
         adapter = new FileAdapter();
@@ -45,6 +47,35 @@ describe('FileAdapter: защита от зарезервированных кл
         );
         expect(res.status).toBe(true);
         expect(res.data).toEqual({ userId: '123', data: '{"score":1}' });
+    });
+
+    it('поиск медиатокена повторяет порядок ключей и учитывает изменения открытой строки', async () => {
+        const query = { tableName: 'ImageTokens', primaryKeyName: 'imageToken' };
+        writeFileSync(
+            join(dir, 'ImageTokens.json'),
+            JSON.stringify({
+                '10': { imageToken: '10', platform: 'telegram', path: 'cover.png' },
+            }),
+        );
+        const controller = new BaseBotController(appContext);
+        const upload = jest.fn(async (): Promise<null> => null);
+        const getToken = (path: string): Promise<string | null> =>
+            getImageToken(path, 'telegram', controller, upload);
+        expect(await getToken('cover.png')).toBe('10');
+
+        await getImageToken('new.png', 'telegram', controller, async (model) => {
+            model.path = 'cover.png';
+            model.imageToken = '2';
+            await cacheMediaToken(model, controller);
+            return model.imageToken;
+        });
+        expect(await getToken('cover.png')).toBe('2');
+
+        const row = adapter._select(query, { imageToken: '2' }, true).data as { path: string };
+        row.path = 'moved.png';
+        expect(await getToken('moved.png')).toBe('2');
+        expect(await getToken('cover.png')).toBe('10');
+        expect(upload).not.toHaveBeenCalled();
     });
 
     it('выборка по ключу __proto__ не возвращает Object.prototype', () => {

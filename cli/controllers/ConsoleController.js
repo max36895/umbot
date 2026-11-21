@@ -100,7 +100,8 @@ function generateEnv(force = false, fileName = '.env') {
             `Файл ${fileName} уже существует. Укажите --force, чтобы перезаписать его.`,
         );
     }
-    utils.write(fileName, buildEnvFile());
+    // Права 0600: в .env пользователь впишет токены платформ — читаемость всеми недопустима
+    utils.writeEnvSecure(fileName, buildEnvFile());
     console.log(`Создан файл ${fileName}`);
     console.warn(
         'Заполните токены платформ, которые используете, и проверьте, что .env есть в .gitignore: ' +
@@ -124,7 +125,7 @@ async function main(
         '\n\t --minimal   Создать минимальную рабочую версию без класса-контроллера (логика в index.ts). Работает только для стандартного шаблона.' +
         '\n\t --prod      Создать production-готовый проект (Docker, CI/CD)' +
         '\n - create from-flow <flow.json> [--output ./path] [--usecloud] - Создать проект из flow.json (визуальный редактор)' +
-        '\n\t --usecloud  Сгенерировать конфигурацию для Yandex Cloud Functions' +
+        '\n\t --usecloud  Сгенерировать обработчик, сборку и деплой для Yandex Cloud Functions' +
         '\n - validate <flow.json> - Проверить корректность flow.json перед генерацией' +
         '\n - stats --log <path> - Агрегировать метрики из лога (число строк/ошибок/предупреждений, топ команд, p50/p95/p99 latency)' +
         '\n - generateEnv - Сгенерировать файл .env' +
@@ -186,7 +187,17 @@ async function main(
                             force,
                         });
                     } catch (e) {
-                        console.error('Ошибка:', e.message);
+                        // Длинная цепочка executable-блоков генерируется рекурсивно и
+                        // переполняет стек; валидатор ловит циклы, но не длину цепочки —
+                        // поэтому вместо сырого сообщения V8 даём решение сразу.
+                        console.error(
+                            'Ошибка:',
+                            e instanceof RangeError
+                                ? 'сценарий слишком велик для генерации: цепочка блоков без команд ' +
+                                      'переполняет стек. Разбейте цепочку командой (command) или шагом ' +
+                                      '(step) — переход через них сбрасывает глубину генерации.'
+                                : e.message,
+                        );
                         process.exitCode = 1;
                     }
                     break;
@@ -325,18 +336,19 @@ async function main(
                         delete create.params?.params?.[key];
                     }
                 }
-                await create.init(param.appName, type);
-                // Путь повторяет логику CreateController.init(): params.path
-                // или имя проекта (приватное #path снаружи недоступно).
-                const projectDir = path.resolve(
-                    create.params?.path ?? String(param.appName).replace(/\W/g, '_'),
-                );
+                const projectDir = await create.init(param.appName, type);
+                if (!projectDir) {
+                    break;
+                }
                 const envPath = path.join(projectDir, '.env');
                 // Каталога нет — проект не создан (не указано имя), .env писать некуда.
                 if (utils.isDir(projectDir) && !fs.existsSync(envPath)) {
                     // Проект читает .env всегда (env: './.env' в конфигурации), поэтому
                     // файл создаётся и без значений: пустые переменные подсказывают, что заполнить.
-                    create.generateFile('.env', buildEnvFile(envPairs));
+                    // Права 0600: .env может содержать секреты (isEnv=true переносит
+                    // токены из config.json сюда), читаемость всеми запрещена.
+                    utils.writeEnvSecure(envPath, buildEnvFile(envPairs));
+                    console.log('Создан файл .env');
                 } else if (utils.isDir(projectDir) && envPairs.length) {
                     // Существующий .env НЕ перезаписываем: при повторной генерации
                     // с --force в него уже могли быть вписаны реальные токены, и
@@ -357,7 +369,8 @@ async function main(
                     if (missing.length > 0) {
                         const addition =
                             (existing.endsWith('\n') ? '' : '\n') + missing.join('\n') + '\n';
-                        fs.appendFileSync(envPath, addition, 'utf8');
+                        // append тоже под 0600: файл с секретами мог быть создан ранее с правами по умолчанию
+                        utils.writeEnvSecure(envPath, addition, { append: true });
                         console.warn(
                             `  .env: дописаны переменные (${missing
                                 .map((l) => l.split('=')[0])

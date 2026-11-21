@@ -14,6 +14,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { execFileSync } from 'node:child_process';
 import { generateFromFlow } from './../../cli/flowGenerator';
 import { expectProjectToTypeCheck } from '../helpers/typecheck';
 import {
@@ -92,6 +93,34 @@ function startBot(name: string, doc: Record<string, unknown>): IAlisaDialog {
     process.chdir(outputPath);
     return createAlisaDialog(buildGeneratedBot(outputPath));
 }
+
+it('облачная сборка запускает сгенерированный handler из одного JS-файла', async () => {
+    const doc = flow('cloud-bundle', { nodes: [welcomeNode('Привет из Cloud Functions!')] });
+    const { outputPath } = generate('cloud_bundle', doc, { useCloud: true });
+    process.chdir(outputPath);
+    const originalHandler = buildGeneratedBot(outputPath);
+    fs.symlinkSync(
+        path.dirname(require.resolve('esbuild/package.json')),
+        path.join(outputPath, 'node_modules', 'esbuild'),
+        'junction',
+    );
+    execFileSync(process.execPath, [path.join(outputPath, 'scripts', 'bundle-cloud.js')], {
+        cwd: outputPath,
+    });
+    // В этой директории есть только бандл. Разрешить соседний utils.js или пакет umbot невозможно.
+    const isolated = path.join(ROOT, 'isolated');
+    fs.mkdirSync(isolated);
+    const bundledEntry = path.join(isolated, 'index.js');
+    fs.copyFileSync(path.join(outputPath, 'dist', 'cloud', 'index.js'), bundledEntry);
+    const { handler: bundledHandler } = require(bundledEntry) as {
+        handler: typeof originalHandler;
+    };
+    const original = createAlisaDialog(originalHandler);
+    const bundled = createAlisaDialog(bundledHandler);
+    for (const command of ['', 'неизвестная реплика']) {
+        expect(await bundled.say(command)).toEqual(await original.say(command));
+    }
+});
 
 describe('from-flow: старт диалога', () => {
     it('новая сессия Алисы получает приветствие, а не fallback', async () => {

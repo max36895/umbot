@@ -1,4 +1,4 @@
-import * as fs from 'fs';
+import fs = require('node:fs');
 import * as path from 'path';
 import {
     safeStringify,
@@ -184,8 +184,35 @@ describe('isFileSync', () => {
         expect(isFileSync(filePath)).toBe(true);
     });
 
-    it('возвращает false для несуществующего файла', () => {
-        expect(isFileSync(path.join(TMP_DIR, 'nonexistent.txt'))).toBe(false);
+    it('проверяет отсутствующий файл без создания исключения ENOENT', () => {
+        const filePath = path.join(TMP_DIR, 'nonexistent.txt');
+        const lstat = jest.spyOn(fs, 'lstatSync');
+        try {
+            expect(isFileSync(filePath)).toBe(false);
+            expect(lstat).toHaveBeenCalledWith(filePath, { throwIfNoEntry: false });
+        } finally {
+            lstat.mockRestore();
+        }
+    });
+
+    it('возвращает false для каталога с расширением и ссылки на него', () => {
+        const directory = path.join(TMP_DIR, 'directory.txt');
+        const link = path.join(TMP_DIR, 'alias.txt');
+        fs.mkdirSync(directory);
+        fs.symlinkSync(directory, link, process.platform === 'win32' ? 'junction' : 'dir');
+        expect(isFileSync(directory)).toBe(false);
+        expect(isFileSync(link)).toBe(false);
+    });
+
+    it('возвращает false, если файловая система отказала в доступе', () => {
+        const lstat = jest.spyOn(fs, 'lstatSync').mockImplementationOnce((): never => {
+            throw Object.assign(new Error('Доступ запрещён'), { code: 'EACCES' });
+        });
+        try {
+            expect(isFileSync(path.join(TMP_DIR, 'blocked.txt'))).toBe(false);
+        } finally {
+            lstat.mockRestore();
+        }
     });
 
     it('возвращает false для строки без точки', () => {

@@ -300,25 +300,35 @@ export class UsersData extends Model<IUserDataModelState> {
         return false;
     }
 
-    private safeStringify(obj: Record<string, unknown>): string {
-        const seen = new WeakSet();
-        return JSON.stringify(obj, (_, value) => {
+    #stringifyState(obj: Record<string, unknown>): string {
+        const path: object[] = [];
+        const json = JSON.stringify(obj, function (this: object, _key: string, value: unknown) {
+            if (typeof value === 'bigint') {
+                return `${value}n`;
+            }
             if (typeof value === 'object' && value !== null) {
-                if (seen.has(value)) {
+                while (path.length && path[path.length - 1] !== this) {
+                    path.pop();
+                }
+                if (path.includes(value)) {
                     return '[Circular]';
                 }
-                seen.add(value);
+                path.push(value);
             }
             return value;
         });
+        if (json === undefined) {
+            throw new TypeError('Не удалось сериализовать состояние пользователя в JSON.');
+        }
+        return json;
     }
 
     /**
      * Валидирует значения перед сохранением.
      * Преобразует объекты meta и data в JSON при сохранении в БД.
      *
-     * @remarks Не выбрасывает исключений: циклические ссылки в meta/data
-     * автоматически заменяются на '[Circular]'.
+     * Циклические ссылки заменяются на '[Circular]', значения bigint — на строки с суффиксом `n`.
+     * @throws Ошибка сериализации прерывает запись, сохраняя прежние данные в БД.
      *
      * @example
      * ```ts
@@ -328,12 +338,10 @@ export class UsersData extends Model<IUserDataModelState> {
      * ```
      */
     public validate(): void {
-        if (this.meta && typeof this.meta !== 'string') {
-            this.meta = this.safeStringify(this.meta);
-        }
-        if (this.data && typeof this.data !== 'string') {
-            this.data = this.safeStringify(this.data);
-        }
+        const meta = this.meta;
+        const data = this.data;
+        this.meta = meta && typeof meta !== 'string' ? this.#stringifyState(meta) : meta;
+        this.data = data && typeof data !== 'string' ? this.#stringifyState(data) : data;
         super.validate();
     }
 

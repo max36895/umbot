@@ -21,12 +21,14 @@ function isEnvIgnored(cwd) {
 
 /**
  * Метод используется для проверки существования файла.
+ * statSync, а не lstatSync: симлинк на пользовательский файл не должен обходить
+ * проверку «случайно не заменить файл» (та же причина, что у isDir).
  * @param file
  * @returns {boolean}
  */
 function isFile(file) {
     try {
-        const stat = fs.lstatSync(file);
+        const stat = fs.statSync(file);
         return stat.isFile();
     } catch {
         return false;
@@ -35,12 +37,15 @@ function isFile(file) {
 
 /**
  * Метод используется для проверки существования папки.
+ * statSync, а не lstatSync: симлинк/junction на папку должен считаться папкой —
+ * иначе проверка непустоты выхода обходит ссылку и генератор молча
+ * перезаписывает чужой проект без --force (контракт «Output safety»).
  * @param file
  * @returns {boolean}
  */
 function isDir(file) {
     try {
-        const stat = fs.lstatSync(file);
+        const stat = fs.statSync(file);
         return stat.isDirectory();
     } catch {
         return false;
@@ -67,6 +72,31 @@ function write(fileName, fileContent, mode = 'w') {
         fs.writeFileSync(fileName, fileContent);
     } else {
         fs.appendFileSync(fileName, fileContent);
+    }
+}
+
+/**
+ * Пишет .env с секретами и правами 0600: файл с токенами не должен быть читаем
+ * другими пользователями хоста. Уже существующему файлу права тоже ужесточаются —
+ * он мог быть создан ранее с правами по умолчанию.
+ * @param {string} envPath Путь к .env
+ * @param {string} content Содержимое .env
+ * @param {{append: boolean}} [options] append — дописать в конец вместо перезаписи
+ * @returns {void}
+ */
+function writeEnvSecure(envPath, content, options = {}) {
+    const { O_CREAT, O_WRONLY, O_APPEND } = fs.constants;
+    const fd = fs.openSync(envPath, O_CREAT | O_WRONLY | (options.append ? O_APPEND : 0), 0o600);
+    try {
+        if (process.platform !== 'win32') {
+            fs.fchmodSync(fd, 0o600);
+        }
+        if (!options.append) {
+            fs.ftruncateSync(fd);
+        }
+        fs.writeFileSync(fd, content, 'utf8');
+    } finally {
+        fs.closeSync(fd);
     }
 }
 
@@ -99,6 +129,14 @@ exports.utils = {
      * @param mode
      */
     write,
+    /**
+     * Пишет .env с правами 0600 (см. описание функции writeEnvSecure).
+     * @param {string} envPath Путь к .env
+     * @param {string} content Содержимое .env
+     * @param {{append: boolean}} [options] append — дописать в конец вместо перезаписи
+     * @returns {void}
+     */
+    writeEnvSecure,
     /**
      * Проверяет, что .env указан в .gitignore проекта.
      * @param {string} cwd Каталог проекта

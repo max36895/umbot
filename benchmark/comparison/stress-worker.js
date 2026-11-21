@@ -24,6 +24,7 @@
 // строка читается родителем; console.log вне отчёта запрещён).
 const { performance, PerformanceObserver } = require('perf_hooks');
 const path = require('path');
+const { buildStressRequest, stressParticipant } = require('./runner');
 
 const [, , platformFile, durationSecArg, inflightArg, sampleSecArg] = process.argv;
 const DURATION_MS = Math.max(5, parseInt(durationSecArg, 10) || 30) * 1000;
@@ -31,44 +32,14 @@ const INFLIGHT = Math.max(1, parseInt(inflightArg, 10) || 200);
 const SAMPLE_MS = Math.max(1, parseInt(sampleSecArg, 10) || 1) * 1000;
 const PARTICIPANT = process.env.STRESS_PARTICIPANT;
 
-// ── Трафик-микс (детерминированный, один и тот же у всех участников) ────────
-// bucket = i % 20: 0..7 точное, 8..12 частичное, 13..17 регулярка, 18..19 fallback.
-const CMDS = 1000;
-const MID = Math.floor(CMDS / 2);
-
-function buildRequest(i) {
-    const bucket = i % 20;
-    if (bucket < 8) {
-        return `cmd_${MID}_`;
-    }
-    if (bucket < 13) {
-        return `подскажите cmd_${MID}_ пожалуйста номер ${i % 10}`;
-    }
-    if (bucket < 18) {
-        return `zz_cmd_${MID}_${100 + (i % 50)}`;
-    }
-    return `совсем_неизвестная_фраза_${i % 100}`;
-}
-
 async function main() {
     if (!global.gc) {
         console.error('stress-worker требует --expose-gc (retained-замер утечки)');
         process.exit(1);
     }
 
-    // Участники файла платформы инстанцируются stressParticipants(): make + setup
-    // под стресс-сценарий (1000 команд, все типы слотов — микс гоняет всё).
-    const { stressParticipants } = require('./runner');
     const opts = require(path.resolve(platformFile)).buildBenchOptions();
-    const participants = stressParticipants(opts);
-    const fw = participants.find((p) => p.name === PARTICIPANT);
-    if (!fw) {
-        console.error(
-            `Участник "${PARTICIPANT}" не найден в ${platformFile}. ` +
-                `Доступны: ${participants.map((p) => p.name).join(', ')}`,
-        );
-        process.exit(1);
-    }
+    const fw = await stressParticipant(opts, PARTICIPANT);
 
     // GC-наблюдатель: каждая пауза сборщика суммируется в gcPauseMs.
     let gcPauseMs = 0;
@@ -105,7 +76,7 @@ async function main() {
 
     const launchOne = async () => {
         const i = nextId++;
-        const req = buildRequest(i);
+        const req = buildStressRequest(i);
         // Ротация 1000 разных user_id: прогревает per-user пути и кэши
         // (сессии, кэши имён), а не одну ветку одного пользователя.
         const userId = 1000 + (i % 1000);

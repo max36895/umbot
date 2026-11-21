@@ -10,14 +10,15 @@
     "type": "commonjs",
     "scripts": {
         "start": "node ./dist/index.js",
-        "build": "tsc",
+        "build": "tsc && node ./scripts/bundle.js",
         "update": "npm update umbot",
         "start:pm2": "pm2 start dist/index.js --name \"{{name}}\"",
         "deploy": "npm run build && pm2 startOrRestart dist/index.js --name \"{{name}}\""
     },
     "devDependencies": {
         "typescript": "6.0.3",
-        "@types/node": "24.13.4"
+        "@types/node": "24.13.4",
+        "esbuild": "0.25.12"
     },
     "dependencies": {
         "umbot": "^3.2.0"

@@ -8,6 +8,7 @@
  */
 import { writeFileSync, readFileSync } from 'fs';
 import { join } from 'path';
+import timers = require('node:timers/promises');
 import { AppContext } from '../../src';
 import { FileAdapter } from '../../src/plugins';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
@@ -51,6 +52,42 @@ describe('FileAdapter: сохранность данных при close/destroy'
         await adapter.close('UsersData');
 
         expect(readTable(dir)).toEqual({ '42': { userId: '42', score: 1 } });
+    });
+
+    it('пишет согласованный снимок при изменении строк между чанками', async () => {
+        const rows = Object.fromEntries(
+            Array.from({ length: 20_000 }, (_, i) => [String(i + 1), { revision: 0 }]),
+        );
+        writeFileSync(join(dir, 'UsersData.json'), JSON.stringify(rows));
+        const query = { tableName: 'UsersData', primaryKeyName: 'id' };
+        const first = adapter._select(query, { id: '1' }, true).data as { revision: number };
+        const last = adapter._select(query, { id: '20000' }, true).data as { revision: number };
+        const yieldSpy = jest.spyOn(timers, 'setImmediate');
+        try {
+            const closed = adapter.close('UsersData');
+            first.revision = 1;
+            last.revision = 1;
+            await closed;
+            expect(yieldSpy).toHaveBeenCalled();
+            expect(readTable(dir)).toEqual(rows);
+        } finally {
+            yieldSpy.mockRestore();
+        }
+    });
+
+    it('передаёт исходную таблицу переопределённому saveFileData', async () => {
+        const rows = Object.fromEntries(
+            Array.from({ length: 501 }, (_, i) => [String(i + 1), { revision: i }]),
+        );
+        writeFileSync(join(dir, 'UsersData.json'), JSON.stringify(rows));
+        adapter.connect();
+        const save = jest.spyOn(AppContext.prototype, 'saveFileData').mockResolvedValue(true);
+        try {
+            await adapter.close('UsersData');
+            expect(save).toHaveBeenCalledWith('UsersData.json', rows);
+        } finally {
+            save.mockRestore();
+        }
     });
 
     it('destroy() сохраняет данные всех таблиц и дожидается in-flight записи', async () => {

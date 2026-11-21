@@ -25,10 +25,15 @@ npm run build
 npm start
 ```
 
-CLI создаст контроллер, конфигурацию, `package.json`, `tsconfig.json`, `.gitignore` и `.env` с пустыми переменными
+На POSIX CLI записывает `.env` с правами `0600`. CLI создаст контроллер, конфигурацию, `package.json`, `tsconfig.json`, `.gitignore` и `.env` с пустыми переменными
 токенов — впишите токены платформ, которые используете. Флаг `--minimal` создаёт
 проект без класса-контроллера, `--prod` добавляет Dockerfile и файл деплоя. Проект из визуального редактора
 собирается командой `npx umbot create from-flow flow.json --output ./my-bot`.
+Флаг `--usecloud` добавляет сборку `npm run build:cloud` и деплой в
+[Yandex Cloud Functions](./deployment.md#яндекс-cloud-functions).
+`npm run build` в сгенерированном проекте собирает esbuild-бандл: `dist/index.js` — один файл
+с кодом бота и umbot, который стартует быстрее рассыпанного вывода tsc
+([«Холодный старт и сборка»](./deployment.md#холодный-старт-и-сборка)).
 
 Если хотите собрать проект сами, установите пакет:
 

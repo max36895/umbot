@@ -6,6 +6,7 @@ import type { TEventType } from '../../../core/events';
 import { isFile, stripTags, Text } from '../../../utils';
 import { IButtonType, IEffect, ISound } from '../../../components';
 import { IAlisaRequest } from '../Alisa/interfaces/IAlisaPlatform';
+import { FileAdapter, fileMediaQueries } from '../../db/File/Adapter';
 
 /**
  * Кэширует токен загруженного медиафайла в БД (ImageTokens/SoundTokens).
@@ -29,8 +30,13 @@ export async function cacheMediaToken(
     controller: BotController,
 ): Promise<void> {
     // Без DB-адаптера кэшировать некуда — это штатный режим, не ошибка.
-    if (!controller.appContext.database.adapter) {
+    const adapter = controller.appContext.database.adapter;
+    if (!adapter) {
         return;
+    }
+    const query = model.queryData;
+    if (adapter.constructor === FileAdapter) {
+        fileMediaQueries.add(query);
     }
     try {
         if (!(await model.save(true))) {
@@ -44,7 +50,21 @@ export async function cacheMediaToken(
             'Не удалось сохранить токен медиафайла в БД — при следующем ответе файл будет загружен повторно.',
             { platform: model.platform, path: model.path, error },
         );
+    } finally {
+        fileMediaQueries.delete(query);
     }
+}
+
+/** Встроенный поиск копирует поля модели и не передаёт строку БД приложению. */
+function findMediaToken(
+    model: ImageTokens | SoundTokens,
+    controller: BotController,
+): Promise<boolean> {
+    const where = { platform: model.platform, path: model.path };
+    if (controller.appContext.database.adapter?.constructor === FileAdapter) {
+        fileMediaQueries.add(where);
+    }
+    return model.whereOne(where);
 }
 
 /**
@@ -89,10 +109,7 @@ export async function getImageToken(
         const model = new ImageTokens(controller.appContext);
         model.platform = platform;
         model.path = path;
-        const query = await model.whereOne({
-            platform,
-            path,
-        });
+        const query = await findMediaToken(model, controller);
         if (query && model.imageToken) {
             return model.imageToken;
         }
@@ -143,10 +160,7 @@ export async function getSoundToken(
         const model = new SoundTokens(controller.appContext);
         model.platform = platform;
         model.path = path;
-        const query = await model.whereOne({
-            platform,
-            path,
-        });
+        const query = await findMediaToken(model, controller);
         if (query && model.soundToken) {
             return model.soundToken;
         }

@@ -31,6 +31,15 @@ npm start
 > Шаблоны `default`/`quiz` через CLI hot-reload тоже не дают (запуск там тот же: `npm run build && npm start`),
 > но при создании с режимом `dev` точка входа использует `BotTest` — интерактивную консольную отладку без HTTP-сервера.
 
+Флаг CLI `--usecloud` генерирует экспорт `handler` для Yandex Cloud Functions и команды
+`npm run build:cloud` и `npm run deploy`. Облачная сборка объединяет обработчик и umbot
+в `dist/cloud/index.js`. Подробности — в [руководстве по деплою](./deployment.md#яндекс-cloud-functions).
+
+Сборка по умолчанию тоже даёт бандл: `npm run build` выполняет `tsc` и затем `scripts/bundle.js`
+(esbuild), после чего `dist/index.js` — один файл с кодом бота и umbot. Node.js загружает его
+быстрее сотен модулей из `node_modules`, поэтому старт процесса (pm2 restart, запуск контейнера)
+экономит ~100 мс. Зачем это и когда не важно — [руководство по деплою](./deployment.md#холодный-старт-и-сборка).
+
 Подробнее о CLI: [документация umbot CLI](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/cli/README)
 
 ---
@@ -472,10 +481,9 @@ Command → Condition (next) — генерируется по одному из
 | `mongo` | MongoDB           | `import { MongoAdapter } from 'umbot/plugins'; bot.use(new MongoAdapter({ host: '...', database: '...' }));` — из `config.host`/`config.database`                                                                                                                                           |
 | `none`  | Без БД            | Не импортирует адаптер                                                                                                                                                                                                                                                                      |
 
-> Для `mongo`: `user`/`pass` из `database.config` в исходный код не пишутся — генератор
-> переносит их в `.env` генерируемого проекта (переменные `DB_USER`/`DB_PASSWORD`), откуда их
-> читает фреймворк. Существующий `.env` не перезаписывается: дописываются только
-> отсутствующие переменные. `MongoAdapter` подключается к MongoDB по `host`/`database`.
+> Для `mongo` генератор переносит `user` и `pass` из `database.config` в `.env` проекта под
+> именами `DB_USER` и `DB_PASSWORD`. В существующий файл дописываются только отсутствующие
+> переменные. На POSIX генератор выставляет права `0600` до записи секретов. `MongoAdapter` подключается к MongoDB по `host`/`database`.
 
 ---
 

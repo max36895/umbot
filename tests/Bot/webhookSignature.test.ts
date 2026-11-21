@@ -3,13 +3,21 @@
  * запросов с неверной подписью.
  *
  * Подпись поддерживают Telegram (заголовок x-telegram-bot-api-secret-token),
- * VK (поле secret в теле), MAX (заголовок x-max-bot-api-secret) и Viber
- * (x-viber-content-signature, HMAC от токена). Алиса, Маруся и SmartApp подписи
- * не имеют и в предупреждение не попадают (покрыто в bot.test.ts).
+ * VK (поле secret в теле), MAX (заголовок x-max-bot-api-secret), Viber
+ * (x-viber-content-signature, HMAC от токена) и Маруся
+ * (x-marusia-signature, opt-in через marusia_verify_signature).
+ * Алиса и SmartApp механизма подписи не имеют — они проверяют идентификатор
+ * навыка/приложения (alisa_skill_id / smartapp_application_id), покрытие в bot.test.ts.
  */
 import { createHmac } from 'node:crypto';
 import { Bot } from '../../src';
-import { MaxAdapter, TelegramAdapter, ViberAdapter, VkAdapter } from '../../src/plugins';
+import {
+    MarusiaAdapter,
+    MaxAdapter,
+    TelegramAdapter,
+    ViberAdapter,
+    VkAdapter,
+} from '../../src/plugins';
 
 function createBotWithWarnings(): { bot: Bot; warnings: string[] } {
     const warnings: string[] = [];
@@ -31,6 +39,34 @@ async function startAndClose(bot: Bot, port: number): Promise<void> {
 }
 
 describe('Предупреждение о вебхуке без подписи', () => {
+    it('Маруся без marusia_verify_signature → warning; с опцией и секретом → молчание', async () => {
+        const insecure = createBotWithWarnings();
+        insecure.bot.use(new MarusiaAdapter());
+        await startAndClose(insecure.bot, 3114);
+        const warn = insecure.warnings.find((w) => w.includes('БЕЗ проверки подписи'));
+        expect(warn).toBeDefined();
+        expect(warn).toContain('marusia');
+
+        // Без ключа при обязательной проверке адаптер отклоняет запросы.
+        const optionWithoutSecret = createBotWithWarnings();
+        optionWithoutSecret.bot.use(
+            new MarusiaAdapter(undefined, { marusia_verify_signature: true }),
+        );
+        await startAndClose(optionWithoutSecret.bot, 3116);
+        expect(optionWithoutSecret.warnings).toContainEqual(
+            expect.stringContaining('запросы будут отклонены'),
+        );
+        expect(optionWithoutSecret.warnings.join('\n')).not.toContain('БЕЗ проверки подписи');
+
+        const secure = createBotWithWarnings();
+        secure.bot.getAppContext().setAppConfig({
+            tokens: { marusia: { webhookSecret: 'marusia-webhook-secret' } },
+        });
+        secure.bot.use(new MarusiaAdapter(undefined, { marusia_verify_signature: true }));
+        await startAndClose(secure.bot, 3115);
+        expect(secure.warnings.find((w) => w.includes('БЕЗ проверки подписи'))).toBeUndefined();
+    });
+
     it('MAX без webhookSecret → warning; с секретом → молчание', async () => {
         const insecure = createBotWithWarnings();
         insecure.bot.use(new MaxAdapter('max-token'));
@@ -136,5 +172,67 @@ describe('Отклонение запроса с неверной подпись
             'x-max-bot-api-secret': 'wrong',
         });
         expect(rejected.statusCode).toBe(401);
+    });
+
+    it('Маруся с опцией: подделка через client_id MailRu без подписи → 401, с валидной подписью → обработка', async () => {
+        const { bot } = createBotWithWarnings();
+        bot.getAppContext().setAppConfig({
+            tokens: { marusia: { webhookSecret: 'marusia-webhook-secret' } },
+        });
+        bot.addCommand('start', ['привет'], (_, ctx) => {
+            ctx.text = 'Салют!';
+        });
+        bot.use(new MarusiaAdapter(undefined, { marusia_verify_signature: true }));
+
+        // Форма запроса из реального вектора подмены: платформа опознаётся по
+        // client_id, атакующий полностью контролирует user_id и команду.
+        const body = JSON.stringify({
+            version: '1.0',
+            meta: { client_id: 'MailRu mock client' },
+            session: {
+                user_id: 'victim-app-1234',
+                session_id: 's1',
+                message_id: 1,
+                application: { application_id: 'victim-app-1234' },
+            },
+            request: { command: 'привет', original_utterance: 'привет', type: 'SimpleUtterance' },
+        });
+        const sign = (source: string): string =>
+            createHmac('sha256', 'marusia-webhook-secret').update(source).digest('hex');
+
+        const noSignature = await bot.webhookEvent(body, {});
+        expect(noSignature.statusCode).toBe(401);
+
+        const fakeSignature = await bot.webhookEvent(body, { 'x-marusia-signature': 'anything' });
+        expect(fakeSignature.statusCode).toBe(401);
+
+        const wrongSignature = await bot.webhookEvent(body, {
+            'x-marusia-signature': sign('другое тело'),
+        });
+        expect(wrongSignature.statusCode).toBe(401);
+
+        const accepted = await bot.webhookEvent(body, { 'x-marusia-signature': sign(body) });
+        expect(accepted.statusCode).not.toBe(401);
+        expect(JSON.stringify(accepted.body)).toContain('Салют!');
+    });
+
+    it('Маруся без опции: legacy-поведение — запросы принимаются без проверки (opt-in по умолчанию выключен)', async () => {
+        const { bot } = createBotWithWarnings();
+        bot.getAppContext().setAppConfig({
+            tokens: { marusia: { token: 'marusia-skill-token' } },
+        });
+        bot.addCommand('start', ['привет'], (_, ctx) => {
+            ctx.text = 'Салют!';
+        });
+        bot.use(new MarusiaAdapter());
+
+        const body = JSON.stringify({
+            version: '1.0',
+            meta: { client_id: 'MailRu mock client' },
+            session: { user_id: 'u1', session_id: 's', message_id: 1 },
+            request: { command: 'привет', original_utterance: 'привет', type: 'SimpleUtterance' },
+        });
+        const result = await bot.webhookEvent(body, {});
+        expect(result.statusCode).not.toBe(401);
     });
 });

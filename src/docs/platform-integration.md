@@ -535,6 +535,19 @@ bot.setAppConfig({
 (раздел 6, «Исходящие API-запросы Маруси»).
 В обработчике достаточно работать с `controller.sound` — адаптер сам подберёт токен по пути к файлу.
 
+### Безопасность вебхука
+
+По умолчанию вебхук Маруси принимает запросы без проверки подлинности: любой, кто знает URL, может
+выдавать себя за любого пользователя. Опция `marusia_verify_signature` включает проверку заголовка
+`x-marusia-signature` на основе `tokens.marusia.webhookSecret`. При включённой опции отсутствие ключа
+приводит к HTTP 401. Формат подписи и порядок проверки совместимости описаны в
+[configuration.md, «Маруся: opt-in проверка подписи»](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/configuration#маруся-opt-in-проверка-подписи).
+
+```ts
+bot.setAppConfig({ tokens: { marusia: { webhookSecret: '<секрет вебхука навыка>' } } });
+bot.use(new MarusiaAdapter(undefined, { marusia_verify_signature: true }));
+```
+
 ### Особенности
 
 - Поддержка голосового ввода/вывода

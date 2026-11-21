@@ -161,6 +161,21 @@ const LOG_STORAGE_MAX_FAILURES = 3;
  */
 const LOG_STORAGE_PAUSE_MS = 60_000;
 
+/** Записывает JSON, сериализованный вызывающим кодом. */
+export function saveJsonFile(
+    config: Pick<IAppConfig, 'json'>,
+    fileName: string,
+    json: string,
+    onError: Parameters<typeof saveData>[3],
+): Promise<boolean> {
+    return saveData(
+        { path: config.json || join(__dirname, '..', '..', 'json'), fileName },
+        json,
+        undefined,
+        onError,
+    );
+}
+
 /**
  * Размер файла лога (error.log / warn.log), после которого он переименовывается в `<имя>.1`.
  * Итого на диске не больше двух файлов на каждый лог.
@@ -796,6 +811,16 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      * ```
      */
     public logError(str: string, meta?: Record<string, unknown>): void {
+        if (
+            this.#logStoragePausedUntil &&
+            !this.#logger?.error &&
+            Date.now() < this.#logStoragePausedUntil
+        ) {
+            if (this.appMode !== 'dev') {
+                process.stderr.write(`[umbot] ${this.#maskSecrets(str)}\n`);
+            }
+            return;
+        }
         const [maskedText, maskedMeta] = this.#maskLogData(str, meta);
         if (this.#logger?.error) {
             this.#logger.error(maskedText, maskedMeta);
@@ -901,6 +926,7 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
             // Хранилище доступно (в том числе снова доступно после паузы) —
             // снимаем счётчик сбоев.
             this.#logStorageFailCount = 0;
+            this.#logStoragePausedUntil = 0;
             return;
         }
         this.#logStorageFailCount++;
@@ -961,6 +987,16 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
         meta?: Record<string, unknown>,
         options?: { stderr?: boolean },
     ): void {
+        const filePaused =
+            this.#logStoragePausedUntil !== 0 &&
+            !this.#logger?.warn &&
+            Date.now() < this.#logStoragePausedUntil;
+        if (filePaused && this.appMode !== 'dev') {
+            if (options?.stderr) {
+                process.stderr.write(`[umbot] ${this.#maskSecrets(str)}\n`);
+            }
+            return;
+        }
         const [maskedText, maskedMeta] = this.#maskLogData(str, meta);
         if (this.#logger?.warn) {
             this.#logger.warn(maskedText, maskedMeta);
@@ -974,10 +1010,14 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
             } else if (options?.stderr) {
                 process.stderr.write(`[umbot] ${maskedText}\n`);
             }
-            this.#errWarnLog(
-                maskedMeta ? `${maskedText}\n${safeStringify(maskedMeta, null, '\t')}` : maskedText,
-                false,
-            );
+            if (!filePaused) {
+                this.#errWarnLog(
+                    maskedMeta
+                        ? `${maskedText}\n${safeStringify(maskedMeta, null, '\t')}`
+                        : maskedText,
+                    false,
+                );
+            }
         }
     }
 
@@ -994,11 +1034,7 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      * ```
      */
     public async saveFileData(fileName: string, data: unknown): Promise<boolean> {
-        const dir: IDir = {
-            path: this.appConfig.json || join(__dirname, '..', '..', 'json'),
-            fileName: fileName,
-        };
-        return saveData(dir, JSON.stringify(data), undefined, this.#logErrorBind);
+        return saveJsonFile(this.appConfig, fileName, JSON.stringify(data), this.#logErrorBind);
     }
 
     /**
@@ -1137,3 +1173,6 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
         }
     }
 }
+
+/** @internal */
+export const defaultSaveFileData = AppContext.prototype.saveFileData;

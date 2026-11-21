@@ -370,7 +370,9 @@ export abstract class BasePlatform<TQuery = unknown>
      *   (plain-сравнение через timingSafeEqual, без HMAC).
      * - **Max** — переопределён: сверяет заголовок `x-max-bot-api-secret` со значением webhook-secret
      *   (`options.secret` / `tokens.max_app.webhookSecret`).
-     * - Для платформ без подписи (Alisa, Marusia, SmartApp) проверка пропускается из-за отсутствия `signatureName`.
+     * - Для платформ без подписи (Alisa, SmartApp) проверка пропускается из-за отсутствия `signatureName`.
+     *   У Маруси подпись есть, но её ключ — отдельное поле `webhookSecret` (не `token`):
+     *   проверка включается опцией `marusia_verify_signature` и переопределена в `MarusiaAdapter.isCorrectQuery`.
      *
      * @param query - Объект запроса от платформы
      * @param headers - HTTP-заголовки запроса

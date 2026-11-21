@@ -765,6 +765,20 @@ describe('TelegramAdapter', () => {
         });
     });
 
+    describe('setQueryData — некорректный message', () => {
+        it('message:null разбирается без исключения: апдейт подтверждается 200, ответ не отправляется', async () => {
+            // Реальный Telegram такое не присылает, но собственный инвариант фреймворка
+            // требует подтверждать любой апдейт (иначе 500 запускает бесконечную повторную доставку).
+            const query = { update_id: 7, message: null } as never;
+
+            const result = await adapter.setQueryData(query, controller);
+
+            expect(result).toBe(true);
+            expect(controller.skipAutoReply).toBe(true);
+            expect(controller.platformOptions.sendInInit).toBe('ok');
+        });
+    });
+
     describe('isVoice', () => {
         it('всегда возвращает false', () => {
             expect(TelegramAdapter.isVoice()).toBe(false);

@@ -147,8 +147,9 @@ describe('deploy.js: разбор .env как у фреймворка', () => {
     it('передаёт в --environment значения без комментариев и кавычек', () => {
         const deployScript = generateDeployScript('placeholder');
         const projectDir = path.join(TEST_DIR, 'sanitize');
-        fs.mkdirSync(path.join(projectDir, 'dist'), { recursive: true });
-        fs.writeFileSync(path.join(projectDir, 'dist', 'index.js'), '');
+        fs.mkdirSync(path.join(projectDir, 'dist', 'cloud'), { recursive: true });
+        fs.writeFileSync(path.join(projectDir, 'dist', 'index.js'), 'обычная сборка');
+        fs.writeFileSync(path.join(projectDir, 'dist', 'cloud', 'index.js'), 'облачная сборка');
         fs.writeFileSync(
             path.join(projectDir, '.env'),
             [
@@ -165,7 +166,14 @@ describe('deploy.js: разбор .env как у фреймворка', () => {
         const argsFile = path.join(TEST_DIR, 'yc-args.json');
         fs.writeFileSync(
             path.join(binDir, 'yc.js'),
-            `require('fs').writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify(process.argv.slice(2)));`,
+            `const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+const stage = args[args.indexOf('--source-path') + 1];
+fs.writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify({
+    args,
+    files: fs.readdirSync(stage, { recursive: true }).map((file) => file.split(path.sep).join('/')),
+}));`,
         );
         fs.writeFileSync(path.join(binDir, 'yc.cmd'), '@node "%~dp0yc.js" %*\r\n');
         fs.writeFileSync(
@@ -190,7 +198,13 @@ describe('deploy.js: разбор .env как у фреймворка', () => {
         expect(result.stderr).toBe('');
         expect(result.status).toBe(0);
 
-        const args = JSON.parse(fs.readFileSync(argsFile, 'utf8')) as string[];
+        const { args, files } = JSON.parse(fs.readFileSync(argsFile, 'utf8')) as {
+            args: string[];
+            files: string[];
+        };
+        expect(args[args.indexOf('--entrypoint') + 1]).toBe('dist/cloud/index.handler');
+        expect(files.sort()).toEqual(['dist', 'dist/cloud', 'dist/cloud/index.js', 'package.json']);
+        expect(fs.existsSync(args[args.indexOf('--source-path') + 1])).toBe(false);
         const environment = args[args.indexOf('--environment') + 1];
         const pairs = environment.split(',');
         expect(pairs).toContain('TELEGRAM_TOKEN=abc');

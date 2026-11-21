@@ -143,8 +143,7 @@ export class WebhookServer {
             if (!adapter) {
                 continue;
             }
-            // Предупреждаем только о платформах с механизмом подписи: у Алисы, Маруси
-            // и SmartApp его нет, и совет «задайте секрет» был бы невыполним.
+            // У Алисы и SmartApp нет механизма подписи вебхуков.
             const hasSignature = adapter.isSignatureSupported
                 ? adapter.isSignatureSupported()
                 : Boolean(adapter.signatureName) ||
@@ -168,7 +167,8 @@ export class WebhookServer {
                     'Для Telegram/MAX выполните `npx umbot webhook <telegram|max> <https-url>` ' +
                     '(секрет попадёт в .env как TELEGRAM_WEBHOOK_SECRET/MAX_WEBHOOK_SECRET) ' +
                     'или задайте tokens.<platform>.webhookSecret; для VK — VK_SECRET_KEY, ' +
-                    'для Viber — токен в ViberAdapter(token).',
+                    'для Viber — токен в ViberAdapter(token), для Маруси — опция ' +
+                    'marusia_verify_signature у адаптера и tokens.marusia.webhookSecret.',
                 undefined,
                 { stderr: true },
             );

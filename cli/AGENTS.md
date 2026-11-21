@@ -36,7 +36,7 @@ my-bot/
 | `controllers/DoctorController.js`   | Команда `doctor`: Node.js, umbot в node_modules, `.env`/`.gitignore`, токены платформ по API, состояние вебхуков. Токены не выводит, код 1 при ошибках. |
 | `controllers/ScaffoldController.js` | Команды `add platform\|db\|middleware <name>`: каркас модуля и теста на `node:test` из `template/scaffold/` в `src/` проекта.                           |
 | `utils.js`, `index.ts`              | Файловые хелперы CLI и TS-обёртка.                                                                                                                      |
-| `template/`                         | Шаблоны генерируемого проекта: восемь вариантов `index*.ts.text`, `package.json.text` (ручной пин версии `umbot`), `tsconfig.json`, `gitignore.text`.   |
+| `template/`                         | Шаблоны генерируемого проекта: восемь вариантов `index*.ts.text`, `package.json.text` (ручной пин версии `umbot`), `tsconfig.json`, `gitignore.text`, `scripts/bundle.js.text` (общий скрипт бандла для `create` и `from-flow`).   |
 
 Тесты: каталог `tests/cli/` (Jest) — `flowGenerator`, `flowGeneratorUserScenario`, `flowUtilsIsEqual`,
 `createController`, `consoleController`, `deploySanitize`, `webhookController`, `doctorController`, `scaffoldController`. При изменении генератора или шаблонов добавляй проверку
@@ -70,7 +70,7 @@ my-bot/
 | `findNextNonBlockNode(doc, fromId)`            | Ищет следующий command/step в цепочке (лимит 20).                                                                                                                  |
 | `generateIndexTs(doc)`                         | Главная функция. Генерирует полный `src/index.ts`.                                                                                                                 |
 | `generateUtils(options?)`                      | Генерирует `src/utils.ts` с setText/setTTS/fetchWithTimeout; `needsEnv` — хелпер `env()` поверх `loadEnvFile`.                                                     |
-| `generatePackageJson(doc)`                     | Генерирует `package.json`.                                                                                                                                         |
+| `generatePackageJson(doc, useCloud)`           | Генерирует `package.json`. В cloud-режиме добавляет esbuild, `build:cloud` и `deploy`.                                                                             |
 | `generateTsConfig()`                           | Генерирует `tsconfig.json`.                                                                                                                                        |
 | `generateFromFlow(flowJsonPath, outputPath)`   | Точка входа: читает JSON, вызывает все генераторы, записывает файлы.                                                                                               |
 
@@ -98,11 +98,32 @@ generateFromFlow(jsonPath, outputPath)
 │   │   └── (аналогично commands)
 │   └── Fallback                  → bot.addCommand(FALLBACK_COMMAND, ...)
 ├── generateUtils()               → src/utils.ts
-├── generatePackageJson(doc)      → package.json
+├── generatePackageJson(doc, useCloud) → package.json
 └── generateTsConfig()            → tsconfig.json
 ```
 
 ### Правила генерации
+
+Cloud-режим `from-flow --usecloud` оставляет обычную сборку `tsc` и дополнительно
+генерирует `scripts/bundle-cloud.js`. `npm run deploy` запускает `build:cloud` и передаёт
+в yc CLI отдельную staging-папку с `dist/cloud/index.js` и npm-манифестами.
+Путь entrypoint общий для скрипта и справочного YAML. `mongodb` и нативный `re2` остаются
+внешними зависимостями. Стенд `compare:vk:cloud` вызывает сгенерированный сборочный скрипт.
+
+Обычные проекты бандлятся по умолчанию: `npm run build` = `tsc && node ./scripts/bundle.js`,
+после сборки `dist/index.js` — один файл (код бота + umbot). Шаблон скрипта общий для
+обоих путей генерации — `cli/template/scripts/bundle.js.text`, его читает и `flowGenerator`
+(`generateBundleScript`), и шаблонный `create`. Раннтайм-ссылки (`pm2`, Dockerfile `CMD`,
+`main`) остаются на `dist/index.js` — бандл подменяет tsc-выход через rename, поэтому
+старые проекты без скрипта бандла продолжают собираться как раньше.
+
+20. **Бандл-скрипты без `keepNames`.** esbuild с `keepNames` превращает восстановление имён в
+    per-instance `__name(this, ...)` и `__name(стрелки)` в конструкторах и class-field'ах —
+    `Object.defineProperty` на каждый создаваемый объект в пути запроса: замер на обработке
+    VK-запроса дал −40…−60%. Без keepNames esbuild переименовывает коллизирующие символы
+    scope-hoisting'а (`.name` → `_Text`, `mkdir2`…) — это косметика в стектрейсах и
+    диагностике адаптеров (`constructor.name`), менять её пер-instance ценой дорог не стоит.
+    Тесты ассертят отсутствие `keepNames` в сгенерированных бандл-скриптах.
 
 1. **Блоки** (action/condition/response) → переиспользуемые функции `__name(ctrl)`.
 2. **Команды** вызывают функции блоков, затем навигируют.
@@ -219,6 +240,18 @@ generateFromFlow(jsonPath, outputPath)
   `webhook` предупреждает, если `.env` не покрыт `.gitignore` (проверка перенесена в `cli/utils.js`).
   Имя переменной в сгенерированном `scripts/deploy.js` валидируется наравне со значением: `%VAR%` в имени
   раскрывался cmd.exe в командной строке yc. Аудит 3.1.7.
+- **Пути генерации и симлинки.** `isDir` и `isFile` проверяют цель ссылки, чтобы действовало
+  требование `--force` для непустой папки. О `params.path` вне текущего каталога CLI предупреждает
+  до записи файлов.
+- **Диагностика flow.** `sanitizeLogValue` заменяет управляющие символы и разделители строк в
+  полях, которые печатаются в сообщениях, включая идентификаторы и концы рёбер.
+- **Секреты в `.env`.** На POSIX `writeEnvSecure` выставляет права `0600` до записи через тот же
+  файловый дескриптор. В README hostname форматируется как однострочный текст внутри кода.
+- **`keepNames` в бандл-скрипте Cloud Functions.** Сгенерированный `bundle-cloud.js` включал
+  `keepNames: true` — esbuild превращает его в per-instance `__name()` (defineProperty на каждый
+  создаваемый объект), и обработка запроса замедлялась на 40–60% (профиль: 38% CPU хот-цикла
+  в `__name`/`defineProperty`). Флаг убран из всех бандл-скриптов генератора; ошибка подробнее
+  описана в правиле 20. Эксперимент с цифрами — песочница `%TEMP%/bundle-audit-20261119`.
 
 ## Тесты
 

@@ -1,8 +1,9 @@
 /**
  * Обработка звуков VK: загрузка аудио через docs.getMessagesUploadServer и отправка вложением.
  */
-import { ISoundInfo, Text, unlink, BotController } from '../../../index';
-import { YandexSpeechKit, VkRequest, IVkDocSave } from '../API';
+import { ISoundInfo, Text, BotController } from '../../../index';
+import { VkRequest, IVkDocSave } from '../API';
+import { withSpeechKitAudio } from '../API/YandexSpeechKit';
 import {
     getBaseDataSoundProcessing,
     getPlatformRequestData,
@@ -130,23 +131,15 @@ export async function soundProcessing(
             controller.appContext.logWarn('VK: speech_kit_token не настроен, TTS недоступен');
             return data;
         }
-        const speechKit = new YandexSpeechKit(token as string, controller.appContext);
-        // Разметку звуков голосовых платформ SpeechKit зачитал бы вслух.
         const speechText = getSpeechText(text);
-        const content = speechText ? await speechKit.getTts(speechText) : null;
-        let sText = null;
-        if (content) {
-            // SpeechKit возвращает путь к временному файлу, а не его содержимое.
-            // Токен TTS не кэшируем: путь уникален для каждого ответа и больше
-            // не встретится, а запись в SoundTokens на каждую озвучку бесконечно
-            // раздувала бы таблицу (и кэш FileAdapter в памяти).
-            sText = await uploadVoiceMessage(controller, content.fileName);
-            try {
-                await unlink(content.fileName);
-            } catch {
-                // Игнорируем ошибку удаления временного файла
-            }
-        }
+        const sText = speechText
+            ? await withSpeechKitAudio(
+                  token as string,
+                  controller.appContext,
+                  speechText,
+                  (fileName) => uploadVoiceMessage(controller, fileName),
+              )
+            : null;
         if (sText) {
             data.push(sText);
         }

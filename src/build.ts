@@ -12,8 +12,7 @@
  * @module build
  */
 import { Bot, IAppConfig, IAppParam, keysCount, TBotControllerClass, TPlugin } from './index';
-import { FileAdapter, MongoAdapter, fullPlatforms } from './plugins';
-import { BotTest, IBotTestParams } from './test';
+import type { BotTest as IBotTest, IBotTestParams } from './test';
 import { Server } from 'node:http';
 
 /**
@@ -83,7 +82,7 @@ export interface IConfig {
  * Устанавливает конфигурацию, параметры и контроллер для приложения.
  * Этот метод должен вызываться перед запуском приложения.
  */
-function _initParam(bot: Bot | BotTest, config: IConfig): void {
+function _initParam(bot: Bot | IBotTest, config: IConfig): void {
     bot.setAppConfig(config.appConfig || {});
     if (config.appParam) {
         bot.setPlatformParams(config.appParam);
@@ -100,19 +99,52 @@ function _initParam(bot: Bot | BotTest, config: IConfig): void {
         });
     } else {
         const appContext = bot.getAppContext();
+        // Лениво грузит либу с плагинами
+        const pluginsLib = require('./plugins') as typeof import('./plugins');
         if (!keysCount(appContext.platforms)) {
-            bot.use(fullPlatforms);
+            bot.use(pluginsLib.fullPlatforms);
         }
         if (!appContext.database.adapter) {
             // `db` в конфигурации есть всегда (с пустыми значениями), поэтому
             // проверяем именно адрес: без него MongoAdapter не подключится.
             if (appContext.appConfig.db?.host) {
-                bot.use(new MongoAdapter(appContext.appConfig.db));
+                bot.use(new pluginsLib.MongoAdapter(appContext.appConfig.db));
             } else {
-                bot.use(new FileAdapter());
+                bot.use(new pluginsLib.FileAdapter());
             }
         }
     }
+}
+
+/**
+ * Запуск сервера в тестовом окружении
+ * @param config
+ */
+function runDev(config: IConfig): Promise<void> {
+    const BotTest = require('./test').BotTest as typeof IBotTest;
+    const bot = new BotTest();
+    bot.setAppMode('dev');
+    _initParam(bot, config);
+    return bot.test(config.testParams);
+}
+
+/**
+ * Запуск сервера
+ * @param config
+ * @param mode
+ * @param hostname
+ * @param port
+ */
+function runServer(
+    config: IConfig,
+    mode: 'dev-online' | 'prod',
+    hostname: string,
+    port: number,
+): Server {
+    const bot = new Bot();
+    bot.setAppMode(mode === 'prod' ? 'strict_prod' : 'dev');
+    _initParam(bot, config);
+    return bot.start(hostname, port);
 }
 
 /**
@@ -172,24 +204,13 @@ export function run(
     hostname: string = 'localhost',
     port: number = 3000,
 ): Server | Promise<void> {
-    let bot: BotTest | Bot;
     // Режим выставляется до _initParam: strict_prod проверяет регулярные выражения
     // в момент регистрации, и интенты из appParam/config.logic должны её пройти.
     switch (mode) {
         case 'dev':
-            bot = new BotTest();
-            bot.setAppMode('dev');
-            _initParam(bot, config);
-            return (bot as BotTest).test(config.testParams);
+            return runDev(config);
         case 'dev-online':
-            bot = new Bot();
-            bot.setAppMode('dev');
-            _initParam(bot, config);
-            return bot.start(hostname, port);
         case 'prod':
-            bot = new Bot();
-            bot.setAppMode('strict_prod');
-            _initParam(bot, config);
-            return bot.start(hostname, port);
+            return runServer(config, mode, hostname, port);
     }
 }

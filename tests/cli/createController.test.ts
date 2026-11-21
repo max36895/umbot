@@ -46,6 +46,30 @@ describe('CreateController', () => {
             expect(gitignore).toContain('/json/*');
         });
 
+        it('build собирает бандл: package.json ссылается на scripts/bundle.js', async () => {
+            const ctrl = new CreateController();
+            ctrl.params = { path: path.join(TEST_DIR, 'bundle') };
+            await ctrl.init('bundle_bot', CreateController.T_DEFAULT);
+
+            const projectDir = path.join(TEST_DIR, 'bundle');
+            // Файл обязан существовать: npm run build вызывает его безусловно
+            expect(fs.existsSync(path.join(projectDir, 'scripts', 'bundle.js'))).toBe(true);
+            const pkg = JSON.parse(
+                fs.readFileSync(path.join(projectDir, 'package.json'), 'utf8'),
+            ) as { scripts: Record<string, string>; devDependencies: Record<string, string> };
+            expect(pkg.scripts.build).toBe('tsc && node ./scripts/bundle.js');
+            expect(pkg.devDependencies.esbuild).toBe('0.25.12');
+
+            const bundleScript = fs.readFileSync(
+                path.join(projectDir, 'scripts', 'bundle.js'),
+                'utf8',
+            );
+            expect(bundleScript).toContain("entryPoints: ['dist/index.js']");
+            expect(bundleScript).toContain("external: ['mongodb', 're2']");
+            // keepNames замедляет обработку запроса (per-instance defineProperty)
+            expect(bundleScript).not.toContain('keepNames: true');
+        });
+
         it('создаёт проект по вложенному пути', async () => {
             const ctrl = new CreateController();
             ctrl.params = { path: path.join(TEST_DIR, 'nested', 'deep', 'project') };

@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { YandexRequest } from './YandexRequest';
-import { AppContext, fwrite } from '../../../index';
+import { mkdir, open } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { YandexRequest } from './YandexRequest';
+import type { AppContext } from '../../../core/AppContext';
+import { unlink } from '../../../utils/standard/util';
 
 /**
  * Интерфейс для результатов синтеза речи
@@ -24,6 +27,7 @@ export interface ITTSResult {
  *
  * @example
  * ```ts
+ * import { unlink } from 'node:fs/promises';
  * import { YandexSpeechKit } from 'umbot/plugins';
  *
  * // Создание экземпляра (appContext обязателен). Токен — API-ключ сервисного
@@ -43,8 +47,13 @@ export interface ITTSResult {
  *   const text = 'Я гот+ов - начать работу';
  *   const audio = await speechKit.getTts(text);
  *
- *   // Сохранение или воспроизведение аудио
- *   // audio содержит бинарные данные в выбранном формате
+ *   if (audio) {
+ *     try {
+ *       console.log(audio.audioData.byteLength);
+ *     } finally {
+ *       await unlink(audio.fileName);
+ *     }
+ *   }
  * } catch (error) {
  *   console.error('Ошибка синтеза речи:', error);
  * }
@@ -313,7 +322,7 @@ export class YandexSpeechKit extends YandexRequest {
     /**
      * Получение голосового текста
      * @param text Текст для преобразования в речь
-     * @returns Возвращает путь к сохраненному файлу и его бинарное содержимое
+     * @returns Путь и бинарное содержимое файла или `null` при ошибке синтеза или записи
      *
      * @remarks
      * Поддерживаемые форматы:
@@ -330,20 +339,22 @@ export class YandexSpeechKit extends YandexRequest {
      *   поддержку только для jane/omazh — для остальных голосов поле может игнорироваться API
      * - Скорость (speed) не поддерживается для премиум-голосов (alena, filipp, kirkorov, lera, madusa)
      *
-     * Важно! после выполнения запроса, не забудьте удалить файл с результатом.
+     * Вызывающий владеет файлом и удаляет его после использования.
      * Файл всегда получает расширение .ogg, даже при format = F_LPCM
      * (содержимое файла — raw PCM).
      *
      * @example
      * ```ts
-     * // Пример с LPCM форматом
-     * speechKit.format = YandexSpeechKit.F_LPCM;
-     * speechKit.sampleRateHertz = 16000;
-     * const pcmAudio = await speechKit.getTts('Текст для синтеза');
-     *
-     * // Пример с OGG/OPUS
+     * import { unlink } from 'node:fs/promises';
      * speechKit.format = YandexSpeechKit.F_OGGOPUS;
-     * const oggAudio = await speechKit.getTts('Текст для синтеза');
+     * const audio = await speechKit.getTts('Текст для синтеза');
+     * if (audio) {
+     *   try {
+     *     console.log(audio.audioData.byteLength);
+     *   } finally {
+     *     await unlink(audio.fileName);
+     *   }
+     * }
      * ```
      *
      * @see https://cloud.yandex.ru/docs/speechkit/tts/request
@@ -360,16 +371,52 @@ export class YandexSpeechKit extends YandexRequest {
         if (!audioData) {
             return null;
         }
-        // randomUUID вместо Date.now()+random(100): параллельные синтезы получали
-        // одинаковое имя (пространство 100 значений на миллисекунду) и перетирали
-        // чужой файл — пользователю уходило чужое или обрезанное аудио.
-        const fileName = `${
-            this._appContext.appConfig.error_log || join(__dirname, '..', '..', 'logs')
-        }/tts_${randomUUID()}.ogg`;
-        await fwrite(fileName, new Uint8Array(audioData), 'w');
+        const directory = this._appContext.appConfig.error_log || tmpdir();
+        const fileName = join(directory, `tts_${randomUUID()}.ogg`);
+        let created = false;
+        try {
+            await mkdir(directory, { recursive: true });
+            const file = await open(fileName, 'wx', 0o600);
+            created = true;
+            try {
+                await file.writeFile(new Uint8Array(audioData));
+            } finally {
+                await file.close();
+            }
+        } catch (error) {
+            if (created) {
+                await unlink(fileName);
+            }
+            this._appContext.logError('Не удалось сохранить аудио SpeechKit.', { error });
+            return null;
+        }
         return {
             fileName,
             audioData,
         };
+    }
+}
+
+/** Сохраняет временное аудио на время передачи файла платформе. */
+export async function withSpeechKitAudio<T>(
+    token: string,
+    appContext: AppContext,
+    text: string,
+    send: (fileName: string) => Promise<T>,
+): Promise<T | null> {
+    const fileName = (await new YandexSpeechKit(token, appContext).getTts(text))?.fileName;
+    if (!fileName) {
+        return null;
+    }
+    try {
+        return await send(fileName);
+    } finally {
+        const { success, error } = await unlink(fileName);
+        if (!success && (error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') {
+            appContext.logWarn('Не удалось удалить временное аудио SpeechKit.', {
+                fileName,
+                error,
+            });
+        }
     }
 }

@@ -18,7 +18,7 @@ import {
     IMarusiaWebhookResponse,
     IMarusiaRequestMeta,
 } from './interfaces/IMarusiaPlatform';
-import { initUserCommand, hasAnyNluKey } from '../Base/utils';
+import { initUserCommand, hasAnyNluKey, verifyHmacSha256 } from '../Base/utils';
 
 type TState = 'user_state_update' | 'session_state';
 
@@ -76,6 +76,11 @@ function resizeMarusiaTts(tts: string | null): string {
  *
  * Важно!
  * С февраля 2024 года VK убрала возможность создания новых навыков для Маруси, осталась только поддержка существующих.
+ *
+ * Безопасность вебхука: по умолчанию запросы принимаются без проверки подлинности —
+ * любой, кто знает URL вебхука, может отправить запрос от имени любого пользователя.
+ * Опция `marusia_verify_signature` включает проверку HMAC-подписи `x-marusia-signature`
+ * (ключ — `tokens.marusia.webhookSecret`, отдельное от медиа-токена поле).
  * @example
  * ```ts
  * // Простейший навык, который отвечает на приветствие
@@ -89,6 +94,11 @@ function resizeMarusiaTts(tts: string | null): string {
  *     });
  *
  * bot.start('localhost', 3000);
+ * ```
+ * @example
+ * ```ts
+ * // Навык с проверкой подписи вебхука (ключ — tokens.marusia.webhookSecret)
+ * new MarusiaAdapter(undefined, { marusia_verify_signature: true });
  * ```
  *
  * @see Bot
@@ -109,9 +119,13 @@ export class MarusiaAdapter extends BasePlatform<string | IMarusiaWebhookRequest
      */
     supportedEvents: readonly TEventType[] = ['message', 'auth'];
     /**
-     * Известных опций у адаптера нет: любой переданный ключ даст предупреждение (см. BasePlatform).
+     * Известные опции адаптера. `marusia_verify_signature` — включить проверку
+     * подписи вебхука `x-marusia-signature`: HMAC-SHA256 от сырого тела, ключ —
+     * `tokens.marusia.webhookSecret` (отдельное поле, НЕ медиа-токен `token`).
+     * Без опции запросы Маруси принимаются без проверки подлинности, поэтому
+     * любой, кто знает URL вебхука, может выдать себя за любого пользователя.
      */
-    protected _knownPlatformOptions: readonly string[] = [];
+    protected _knownPlatformOptions: readonly string[] = ['marusia_verify_signature'];
 
     /**
      * Предупреждение о нескольких хранилищах state уже выведено (один раз на адаптер).
@@ -119,8 +133,9 @@ export class MarusiaAdapter extends BasePlatform<string | IMarusiaWebhookRequest
     #warnedMultipleStates = false;
 
     /**
-     * Инициализирует адаптер: вызывает базовую инициализацию и пробрасывает
-     * переданный в конструкторе токен в конфигурацию платформы.
+     * Инициализирует адаптер: вызывает базовую инициализацию, пробрасывает
+     * переданный в конструкторе токен в конфигурацию платформы и включает
+     * проверку подписи при опции `marusia_verify_signature`.
      * @param appContext Контекст приложения (конфиги, токены, логгер)
      */
     init(appContext: AppContext): void {
@@ -131,14 +146,76 @@ export class MarusiaAdapter extends BasePlatform<string | IMarusiaWebhookRequest
                 platformToken.token = this._token;
             }
         }
+        if (this._platformOptions?.marusia_verify_signature === true) {
+            this.signatureName = 'x-marusia-signature';
+            const secret = appContext.appConfig.tokens[this.platformName]?.webhookSecret;
+            if (typeof secret !== 'string' || !secret) {
+                appContext.logWarn(
+                    'MarusiaAdapter.init(): опция marusia_verify_signature задана, но ' +
+                        'tokens.marusia.webhookSecret пуст — запросы будут отклонены. ' +
+                        'Задайте секрет вебхука навыка в конфигурации.',
+                    undefined,
+                    { stderr: true },
+                );
+            }
+        }
+    }
+
+    /**
+     * Протокол Маруси подписывает вебхук заголовком `x-marusia-signature`, поэтому
+     * платформа умеет проверять подлинность — в отличие от Алисы и SmartApp, у которых
+     * подписи нет вовсе. Признак используется ядром при старте: без включённой
+     * `marusia_verify_signature` приложение получит предупреждение о вебхуке без
+     * проверки подписи.
+     * @returns `true` — механизм подписи у платформы есть
+     */
+    isSignatureSupported(): boolean {
+        return true;
+    }
+
+    /**
+     * Проверяет подпись вебхука при включённой опции `marusia_verify_signature`:
+     * `x-marusia-signature` должен быть HMAC-SHA256 от сырого тела запроса,
+     * ключ — `tokens.marusia.webhookSecret`. Ключ берётся из отдельного поля,
+     * а не из `tokens.marusia.token`: токен — это ключ загрузки медиа, он не
+     * является секретом вебхука. Сверка timing-safe (verifyHmacSha256).
+     * @param query Входящий webhook-запрос (сырое тело строкой или объект)
+     * @param headers Заголовки HTTP-запроса
+     * @returns `true`, если проверка не включена или подпись сошлась
+     */
+    isCorrectQuery(
+        query: string | IMarusiaWebhookRequest,
+        headers?: Record<string, unknown>,
+    ): boolean {
+        if (!this.signatureName) {
+            return true;
+        }
+        const secret = this.appContext?.appConfig.tokens[this.platformName]?.webhookSecret;
+        if (typeof secret !== 'string' || !secret) {
+            return false;
+        }
+        const payload = typeof query === 'string' ? query : JSON.stringify(query);
+        return verifyHmacSha256(secret, payload, headers?.[this.signatureName]);
+    }
+
+    /**
+     * При включённой опции запросы без действительной подписи отклоняются,
+     * в том числе пока не настроен ключ вебхука.
+     * @returns Включена ли обязательная проверка подписи
+     */
+    isSignatureCheckEnabled(): boolean {
+        return Boolean(this.signatureName);
     }
 
     /**
      * Проверяет, что входящий webhook-запрос принадлежит Марусе.
-     * Отличает Марусю от Алисы по заголовку подписи, `meta.client_id` и виду
-     * `session.application.application_id`.
+     * Отличает Марусю от Алисы по заголовку `x-marusia-signature` (любое значение —
+     * это только признак опознания платформы, НЕ проверка подлинности),
+     * `meta.client_id` и виду `session.application.application_id`.
+     * Подлинность проверяет `isCorrectQuery` при включённой
+     * опции `marusia_verify_signature`.
      * @param query Входящий webhook-запрос
-     * @param headers Заголовки HTTP-запроса (проверяется подпись `x-marusia-signature`)
+     * @param headers Заголовки HTTP-запроса
      * @returns `true`, если запрос относится к платформе Маруся
      */
     isPlatformOnQuery(query: IMarusiaWebhookRequest, headers?: Record<string, unknown>): boolean {

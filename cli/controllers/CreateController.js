@@ -302,6 +302,23 @@ class CreateController {
             this._generateFile(tsconfigContent, tsconfigFile);
             console.log('Создан файл tsconfig.json');
 
+            // package.json собирает бандл (build = tsc && node ./scripts/bundle.js):
+            // без этого файла сборка проекта падала бы на отсутствующем скрипте.
+            const scriptsDir = `${this.#path}/scripts`;
+            if (!utils.isDir(scriptsDir)) {
+                fs.mkdirSync(scriptsDir, { recursive: true });
+            }
+            const bundleContent = this._getFileContent(`${standardPath}/scripts/bundle.js.text`);
+            if (!bundleContent) {
+                throw new Error(
+                    `Не найден шаблон ${standardPath}/scripts/bundle.js.text. Переустановите umbot.`,
+                );
+            }
+            const bundleFile = `${scriptsDir}/bundle.js`;
+            this.#assertFileCanBeWritten(bundleFile);
+            this._generateFile(bundleContent, bundleFile);
+            console.log('Создан файл scripts/bundle.js');
+
             const gitignoreFile = `${this.#path}/.gitignore`;
             // Шаблон называется gitignore.text: файлы `.gitignore` npm вырезает из пакета.
             const gitignoreContent = this._getFileContent(`${standardPath}/gitignore.text`);
@@ -407,6 +424,7 @@ class CreateController {
      * Инициализация параметров проекта
      * @param name Имя проекта
      * @param type Тип проекта
+     * @returns {Promise<string | undefined>} Путь проекта, если он был создан
      * @public
      */
     async init(name = null, type = CreateController.T_DEFAULT) {
@@ -419,7 +437,18 @@ class CreateController {
         if (correctName) {
             this.#name = correctName;
             if (this.params && this.params.path) {
-                this.#path = path.resolve(this.params.path);
+                const projectPath = path.resolve(this.params.path);
+                const relative = path.relative(process.cwd(), projectPath);
+                if (
+                    relative === '..' ||
+                    relative.startsWith(`..${path.sep}`) ||
+                    path.isAbsolute(relative)
+                ) {
+                    console.warn(
+                        `ВНИМАНИЕ: params.path указывает вне текущего каталога: ${JSON.stringify(projectPath)}.`,
+                    );
+                }
+                this.#path = projectPath;
             } else {
                 this.#path = path.resolve(correctName);
             }
@@ -428,6 +457,7 @@ class CreateController {
                 fs.mkdirSync(this.#path, { recursive: true });
             }
             this._create(type);
+            return this.#path;
         } else {
             console.error('Не указано имя проекта');
         }

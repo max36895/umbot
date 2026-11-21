@@ -107,9 +107,19 @@ describe('AppContext: отказ файлового хранилища лого�
         expect(saveDataMock).toHaveBeenCalledTimes(3);
 
         // Пока хранилище недоступно, новые записи отбрасываются без попыток записи
-        appContext.logError('ошибка во время паузы');
+        const readMeta = jest.fn(() => 'диагностика');
+        const meta = Object.defineProperty({}, 'diagnostic', { enumerable: true, get: readMeta });
+        const secret = 'bot123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawx';
+        appContext.logError(`ошибка во время паузы ${secret}`, meta);
+        appContext.logWarn('предупреждение только в файл', meta);
+        appContext.logWarn(`важное предупреждение ${secret}`, meta, { stderr: true });
         await appContext.close();
         expect(saveDataMock).toHaveBeenCalledTimes(3);
+        expect(readMeta).not.toHaveBeenCalled();
+        const stderr = stderrSpy.mock.calls.map(([line]) => String(line)).join('\n');
+        expect(stderr).toContain('ошибка во время паузы');
+        expect(stderr).toContain('важное предупреждение');
+        expect(stderr).not.toContain(secret);
         // О недоступности сообщается один раз, а не на каждую отброшенную запись
         // (сами ошибки вне dev тоже дублируются в stderr — их не считаем).
         const storageReports = stderrSpy.mock.calls.filter((call) =>

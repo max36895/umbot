@@ -1,12 +1,13 @@
 import { BotController, ISoundInfo } from '../../../src';
 import { TelegramSound, TelegramRequest, YandexSpeechKit } from '../../../src/plugins';
 import { getPlatformRequestData } from '../../../src/plugins/platforms/Base/utils';
+import { unlink } from '../../../src/utils/standard/util';
 
 // Мокаем утилиты isFile для getBaseDataSoundProcessing
 jest.mock('../../../src/utils/standard/util', () => ({
     ...jest.requireActual('../../../src/utils/standard/util'),
     isFile: jest.fn().mockResolvedValue(true),
-    unlink: jest.fn().mockResolvedValue(undefined),
+    unlink: jest.fn().mockResolvedValue({ success: true }),
 }));
 
 class TestController extends BotController {
@@ -33,6 +34,19 @@ describe('Telegram Sound', () => {
     });
 
     describe('soundProcessing', () => {
+        it('удаляет временный файл даже при ошибке отправки голосового сообщения', async () => {
+            jest.spyOn(YandexSpeechKit.prototype, 'getTts').mockResolvedValue({
+                fileName: 'temporary-speech.ogg',
+                audioData: new ArrayBuffer(0),
+            });
+            const error = new Error('отправка недоступна');
+            jest.spyOn(TelegramRequest.prototype, 'sendVoice').mockRejectedValue(error);
+
+            await expect(
+                TelegramSound.soundProcessing({ text: 'Голос' } as ISoundInfo, controller),
+            ).rejects.toBe(error);
+            expect(unlink).toHaveBeenCalledWith('temporary-speech.ogg');
+        });
         it.each(['audio', 'voice'] as const)(
             'сохраняет цитирование и тему для %s',
             async (kind) => {

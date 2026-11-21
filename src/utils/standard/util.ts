@@ -288,6 +288,7 @@ function looksLikeFilePath(str: string): boolean {
  * Путь должен выглядеть как файл: точка не в начале/конце, расширение
  * до 5 символов из словесных символов. Путь без расширения (или похожий
  * на директорию) вернёт false без обращения к файловой системе.
+ * Проверяет сам путь, поэтому для символической ссылки возвращает false.
  *
  * @param {string} file - Путь к проверяемому файлу
  * @returns {boolean} true, если файл существует и это файл, иначе false
@@ -300,13 +301,14 @@ function looksLikeFilePath(str: string): boolean {
  * ```
  */
 export function isFileSync(file: string): boolean {
-    // Строка должна выглядеть как путь к файлу: точка не в начале/конце,
-    // расширение до 5 символов из словесных символов (looksLikeFilePath)
-    if (looksLikeFilePath(file)) {
-        const fileInfo = getFileInfoSync(file);
-        return !!(fileInfo.success && fileInfo.data?.isFile());
+    if (!looksLikeFilePath(file)) {
+        return false;
     }
-    return false;
+    try {
+        return fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() ?? false;
+    } catch {
+        return false;
+    }
 }
 
 /**

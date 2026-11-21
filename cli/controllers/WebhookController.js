@@ -117,15 +117,7 @@ function writeEnvValue(envPath, name, value) {
     }
     // mode 0600: в .env лежат секрет вебхука и токены платформ; на
     // многопользовательском POSIX-хосте файл, читаемый всеми, раскрывает их
-    fs.writeFileSync(envPath, lines.join(eol) + eol, { encoding: 'utf8', mode: 0o600 });
-    // Уже существующему файлу права выставить mode не может — делаем это явно
-    if (fs.existsSync(envPath)) {
-        try {
-            fs.chmodSync(envPath, 0o600);
-        } catch {
-            // Файловая система без поддержки прав (Windows) — пропускаем
-        }
-    }
+    utils.writeEnvSecure(envPath, lines.join(eol) + eol);
 }
 
 /**

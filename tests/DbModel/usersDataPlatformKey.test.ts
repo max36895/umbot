@@ -7,11 +7,47 @@
  */
 import { readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
-import { AppContext, Bot, BotController, IQuery } from '../../src';
+import { AppContext, Bot, BotController, IQuery, UsersData } from '../../src';
 import { FileAdapter, TelegramAdapter, VkAdapter } from '../../src/plugins';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
 const noopLogger = { log: (): void => {}, error: (): void => {}, warn: (): void => {} };
+
+it('UsersData сохраняет прежние данные, если новое состояние нельзя сериализовать', async () => {
+    const appContext = new AppContext();
+    appContext.setLogger(noopLogger);
+    const adapter = new FileAdapter();
+    adapter.init(appContext);
+    const update = jest.spyOn(adapter, 'update');
+    const userData = new UsersData(appContext);
+    const readOptional = jest.fn(() => {
+        throw new Error('поле недоступно');
+    });
+    userData.data = Object.defineProperty({ visits: 12 }, 'optional', {
+        enumerable: true,
+        get: readOptional,
+    });
+
+    await expect(userData.update()).rejects.toThrow('поле недоступно');
+    expect(update).not.toHaveBeenCalled();
+    expect(readOptional).toHaveBeenCalledTimes(1);
+    expect(userData.data.visits).toBe(12);
+});
+
+it('UsersData хранит общие ссылки как значения и заменяет только циклы', () => {
+    const userData = new UsersData(new AppContext());
+    const shared = { visits: 12n };
+    const state: Record<string, unknown> = { first: shared, second: shared };
+    state.self = state;
+    userData.data = state;
+    userData.validate();
+
+    expect(JSON.parse(String(userData.data))).toEqual({
+        first: { visits: '12n' },
+        second: { visits: '12n' },
+        self: '[Circular]',
+    });
+});
 
 class SecretController extends BotController {
     action(): void {
