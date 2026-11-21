@@ -1,0 +1,32 @@
+'use strict';
+// Сборка одного файла из tsc-выхода: dist/index.bundle.js заменяет dist/index.js.
+// Node.js загружает один бандл быстрее сотен модулей umbot из node_modules,
+// поэтому каждый старт процесса (pm2 restart, запуск контейнера) экономит
+// ~100 мс на require. Цифры и когда это важно — deployment.md,
+// раздел «Холодный старт и сборка».
+//
+// Почему нет keepNames: esbuild превращает его в per-instance __name() —
+// Object.defineProperty на каждый создаваемый объект в пути запроса,
+// что замедляет обработку (замер: −40…−60%). Отличия имён функций/классов
+// после переименования коллизий бандла — только косметика в стектрейсах.
+const fs = require('node:fs');
+const path = require('node:path');
+const { buildSync } = require('esbuild');
+
+const root = path.join(__dirname, '..');
+const outfile = path.join(root, 'dist', 'index.bundle.js');
+
+buildSync({
+    absWorkingDir: root,
+    entryPoints: ['dist/index.js'],
+    outfile,
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node22',
+    // Опциональные зависимости загружает Node.js. RE2 содержит нативный модуль.
+    external: ['mongodb', 're2'],
+});
+
+// Если esbuild упал, rename не выполняется: в dist/index.js остаётся tsc-выход.
+fs.renameSync(outfile, path.join(root, 'dist', 'index.js'));
