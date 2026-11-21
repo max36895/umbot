@@ -60,6 +60,7 @@ export {
     AppContext,
     Bot,
     BotBadRequestError,
+    BotPlatformError,
     BotUnsupportedError,
     CommandReg,
     createPlugin,
@@ -71,6 +72,7 @@ export {
     MEMORY_SESSION_MAX_SIZE,
     MEMORY_SESSION_TTL,
     MemorySessionStorage,
+    StreamingReply,
     T_AUTO,
     WELCOME_INTENT_NAME,
     WELCOME_INTENT_SLOTS,
@@ -86,6 +88,7 @@ export type {
     IAppParam,
     IAppPlugin,
     IAppPluginFn,
+    IBotPlatformErrorOptions,
     IBotResponse,
     IBotResponseState,
     IBroadcastOptions,
@@ -122,6 +125,7 @@ export type {
     ISoundInfo,
     ISplitDeliveryResult,
     IStepParam,
+    IStreamingReplyOptions,
     ITokenPlatform,
     ITurnConcurrency,
     IWebhookEventResult,
@@ -136,6 +140,7 @@ export type {
     TBotAuth,
     TBotContent,
     TBotControllerClass,
+    TBotPlatformErrorKind,
     TBotResponseCb,
     TButtonProcessing,
     TCardProcessing,
@@ -165,9 +170,10 @@ export type {
  * Предоставляет:
  * - Базовый HTTP-клиент Request
  * - Интерфейсы для API
+ * - Нормализацию отказов API в типизированные ошибки
  */
-export { Request } from './api';
-export type { IRequestSend } from './api';
+export { Request, platformErrorFromRequest } from './api';
+export type { IRequestSend, IPlatformErrorOptions } from './api';
 
 // ===== Второстепенные компоненты =====
 /**

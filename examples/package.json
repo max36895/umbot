@@ -17,6 +17,13 @@
         "http-client": "node dist/skills/httpClient/index.js",
         "local-storage": "node dist/skills/localStorage/index.js",
         "user-app": "node dist/skills/UserApp/index.js",
+        "streaming": "node dist/skills/streaming/index.js",
+        "form": "node dist/skills/form/index.js",
+        "addressing": "node dist/skills/addressing/index.js",
+        "permissions": "node dist/skills/permissions/index.js",
+        "form-attempts": "node dist/skills/form-attempts/index.js",
+        "typed-errors": "node dist/skills/typed-errors/index.js",
+        "json-logs": "node dist/skills/json-logs/index.js",
         "user-db": "node dist/skills/userDbConnect/index.js"
     },
     "repository": {

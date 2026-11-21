@@ -327,3 +327,34 @@ describe('Отрицательный результат удаления отд�
         }
     });
 });
+
+describe('MAX: индикатор «печатает»', () => {
+    it('sendTyping уходит в /chats/{chatId}/actions с typing_on', async () => {
+        const { bot, calls } = setup({ success: true });
+        bot.use(new MaxAdapter('fake'));
+        const controller = new BaseBotController(bot.getAppContext());
+        controller.chatId = 909_001;
+        const adapter = bot.getAppContext().platforms[T_MAX_APP];
+        try {
+            expect(await adapter.sendTyping!(controller)).toBe(true);
+            expect(calls[0]?.url).toBe('https://platform-api2.max.ru/chats/909001/actions');
+            expect(calls[0]?.params.action).toBe('typing_on');
+        } finally {
+            await bot.close();
+        }
+    });
+
+    it('без chatId typing не вызывает API: /chats/{id} принимает только чат', async () => {
+        const { bot, calls } = setup({ success: true });
+        bot.use(new MaxAdapter('fake'));
+        const controller = new BaseBotController(bot.getAppContext());
+        controller.userId = 42;
+        const adapter = bot.getAppContext().platforms[T_MAX_APP];
+        try {
+            expect(await adapter.sendTyping!(controller)).toBe(false);
+            expect(calls).toHaveLength(0);
+        } finally {
+            await bot.close();
+        }
+    });
+});

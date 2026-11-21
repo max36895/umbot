@@ -182,6 +182,55 @@ bot.use(
 
 ---
 
+## Встроенные middleware: permissionGuard
+
+Scoped-политика прав на команды и ресурсы. `authGuard` отвечает на вопрос «пустить ли этого
+пользователя вообще», `permissionGuard` — «какие разрешения нужны этой команде»: каждый запрос
+сравнивает требуемые разрешения с выданными, и все требуемые должны быть выданы.
+
+```ts
+import { permissionGuard, permissionMap } from 'umbot/middleware';
+
+bot.use(
+    permissionGuard({
+        // Роли пользователя в workspace этого чата — из доверенного источника (своя БД),
+        // не из payload запроса: payload приходит от платформы без подписи.
+        getPermissions: async (ctx) => {
+            const workspace = await workspaces.of(ctx.userId, ctx.chatId);
+            return rolesOf(ctx.userId).in(workspace); // ['ws-a:admin', 'ws-a:billing.read']
+        },
+        required: permissionMap({
+            stats: 'stats:read',
+            billing: ['billing:read', 'billing:write'], // список — все перечисленные обязательны
+            admin: 'admin',
+        }),
+        deniedText: 'Команда доступна не всем.',
+    }),
+);
+```
+
+**Поведение:**
+
+- `required` вернул `null`/`undefined`/пустой список — запрос не ограничен (включение guard'а само
+  по себе ничего не запрещает: политика задаётся картой разрешений).
+- Все требуемые разрешения выданы — `next()` вызывается.
+- Хоть одного не хватает — обработчик **не выполняется**, пользователь получает `deniedText`,
+  отказ пишется в лог (какие разрешения недостаётся; данные пользователя в лог не идут).
+- Ошибка в `getPermissions` или `required` — это тоже отказ (fail-closed): обработчик не
+  выполняется, ошибка логируется через `logError`.
+- Область (workspace) не теряется: разрешения — строки с областью в имени (`'ws-a:admin'`), а
+  `getPermissions` получает `ctx` и сам решает, разрешения какого чата вернуть.
+
+**Сигнатура**: `permissionGuard(options)` где `options.getPermissions: (ctx) => string[] | Promise<string[]>`,
+`options.required?: (ctx) => string | string[] | null | Promise<...>`, `options.deniedText?`.
+
+**permissionMap(map)** — готовая функция `required` из статической карты «имя команды/действия →
+разрешение или список». Имя — как зарегистрировано в `bot.addCommand`/`bot.addAction`: текст команды
+и payload callback-кнопки ядро приводит к одному виду, поэтому одно правило работает и для текста,
+и для кнопки. Запросы без точного совпадения (свободный текст, медиа) не ограничиваются.
+
+---
+
 ## Встроенные middleware: requestId
 
 Присваивает каждому входящему запросу уникальный `requestId` — полезно для сквозного трейсинга логов.

@@ -1147,13 +1147,13 @@ await bot.deleteMessage(ref);
 
 Поддержка операций по платформам:
 
-| Платформа               | `sendTo`                              | `replyTo` (цитирование)    | `editMessage`                                     | `deleteMessage`                             |
-| ----------------------- | ------------------------------------- | -------------------------- | ------------------------------------------------- | ------------------------------------------- |
-| Telegram                | да                                    | да (`reply_to_message_id`) | да (`editMessageText`: текст и inline-клавиатура) | да                                          |
-| VK                      | да                                    | без цитирования            | да (`messages.edit`: только текст)                | да (`messages.delete`, для всех участников) |
-| MAX                     | да                                    | без цитирования            | да (`PUT /messages`: текст и клавиатура)          | да (`DELETE /messages`)                     |
-| Viber                   | да                                    | без цитирования            | нет — `BotUnsupportedError`                       | нет — `BotUnsupportedError`                 |
-| Алиса, Маруся, SmartApp | нет (рассылки платформа не принимает) | —                          | —                                                 | —                                           |
+| Платформа               | `sendTo`                              | `replyTo` (цитирование)    | `editMessage`                                     | `deleteMessage`                             | `sendTyping` («печатает»)                        |
+| ----------------------- | ------------------------------------- | -------------------------- | ------------------------------------------------- | ------------------------------------------- | ------------------------------------------------ |
+| Telegram                | да                                    | да (`reply_to_message_id`) | да (`editMessageText`: текст и inline-клавиатура) | да                                          | да (`sendChatAction`, действие ~5 с)             |
+| VK                      | да                                    | без цитирования            | да (`messages.edit`: только текст)                | да (`messages.delete`, для всех участников) | да (`messages.setActivity`)                      |
+| MAX                     | да                                    | без цитирования            | да (`PUT /messages`: текст и клавиатура)          | да (`DELETE /messages`)                     | да (`POST /chats/{chatId}/actions`, `typing_on`) |
+| Viber                   | да                                    | без цитирования            | нет — `BotUnsupportedError`                       | нет — `BotUnsupportedError`                 | нет                                              |
+| Алиса, Маруся, SmartApp | нет (рассылки платформа не принимает) | —                          | —                                                 | —                                           | —                                                |
 
 - Неподдерживаемая операция бросает `BotUnsupportedError`; `null`/`false` — платформа попыталась,
   но не смогла (сеть, отказ API). Молчаливого успеха нет.
@@ -1161,7 +1161,39 @@ await bot.deleteMessage(ref);
 - Редактирование VK ограничено окном 24 часа и только своими сообщениями; MAX идентификатор
   сообщения — строка `mid` (в `ctx.messageId` он и возвращается).
 - Своему адаптеру — те же операции: опциональные методы контракта `getSentMessageId`,
-  `editMessage`, `deleteMessage` описаны в [Адаптере платформ](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter).
+  `editMessage`, `deleteMessage`, `sendTyping` описаны в
+  [Адаптере платформ](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter).
+
+### Typing и обновляемый ответ (`bot.typing`, `bot.streaming`)
+
+Долгая подготовка ответа (LLM-генерация, медленный внешний сервис) без обратной связи выглядит
+как зависание бота. `bot.typing(ctx)` показывает индикатор «печатает» разово (Telegram
+`sendChatAction`, VK `messages.setActivity`, MAX `POST /chats/{chatId}/actions`); `false`
+означает «платформа не умеет» — метод не бросает. Индикатор живёт ~5 с: для долгой подготовки
+показывайте его периодически.
+
+`bot.streaming(ctx)` — обновляемый ответ (адрес можно передать и объектом `IMessageDestination`): один пост + правки вместо потока
+отдельных сообщений. `append(chunk)`/`update(text)` копят текст в буфере, платформа видит его
+не чаще `updateIntervalMs` (по умолчанию 2000 мс), `finish()` доставляет последний текст и
+возвращает `IMessageRef`. Отмена — `AbortSignal` в опциях или `stop()`: новые эффекты гаснут,
+«печатает» выключается, уже доставленный текст остаётся. Платформа без `editMessage`
+(Viber, голосовые) получает buffered fallback: текст уходит одним сообщением в `finish()`;
+отправлять каждый токен отдельным сообщением `streaming` не умеет сознательно — это спам и
+мгновенный rate limit.
+
+```ts
+const stream = bot.streaming(
+    ctx.messageRef ?? { platform: T_TELEGRAM, chatId: ctx.chatId ?? undefined },
+);
+for await (const chunk of llm.chat(ctx.userCommand)) {
+    stream.append(chunk);
+}
+await stream.finish();
+```
+
+Ошибки исходящих API по всем платформам нормализуются классом `BotPlatformError` (`kind`:
+auth/permission/rate_limit/unsupported/network/bad_request/server, `retryAfterMs` для 429,
+`retryable`) — см. [Справочник API](https://www.maxim-m.ru/docs/umbot/v-3.2/api-reference).
 
 ### Рассылка многим пользователям (`bot.broadcast`)
 

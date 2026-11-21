@@ -48,6 +48,7 @@ import { BotController, Text } from 'umbot'; // BotController и Text экспо
 | `getSentMessageId(result)`                                 | нет                  | не задан (refs недоступны)                                                     | Идентификатор отправленного сообщения из ответа API — источник `IMessageRef` для `bot.sendTo()` (см. «Адресация сообщений») |
 | `editMessage(ref, controller)`                             | нет                  | не задан (операция бросает `BotUnsupportedError`)                              | Редактирование доставленного сообщения — `bot.editMessage()`                                                                |
 | `deleteMessage(ref)`                                       | нет                  | не задан (операция бросает `BotUnsupportedError`)                              | Удаление доставленного сообщения — `bot.deleteMessage()`                                                                    |
+| `sendTyping(controller)`                                   | нет                  | `false` (BasePlatform)                                                         | Индикатор «печатает» в чате — `bot.typing()` и «печатает» в `bot.streaming()`                                               |
 | `getBusyResponse()`                                        | нет                  | `'ok'` (BasePlatform)                                                          | Тело подтверждения для необработанного запроса при `turnConcurrency: 'drop'`/`'latest'`                                     |
 | `soundProcessing(controller)`                              | нет                  | пусто                                                                          | Дополнительная обработка озвучки                                                                                            |
 | `init(appContext)`                                         | нет                  | регистрация в `appContext.platforms`                                           | Инициализация адаптера                                                                                                      |
@@ -1157,6 +1158,13 @@ const upload = await myApi.uploadPhoto(controller, path);
   кнопки из `controller.buttons`; адрес — `ref.chatId`/`ref.messageId`. Возвращает ту же ссылку
   или `null` при отказе API.
 - **`deleteMessage(ref)`** — удаляет сообщение, возвращает `true` при подтверждении платформы.
+- **`sendTyping(controller)`** — показывает «печатает» в чате: `bot.typing()` разово и «печатает»
+  в `bot.streaming()`, пока первое сообщение не отправлено. Действие индикатора недолговечно
+  (~5 с у Telegram) — повторяет вызов ядро, адаптеру достаточно одного показа. Адрес чата —
+  `controller.chatId` или `controller.userId`; возвращайте `true`, только если платформа
+  подтвердила показ (Telegram — `sendChatAction` с `action: 'typing'`, VK — `messages.setActivity`,
+  MAX — `POST /chats/{chatId}/actions` с `{"action":"typing_on"}`; у MAX адрес — только `chatId`:
+  `/chats/{id}` принимает идентификатор чата, не пользователя).
 
 Также реализуйте **`getBusyResponse()`**, если платформе не подходит пустое `'ok'` как подтверждение
 для необработанного запроса (`turnConcurrency: 'drop'`/`'latest'`, переполнение очереди `'serial'`).
@@ -1203,6 +1211,40 @@ async function callMyApi(appContext: AppContext, url: string): Promise<unknown |
 > В собственном HTTP-клиенте платформы всегда задавайте тайм-аут — запрос без ограничения времени
 > подвешивает обработку вебхука. Встроенные клиенты построены на классе `Request` из `umbot`, у
 > которого тайм-аут задан по умолчанию (подробности — в документе `http-client.md`).
+
+### Типизированные ошибки API (`BotPlatformError`, `platformErrorFromRequest`)
+
+Отказ API платформы, который вы можете классифицировать, лучше отдавать вызывающему коду
+типизированной ошибкой: `bot.sendTo()`/`editMessage()`/`deleteMessage()` доведут её до
+бизнес-логики, и та отличит `auth` от `rate_limit` сравнением `kind`, а не разбором текста.
+`null`/`sendFailed` остаются для старых путей — менять их на исключения не нужно.
+
+```ts
+import { platformErrorFromRequest } from 'umbot';
+import { Request } from 'umbot';
+
+async function sendMyMessage(
+    appContext: AppContext,
+    chatId: string,
+    text: string,
+): Promise<unknown> {
+    const res = await new Request(appContext).send<MyApiResponse>(buildUrl(chatId, text));
+    if (!res.status) {
+        // Категория по HTTP-статусу (401 → auth, 403 → permission, 429 → rate_limit,
+        // 4xx → bad_request, 5xx → server, нет ответа → network), нативный код платформы,
+        // если вы его извлекли, и retry_after из тела 429 сохраняются в ошибке.
+        throw platformErrorFromRequest(res, { platform: 'my_platform', action: 'sendMessage' });
+    }
+    return res.data;
+}
+```
+
+- `retryable` ошибки подскажет, стоит ли повторять: network/server/rate_limit — временные,
+  auth/permission/bad_request/unsupported — нет. Политику повторов (сколько раз, какой backoff)
+  задаёт вызывающий код: фреймворк не повторяет отправки автоматически, чтобы не выполнять
+  неидемпотентные операции дважды.
+- Отказ «самой операции» (платформа не умеет редактировать/удалять) — это `BotUnsupportedError`
+  от ядра, не `BotPlatformError`.
 
 ## HTTP ingress, ранний ack и batch (3.2)
 

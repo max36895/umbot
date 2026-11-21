@@ -164,6 +164,40 @@ describe('MaxRequest', () => {
         }
     });
 
+    // === sendAction («печатает» и другие действия) ===
+    it('should send typing action to the chat and report success', async () => {
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({ success: true }),
+        });
+
+        expect(await max.sendAction(909_001, 'typing_on')).toBe(true);
+        expect((global.fetch as jest.Mock).mock.calls[0][0]).toBe(
+            'https://platform-api2.max.ru/chats/909001/actions',
+        );
+        const body = (global.fetch as jest.Mock).mock.calls[0][1].body as string;
+        expect(body).toContain('"action":"typing_on"');
+    });
+
+    it('should encode chat id in the actions path and reject failed mark', async () => {
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({ success: false, message: 'chat not found' }),
+        });
+        expect(await max.sendAction('123/456', 'typing_on')).toBe(false);
+        expect((global.fetch as jest.Mock).mock.calls[0][0]).toBe(
+            'https://platform-api2.max.ru/chats/123%2F456/actions',
+        );
+    });
+
+    it('should report false without token instead of calling the API', async () => {
+        max.initToken('');
+        (global.fetch as jest.Mock).mockClear();
+
+        expect(await max.sendAction(909_001, 'typing_on')).toBe(false);
+        expect(global.fetch).not.toHaveBeenCalled();
+    });
+
     describe('attachment.not.ready', () => {
         const notReady = {
             ok: false,

@@ -97,7 +97,7 @@ class Bot<
 | addStep                  | stepName: string, handler: IStepParam['cb']                                                                                                                              | Bot                            | Регистрация шага (цепочки диалога)                                                                                                                                                                                                             |
 | removeStep               | stepName: string                                                                                                                                                         | Bot                            | Удаление шага по имени                                                                                                                                                                                                                         |
 | clearSteps               | -                                                                                                                                                                        | Bot                            | Удаление всех шагов и реестра форм (`startForm` после этого вернёт `false`)                                                                                                                                                                    |
-| addForm                  | formName: string, options: IAddFormOptions                                                                                                                               | Bot                            | Регистрация многошаговой формы: варианты-кнопки, пропуск, проверка и преобразование ответа, выход по чужой кнопке                                                                                                                              |
+| addForm                  | formName: string, options: IAddFormOptions                                                                                                                               | Bot                            | Регистрация многошаговой формы: варианты-кнопки, пропуск, проверка и преобразование ответа, выход по чужой кнопке, предел попыток ввода (`maxAttempts`) с веткой отказа (`onExhausted`)                                                        |
 | startForm                | ctx: BotController, formName: string, context?: TFormContext                                                                                                             | boolean                        | Запуск формы: первый вопрос с кнопками; `context` доступен в `prompt` и `onComplete`                                                                                                                                                           |
 | removeForm               | formName: string                                                                                                                                                         | Bot                            | Удаление формы и всех её шагов                                                                                                                                                                                                                 |
 | use                      | fn: MiddlewareFn \| platform: TAppType, fn: MiddlewareFn \| plugin: TPlugin                                                                                              | Bot                            | Подключение middleware или плагина                                                                                                                                                                                                             |
@@ -118,10 +118,12 @@ class Bot<
 | close                    | -                                                                                                                                                                        | Promise\<void\>                | Остановка приёма запросов и polling, drain принятых операций и async responseCb, ожидание destroy плагинов и закрытие БД; повторный запуск требует нового Bot                                                                                  |
 | send                     | userId: string \| number, controllerOrText: BotController \| string \| ISendMessage, platform: TAppType                                                                  | Promise\<unknown \| boolean\>  | Отправка сообщения пользователю первым (Telegram, VK, MAX, Viber). `false` — не доставлено (ошибка API, сеть, таймаут) или платформа без рассылок; иначе `'ok'`                                                                                |
 | broadcast                | userIds: (string \| number)[], message: string \| ISendMessage \| ((userId) => BotController \| string \| ISendMessage), platform: TAppType, options?: IBroadcastOptions | Promise\<IBroadcastResult\>    | Рассылка многим получателям с лимитом платформы; `{ sent, failed }` и `onResult(userId, ok)` по каждому                                                                                                                                        |
-| sendTo                   | destination: IMessageDestination, controllerOrText: BotController \| string \| ISendMessage, options?: ISendToOptions                                                    | Promise\<IMessageRef \| null\> | Отправка по адресу (чат/группа/тред/личный диалог) с возвратом ссылки на сообщение; `null` — адаптер не подключён, отправка отклонена или адаптер не вернул идентификатор сообщения                                                            |
+| sendTo                   | destinationOrController: IMessageDestination \| BotController, controllerOrText: BotController \| string \| ISendMessage, options?: ISendToOptions                       | Promise\<IMessageRef \| null\> | Отправка по адресу (чат/группа/тред/личный диалог) с возвратом ссылки на сообщение; `null` — адаптер не подключён, отправка отклонена или адаптер не вернул идентификатор сообщения                                                            |
 | replyTo                  | ref: IMessageRef, controllerOrText: BotController \| string \| ISendMessage                                                                                              | Promise\<IMessageRef \| null\> | Ответ по ссылке на сообщение; цитирование зависит от возможностей адаптера                                                                                                                                                                     |
 | editMessage              | ref: IMessageRef, controllerOrText: BotController \| string \| ISendMessage                                                                                              | Promise\<IMessageRef \| null\> | Редактирование доставленного сообщения; возможности определяет адаптер. Неподдерживающий адаптер бросает `BotUnsupportedError`                                                                                                                 |
 | deleteMessage            | ref: IMessageRef                                                                                                                                                         | Promise\<boolean\>             | Удаление доставленного сообщения. Неподдерживающий адаптер бросает `BotUnsupportedError`                                                                                                                                                       |
+| typing                   | destinationOrController: IMessageDestination \| BotController                                                                                                            | Promise\<boolean\>             | Показ «печатает» в чате (Telegram `sendChatAction`, VK `messages.setActivity`, MAX `/chats/{id}/actions`). `false` — платформа не умеет или отказала; метод не бросает                                                                         |
+| streaming                | destinationOrController: IMessageDestination \| BotController, options?: IStreamingReplyOptions                                                                          | StreamingReply                 | Обновляемый ответ: один пост + правки вместо потока сообщений, «печатает» до первого поста, отмена через AbortSignal/`stop()`, финализация `finish()`                                                                                          |
 
 `responseCb` в `webhookHandle` и `start` может быть асинхронным: фреймворк обрабатывает
 отказ возвращённого промиса, а `close()` дожидается завершения отправки.
@@ -184,7 +186,9 @@ const { sent, failed } = await bot.broadcast(userIds, 'Вышел новый в�
 #### Адресация сообщений: `sendTo`, `replyTo`, `editMessage`, `deleteMessage`
 
 `send` адресует только пользователя. Когда нужен полный адрес — чат/группа/тред — и работа с уже
-доставленным сообщением, используйте связку `IMessageDestination` → `IMessageRef`:
+доставленным сообщением, используйте связку `IMessageDestination` → `IMessageRef`. В обработчике
+текущего запроса адрес можно не собирать: `bot.sendTo(ctx, …)`, `bot.typing(ctx)`, `bot.streaming(ctx)`
+принимают контроллер и сами адресуют чат диалога (в группе — чат, а не личку отправителя):
 
 Адрес `sendTo()` определяет тему отправки: если `threadId` не задан, тема из повторно
 используемого контроллера не наследуется.
@@ -231,6 +235,89 @@ await bot.deleteMessage(ref);
   перерисовать сообщение с кнопками после нажатия callback-кнопки.
 - Матрица поддержки edit/delete/reply по платформам — в
   [Интеграции с платформами](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration).
+
+#### Typing и обновляемый ответ: `typing`, `streaming`
+
+Долгая подготовка ответа (LLM-генерация, медленные внешние API) без обратной связи выглядит как
+зависание. Два метода закрывают это: `bot.typing()` показывает «печатает» разово, `bot.streaming()`
+собирает поток текста в одно сообщение.
+
+```ts
+interface IStreamingReplyOptions {
+    updateIntervalMs?: number; // 2000 — как часто платформа видит изменения (правка не чаще)
+    typing?: boolean; // true — «печатает», пока первое сообщение не отправлено
+    signal?: AbortSignal; // отмена: новые эффекты после срабатывания не выполняются
+}
+```
+
+```ts
+// Разовый индикатор: контроллер запроса как адрес; платформа без sendTyping
+// вернёт false (метод не бросает)
+await bot.typing(ctx);
+ctx.text = await slowService.forecast();
+
+// Поток LLM-ответа: один пост + правки не чаще updateIntervalMs.
+// Адрес — из контроллера текущего запроса (чат диалога, не отправитель)
+const stream = bot.streaming(ctx);
+for await (const chunk of llm.chat(ctx.userCommand)) {
+    stream.append(chunk); // синхронно, не бросает; правки идут фоном по цепочке
+}
+const ref = await stream.finish(); // финальный текст; ошибка финальной отправки прилетает сюда
+```
+
+- `StreamingReply`: `append(chunk)` добавляет текст, `update(text)` заменяет целиком
+  (прогресс «шаг 2 из 5»), `finish()` доставляет последний текст и возвращает `IMessageRef`,
+  `stop()` останавливает без финальной отправки. Каждому токену своё сообщение не отправляется
+  сознательно — это спам и мгновенный rate limit платформы.
+- Платформа без capability `editMessage` (Viber, голосовые) работает в buffered fallback:
+  текст копится и уходит одним сообщением в `finish()`; индикатор «печатает» работает, если у
+  адаптера есть `sendTyping`.
+- Отмена (`signal`/`stop()`) гасит «печатает» и прекращает новые эффекты; уже доставленный текст
+  остаётся у платформы. Промежуточный отказ правки (в том числе rate limit) пишется в лог и не
+  роняет поток — полный текст уйдёт позже.
+- `typing`/`streaming` требуют capability `sendTyping` у адаптера (Telegram, VK и MAX — из
+  коробки); эффекты недолговечны (~5 с), поэтому `streaming` обновляет индикатор сам.
+- Чтобы «печатает» показывалось само на каждом запросе, включите `autoTyping: true` в
+  конфигурации: ядро показывает индикатор при приёме запроса в обработку — до middleware и
+  бизнес-логики. Без опции «печатает» — только руками разработчика (`bot.typing`/`bot.streaming`).
+
+#### Ошибки платформ: `BotPlatformError`
+
+Исходящие операции отличают категорию отказа сравнением `kind` — без разбора текстов ошибок
+каждой платформы. Адаптеры бросают её из `getContent`/`editMessage`/`deleteMessage`, ошибка
+всплывает через `bot.sendTo`/`editMessage`/`deleteMessage`.
+
+```ts
+interface IBotPlatformErrorOptions {
+    kind: TBotPlatformErrorKind; // 'auth' | 'permission' | 'rate_limit' | 'unsupported'
+    // | 'network' | 'bad_request' | 'server' | 'unknown'
+    platform?: string; // 'telegram', 'vk', …
+    action?: string; // метод API платформы ('sendMessage', 'messages.send')
+    nativeCode?: string | number; // нативный код ошибки платформы
+    retryAfterMs?: number; // пауза повтора (rate_limit)
+    cause?: unknown; // исходная ошибка HTTP-клиента
+}
+```
+
+```ts
+try {
+    await bot.sendTo({ platform: T_VK, chatId }, 'Готово');
+} catch (e) {
+    if (e instanceof BotPlatformError) {
+        if (e.kind === 'rate_limit') {
+            await delay(e.retryAfterMs ?? 1000); // повторяет вызывающий код: политики у фреймворка нет
+        } else if (!e.retryable) {
+            // auth/permission/bad_request — повторять бессмысленно
+        }
+    }
+}
+```
+
+- `retryable` — временный ли отказ (network/server/rate_limit — да; auth/permission/bad_request/unsupported — нет).
+  Нативная причина сохраняется в `nativeCode`/`cause`/`message`: терять её при нормализации нельзя.
+- Помощник адаптеров и прямых вызовов API — `platformErrorFromRequest(res, { platform, action })`
+  классифицирует неуспешный `IRequestSend` (HTTP-статус, `retry_after` из тела 429, сетевой сбой).
+  Старые `null`/`false`-результаты не заменены исключениями — миграция не требуется.
 
 #### Контроллер: адрес запроса `chatId`, `threadId`, `messageRef`
 
@@ -440,6 +527,8 @@ interface IAppConfig {
     db?: IAppDB; // Конфигурация базы данных
     isLocalStorage?: boolean; // Использование локального хранилища
     memorySession?: IMemorySessionConfig | false; // Сессия userData в памяти процесса (платформы без localStorage, без БД)
+    logFormat?: 'text' | 'json'; // 'text' — человекочитаемый лог (дефолт), 'json' — построчный JSON для агрегаторов (Loki/ELK/Datadog)
+    autoTyping?: boolean; // true — ядро само показывает «печатает» при приёме каждого запроса (capability sendTyping адаптера)
     env?: string; // Путь к .env файлу или 'local' для process.env
     tokens?: ITokenPlatform; // Токены платформ (telegram, vk и др.)
     dbTables?: readonly IDbTableSchema[]; // Таблицы своих моделей: создаются ensureSchema() после подключения к БД
@@ -810,6 +899,14 @@ interface IAddFormField<TBotController extends BotController = BotController> {
     // Условный переход: имя следующего поля или функция от ответа.
     // null / '' — обычный переход к следующему по порядку (см. «Условные переходы»)
     next?: string | null | ((answer: unknown, ctx: TBotController) => string | null);
+    // Предел неверных попыток этого поля; перекрывает maxAttempts формы
+    maxAttempts?: number;
+    // Ветка отказа при исчерпании попыток поля (см. «Предел попыток ввода»)
+    onExhausted?: (
+        ctx: TBotController,
+        answers: Record<string, unknown>,
+        context: TFormContext,
+    ) => void | Promise<void>;
 }
 
 // Параметры addForm
@@ -828,6 +925,16 @@ interface IAddFormOptions<TBotController, TAnswers = Record<string, string>> {
     // Callback-кнопка или текст, равный команде (не вариант ответа), — выход из формы,
     // запрос уходит обычному конвейеру. Без опции такой ввод — ответ на вопрос
     escape?: boolean;
+    // Предел неверных попыток для всех полей (по умолчанию не ограничено)
+    maxAttempts?: number;
+    // Ветка отказа по умолчанию для полей без своего onExhausted
+    onExhausted?: (
+        ctx: TBotController,
+        answers: Record<string, unknown>,
+        context: TFormContext,
+    ) => void | Promise<void>;
+    // Текст отказа, когда onExhausted не задан
+    onExhaustedText?: string; // (по умолчанию 'Превышен лимит попыток ввода. Форма завершена.')
     // Возврат к предыдущему полю (см. «Возврат к предыдущему полю»)
     back?: { command: string | string[]; text?: string };
 }
@@ -961,6 +1068,44 @@ book.handle((data, ctx) => {
 
 Значения `parse` и контекст хранятся в `userData` до конца формы, поэтому должны сериализоваться в JSON (дату
 возвращайте строкой ISO).
+
+#### Предел попыток ввода: `maxAttempts`
+
+Без лимита поле принимается до верного ответа сколько угодно долго. `maxAttempts` у формы задаёт
+предел для всех полей, у поля — перекрывает его: после N неверных ответов **подряд** на текущее
+поле форма завершается без `onComplete` — в ветку отказа `onExhausted` (у поля, иначе у формы),
+а без колбека пользователь получает `onExhaustedText` («Превышен лимит попыток ввода. Форма завершена.»).
+
+```ts
+bot.addForm('support', {
+    maxAttempts: 3, // предел по умолчанию для всех полей
+    fields: [
+        { name: 'name', prompt: 'Имя?' },
+        {
+            name: 'ticket',
+            prompt: 'Номер обращения?',
+            validate: (v) => v === '42' || 'Нет такого номера',
+            maxAttempts: 2, // это поле — жёстче: две попытки
+            onExhausted: (ctx, answers) => {
+                // Форма к моменту вызова уже завершена; answers — снимок собранного.
+                ctx.text = 'Не удалось распознать номер, оператор свяжется с вами.';
+                supportQueue.enqueue(answers);
+            },
+        },
+    ],
+    onComplete: (ctx, answers) => {
+        ctx.text = `Обращение ${answers.ticket} принято, ${answers.name}.`;
+    },
+});
+```
+
+- Счётчик считает **подряд идущие** неверные ответы текущего поля: верный ответ, пропуск
+  (`optional`) и «Назад» сбрасывают его. Валидный ответ на последней разрешённой попытке
+  принимается как обычно.
+- Исчерпание завершает форму до вызова `onExhausted`: колбек может перезапустить форму
+  (`bot.startForm`) или записать частичные ответы.
+- Без `maxAttempts` (у поля и у формы) поведение прежних версий — неограниченный повтор.
+  Невалидное значение (`0`, дробное) предупреждает в логе при регистрации и не ограничивает попытки.
 
 > Промежуточные ответы хранятся в `userData.__formdata_<имя>`, контекст — в `userData.__formctx_<имя>`. После заполнения или отмены формы
 > поле получает значение `null`, а не удаляется: Алиса убирает поле из `user_state_update` только
@@ -1845,6 +1990,8 @@ import {
     destroyRateLimiter,
     RateLimitQueueOverflowError,
     authGuard,
+    permissionGuard,
+    permissionMap,
     requestId,
     maintenance,
     ipFilter,

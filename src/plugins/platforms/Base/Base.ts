@@ -686,6 +686,19 @@ export abstract class BasePlatform<TQuery = unknown>
     }
 
     /**
+     * Показывает индикатор «печатает» — контракт `IPlatformAdapter.sendTyping`
+     * ({@link Bot.typing}, {@link Bot.streaming}). Базовая реализация отвечает
+     * `false`: у платформы нет такого API. Переопределите, если платформа умеет
+     * показывать набор текста, — тогда `Bot.streaming()` покажет «печатает»,
+     * пока первое сообщение не отправлено.
+     * @param controller Контроллер с адресом чата (`chatId`/`userId`)
+     * @returns `true`, если платформа показала индикатор
+     */
+    public sendTyping(_controller: BotController): boolean | Promise<boolean> {
+        return false;
+    }
+
+    /**
      * Сбрасывает таймер начала обработки запроса (private).
      * Вызывается из {@link updateTimeStart}.
      */

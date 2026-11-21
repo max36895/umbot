@@ -111,4 +111,7 @@ export {
     type IMemorySessionConfig,
 } from './utils/MemorySessionStorage';
 export { createPlugin } from './plugin';
-export { BotBadRequestError, BotUnsupportedError } from './utils/errors';
+export { BotBadRequestError, BotUnsupportedError, BotPlatformError } from './utils/errors';
+export type { IBotPlatformErrorOptions, TBotPlatformErrorKind } from './utils/errors';
+export { StreamingReply } from './utils/StreamingReply';
+export type { IStreamingReplyOptions } from './utils/StreamingReply';

@@ -78,12 +78,15 @@ src/plugins/platforms/API/<Name>Request.ts  # HTTP клиент к API
 - `getContent(controller)` — формирование ответа в формате платформы
 - `isCorrectQuery(query, headers, parsedQuery)` — проверка подписи (может переопределять Base). В `webhookHandle` первый аргумент — сырое тело строкой (для HMAC), третий — то же тело, уже разобранное ядром: подпись из тела бери оттуда, не вызывай `JSON.parse` второй раз
 
-Опциональные методы адресации сообщений (реализуй, если API платформы умеет; без них операция честно бросает `BotUnsupportedError` или `sendTo` возвращает `null`):
+Опциональные методы адресации и «печатает» (реализуй, если API платформы умеет; без них операция честно бросает `BotUnsupportedError` или `sendTo` возвращает `null`):
 
 - `getSentMessageId(result)` — id отправленного сообщения из ответа API (Telegram `result.message_id`, MAX `message.body.mid`, VK `response.message_id`); `checkSendResult()` сам кладёт его в `platformOptions.sentMessageId`, из которого `bot.sendTo()` собирает `IMessageRef`
 - `editMessage(ref, controller)` — редактирование доставленного сообщения (`bot.editMessage()`)
 - `deleteMessage(ref)` — удаление доставленного сообщения (`bot.deleteMessage()`)
+- `sendTyping(controller)` — индикатор «печатает» (`bot.typing()` разово и «печатает» в `bot.streaming()`; действие живёт ~5 с — повторяет ядро, адаптеру достаточно одного показа). Адрес — `controller.chatId`, а где платформа не разделяет чаты — `controller.userId`. Верни `true`, только если платформа подтвердила показ; платформы без такого API (Viber, WeChat, Slack) наследуют дефолт Base `false`. Образцы: Telegram `sendChatAction`, VK `messages.setActivity`, MAX `POST /chats/{chatId}/actions` с `{"action":"typing_on"}` (метод `MaxRequest.sendAction`)
 - `getBusyResponse()` — тело подтверждения для необработанного запроса (`turnConcurrency: 'drop'`/`'latest'`); переопределяй только если пустого `'ok'` платформе недостаточно
+
+Отказы API платформы: там, где ты можешь классифицировать причину (HTTP-статус, код ошибки в теле), бросай типизированную ошибку — `platformErrorFromRequest(res, { platform, action })` по неуспешному `IRequestSend` или `new BotPlatformError(msg, { kind, platform, action, nativeCode, cause })` для платформ, чьи коды не сводятся к HTTP-статусу (Slack отвечает 200 + `{ok:false, error}`). `kind`: auth/permission/rate_limit/unsupported/network/bad_request/server; `retryable` считается автоматически. Не заменяй существующие `null`/`sendFailed`-пути на исключения — типизированные ошибки добавляются к новым операциям, а не мигрируют старые.
 
 - `getQueryExample(query, userId, count, state)` — генерация примера входящего запроса. Не abstract, но переопределяется всеми встроенными адаптерами; без него платформа выпадает из `BotTest.simulate()` и консольного тестирования (`src/test.ts`)
 
@@ -120,6 +123,8 @@ SmartApp) — `await` не нужен. Определи это до написа
 
 - `setQueryData` заполняет `controller.chatId` для группового апдейта и не искажает его для личного (по образцу `tests/Bot/conversationScope.test.ts`); для платформы с тредами — `controller.threadId`
 - если реализованы capabilities: `getSentMessageId` извлекает id из ответа API, `editMessage`/`deleteMessage` вызывают правильный метод API с адресом из `IMessageRef` (по образцу `tests/Platforms/messageRef.test.ts`), unsupported-операция у платформы без метода бросает `BotUnsupportedError`
+- если реализован `sendTyping`: вызов уходит в правильный endpoint с адресом чата и `true` при подтверждении платформы; без адреса чата (и у платформы, где `userId` не является адресом чата — MAX) — `false` без вызова API (по образцу `tests/Platforms/messageLifecycle.test.ts`, «MAX: индикатор печатает»)
+- если адаптер бросает `BotPlatformError`: категория `kind` и `nativeCode` сохраняются (по образцу `tests/api/request/platformError.test.ts`)
 
 ### Шаг 5: Добавь регистрацию
 
@@ -134,7 +139,7 @@ SmartApp) — `await` не нужен. Определи это до написа
 Обязательная часть задачи, не «потом» (AGENTS.md раздел 6):
 
 - `src/docs/getting-started.md` — пример с новым адаптером
-- `src/docs/platform-integration.md` — раздел платформы: токен, регистрация вебхука, поддерживаемые события, кнопки, карточки, лимиты; строка в таблице «Адресация сообщений» (sendTo/replyTo/editMessage/deleteMessage по платформам)
+- `src/docs/platform-integration.md` — раздел платформы: токен, регистрация вебхука, поддерживаемые события, кнопки, карточки, лимиты; строка в таблице «Адресация сообщений» (sendTo/replyTo/editMessage/deleteMessage/sendTyping по платформам)
 - `src/docs/platform-contract-comparison.md` — новая платформа в сравнительных таблицах
 - `README.md` — добавь платформу в список поддерживаемых
 - JSDoc класса адаптера — тег `@group Адаптеры платформ`, клиента API (`*Request`) — `@group API платформ`: без тега класс уйдёт из этих групп в общий список Classes на странице `umbot/plugins` (порядок групп — `groupOrder` в `typedoc.json`)

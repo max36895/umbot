@@ -11,6 +11,16 @@
 
 ## Сверено с официальной документацией (2026-11)
 
+- **Typing indicators** — Telegram `sendChatAction` takes `chat_id` + `action: 'typing'`;
+  the action lasts ~5 s or until the bot sends a message, so refreshes are the engine's job
+  (`Bot.streaming` re-sends every 4 s), not the adapter's. VK `messages.setActivity` takes
+  `peer_id` + `type: 'typing'` (same short lifetime). MAX shows typing via
+  `POST /chats/{chatId}/actions` with body `{"action": "typing_on"}` (`SenderAction` enum:
+  typing_on / sending_photo / sending_video / sending_audio / sending_file / mark_seen) —
+  the path takes the CHAT id (`chat_id` from the webhook), not the user id. Viber has no
+  typing endpoint — adapters answer `false`, `Bot.typing()` returns `false` without throwing.
+  Source: Telegram Bot API `sendChatAction`, VK API `messages.setActivity` (vk-api-schema),
+  TamTam/MAX bot-api schema.yaml (`/chats/{chatId}/actions`, `SenderAction`, `SimpleQueryResult`).
 - **MAX message lifecycle** — edit is `PUT /messages?message_id=<mid>` (body: `NewMessageBody`),
   delete is `DELETE /messages?message_id=<mid>`; both are addressed by the string `mid`
   (`body.mid`), NOT by the numeric `seq` — `Max/Adapter.ts` puts `mid` into `controller.messageId`

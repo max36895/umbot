@@ -360,6 +360,25 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
     }
 
     /**
+     * Показывает «печатает» в диалоге (`messages.setActivity` с `type: 'typing'`).
+     * Действие живёт несколько секунд или до сообщения бота: обновление
+     * индикатора на потоке берёт на себя ядро (`Bot.streaming`).
+     * @param controller Контроллер с адресом диалога (`chatId`/`userId`)
+     * @returns `true`, если VK подтвердил показ
+     */
+    async sendTyping(controller: BotController): Promise<boolean> {
+        if (!this.appContext) {
+            return false;
+        }
+        const peerId = controller.chatId ?? controller.userId;
+        if (peerId == null) {
+            return false;
+        }
+        const vkApi = new VkRequest(this.appContext as AppContext);
+        return await vkApi.messagesSetActivity(peerId as number, 'typing');
+    }
+
+    /**
      * Инициализирует адаптер: вызывает базовую инициализацию и переносит
      * опции конструктора (токен, confirmation_token, secret_key, api_version)
      * в конфигурацию платформы.

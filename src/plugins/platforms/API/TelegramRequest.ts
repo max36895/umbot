@@ -5,6 +5,7 @@ import {
     TTelegramChatId,
 } from '../Telegram/interfaces/ITelegramPlatform';
 import { AppContext, IRequestSend, isFile, Request, Text, stripTags } from '../../../index';
+import { extractRetryAfterSeconds } from '../../../api/request/PlatformError';
 import { T_TELEGRAM } from '../Telegram/constants';
 import { getErrorMsg, getErrorToken } from './constants';
 
@@ -25,24 +26,6 @@ const TELEGRAM_UPLOAD_TIMEOUT = 30_000;
  * ответ на вебхук нельзя.
  */
 const TELEGRAM_MAX_RETRY_AFTER = 5;
-
-/**
- * Достаёт `parameters.retry_after` из тела ответа 429.
- * @param errorBody Тело ответа Telegram
- * @returns Пауза в секундах или `null`, если её нет
- */
-function getRetryAfter(errorBody: string | undefined): number | null {
-    if (!errorBody) {
-        return null;
-    }
-    try {
-        const parsed = JSON.parse(errorBody) as { parameters?: { retry_after?: unknown } };
-        const retryAfter = parsed.parameters?.retry_after;
-        return typeof retryAfter === 'number' && retryAfter >= 0 ? retryAfter : null;
-    } catch {
-        return null;
-    }
-}
 
 /**
  * Экранирует спецсимволы MarkdownV2 для безопасной вставки пользовательского ввода.
@@ -307,7 +290,8 @@ export class TelegramRequest {
         // send() сбрасывает тело запроса — сохраняем его для повтора.
         const { post, attach, attachName } = this.#request;
         const data = await this.#request.send<ITelegramResult>(url);
-        const retryAfter = data.httpStatus === 429 ? getRetryAfter(data.errorBody) : null;
+        const retryAfter =
+            data.httpStatus === 429 ? extractRetryAfterSeconds(data.errorBody) : null;
         if (retryAfter === null || retryAfter > TELEGRAM_MAX_RETRY_AFTER) {
             return data;
         }

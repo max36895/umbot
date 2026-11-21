@@ -14,6 +14,13 @@ export {
 } from './middleware/rateLimiter';
 export { authGuard } from './middleware/authGuard';
 export type { TAuthCheck, IAuthGuardOptions } from './middleware/authGuard';
+export { permissionGuard, permissionMap } from './middleware/permissionGuard';
+export type {
+    IPermissionGuardOptions,
+    TPermissionResolver,
+    TPermissionRequirement,
+    TPermissionRequirementFn,
+} from './middleware/permissionGuard';
 export { requestId } from './middleware/requestId';
 export { maintenance } from './middleware/maintenance';
 export type { TMaintenanceCheck, IMaintenanceOptions } from './middleware/maintenance';

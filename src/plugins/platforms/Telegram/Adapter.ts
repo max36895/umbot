@@ -272,6 +272,28 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
     }
 
     /**
+     * Показывает «печатает» в чате (`sendChatAction` с `action: 'typing'`).
+     * Действие живёт ~5 с или до следующего сообщения бота: обновление
+     * индикатора на потоке берёт на себя ядро (`Bot.streaming`).
+     * @param controller Контроллер с адресом чата (`chatId`/`userId`)
+     * @returns `true`, если Telegram подтвердил показ
+     */
+    async sendTyping(controller: BotController): Promise<boolean> {
+        if (!this.appContext) {
+            return false;
+        }
+        const chatId = controller.chatId ?? controller.userId;
+        if (chatId == null) {
+            return false;
+        }
+        const telegramApi = new TelegramRequest(this.appContext as AppContext);
+        const res = await telegramApi.call('sendChatAction', chatId as TTelegramChatId, {
+            action: 'typing',
+        });
+        return res !== null;
+    }
+
+    /**
      * Инициализирует адаптер: вызывает базовую инициализацию и пробрасывает
      * переданный в конструкторе токен в конфигурацию платформы.
      * @param appContext Контекст приложения (конфиги, токены, логгер)

@@ -10,6 +10,7 @@ import type {
     ISendToOptions,
 } from '../interfaces/IBot';
 import { BotBadRequestError, BotUnsupportedError } from './errors';
+import { StreamingReply, IStreamingReplyOptions } from './StreamingReply';
 
 /**
  * Сколько отправок bot.broadcast ведёт одновременно: темп задаёт лимит адаптера (sendLimit),
@@ -133,17 +134,19 @@ export class OutboundSender {
      * сообщение собирает из `platformOptions.sentMessageId`, который адаптер
      * записывает через `checkSendResult` (`getSentMessageId`).
      *
-     * @param destination Адрес: платформа и получатель (чат и/или пользователь)
+     * @param destinationOrController Адрес (платформа и получатель) или контроллер
+     *   текущего запроса — адрес берётся из него (чат диалога, не отправитель)
      * @param controllerOrText Текст, сообщение `{ text, tts?, buttons? }` или контроллер
      * @param options `replyTo` — сообщение, на которое отвечаем
      * @returns Ссылка на доставленное сообщение; `null`, если адаптера нет,
      *   платформа отклонила отправку или адаптер не вернул идентификатор сообщения
      */
     async sendTo(
-        destination: IMessageDestination,
+        destinationOrController: IMessageDestination | BotController,
         controllerOrText: BotController | string | ISendMessage,
         options: ISendToOptions = {},
     ): Promise<IMessageRef | null> {
+        const destination = this.#destinationOf(destinationOrController);
         const adapter = this.#appContext.platforms?.[destination.platform];
         if (!adapter) {
             this.#appContext.logError(
@@ -298,6 +301,101 @@ export class OutboundSender {
             );
         }
         return adapter.deleteMessage(ref);
+    }
+
+    /**
+     * Показывает индикатор «печатает» — см. `Bot.typing`. Платформа без
+     * capability `sendTyping` или без адреса получателя отвечает `false`
+     * молча: для вызывающего кода это «индикатора не будет», а не ошибка.
+     * @param destinationOrController Адрес (платформа и получатель) или контроллер
+     *   текущего запроса — адрес берётся из него
+     * @returns `true`, если платформа показала индикатор
+     */
+    async typing(destinationOrController: IMessageDestination | BotController): Promise<boolean> {
+        const destination = this.#destinationOf(destinationOrController);
+        const adapter = this.#appContext.platforms?.[destination.platform];
+        const recipient = destination.userId ?? destination.chatId;
+        if (!adapter || typeof adapter.sendTyping !== 'function' || recipient === undefined) {
+            return false;
+        }
+        const controller = this.#hooks.createController();
+        if (destination.userId !== undefined) {
+            controller.userId = destination.userId;
+        }
+        if (destination.chatId !== undefined) {
+            controller.chatId = destination.chatId;
+        }
+        if (destination.threadId !== undefined) {
+            controller.threadId = destination.threadId;
+        }
+        try {
+            return (await adapter.sendTyping(controller)) === true;
+        } catch (e) {
+            // Индикатор — несущественный эффект: отказ не должен ломать ответ.
+            this.#appContext.logWarn(
+                `Bot.typing(): платформа "${destination.platform}" не смогла показать «печатает».`,
+                { error: e },
+            );
+            return false;
+        }
+    }
+
+    /**
+     * Создаёт обновляемый ответ — см. `Bot.streaming`.
+     * @param destinationOrController Адрес (платформа и получатель) или контроллер
+     *   текущего запроса — адрес берётся из него
+     * @param options Темп правок, «печатает» и сигнал отмены
+     * @returns Движок потока: append/update копят текст, finish доставляет последний
+     */
+    streaming(
+        destinationOrController: IMessageDestination | BotController,
+        options: IStreamingReplyOptions = {},
+    ): StreamingReply {
+        return new StreamingReply(
+            this,
+            this.#appContext,
+            this.#destinationOf(destinationOrController),
+            options,
+        );
+    }
+
+    /**
+     * Приводит адрес к `IMessageDestination`: контроллер текущего запроса
+     * превращается в { platform, chatId/userId/threadId }. Признак контроллера —
+     * `platformOptions` (тот же маркер, что в `#buildMessage`); вне обработки
+     * запроса (`appType` неизвестен) адрес построить нельзя — ошибка программиста.
+     * @param destinationOrController Адрес или контроллер запроса
+     * @returns Адрес для отправки
+     */
+    #destinationOf(
+        destinationOrController: IMessageDestination | BotController,
+    ): IMessageDestination {
+        if (
+            typeof destinationOrController !== 'object' ||
+            destinationOrController === null ||
+            !('platformOptions' in destinationOrController)
+        ) {
+            return destinationOrController as IMessageDestination;
+        }
+        const controller = destinationOrController as BotController;
+        if (!controller.appType) {
+            throw new Error(
+                'Bot: контроллер вне обработки запроса не знает свою платформу — ' +
+                    'передайте адрес объектом { platform, chatId или userId }.',
+            );
+        }
+        const destination: IMessageDestination = { platform: controller.appType };
+        // Приоритет чата, а не отправителя: ответ должен прийти в чат диалога —
+        // в группе userId указывает в личный диалог автора сообщения.
+        if (controller.chatId !== null) {
+            destination.chatId = controller.chatId;
+        } else if (controller.userId !== null) {
+            destination.userId = controller.userId;
+        }
+        if (controller.threadId !== null) {
+            destination.threadId = controller.threadId;
+        }
+        return destination;
     }
 
     /**

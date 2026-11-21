@@ -789,6 +789,36 @@ export interface IPlatformAdapter<TQuery = unknown> extends IPlugin {
     deleteMessage?(ref: IMessageRef): Promise<boolean>;
 
     /**
+     * Показывает индикатор «печатает» в чате — операция {@link Bot.typing} и
+     * подготовка первого сообщения {@link Bot.streaming}.
+     *
+     * Реализуйте, если API платформы умеет показывать набор текста (Telegram
+     * `sendChatAction` с `action: 'typing'`, VK `messages.setActivity`). Опционален:
+     * без метода (или при `false`) `Bot.typing()` вернёт `false`, а `Bot.streaming()`
+     * просто не показывает индикатор — сообщение всё равно будет отправлено.
+     *
+     * Действие индикатора недолговечно (у Telegram ~5 с): ядро повторяет вызов
+     * само, пока поток не отправит первое сообщение.
+     *
+     * @param controller Контроллер с адресом чата: `chatId`, а где платформа
+     *   не разделяет чаты — `userId`
+     * @returns `true`, если платформа показала индикатор
+     *
+     * @example
+     * ```ts
+     * class MyAdapter extends BasePlatform {
+     *     async sendTyping(controller: BotController): Promise<boolean> {
+     *         const chatId = controller.chatId ?? controller.userId;
+     *         if (chatId == null) return false;
+     *         const res = await new MyRequest(this.appContext).call('typingOn', chatId);
+     *         return res !== null;
+     *     }
+     * }
+     * ```
+     */
+    sendTyping?(controller: BotController): boolean | Promise<boolean>;
+
+    /**
      * Тело подтверждения для необработанного запроса в режиме
      * `turnConcurrency: 'drop'` / `'latest'` и при переполнении очереди `'serial'`:
      * платформа должна получить корректный ответ, хотя обработчик не выполнялся.
@@ -1225,6 +1255,41 @@ export interface IAddFormField<TBotController extends BotController = BotControl
      * ```
      */
     next?: string | null | ((answer: unknown, ctx: TBotController) => string | null);
+
+    /**
+     * Предел неверных попыток ответа на это поле (opt-in): после N невалидных
+     * ответов подряд форма завершается без `onComplete` — в ветку отказа.
+     * Валидный ответ, пропуск (`optional`) и «Назад» сбрасывают счётчик.
+     * Перекрывает `maxAttempts` формы. Без значения (и без значения формы)
+     * поле принимается без ограничения попыток.
+     * @example 3
+     */
+    maxAttempts?: number;
+
+    /**
+     * Ветка отказа при исчерпании `maxAttempts` (сначала проверяется поле,
+     * затем форма). Форма уже завершена: ответы очищены, счётчик снят, —
+     * колбек получает снимок частичных ответов и может записать их, перезапустить
+     * форму (`Bot.startForm`) или просто выставить `ctx.text`. Пропуск вызова
+     * даёт пользователю стандартный текст формы (`onExhaustedText`).
+     *
+     * @param ctx Контроллер текущего запроса
+     * @param answers Копия уже собранных ответов (форма к этому моменту завершена)
+     * @param context Контекст формы
+     *
+     * @example
+     * ```ts
+     * onExhausted: (ctx, answers) => {
+     *     ctx.text = 'Не получилось распознать адрес. Оператор скоро свяжется.';
+     *     supportQueue.enqueue(answers);
+     * }
+     * ```
+     */
+    onExhausted?: (
+        ctx: TBotController,
+        answers: Record<string, unknown>,
+        context: TFormContext,
+    ) => void | Promise<void>;
 }
 
 /**
@@ -1297,6 +1362,46 @@ export interface IAddFormOptions<
      * @defaultValue false
      */
     escape?: boolean;
+    /**
+     * Предел неверных попыток ответа для всех полей формы (opt-in): после N
+     * невалидных ответов подряд на текущее поле форма завершается без
+     * `onComplete` — в ветку отказа. Валидный ответ, пропуск (`optional`) и
+     * «Назад» сбрасывают счётчик. Поле может перекрыть значение своим
+     * `maxAttempts`. Без значения (у поля и у формы) повтор не ограничен —
+     * поведение прежних версий.
+     * @example 3
+     */
+    maxAttempts?: number;
+
+    /**
+     * Ветка отказа при исчерпании `maxAttempts` (у полей без своего колбека
+     * берётся форма). Форма уже завершена: ответы очищены, счётчик снят, —
+     * колбек получает снимок частичных ответов и может записать их,
+     * перезапустить форму (`Bot.startForm`) или выставить `ctx.text`.
+     *
+     * @param ctx Контроллер текущего запроса
+     * @param answers Копия уже собранных ответов (форма к этому моменту завершена)
+     * @param context Контекст формы
+     *
+     * @example
+     * ```ts
+     * onExhausted: (ctx, answers) => {
+     *     ctx.text = 'Опрос прерван: слишком много неверных ответов.';
+     * }
+     * ```
+     */
+    onExhausted?: (
+        ctx: TBotController,
+        answers: Record<string, unknown>,
+        context: TFormContext,
+    ) => void | Promise<void>;
+
+    /**
+     * Текст пользователю при исчерпании `maxAttempts`, когда ни поле, ни форма
+     * не задали `onExhausted`.
+     * @defaultValue 'Превышен лимит попыток ввода. Форма завершена.'
+     */
+    onExhaustedText?: string;
     /**
      * Настройки возврата к предыдущему полю (opt-in).
      * Если не задано, навигация назад запрещена.

@@ -514,6 +514,33 @@ export class MaxRequest {
     }
 
     /**
+     * Показывает действие в диалоге (`POST /chats/{chatId}/actions`): «печатает»,
+     * отправку фото и т.д. Действие живёт несколько секунд или до сообщения бота.
+     * @param chatId Идентификатор чата (`chat_id` из вебхука; у личных диалогов MAX отдаёт его тоже)
+     * @param action Действие из `SenderAction` (`'typing_on'` — набор текста)
+     * @returns `true`, если MAX подтвердил показ
+     *
+     * @example
+     * ```ts
+     * await api.sendAction(chatId, 'typing_on');
+     * ```
+     */
+    public async sendAction(chatId: number | string, action: string): Promise<boolean> {
+        this.#request.post = { action };
+        try {
+            const res = await this.#call<IMaxAppApi>(
+                `chats/${encodeURIComponent(String(chatId))}/actions`,
+                false,
+            );
+            return res !== null && res !== NOT_READY && res.success === true;
+        } finally {
+            // send() сбрасывает тело после вызова; явная очистка — тот же стиль,
+            // что у messagesEdit: состояние запроса не «залипает» при ошибке.
+            this.#request.post = null;
+        }
+    }
+
+    /**
      * Регистрирует событие для получения уведомлений о новых сообщениях в MAX
      *
      * При невалидных аргументах (не-HTTPS URL, явный порт,

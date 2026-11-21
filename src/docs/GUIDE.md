@@ -10,16 +10,16 @@
 > **Репозиторий:** https://github.com/max36895/umbot
 > **npm:** https://www.npmjs.com/package/umbot
 
-| Нужно                                                          | Раздел                                                                                      |
-| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| Создать первый проект за 5 минут                               | [Быстрый старт](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/getting-started)             |
-| Полные сигнатуры `Bot`, `BotController`, компонентов, констант | [Справочник API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference)              |
-| Токены, `.env`, режимы, проверка подписи вебхука               | [Конфигурация и безопасность](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/configuration) |
-| Особенности и лимиты каждой платформы                          | [Подключение платформ](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration) |
-| Middleware и встроенные `rateLimiter`, `authGuard`, `ipFilter` | [Middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware)                     |
-| `BotTest`, `simulate()`, Jest                                  | [Тестирование](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing)                      |
-| HTTPS, Docker, PM2, serverless, масштабирование                | [Развертывание](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment)                  |
-| Готовые решения типовых задач                                  | [Рецепты](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/recipes)                           |
+| Нужно                                                                             | Раздел                                                                                      |
+| --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| Создать первый проект за 5 минут                                                  | [Быстрый старт](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/getting-started)             |
+| Полные сигнатуры `Bot`, `BotController`, компонентов, констант                    | [Справочник API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference)              |
+| Токены, `.env`, режимы, проверка подписи вебхука                                  | [Конфигурация и безопасность](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/configuration) |
+| Особенности и лимиты каждой платформы                                             | [Подключение платформ](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration) |
+| Middleware и встроенные `rateLimiter`, `authGuard`, `permissionGuard`, `ipFilter` | [Middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware)                     |
+| `BotTest`, `simulate()`, Jest                                                     | [Тестирование](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing)                      |
+| HTTPS, Docker, PM2, serverless, масштабирование                                   | [Развертывание](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment)                  |
+| Готовые решения типовых задач                                                     | [Рецепты](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/recipes)                           |
 
 ---
 
@@ -321,7 +321,7 @@ await bot.test(); // запустит интерактивный диалог в
 | ------------------ | ------------------------------------------------------------------------------------------------------------- |
 | `umbot`            | `Bot`, `BotController`, компоненты (`Buttons`, `Card`, `Sound`, `Nlu`, `Navigation`), модели, константы, типы |
 | `umbot/plugins`    | Адаптеры платформ и БД (`fullPlatforms`, `TelegramAdapter`, `MongoAdapter`, …), `T_*`-константы, API-клиенты  |
-| `umbot/middleware` | `rateLimiter`, `authGuard`, `requestId`, `maintenance`, `ipFilter`                                            |
+| `umbot/middleware` | `rateLimiter`, `authGuard`, `permissionGuard`, `requestId`, `maintenance`, `ipFilter`                         |
 | `umbot/test`       | `BotTest` — диалог в консоли и `simulate()` для тестов                                                        |
 | `umbot/preload`    | `Preload` — заранее загрузить картинки и звуки на платформы                                                   |
 | `umbot/build`      | `run()` — запуск бота одной функцией                                                                          |
@@ -809,7 +809,8 @@ bot.addStep('ask_name', (bc) => {
 > Мастер из нескольких вопросов удобнее собрать формой: `bot.addForm` задаёт поля (варианты-кнопки, пропуск,
 > проверку и преобразование ответа), `bot.startForm(ctx, 'имя', контекст)` запускает её из команды. Типовой ввод
 > (email, число, дата) проверяют готовые правила из `umbot/validate` — по имени поля или фабрикой с опциями.
-> Форма умеет ветвиться (`next` у поля) и возвращать пользователя к предыдущему полю с редактированием (`back`).
+> Форма умеет ветвиться (`next` у поля), возвращать пользователя к предыдущему полю с редактированием (`back`)
+> и завершаться после N неверных попыток поля (`maxAttempts` с веткой отказа `onExhausted`).
 > Подробнее — в
 > [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#формы-addform).
 
@@ -1895,7 +1896,7 @@ bot.use(rateLimiter());
 доступен в `responseCb` у `bot.start()` / `bot.webhookHandle()`. Исключение в middleware ядро запишет в лог и
 ответит платформе 200, но команды не выполнятся.
 
-Встроенные middleware (`rateLimiter`, `authGuard`, `requestId`, `maintenance`, `ipFilter`), их опции и правила
+Встроенные middleware (`rateLimiter`, `authGuard`, `permissionGuard`, `requestId`, `maintenance`, `ipFilter`), их опции и правила
 написания своих — в [Middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware).
 
 ---
@@ -2004,6 +2005,18 @@ systemd timer или таймер-триггер облака — отдельн
 
 Сигнатуры и типы сообщений — в [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#сообщения-вне-ответа-send-broadcast-connect),
 доставка и лимиты по платформам — в [Подключении платформ](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration#активные-рассылки-метод-send).
+
+**Typing и долгие ответы.** Если ответ готовится долго (LLM-генерация, медленный внешний сервис), пользователь
+видит зависание. `bot.typing(ctx)` показывает «печатает» (Telegram, VK, MAX — по capability адаптера);
+`bot.streaming(ctx)` собирает поток текста в одно сообщение: первый `append()` отправляет его, дальше сообщение
+обновляется не чаще `updateIntervalMs` (по умолчанию 2 с), `finish()` доставляет финальный текст. Обе функции
+принимают контроллер текущего запроса как адрес. Чтобы ядро показывало «печатает» само на каждом запросе,
+включите `autoTyping: true` в конфигурации. Отмена — `AbortSignal` в опциях
+или `stop()`: индикатор гаснет, новые правки прекращаются. На платформе без редактирования сообщений текст уходит
+одним сообщением в `finish()`. Отказ отдельной правки (в том числе rate limit) не роняет поток. Пример и типы — в
+[справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#typing-и-обновляемый-ответ-typing-streaming);
+сбои исходящих API приходят типизированной ошибкой `BotPlatformError` (`kind`, `retryAfterMs`, `retryable`) —
+сравнивайте категорию, а не текст ошибки.
 
 ---
 
@@ -2158,6 +2171,12 @@ this.appContext.logError('Описание ошибки', { additionalData: '...
 В режиме `dev` ошибки выводятся в консоль и в файл (если указан `error_log`). В режимах `prod` и `strict_prod` без
 своего логгера ошибка пишется в файл, а её текст (без стека и метаданных, с замаскированными секретами) дублируется
 строкой `[umbot] ...` в stderr — так ошибки видны в `docker logs` и журнале serverless-функции.
+
+Дефолтный формат логов — человекочитаемый текст. Для агрегаторов (Loki, ELK, Datadog, Yandex Cloud Logging),
+которым нужна одна строка JSON на запись, включите `logFormat: 'json'`: каждая запись и в консоль, и в файл
+`error.log`/`warn.log` уходит строкой `{time, level, msg, meta?, stack?}`. Маскирование секретов, ротация файлов
+и сообщения самого конвейера логирования при этом не меняются — подробности в
+[Конфигурации](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/configuration).
 
 ### Типичные сценарии
 

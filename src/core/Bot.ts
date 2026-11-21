@@ -50,6 +50,7 @@ import { FormWizard } from './utils/FormWizard';
 import { MenuFactory } from './utils/menu';
 import { ActionFactory } from './utils/actions';
 import { OutboundSender } from './utils/outbound';
+import { StreamingReply, type IStreamingReplyOptions } from './utils/StreamingReply';
 import {
     MAX_REQUEST_SIZE,
     defaultSend,
@@ -2250,6 +2251,7 @@ export class Bot<
                 ? await stateRes
                 : stateRes;
 
+            this.#showTypingIfConfigured(botController, platformClass);
             truncateUserCommand(botController);
             this.#initNLU(botController);
             const shouldProceed =
@@ -2310,6 +2312,49 @@ export class Bot<
                 queueEntry.owner = null;
             }
             this.#finishOperation();
+        }
+    }
+
+    /**
+     * Вход опции `autoTyping`: «печатает» показывается, когда запрос принят в
+     * обработку (слот очереди получен), — до middleware и логики. Запросы в
+     * 'drop'/'latest' и shortcut-ответы сюда не доходят, и индикатор честно
+     * не показывается. Вынесено из `#runApp`: горячий метод держит под лимитом
+     * сложности, а ветка включается один конфигом.
+     * @param controller Контроллер запроса (адрес чата заполнен адаптером)
+     * @param adapter Адаптер платформы запроса
+     */
+    #showTypingIfConfigured(controller: BotController, adapter: IPlatformAdapter): void {
+        if (this.#appContext.appConfig.autoTyping) {
+            this.#showAutoTyping(controller, adapter);
+        }
+    }
+
+    /**
+     * Показывает «печатает» для опции `autoTyping` — до middleware и бизнес-логики.
+     * Индикатор — несущественный эффект: любая ошибка пишется в лог и не влияет
+     * на обработку запроса.
+     * @param controller Контроллер запроса (адрес чата уже заполнен адаптером)
+     * @param adapter Адаптер платформы запроса
+     */
+    #showAutoTyping(controller: BotController, adapter: IPlatformAdapter): void {
+        const sendTyping = adapter.sendTyping;
+        if (!sendTyping) {
+            return;
+        }
+        const reportError = (e: unknown): void => {
+            this.#appContext.logWarn('Bot: autoTyping не смог показать «печатает».', { error: e });
+        };
+        let result: boolean | Promise<boolean>;
+        try {
+            // Без bind(): замыкание на каждый запрос не нужно, this передаём .call
+            result = sendTyping.call(adapter, controller);
+        } catch (e) {
+            reportError(e);
+            return;
+        }
+        if (result instanceof Promise) {
+            result.catch(reportError);
         }
     }
 
@@ -4245,8 +4290,9 @@ export class Bot<
      * {@link Bot.deleteMessage} и {@link Bot.replyTo}. Ref — плоский сериализуемый объект:
      * его можно сохранить в `userData` и использовать после перезапуска.
      *
-     * @param destination Адрес: `platform` обязательно, далее `chatId` (чат/группа),
-     *   `userId` (личный диалог) или оба; `threadId` — для тредов
+     * @param destinationOrController Адрес: `platform` обязательно, далее `chatId` (чат/группа),
+     *   `userId` (личный диалог) или оба; `threadId` — для тредов. Контроллер текущего
+     *   запроса тоже подходит — адрес берётся из него (чат диалога, не отправитель)
      * @param controllerOrText Текст, сообщение `{ text, tts?, buttons? }` ({@link ISendMessage})
      *   или контроллер — для карточек, звуков и всего, что не умещается в сообщение
      * @param options `replyTo` — сообщение, на которое нужно ответить (адаптеры платформ
@@ -4265,14 +4311,17 @@ export class Bot<
      * if (ref) {
      *     ctx.userData.reminderRef = ref;
      * }
+     *
+     * // Отправка в чат текущего диалога — контроллер как адрес
+     * await bot.sendTo(ctx, 'Считаю…');
      * ```
      */
     public sendTo(
-        destination: IMessageDestination,
+        destinationOrController: IMessageDestination | BotController,
         controllerOrText: BotController | string | ISendMessage,
         options: ISendToOptions = {},
     ): Promise<IMessageRef | null> {
-        return this.#outboundSender.sendTo(destination, controllerOrText, options);
+        return this.#outboundSender.sendTo(destinationOrController, controllerOrText, options);
     }
 
     /**
@@ -4348,5 +4397,68 @@ export class Bot<
      */
     public deleteMessage(ref: IMessageRef): Promise<boolean> {
         return this.#outboundSender.deleteMessage(ref);
+    }
+
+    /**
+     * Показывает индикатор «печатает» в чате (Telegram `sendChatAction`, VK
+     * `messages.setActivity`, MAX `/chats/{id}/actions` — у адаптеров, реализовавших
+     * capability `sendTyping`).
+     *
+     * Метод не бросает: `false` означает «платформа не умеет или отказала» —
+     * несущественный эффект не должен ломать ответ. Действие индикатора
+     * недолговечно (~5 с у Telegram): для долгой подготовки показывайте его
+     * периодически или используйте {@link Bot.streaming}, который обновляет
+     * индикатор сам. Чтобы ядро показывало «печатает» само на каждом запросе,
+     * включите `autoTyping` в конфигурации.
+     *
+     * @param destinationOrController Адрес (`platform` обязательно, далее `chatId`/`userId`)
+     *   или контроллер текущего запроса — адрес берётся из него
+     * @returns `true`, если платформа показала индикатор
+     *
+     * @example
+     * ```ts
+     * bot.addCommand('weather', ['погода'], async (_, ctx) => {
+     *     await bot.typing(ctx); // адрес текущего диалога
+     *     ctx.text = await weatherService.slowForecast(ctx.userId);
+     * });
+     * ```
+     */
+    public typing(destinationOrController: IMessageDestination | BotController): Promise<boolean> {
+        return this.#outboundSender.typing(destinationOrController);
+    }
+
+    /**
+     * Создаёт обновляемый ответ: один пост + правки вместо потока отдельных
+     * сообщений. `append`/`update` копят текст в буфере, платформа видит его не
+     * чаще `updateIntervalMs` (по умолчанию 2000 мс); `finish()` доставляет
+     * последний текст и возвращает {@link IMessageRef}. Потоку можно передать
+     * `AbortSignal`: после отмены новые эффекты не выполняются, «печатает» гаснет.
+     *
+     * На платформе без capability `editMessage` (Viber, голосовые) включается
+     * buffered fallback: текст копится и уходит одним сообщением в `finish()`;
+     * индикатор «печатает» работает, если у адаптера есть `sendTyping`.
+     * Отправлять каждый токен отдельным сообщением метод не умеет сознательно.
+     *
+     * @param destinationOrController Адрес (`platform` обязательно, далее `chatId`/`userId`)
+     *   или контроллер текущего запроса — адрес берётся из него
+     * @param options Темп правок, «печатает» и сигнал отмены
+     * @returns Движок потока: `append(chunk)`, `update(text)`, `finish()`, `stop()`
+     *
+     * @example
+     * ```ts
+     * bot.addCommand('ask', ['спроси'], async (_, ctx) => {
+     *     const stream = bot.streaming(ctx); // адрес текущего диалога
+     *     for await (const chunk of llm.chat(ctx.userCommand)) {
+     *         stream.append(chunk);
+     *     }
+     *     await stream.finish();
+     * });
+     * ```
+     */
+    public streaming(
+        destinationOrController: IMessageDestination | BotController,
+        options?: IStreamingReplyOptions,
+    ): StreamingReply {
+        return this.#outboundSender.streaming(destinationOrController, options);
     }
 }

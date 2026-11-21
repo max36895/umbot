@@ -916,3 +916,29 @@ bot.addCommand('repost', ['репост'], async (_, bc) => {
 
 Распространённая задача, для которой нет готового примера. Используйте `Navigation` + `card.addImage` (см. рецепт 6 и
 раздел про карточки в [руководстве](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE#card--карточки)).
+
+### Рецепт 21: Потоковый ответ LLM с «печатает» и отменой
+
+Готовое решение для долгих ответов (LLM-генерация, медленный сервис): один пост + правки вместо
+потока отдельных сообщений, индикатор «печатает» при подготовке, отмена через `AbortSignal`.
+Сигнатуры и поведение — в
+[справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#typing-и-обновляемый-ответ-typing-streaming);
+запускаемый пример — `examples/skills/streaming`.
+
+```ts
+bot.setAppConfig({ autoTyping: true }); // «печатает» ядро показывает само при приёме запроса
+
+bot.addCommand('ask', ['спроси'], async (_, ctx) => {
+    const stream = bot.streaming(ctx, { updateIntervalMs: 2000 }); // темп правок платформы
+    for await (const chunk of llm.chat(ctx.userCommand ?? '')) {
+        stream.append(chunk); // синхронно и без исключений: отказ правки уйдёт в лог
+    }
+    const ref = await stream.finish(); // финальный текст всегда; ошибка отправки — в вызывающий код
+});
+```
+
+- Платформа без правки сообщений (Viber, голосовые) сама получает buffered fallback: текст
+  уйдёт одним сообщением в `finish()` — код обработчика не меняется.
+- Сбой API приходит типизированной ошибкой `BotPlatformError` (`kind`, `retryAfterMs`) — см.
+  рецепт сравнения категорий в
+  [справочнике](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#ошибки-платформ-botplatformerror).

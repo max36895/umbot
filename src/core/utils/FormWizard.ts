@@ -25,7 +25,17 @@ interface IFormRuntime {
     cancelText: string;
     /** Надпись кнопки пропуска в нижнем регистре */
     skipText: string;
+    /** Предел попыток формы (проверен при регистрации; null — не ограничен) */
+    maxAttempts: number | null;
+    /** Текст отказа при исчерпании попыток */
+    onExhaustedText: string;
 }
+
+/**
+ * Ключ счётчика неверных попыток в контексте формы: попытки считаются для
+ * текущего поля, поэтому одного счётчика на форму достаточно.
+ */
+const ATTEMPTS_KEY = '__attempts';
 
 /**
  * Колбеки регистрации шагов: форма живёт на шагах (`__form_<formName>_<idx>`),
@@ -85,12 +95,23 @@ export class FormWizard {
             ),
             cancelText: form.cancelText ?? 'Форма отменена.',
             skipText: (form.skipText ?? 'Пропустить').toLowerCase(),
+            maxAttempts: this.#normalizeAttempts(form.maxAttempts, `форма "${formName}"`),
+            onExhaustedText:
+                form.onExhaustedText ?? 'Превышен лимит попыток ввода. Форма завершена.',
         };
         let usedNext = false;
         form.fields.forEach((field, index) => {
             this.#keyMap.set(`${formName}_${field.name}`, index);
             if (field.next) {
                 usedNext = true;
+            }
+            // Неверный предел попыток поля предупреждает при регистрации,
+            // как и неверный `next`: конфигурация статична.
+            if (field.maxAttempts !== undefined) {
+                this.#normalizeAttempts(
+                    field.maxAttempts,
+                    `поле "${field.name}" формы "${formName}"`,
+                );
             }
             this.#hooks.addStep(`__form_${formName}_${index}`, (ctx: BotController) =>
                 this.#runFormStep(ctx, runtime, index),
@@ -182,13 +203,17 @@ export class FormWizard {
             return;
         }
         const dataRec = ctx.userData as unknown as Record<string, unknown>;
-        const formCtx = this.#formContext(ctx, name) as { history?: number[] };
+        const formCtx = this.#formContext(ctx, name) as {
+            history?: number[];
+        } & Record<string, unknown>;
         const answers = (dataRec[`__formdata_${name}`] ?? {}) as Record<string, unknown>;
 
         // Если истории нет или мы в самом начале (history.length <= 1)
         if (!formCtx.history || formCtx.history.length <= 1) {
             // Не даем выйти за начало формы, просто показываем первый вопрос снова
             // или можно написать "Вы уже в начале формы"
+            formCtx[ATTEMPTS_KEY] = 0;
+            dataRec[`__formctx_${name}`] = formCtx;
             ctx.thisIntentName = `__form_${name}_0`;
             this.#askFormField(ctx, form, form.fields[0], formCtx, null);
             return;
@@ -205,6 +230,8 @@ export class FormWizard {
             }
         }
         dataRec[`__formdata_${name}`] = answers;
+        // Назад — редактирование, а не продолжение счёта попыток.
+        formCtx[ATTEMPTS_KEY] = 0;
         dataRec[`__formctx_${name}`] = formCtx;
 
         // Переходим на предыдущий шаг
@@ -212,6 +239,78 @@ export class FormWizard {
         // Задаем вопрос, подставляя СТАРОЕ значение, чтобы пользователь мог его отредактировать
         const oldAnswer = answers[prevField.name];
         this.#askFormField(ctx, form, prevField, formCtx, null, oldAnswer);
+    }
+
+    /**
+     * Приводит значение `maxAttempts` к валидному пределу: целое число от 1.
+     * Неверное значение (0, дробное, строка) не ограничивает попытки — форма
+     * не должна блокировать ввод из-за опечатки в конфигурации, но в логе
+     * о ней сообщается при регистрации.
+     * @param value Значение из конфигурации поля или формы
+     * @param scope Для диагностики: «форма "..."» или «поле "..." формы "..."»
+     * @returns Предел попыток или null, если попытки не ограничены
+     */
+    #normalizeAttempts(value: number | undefined, scope: string): number | null {
+        if (value === undefined) {
+            return null;
+        }
+        if (typeof value === 'number' && Number.isInteger(value) && value >= 1) {
+            return value;
+        }
+        this.#appContext.logWarn(
+            `Form: ${scope} задал maxAttempts=${String(value)} — попытки не ограничены ` +
+                '(нужно целое число от 1).',
+        );
+        return null;
+    }
+
+    /**
+     * Действующий предел неверных попыток поля: валидное своё значение поля
+     * перекрывает значение формы. Неверное значение поля (предупредило при
+     * регистрации) не ограничивает попытки: блокировать ввод из-за опечатки
+     * в конфигурации хуже, чем оставить неограниченный повтор.
+     * @param runtime Форма
+     * @param field Поле
+     * @returns Предел попыток или null, если не ограничены
+     */
+    #effectiveMaxAttempts(runtime: IFormRuntime, field: IAddFormField): number | null {
+        if (field.maxAttempts !== undefined) {
+            return typeof field.maxAttempts === 'number' &&
+                Number.isInteger(field.maxAttempts) &&
+                field.maxAttempts >= 1
+                ? field.maxAttempts
+                : null;
+        }
+        return runtime.maxAttempts;
+    }
+
+    /**
+     * Завершает форму по исчерпанию попыток: снимает состояние и уводит запрос
+     * в ветку отказа — свой колбек поля/формы, иначе стандартный текст.
+     * Вызывается ПОСЛЕ фиксации неверного ответа в состоянии.
+     * @param ctx Контроллер
+     * @param runtime Форма
+     * @param field Поле
+     * @param context Контекст формы (с уже очищаемым счётчиком попыток)
+     */
+    #exhaustForm(
+        ctx: BotController,
+        runtime: IFormRuntime,
+        field: IAddFormField,
+        context: TFormContext,
+    ): void | Promise<void> {
+        // Снимок ответов до завершения: форма очищает userData, а колбеку ветки
+        // отказа они ещё могут пригодиться (эскалация оператору, лог).
+        const dataRec = ctx.userData as unknown as Record<string, unknown>;
+        const answers = {
+            ...((dataRec[`__formdata_${runtime.name}`] ?? {}) as Record<string, unknown>),
+        };
+        const exhaustCb = field.onExhausted ?? runtime.form.onExhausted;
+        this.#finishForm(ctx, runtime.name);
+        if (exhaustCb) {
+            return exhaustCb(ctx, answers, context);
+        }
+        ctx.text = runtime.onExhaustedText;
     }
 
     /**
@@ -228,6 +327,7 @@ export class FormWizard {
         index: number,
     ): void | false | Promise<void | false> {
         const field = runtime.form.fields[index] as IAddFormField;
+        const dataRec = ctx.userData as unknown as Record<string, unknown>;
         const userText = (ctx.userCommand ?? '').trim().toLowerCase();
         if (runtime.cancelCommands.includes(userText)) {
             this.#finishForm(ctx, runtime.name);
@@ -263,13 +363,23 @@ export class FormWizard {
         }
         return this.#readFormAnswer(ctx, runtime, field, optionIndex).then((result) => {
             if ('error' in result) {
-                this.#askFormField(
-                    ctx,
-                    runtime.form,
-                    field,
-                    this.#formContext(ctx, runtime.name),
-                    result.error,
-                );
+                const context = this.#formContext(ctx, runtime.name) as TFormContext &
+                    Record<string, unknown>;
+                const limit = this.#effectiveMaxAttempts(runtime, field);
+                if (limit !== null) {
+                    const attempts =
+                        typeof context[ATTEMPTS_KEY] === 'number'
+                            ? (context[ATTEMPTS_KEY] as number) + 1
+                            : 1;
+                    // Счётчик сразу в состоянии: попытки одного поля должны
+                    // пережить перезапуск процесса, как и остальные ответы формы.
+                    context[ATTEMPTS_KEY] = attempts;
+                    dataRec[`__formctx_${runtime.name}`] = context;
+                    if (attempts >= limit) {
+                        return this.#exhaustForm(ctx, runtime, field, context);
+                    }
+                }
+                this.#askFormField(ctx, runtime.form, field, context, result.error);
                 // Остаёмся на этом же шаге: на следующий запрос пользователь попадёт сюда.
                 ctx.thisIntentName = `__form_${runtime.name}_${index}`;
                 return;
@@ -377,7 +487,7 @@ export class FormWizard {
             answers[(form.fields[index] as IAddFormField).name] = answer.value;
         }
         dataRec[`__formdata_${name}`] = answers;
-        const context = this.#formContext(ctx, name);
+        const context = this.#formContext(ctx, name) as TFormContext & Record<string, unknown>;
 
         const nextCb = form.fields[index]?.next;
         let nextIndex = index + 1;
@@ -418,6 +528,9 @@ export class FormWizard {
                 context.history = [0];
             }
             context.history.push(nextIndex);
+            // Новое поле — новая жизнь попыток: лимит считает подряд идущие
+            // неверные ответы на текущее поле, а не по всей форме.
+            context[ATTEMPTS_KEY] = 0;
             dataRec[`__formctx_${name}`] = context;
         }
         ctx.thisIntentName = `__form_${name}_${nextIndex}`;

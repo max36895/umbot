@@ -513,6 +513,26 @@ export class VkRequest {
     }
 
     /**
+     * Показывает действие в диалоге (`messages.setActivity`): «печатает», отправку
+     * аудио и т.д. Действие живёт несколько секунд или до сообщения бота.
+     * @param peerId Идентификатор диалога (peer)
+     * @param type Тип действия (`'typing'` — набор текста)
+     * @returns `true`, если VK подтвердил показ
+     *
+     * @example
+     * ```ts
+     * await vk.messagesSetActivity(123456789, 'typing');
+     * ```
+     */
+    public async messagesSetActivity(peerId: TVkPeerId, type: string): Promise<boolean> {
+        const peer =
+            typeof peerId === 'string' && VK_NUMERIC_ID.test(peerId) ? Number(peerId) : peerId;
+        this._request.post = { peer_id: peer, type };
+        const result: unknown = await this.call('messages.setActivity');
+        return result === 1 || result === true;
+    }
+
+    /**
      * Получает информацию о пользователе или списке пользователей
      * @param userId ID пользователя, список ID через запятую или массив ID
      * @param params Дополнительные параметры запроса

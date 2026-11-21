@@ -347,6 +347,10 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
         Pick<IAppConfig, 'memorySession' | 'turnConcurrency' | 'conversationKey'> = {
         // 0 — deadline-подтверждение вебхука невозможно (поведение прежних версий)
         webhookAckTimeout: 0,
+        // 'text' — человекочитаемый вывод прежних версий; 'json' — для агрегаторов
+        logFormat: 'text',
+        // «Печатает» показывает только разработчик (bot.typing/bot.streaming)
+        autoTyping: false,
         error_log: join(process.cwd(), 'logs'),
         json: join(process.cwd(), 'json'),
         db: { host: '', user: '', pass: '', database: '' },
@@ -795,6 +799,17 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
     public log(...args: unknown[]): void {
         if (this.#logger?.log) {
             this.#logger.log(...args);
+        } else if (this.#isJsonLogs()) {
+            // console.log печатает аргументы через пробел; в JSON-режиме склеиваем
+            // их той же пробельной схемой, сериализуя не-строки одной строкой.
+            console.log(
+                this.#jsonLine(
+                    'log',
+                    args
+                        .map((arg) => (typeof arg === 'string' ? arg : safeStringify(arg)))
+                        .join(' '),
+                ),
+            );
         } else {
             console.log(...args);
         }
@@ -824,6 +839,17 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
         const [maskedText, maskedMeta] = this.#maskLogData(str, meta);
         if (this.#logger?.error) {
             this.#logger.error(maskedText, maskedMeta);
+        } else if (this.#isJsonLogs()) {
+            // Одна и та же строка уходит и в файл, и в stderr: два вызова #jsonLine
+            // дали бы разные time и stack — две «разные» записи об одной ошибке.
+            const line = this.#jsonLine('error', maskedText, maskedMeta);
+            this.#errWarnLog(line, true);
+            // Файл logs/error.log в контейнере и serverless никто не читает (а на
+            // read-only ФС он и не пишется), поэтому вне dev дублируем запись
+            // в stderr — она попадёт в `docker logs` и журнал функции.
+            if (this.appMode !== 'dev') {
+                process.stderr.write(`${line}\n`);
+            }
         } else {
             const data = maskedMeta
                 ? { ...maskedMeta, trace: new Error().stack }
@@ -951,10 +977,16 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
     }
 
     #errWarnLog(msg: string, isError: boolean): void {
+        // В JSON-режиме запись уже содержит time; текстовый формат ставит время
+        // префиксом — оба вида остаются построчно парсимыми.
         if (isError) {
-            this.#errWarnData.errors.push(`[${new Date().toISOString()}]: ${msg}`);
+            this.#errWarnData.errors.push(
+                this.#isJsonLogs() ? msg : `[${new Date().toISOString()}]: ${msg}`,
+            );
         } else {
-            this.#errWarnData.warnings.push(`[${new Date().toISOString()}]: ${msg}`);
+            this.#errWarnData.warnings.push(
+                this.#isJsonLogs() ? msg : `[${new Date().toISOString()}]: ${msg}`,
+            );
         }
         if (!this.#errWarnData.timeout) {
             // Таймер удерживает процесс до записи буфера, даже если polling остановлен.
@@ -1001,24 +1033,45 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
         const [maskedText, maskedMeta] = this.#maskLogData(str, meta);
         if (this.#logger?.warn) {
             this.#logger.warn(maskedText, maskedMeta);
-        } else {
+        } else if (this.#isJsonLogs()) {
+            const line = this.#jsonLine('warn', maskedText, maskedMeta);
             if (this.appMode === 'dev') {
-                if (maskedMeta) {
-                    console.warn(maskedText, maskedMeta);
-                } else {
-                    console.warn(maskedText);
-                }
+                console.warn(line);
             } else if (options?.stderr) {
-                process.stderr.write(`[umbot] ${maskedText}\n`);
+                process.stderr.write(`${line}\n`);
             }
             if (!filePaused) {
-                this.#errWarnLog(
-                    maskedMeta
-                        ? `${maskedText}\n${safeStringify(maskedMeta, null, '\t')}`
-                        : maskedText,
-                    false,
-                );
+                this.#errWarnLog(line, false);
             }
+        } else {
+            this.#logWarnText(maskedText, maskedMeta, options?.stderr === true, filePaused);
+        }
+    }
+
+    /**
+     * Человекочитаемая ветка {@link logWarn}: консоль в dev, stderr по запросу
+     * и буфер файлового warn.log с многострочным представлением метаданных.
+     */
+    #logWarnText(
+        maskedText: string,
+        maskedMeta: Record<string, unknown> | undefined,
+        toStderr: boolean,
+        filePaused: boolean,
+    ): void {
+        if (this.appMode === 'dev') {
+            if (maskedMeta) {
+                console.warn(maskedText, maskedMeta);
+            } else {
+                console.warn(maskedText);
+            }
+        } else if (toStderr) {
+            process.stderr.write(`[umbot] ${maskedText}\n`);
+        }
+        if (!filePaused) {
+            this.#errWarnLog(
+                maskedMeta ? `${maskedText}\n${safeStringify(maskedMeta, null, '\t')}` : maskedText,
+                false,
+            );
         }
     }
 
@@ -1036,6 +1089,38 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      */
     public async saveFileData(fileName: string, data: unknown): Promise<boolean> {
         return saveJsonFile(this.appConfig, fileName, JSON.stringify(data), this.#logErrorBind);
+    }
+
+    /**
+     * Включён ли JSON-формат встроенного логгера (`logFormat: 'json'`).
+     * Свой логгер (`setLogger`) форматом не управляется: он получает
+     * маскированные text+meta, как раньше.
+     */
+    #isJsonLogs(): boolean {
+        return this.appConfig.logFormat === 'json';
+    }
+
+    /**
+     * Собирает запись JSON-лога одной строкой: `{time, level, msg, meta?, stack?}`.
+     * `meta` включается только когда есть, `stack` — только у error (в warn/log
+     * стек трейсинга нет: он раздувал бы агрегаторы без пользы).
+     * @param level Уровень записи: 'log', 'warn' или 'error'
+     * @param msg Маскированный текст записи
+     * @param meta Маскированные метаданные (опционально)
+     * @returns Одна строка JSON — агрегаторы парсят её построчно
+     */
+    #jsonLine(
+        level: 'log' | 'warn' | 'error',
+        msg: string,
+        meta?: Record<string, unknown>,
+    ): string {
+        return safeStringify({
+            time: new Date().toISOString(),
+            level,
+            msg,
+            ...(meta !== undefined ? { meta } : {}),
+            ...(level === 'error' ? { stack: new Error().stack } : {}),
+        });
     }
 
     /**

@@ -181,6 +181,22 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
     }
 
     /**
+     * Показывает «печатает» в диалоге (`POST /chats/{chatId}/actions` с `action: 'typing_on'`).
+     * Действие живёт несколько секунд или до сообщения бота: обновление индикатора
+     * на потоке берёт на себя ядро (`Bot.streaming`).
+     * @param controller Контроллер с адресом диалога — только `chatId`:
+     *   `/chats/{id}` принимает идентификатор чата, `userId` им не является
+     * @returns `true`, если MAX подтвердил показ
+     */
+    async sendTyping(controller: BotController): Promise<boolean> {
+        if (!this.appContext || controller.chatId == null) {
+            return false;
+        }
+        const maxApi = new MaxRequest(this.appContext as AppContext);
+        return await maxApi.sendAction(controller.chatId, 'typing_on');
+    }
+
+    /**
      * Инициализирует адаптер: вызывает базовую инициализацию, переносит токен
      * и webhook-secret (опция `secret` либо конфигурация) в настройки платформы.
      * @param appContext Контекст приложения (конфиги, токены, логгер)
