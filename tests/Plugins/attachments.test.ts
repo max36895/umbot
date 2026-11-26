@@ -1,0 +1,476 @@
+/**
+ * F15: нормализованные входящие вложения getAttachments — распознавание
+ * photo/voice/document по payload платформ, ленивая загрузка с пределом
+ * размера и тайм-аутом, отказ загрузки без токена или без прямой ссылки.
+ */
+import { AppContext, Bot, BotController } from '../../src';
+import {
+    AlisaAdapter,
+    BasePlatformAdapter,
+    downloadAttachmentFile,
+    getAttachments,
+    MaxAdapter,
+    TelegramAdapter,
+    ViberAdapter,
+    VkAdapter,
+} from '../../src/plugins';
+import type { IAttachment } from '../../src/plugins';
+
+/** Бот с мок-HTTP-клиентом и токеном Telegram. */
+function makeController(
+    platform: string,
+    query: object,
+): { controller: BotController; ctx: AppContext } {
+    const bot = new Bot();
+    bot.setLogger({ error: jest.fn(), warn: jest.fn() });
+    const Adapter = {
+        alisa: AlisaAdapter,
+        telegram: TelegramAdapter,
+        vk: VkAdapter,
+        viber: ViberAdapter,
+        max_app: MaxAdapter,
+    }[platform];
+    if (Adapter) {
+        bot.use(new Adapter());
+    }
+    const ctx = bot.getAppContext();
+    ctx.setAppConfig({ tokens: { telegram: { token: 'test-token' } } });
+    const controller = new BotController(ctx);
+    controller.appType = platform;
+    controller.requestObject = query;
+    return { controller, ctx };
+}
+
+/** Ответ с бинарным телом заданного размера. */
+function binaryResponse(bytes: number): Response {
+    return new Response(new Uint8Array(bytes).fill(1), { status: 200 });
+}
+
+describe('getAttachments: Telegram', () => {
+    it('фото — kind, native sizes и file_id самого крупного размера', () => {
+        const { controller } = makeController('telegram', {
+            message: {
+                photo: [
+                    { file_id: 'small-id', width: 90, height: 90 },
+                    { file_id: 'large-id', width: 1280, height: 960 },
+                ],
+            },
+        });
+        const [photo] = getAttachments(controller);
+        expect(photo).toBeDefined();
+        expect(photo?.kind).toBe('photo');
+        expect(photo?.platform).toBe('telegram');
+        expect(photo?.mimeType).toBe('image/jpeg');
+        expect(photo?.url).toBeNull();
+        expect(Array.isArray(photo?.native)).toBe(true);
+    });
+
+    it('документ — имя, MIME и размер из payload', () => {
+        const { controller } = makeController('telegram', {
+            message: {
+                document: {
+                    file_id: 'doc-id',
+                    file_name: 'report.pdf',
+                    mime_type: 'application/pdf',
+                    file_size: 12345,
+                },
+            },
+        });
+        const [document] = getAttachments(controller);
+        expect(document?.kind).toBe('document');
+        expect(document?.fileName).toBe('report.pdf');
+        expect(document?.mimeType).toBe('application/pdf');
+        expect(document?.fileSize).toBe(12345);
+    });
+
+    it('голосовое и видео-кружок распознаются по своим полям', () => {
+        const voiceController = makeController('telegram', {
+            message: { voice: { file_id: 'voice-id', mime_type: 'audio/ogg', file_size: 100 } },
+        }).controller;
+        expect(getAttachments(voiceController)[0]?.kind).toBe('voice');
+
+        const noteController = makeController('telegram', {
+            message: { video_note: { file_id: 'note-id', length: 240, file_size: 200 } },
+        }).controller;
+        expect(getAttachments(noteController)[0]?.kind).toBe('video');
+    });
+
+    it('текстовое сообщение без файлов — пустой список', () => {
+        const { controller } = makeController('telegram', { message: { text: 'привет' } });
+        expect(getAttachments(controller)).toEqual([]);
+    });
+
+    it('загрузка: getFile → файл; в getFile уходит file_id, файл читается по file_path', async () => {
+        // Request внутри downloadTelegramFile использует тот же httpClient:
+        // первый вызов — getFile (JSON), второй — файл. Различаем по URL.
+        const getFileResponse = new Response(
+            JSON.stringify({ ok: true, result: { file_path: 'documents/a.txt' } }),
+            { status: 200 },
+        );
+        const httpClient = jest
+            .fn()
+            .mockResolvedValueOnce(getFileResponse)
+            .mockResolvedValueOnce(binaryResponse(8));
+        const { controller, ctx } = makeController('telegram', {
+            message: { document: { file_id: 'doc-id', file_name: 'a.txt' } },
+        });
+        ctx.httpClient = httpClient as unknown as typeof fetch;
+
+        const [document] = getAttachments(controller);
+        const file = await (document as NonNullable<typeof document>).download();
+
+        expect(file).toBeInstanceOf(Buffer);
+        expect(file?.byteLength).toBe(8);
+        expect(httpClient).toHaveBeenCalledTimes(2);
+        expect(String(httpClient.mock.calls[0][0])).toContain('/bot');
+        expect(String(httpClient.mock.calls[0][0])).toContain('getFile');
+        expect(String(httpClient.mock.calls[1][0])).toContain('file/bot');
+        expect(String(httpClient.mock.calls[1][0])).toContain('documents/a.txt');
+    });
+
+    it('загрузка не идёт без токена платформы', async () => {
+        const httpClient = jest.fn();
+        const { controller, ctx } = makeController('telegram', {
+            message: { document: { file_id: 'doc-id' } },
+        });
+        // setAppConfig мержит токены по платформам — перезаписываем на undefined.
+        ctx.setAppConfig({ tokens: { telegram: { token: undefined } } });
+        ctx.httpClient = httpClient as unknown as typeof fetch;
+
+        const [document] = getAttachments(controller);
+        const file = await (document as NonNullable<typeof document>).download();
+
+        expect(file).toBeNull();
+        expect(httpClient).not.toHaveBeenCalled();
+    });
+
+    it('файл больше maxBytes — null и предупреждение, тело обрывается', async () => {
+        const getFileResponse = new Response(
+            JSON.stringify({ ok: true, result: { file_path: 'docs/big.bin' } }),
+            { status: 200 },
+        );
+        const httpClient = jest
+            .fn()
+            .mockResolvedValueOnce(getFileResponse)
+            .mockResolvedValueOnce(binaryResponse(1000));
+        const { controller, ctx } = makeController('telegram', {
+            message: { document: { file_id: 'doc-id' } },
+        });
+        ctx.httpClient = httpClient as unknown as typeof fetch;
+        const warns = jest.fn();
+        ctx.setLogger({ error: jest.fn(), warn: warns });
+
+        const [document] = getAttachments(controller);
+        const file = await (document as NonNullable<typeof document>).download({
+            maxBytes: 100,
+        });
+
+        expect(file).toBeNull();
+        expect(warns.mock.calls.some((call) => String(call[0]).includes('больше предела'))).toBe(
+            true,
+        );
+    });
+
+    it('некорректный maxBytes — файл не читается, только getFile', async () => {
+        const getFileResponse = new Response(
+            JSON.stringify({ ok: true, result: { file_path: 'docs/a.bin' } }),
+            { status: 200 },
+        );
+        const httpClient = jest.fn().mockResolvedValue(getFileResponse);
+        const { controller, ctx } = makeController('telegram', {
+            message: { document: { file_id: 'doc-id' } },
+        });
+        ctx.httpClient = httpClient as unknown as typeof fetch;
+
+        const [document] = getAttachments(controller);
+        const file = await (document as NonNullable<typeof document>).download({ maxBytes: 0 });
+
+        expect(file).toBeNull();
+        // getFile прошёл, но тело файла не читалось — вызов один.
+        expect(httpClient).toHaveBeenCalledTimes(1);
+    });
+
+    it('getFile отклонён — null и предупреждение', async () => {
+        const httpClient = jest
+            .fn()
+            .mockResolvedValue(new Response('{"ok":false}', { status: 400 }));
+        const { controller, ctx } = makeController('telegram', {
+            message: { document: { file_id: 'doc-id' } },
+        });
+        ctx.httpClient = httpClient as unknown as typeof fetch;
+        const warns = jest.fn();
+        ctx.setLogger({ error: jest.fn(), warn: warns });
+
+        const [document] = getAttachments(controller);
+        const file = await (document as NonNullable<typeof document>).download();
+
+        expect(file).toBeNull();
+        expect(warns.mock.calls.some((call) => String(call[0]).includes('getFile'))).toBe(true);
+    });
+});
+
+describe('getAttachments: VK', () => {
+    it('фото — самый крупный размер из sizes, загрузка по прямой ссылке', async () => {
+        const httpClient = jest.fn().mockResolvedValueOnce(binaryResponse(5));
+        const { controller, ctx } = makeController('vk', {
+            object: {
+                message: {
+                    attachments: [
+                        {
+                            type: 'photo',
+                            photo: {
+                                sizes: [
+                                    { url: 'https://vk-cdn.example/small.jpg', width: 130 },
+                                    { url: 'https://vk-cdn.example/large.jpg', width: 2560 },
+                                ],
+                            },
+                        },
+                    ],
+                },
+            },
+        });
+        ctx.httpClient = httpClient as unknown as typeof fetch;
+
+        const [photo] = getAttachments(controller);
+        expect(photo?.url).toBe('https://vk-cdn.example/large.jpg');
+        const file = await (photo as NonNullable<typeof photo>).download();
+        expect(file?.byteLength).toBe(5);
+        expect(String(httpClient.mock.calls[0][0])).toContain('large.jpg');
+    });
+
+    it('некорректный timeoutMs — загрузка отменена с предупреждением, запроса нет', async () => {
+        const httpClient = jest.fn();
+        const { controller, ctx } = makeController('vk', {
+            object: {
+                message: {
+                    attachments: [
+                        {
+                            type: 'photo',
+                            photo: { sizes: [{ url: 'https://vk-cdn.example/a.jpg', width: 10 }] },
+                        },
+                    ],
+                },
+            },
+        });
+        ctx.httpClient = httpClient as unknown as typeof fetch;
+        const warns = jest.fn();
+        ctx.setLogger({ error: jest.fn(), warn: warns });
+
+        const [photo] = getAttachments(controller);
+        // Отрицательный timeoutMs AbortSignal.timeout отклоняет RangeError —
+        // download() обязан вернуть null, а не исключение.
+        const file = await (photo as NonNullable<typeof photo>).download({ timeoutMs: -1 });
+
+        expect(file).toBeNull();
+        expect(httpClient).not.toHaveBeenCalled();
+        expect(warns.mock.calls.some((call) => String(call[0]).includes('timeoutMs'))).toBe(true);
+    });
+
+    it('голосовое VK — kind voice, загрузка null (URL даёт messages.getById)', async () => {
+        const { controller } = makeController('vk', {
+            object: {
+                message: {
+                    attachments: [{ type: 'audio_message', audio_message: { duration: 4 } }],
+                },
+            },
+        });
+        const [voice] = getAttachments(controller);
+        expect(voice?.kind).toBe('voice');
+        const file = await (voice as NonNullable<typeof voice>).download();
+        expect(file).toBeNull();
+    });
+
+    it('документ VK — имя и расширение, загрузка null', async () => {
+        const { controller } = makeController('vk', {
+            object: {
+                message: {
+                    attachments: [{ type: 'doc', doc: { title: 'file.zip', ext: 'zip' } }],
+                },
+            },
+        });
+        const [document] = getAttachments(controller);
+        expect(document?.kind).toBe('document');
+        expect(document?.fileName).toBe('file.zip');
+        expect(document?.mimeType).toBe('zip');
+        const file = await (document as NonNullable<typeof document>).download();
+        expect(file).toBeNull();
+    });
+
+    it('неизвестный тип вложения VK — unknown без загрузки, остальные не теряются', () => {
+        const { controller } = makeController('vk', {
+            object: {
+                message: {
+                    attachments: [
+                        { type: 'story', story: {} },
+                        {
+                            type: 'photo',
+                            photo: { sizes: [{ url: 'https://x.example/a.jpg', width: 10 }] },
+                        },
+                    ],
+                },
+            },
+        });
+        const attachments = getAttachments(controller);
+        expect(attachments.map((attachment) => attachment.kind)).toEqual(['unknown', 'photo']);
+    });
+});
+
+describe('getAttachments: Viber', () => {
+    it('picture — прямая ссылка в media, загрузка по ней', async () => {
+        const httpClient = jest.fn().mockResolvedValueOnce(binaryResponse(7));
+        const { controller, ctx } = makeController('viber', {
+            message: { type: 'picture', media: 'https://viber-cdn.example/cat.jpg' },
+        });
+        ctx.httpClient = httpClient as unknown as typeof fetch;
+
+        const [photo] = getAttachments(controller);
+        expect(photo?.kind).toBe('photo');
+        expect(photo?.url).toBe('https://viber-cdn.example/cat.jpg');
+        const file = await (photo as NonNullable<typeof photo>).download();
+        expect(file?.byteLength).toBe(7);
+    });
+
+    it('file — имя и размер из payload', () => {
+        const { controller } = makeController('viber', {
+            message: {
+                type: 'file',
+                media: 'https://viber-cdn.example/doc.pdf',
+                file_name: 'doc.pdf',
+                size: 2048,
+            },
+        });
+        const [document] = getAttachments(controller);
+        expect(document?.kind).toBe('document');
+        expect(document?.fileName).toBe('doc.pdf');
+        expect(document?.fileSize).toBe(2048);
+    });
+
+    it('текстовое сообщение Viber — пустой список', () => {
+        const { controller } = makeController('viber', { message: { type: 'text', text: 'hi' } });
+        expect(getAttachments(controller)).toEqual([]);
+    });
+});
+
+describe('getAttachments: MAX и остальные', () => {
+    it('изображение MAX с прямой ссылкой в payload — загрузка по ней', async () => {
+        const httpClient = jest.fn().mockResolvedValueOnce(binaryResponse(4));
+        const { controller, ctx } = makeController('max_app', {
+            update_type: 'message_created',
+            message: {
+                body: {
+                    attachments: [
+                        {
+                            type: 'image',
+                            payload: { token: 'tok', url: 'https://max-cdn.example/i.jpg' },
+                        },
+                    ],
+                },
+            },
+        });
+        ctx.httpClient = httpClient as unknown as typeof fetch;
+
+        const adapter = ctx.platforms.max_app!;
+        expect(adapter.setQueryData(controller.requestObject, controller)).toBe(true);
+        const [photo] = getAttachments(controller);
+        expect(photo).toMatchObject({
+            kind: 'photo',
+            platform: 'max_app',
+            url: 'https://max-cdn.example/i.jpg',
+        });
+        const file = await photo?.download();
+        expect(file?.byteLength).toBe(4);
+    });
+
+    it('изображение MAX без прямой ссылки — загрузка null', async () => {
+        const { controller } = makeController('max_app', {
+            message: { body: { attachments: [{ type: 'image', payload: { token: 'tok' } }] } },
+        });
+        const [photo] = getAttachments(controller);
+        expect(photo?.kind).toBe('photo');
+        expect(await (photo as NonNullable<typeof photo>).download()).toBeNull();
+    });
+
+    it('голосовые платформы и неизвестные платформы — пустой список', () => {
+        const alisa = makeController('alisa', { request: { type: 'SimpleUtterance' } }).controller;
+        expect(getAttachments(alisa)).toEqual([]);
+        const unknown = makeController('my-custom-platform', { message: {} }).controller;
+        expect(getAttachments(unknown)).toEqual([]);
+    });
+
+    it('запрос без requestObject и без платформы — пустой список', () => {
+        const bot = new Bot();
+        bot.setLogger({ error: jest.fn(), warn: jest.fn() });
+        const controller = new BotController(bot.getAppContext());
+        controller.appType = 'telegram';
+        expect(getAttachments(controller)).toEqual([]);
+        controller.requestObject = { message: { photo: [] } };
+        controller.appType = '';
+        expect(getAttachments(controller)).toEqual([]);
+    });
+
+    it('служебные события без message — пустой список', () => {
+        const { controller } = makeController('telegram', { callback_query: { data: 'x' } });
+        expect(getAttachments(controller)).toEqual([]);
+        const vkService = makeController('vk', { object: { message_id: 1 } }).controller;
+        expect(getAttachments(vkService)).toEqual([]);
+    });
+});
+
+it('делегирует зарегистрированному стороннему адаптеру даже без API-фасада', () => {
+    const { controller, ctx } = makeController('custom', {});
+    const expected: IAttachment[] = [
+        {
+            kind: 'document',
+            platform: 'custom',
+            fileName: 'report.pdf',
+            mimeType: 'application/pdf',
+            fileSize: null,
+            url: null,
+            native: controller.requestObject,
+            download: jest.fn(),
+        },
+    ];
+    const getCustomAttachments = jest.fn().mockReturnValue(expected);
+    class CustomAdapter extends BasePlatformAdapter {
+        platformName = 'custom';
+        isVoice = false;
+        isPlatformOnQuery = (): boolean => true;
+        setQueryData = (): boolean => true;
+        getContent = (): string => '';
+        getAttachments = getCustomAttachments;
+    }
+    new CustomAdapter().init(ctx);
+
+    expect(controller.api).toBeNull();
+    expect(getAttachments(controller)).toBe(expected);
+    expect(getCustomAttachments).toHaveBeenCalledWith(controller);
+    expect(expected[0]?.download).not.toHaveBeenCalled();
+});
+
+describe('downloadAttachmentFile', () => {
+    it.each([{ maxBytes: Infinity }, { timeoutMs: 1.5 }, { timeoutMs: 2 ** 31 }])(
+        'отклоняет недопустимые ограничения %j без HTTP-запроса',
+        async (options) => {
+            const { ctx } = makeController('custom', {});
+            const httpClient = jest.fn();
+            ctx.httpClient = httpClient;
+
+            await expect(
+                downloadAttachmentFile(ctx, 'https://cdn.example/file', options),
+            ).resolves.toBeNull();
+            expect(httpClient).not.toHaveBeenCalled();
+        },
+    );
+
+    it('не передаёт URL из ошибки HTTP-клиента в логгер', async () => {
+        const { ctx } = makeController('custom', {});
+        const url = 'https://cdn.example/file?signature=private-value';
+        const warn = jest.fn();
+        ctx.setLogger({ warn });
+        ctx.httpClient = jest.fn().mockRejectedValue(new Error(`Cannot fetch ${url}`));
+
+        await expect(downloadAttachmentFile(ctx, url)).resolves.toBeNull();
+        expect(warn).toHaveBeenCalled();
+        expect(JSON.stringify(warn.mock.calls)).not.toContain('private-value');
+    });
+});

@@ -12,7 +12,7 @@
     "cleanOutputDir": true,
     "entryPointStrategy": "resolve",
     "readme": "README.ru.md",
-    "projectDocuments": ["src/docs/**/*.md", "cli/README.md"],
+    "projectDocuments": ["src/docs/**/*.md", "src/**/*.md", "cli/README.md"],
     "name": "umbot",
     "out": "./docs/",
     "tsconfig": "tsconfigForDoc.json",

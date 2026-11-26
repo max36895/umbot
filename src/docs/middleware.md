@@ -166,7 +166,9 @@ bot.use(
 // Асинхронная проверка — например, через БД
 bot.use(
     authGuard(async (ctx) => {
-        const user = await db.users.findOne({ id: ctx.userId });
+        // userRepository — ваш слой доступа к данным; у фреймворка нет
+        // встроенной схемы пользователей, только адаптер БД
+        const user = await userRepository.findById(ctx.userId);
         return !!user?.isActive;
     }),
 );

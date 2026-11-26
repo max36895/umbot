@@ -441,6 +441,10 @@ bot.use(new MyNluPlugin());
 `BaseBotController` или вызывайте плагин сами. Функция или объект с методом `getData(key)` — оба варианта
 поддерживаются.
 
+Каталоги, формы множественного числа и fallback локалей в готовом виде даёт плагин
+`createI18n` — [рецепт 23](#рецепт-23-локализация-на-несколько-языков-плагин-createi18n);
+сырой слот ниже показывает механику вызова.
+
 ```ts
 // plugins/I18nPlugin.ts
 import { AppContext, Bot, createPlugin } from 'umbot';
@@ -942,3 +946,177 @@ bot.addCommand('ask', ['спроси'], async (_, ctx) => {
 - Сбой API приходит типизированной ошибкой `BotPlatformError` (`kind`, `retryAfterMs`) — см.
   рецепт сравнения категорий в
   [справочнике](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#ошибки-платформ-botplatformerror).
+
+### Рецепт 22: Экспорт метрик в Prometheus
+
+Готовый экспортер без внешних зависимостей: копит длительности (сумма + количество) и счётчики
+из `metric()` логгера и отдаёт их в текстовом формате Prometheus по собственному HTTP-порту —
+Prometheus или Grafana Agent забирают их по `GET /metrics`. Полный список метрик и их labels —
+в [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#метрики).
+
+```ts
+// metricsExporter.ts
+import { createServer, type Server } from 'node:http';
+
+/** Экранирует значение label для текстового формата Prometheus. */
+function escapeLabel(value: unknown): string {
+    return String(value).replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('\n', '\\n');
+}
+
+interface IDurationSeries {
+    sum: number;
+    count: number;
+}
+
+export class MetricsExporter {
+    // Ключ серии — «имя|labels»; имя и labels восстанавливаются при рендере.
+    readonly #durations = new Map<string, IDurationSeries>();
+    readonly #counters = new Map<string, number>();
+    readonly #server: Server;
+
+    constructor(port: number) {
+        this.#server = createServer((_req, res) => {
+            res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+            res.end(this.render());
+        });
+        this.#server.listen(port);
+    }
+
+    /** Закрывает HTTP-сервер: подключается как destroy плагина — см. ниже. */
+    destroy(): void {
+        this.#server.close();
+    }
+
+    /** Обрабатывает одну метрику: длительность (`_ms`) — сумма и количество, остальное — счётчик. */
+    handle(name: string, value: unknown, labels: Record<string, unknown>): void {
+        const series = Object.entries(labels)
+            .map(([key, label]) => `${key}="${escapeLabel(label)}"`)
+            .join(',');
+        const id = `${name}|${series}`;
+        if (typeof value === 'number' && name.endsWith('_ms')) {
+            const bucket = this.#durations.get(id) ?? { sum: 0, count: 0 };
+            bucket.sum += value;
+            bucket.count += 1;
+            this.#durations.set(id, bucket);
+            return;
+        }
+        // Счётчики (QUEUE_DROPPED, WEBHOOK_ACK_EARLY, …) и START_WEBHOOK:
+        // частота START_WEBHOOK — это RPS бота.
+        this.#counters.set(id, (this.#counters.get(id) ?? 0) + 1);
+    }
+
+    /** Текущие серии в текстовом формате Prometheus. */
+    render(): string {
+        const lines: string[] = [];
+        for (const [id, count] of this.#counters) {
+            const name = id.slice(0, id.indexOf('|'));
+            const series = id.slice(id.indexOf('|') + 1);
+            lines.push(`# TYPE ${name} counter`, `${name}${series ? `{${series}}` : ''} ${count}`);
+        }
+        for (const [id, { sum, count }] of this.#durations) {
+            const name = id.slice(0, id.indexOf('|'));
+            const series = id.slice(id.indexOf('|') + 1);
+            const suffix = series ? `{${series}}` : '';
+            lines.push(
+                `# TYPE ${name} summary`,
+                `${name}_sum${suffix} ${sum}`,
+                `${name}_count${suffix} ${count}`,
+            );
+        }
+        return lines.join('\n');
+    }
+}
+
+// Подключение: metric() передаёт уже маскированные name и labels (секреты скрыты),
+// поэтому экспортеру достаточно экранировать спецсимволы формата Prometheus.
+const exporter = new MetricsExporter(9100);
+
+bot.setLogger({
+    metric: (name: string, value: unknown, labels) => {
+        exporter.handle(name, value, labels ?? {});
+    },
+});
+// destroy закроет HTTP-сервер при bot.close() — рестарт не оставит висящий порт.
+bot.use({ init: (): void => undefined, destroy: (): void => exporter.destroy() });
+```
+
+Ограничения и безопасность:
+
+- Метрики включаются только при `setLogger({ metric: … })` — без него экспортер молчит.
+- Label `url` метрики `REQUEST` уникален на каждый вызов API — кардинальность серий взлетит.
+  В рецепте он не фильтруется сознательно (рецепт показывает механику); для продакшена
+  отфильтруйте `url` из labels или агрегируйте по `method` и `status`.
+- `/metrics`-эндпоинт открыт без авторизации — слушайте отдельным портом и закрывайте его
+  файрволом от внешних сетей; в ответе только агрегаты, секретов там нет.
+- Данные живут в памяти процесса и обнуляются при рестарте — Prometheus сам переживает
+  перезапуски экспортера.
+
+**Serverless (Yandex Cloud Functions):** постоянного порта нет — используйте push-модель:
+копите те же суммы и счётчики, а выгружайте их HTTP-вызовом в своё хранилище в обработчике
+destroy плагина (он дождётся промиса при `bot.close()`):
+
+```ts
+bot.use({
+    init: (): void => undefined,
+    destroy: async (): Promise<void> => {
+        await fetch(process.env.METRICS_URL as string, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(Object.fromEntries(counters)),
+            signal: AbortSignal.timeout(2000),
+        });
+    },
+});
+```
+
+### Рецепт 23: Локализация на несколько языков (плагин createI18n)
+
+Готовый плагин локализации: каталоги переводов, формы множественного числа через встроенный
+`Intl.PluralRules` и предсказуемый fallback локалей (`ru-RU` → `ru` → fallback → локаль по
+умолчанию). Внешних зависимостей нет. Механику низкоуровневого слота `plugins.i18n` —
+[рецепт 16](#рецепт-16-i18n-плагин); сигнатуры — в JSDoc `createI18n`.
+
+```ts
+// i18n.ts — каталог и плагин приложения
+import { createI18n } from 'umbot/plugins';
+
+export const i18n = createI18n({
+    catalogs: {
+        ru: {
+            'menu.title': 'Главное меню',
+            'cart.items': {
+                one: 'В корзине {count} товар',
+                few: 'В корзине {count} товара',
+                many: 'В корзине {count} товаров',
+                other: 'В корзине {count} товара',
+            },
+        },
+        en: {
+            'menu.title': 'Main menu',
+            'cart.items': { one: '{count} item in cart', other: '{count} items in cart' },
+        },
+    },
+    defaultLocale: 'ru',
+});
+
+bot.use(i18n); // t() доступен сразу; auto-перевод ответов — опция translateResponses
+```
+
+```ts
+// В обработчике: локаль пользователя живёт в userData — у каждого своя
+bot.addCommand('cart', ['корзина'], (_, ctx) => {
+    const locale = String(ctx.userData.locale ?? 'ru');
+    ctx.text = i18n.t('cart.items', { count: ctx.userData.cartSize ?? 0 }, locale);
+    ctx.buttons.addBtn(i18n.t('menu.title', {}, locale));
+});
+```
+
+- **Локаль под пользователя** — только через `t()` с явной локалью из `ctx`: хук
+  `plugins.i18n` вызывается фреймворком без контекста запроса, поэтому авто-перевод
+  (`translateResponses: true`) работает в одной `defaultLocale`. Общего изменяемого состояния
+  у плагина нет — локаль между пользователями утечь не может.
+- **Нет ключа** — `t()` возвращает сам ключ (никаких исключений); формы множественного числа
+  без нужной категории уходят в обязательную `other`. Отсутствующий параметр `{name}` остаётся
+  в тексте — потеря видна сразу.
+- **Подключайте плагин до `bot.start()`**: каталог валидируется при подключении, опечатки в
+  записях печатаются предупреждением сразу, а не при первом запросе.

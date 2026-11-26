@@ -10,7 +10,9 @@ import { BotController } from '../../../controller';
 import type { IControllerApi, TApiMethod } from '../../../controller';
 import { MaxRequest } from '../API/MaxRequest';
 import { IMaxAudio, IMaxCard, IMaxFile, IMaxParams, IMaxVideo } from '../API/interfaces';
+import { sendUploadedDocument } from '../Base/outgoingDocument';
 import { getPlatformRequestData } from '../Base/utils';
+import { T_MAX_APP } from './constants';
 
 /**
  * Технические данные MAX-адаптера, которые использует фасад.
@@ -76,6 +78,37 @@ export function makeMaxApi(controller: BotController): IControllerApi {
             params?: { caption?: string },
         ): Promise<Record<string, unknown> | null> {
             return sendUploaded(file, 'file', params?.caption);
+        },
+        async sendOutgoingDocument(file): Promise<boolean> {
+            const id = recipient();
+            const type = recipientType();
+            const client = request();
+            if (!id || !client.token) {
+                return false;
+            }
+            return sendUploadedDocument(
+                controller.appContext,
+                file,
+                [T_MAX_APP, client.token],
+                async (input) => {
+                    const token =
+                        typeof input === 'string'
+                            ? input
+                            : (await client.upload(input, 'file'))?.token;
+                    if (!token) {
+                        return { sent: false };
+                    }
+                    const result = await client.messagesSend(
+                        id,
+                        file.caption ?? '',
+                        {
+                            attachments: [{ type: 'file', payload: { token } }],
+                        },
+                        type,
+                    );
+                    return { sent: result !== null, token };
+                },
+            );
         },
         async sendAudio(
             file: string,

@@ -339,15 +339,15 @@ describe('Bot.addEvent: валидация по supportedEvents подключё
         expect(warns[0]).toContain('ни один подключённый адаптер');
     });
 
-    it('предупреждает об опечатке в имени события и подсказывает допустимые', () => {
+    it('предупреждает об опечатке в имени события', () => {
         const { bot, warns } = makeBot();
         bot.use(new TelegramAdapter('t'));
         bot.addEvent('fotos' as never, (ctx) => {
             ctx.text = 'фото';
         });
         expect(warns.length).toBe(1);
-        expect(warns[0]).toContain('неизвестное событие');
-        expect(warns[0]).toContain('photo');
+        // Опечатка не из стандартного перечня и не объявлена адаптером.
+        expect(warns[0]).toContain('не из стандартного перечня');
     });
 
     it('кастомная платформа с собственным supportedEvents закрывает валидацию', () => {

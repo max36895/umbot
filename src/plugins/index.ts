@@ -342,5 +342,23 @@ export { fullPlatforms } from './platforms/fullPlatforms';
 export { botPlatforms } from './platforms/botPlatforms';
 export { adapters } from './platforms/adapters';
 
+export { outboundRetry } from './outboundRetry';
+export type { IOutboundRetryOptions } from './outboundRetry';
+
+export { createI18n } from './createI18n';
+export type {
+    II18nOptions,
+    II18nPlugin,
+    II18nPluralForms,
+    TI18nCatalog,
+    TI18nEntry,
+} from './createI18n';
+
+export { downloadAttachmentFile, getAttachments } from './attachments';
+export type { IAttachment, IAttachmentDownloadOptions, TAttachmentKind } from './attachments';
+
+export { sendDocument } from './sendDocument';
+export type { TOutgoingDocument } from './sendDocument';
+
 export { BaseDbAdapter, FileAdapter, MongoAdapter } from './db';
 export type { IDBFileData, IDBFileInfo, IFileDbInfo, IMongoDbInfo, TFileData } from './db';

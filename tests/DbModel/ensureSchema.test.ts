@@ -18,6 +18,7 @@ import {
     T_ALISA,
     UsersData,
 } from '../../src';
+import { DocumentTokens } from '../../src/models/DocumentTokens';
 import { AlisaAdapter, FileAdapter, MongoAdapter } from '../../src/plugins';
 
 const request = (id: number): string =>
@@ -39,6 +40,7 @@ describe('DB_TABLES_SCHEMA синхронизирована с моделями'
         new UsersData(appContext),
         new ImageTokens(appContext),
         new SoundTokens(appContext),
+        new DocumentTokens(appContext, 'hash'),
     ];
 
     it.each(models.map((model) => [model.tableName(), model] as const))(

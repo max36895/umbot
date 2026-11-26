@@ -984,9 +984,60 @@ botMd.addCommand('whoami', ['кто я'], (_, ctx) => {
 Кастомная платформа, унаследованная от `BasePlatform`, объявляет собственный
 `supportedEvents` (базовое значение — `['message']`) и автоматически участвует в валидации.
 
+Перечень событий открыт для расширения: пакет адаптера добавляет своё событие (реакция, покупка)
+декларацией `declare module 'umbot' { interface IEventTypeRegistry { 'myplatform.reaction': … } }`
+— имя типизируется в `bot.addEvent`, `controller.eventType` и `supportedEvents` без `any`, а
+предупреждение при регистрации не печатается, если подключённый адаптер объявил событие.
+Стандартный переносимый перечень (`TStandardEventType`) от этого не меняется. Подробности — в
+[описании контракта адаптера](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformadapter#объявление-supportedevents).
+
 Ссылка-приглашение с параметром (`t.me/<бот>?start=`, `vk.me/<сообщество>?ref=`, `max.ru/<бот>?start=`,
 `viber://pa?chatURI=<бот>&context=`) на всех четырёх платформах приходит событием `start` с параметром в
 `ctx.payload` — таблица ссылок и правила — в api-reference.md, раздел «Ссылка-приглашение (событие `start`)».
+
+### Входящие вложения (`getAttachments`)
+
+Событие `photo`/`voice`/`document` говорит, что файл пришёл, но сам файл лежит в платформенных
+полях `requestObject` — у каждой платформы по-своему. `getAttachments(controller)` из
+`umbot/plugins` даёт единый дескриптор `IAttachment`: категория (`kind`), MIME-тип, имя, размер
+и ленивая загрузка `download()` с пределом размера и тайм-аутом.
+
+```ts
+import { getAttachments } from 'umbot/plugins';
+
+bot.addEvent('document', async (ctx) => {
+    const [document] = getAttachments(ctx);
+    if (document?.mimeType !== 'application/pdf') {
+        ctx.text = 'Жду PDF-файл';
+        return;
+    }
+    const file = await document.download({ maxBytes: 10 * 1024 * 1024 });
+    if (!file) {
+        ctx.text = 'Файл не скачался — проверьте размер (лимит по умолчанию 20 МБ)';
+        return;
+    }
+});
+```
+
+- **Ничего не скачивается заранее:** разбор запроса только распознаёт вложения; файл читается
+  при вызове `download()`. Повторный вызов скачивает заново.
+- **Что умеет загрузка по платформам:**
+
+| Платформа | kind                                          | `url` в дескрипторе     | `download()`                                                                        |
+| --------- | --------------------------------------------- | ----------------------- | ----------------------------------------------------------------------------------- |
+| Telegram  | photo, voice, audio, video, document, sticker | нет (только `file_id`)  | getFile → файл с сервера Telegram (до 20 МБ)                                        |
+| VK        | photo, voice, document, video                 | фото — да (`sizes`)     | фото — по прямой ссылке; голосовые/документы — `null` (URL даёт `messages.getById`) |
+| Viber     | photo, video, document                        | да (`media`)            | по прямой ссылке                                                                    |
+| MAX       | photo, voice, video, document                 | да, если есть в payload | по прямой ссылке; по `token` из payload загрузки нет                                |
+
+- `download()` возвращает `null`, а не бросает: нет токена, файл больше `maxBytes`, сервер
+  отказал — причина печатается предупреждением. Голосовые платформы (Алиса, Маруся, SmartApp)
+  входящих файлов не присылают — список пуст.
+- Нативные структуры остаются в `ctx.requestObject` (поле `native` дескриптора — та же часть
+  payload): всё, чего нет в нормализованном дескрипторе, читается как раньше.
+
+Опциональный метод `getAttachments(controller)` подключает сторонний адаптер
+к общему вызову `getAttachments(ctx)`. См. [контракт адаптера](adapter/platformAdapter.md#входящие-вложения).
 
 ### API платформы (`controller.api`)
 
@@ -1012,6 +1063,8 @@ Viber возвращает `can() === false` для всех методов: е�
 возвращает `null` (фасад недоступен), поэтому платформе с исходящими API-вызовами достаточно
 переопределить один метод — ядро узнает об этом без правок с его стороны:
 
+Фрагмент: обязательные методы `isPlatformOnQuery`, `setQueryData` и `getContent` опущены (`// ...`).
+
 ```ts
 import { BasePlatformAdapter } from 'umbot/plugins';
 import type { BotController, IControllerApi } from 'umbot';
@@ -1023,6 +1076,45 @@ class MyAdapter extends BasePlatformAdapter {
     }
 }
 ```
+
+### Исходящие документы (`sendDocument`)
+
+`sendDocument(controller, file)` из `umbot/plugins` отправляет PDF, архив или любой другой
+файл одним вызовом на всех чат-платформах — без платформенных веток в обработчике. Источник
+файла — локальный `path`, публичный `url` с фактическим `size` или `buffer` с `filename`;
+`caption` уходит подписью, `cache: false` отключает кэш.
+
+```ts
+import { sendDocument } from 'umbot/plugins';
+
+bot.addCommand('отчёт', ['отчёт'], async (_, ctx) => {
+    const report = await buildPdfReport();
+    if (await sendDocument(ctx, { buffer: report, filename: 'report.pdf', caption: 'Отчёт' })) {
+        ctx.skipAutoReply = true; // файл уже отправлен
+    }
+});
+```
+
+| Платформа | Как отправляется                                                        | Кэш токена                   |
+| --------- | ----------------------------------------------------------------------- | ---------------------------- |
+| Telegram  | multipart `sendDocument` (URL уходит строкой)                           | `file_id` → `DocumentTokens` |
+| VK        | `docs.getMessagesUploadServer` → upload → `docs.save` → `messages.send` | `doc<owner_id>_<id>`         |
+| MAX       | `POST /uploads?type=file` → upload → сообщение с вложением `file`       | token вложения               |
+| Viber     | `send_message` `type: file` по публичному URL                           | нет (файл не загружается)    |
+| Голосовые | —                                                                       | —                            |
+
+- **Предел — 50 МБ** на файл; больше фреймворк не отправляет (лимиты платформ различаются,
+  общий предел зафиксирован в [сверке контрактов](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-contract-comparison)).
+- **Кэш работает при подключённом DB-адаптере.** Ключ — хэш платформы, получателя и
+  содержимого файла, поэтому повторная отправка того же файла не загружает его снова.
+  Без БД отправка работает, но каждый раз грузит файл заново.
+- **Viber принимает только публичный URL** с обязательным фактическим `size` (1 байт – 50 МБ):
+  `path` и `buffer` дают `BotUnsupportedError`. Подпись передаётся полем `text`.
+- **Голосовые платформы (Алиса, Маруся, SmartApp) файлов не отправляют** — `sendDocument`
+  бросает `BotUnsupportedError`, а не молча пропускает отправку. Так же ведёт себя фасад
+  сторонней платформы, если не реализует `sendOutgoingDocument`.
+- Непустой `caption` у Telegram обрезается до 1024 символов, у Viber — до 7000; у VK и MAX
+  подпись идёт текстом сообщения и ограничена их обычными лимитами.
 
 ### Готовые наборы адаптеров
 
@@ -1121,7 +1213,8 @@ await bot.send(
 `bot.send(userId, контроллер, platform)` отправляет контроллер именно `userId`: один контроллер можно по очереди
 отправить разным людям (параллельно — нельзя, создавайте свой на каждого получателя). Это касается и контроллера
 входящего запроса: чат, из которого пришёл запрос (в том числе групповой), не перехватывает адресата — сообщение
-уйдёт пользователю из аргумента `send()`. Ветки, имеющие смысл только в ответе на вебхук, при `send()` пропускаются:
+уйдёт пользователю из аргумента `send()`, а тема входящего запроса не наследуется. Для сообщения в тред —
+`sendTo({ platform, chatId, threadId })`. Ветки, имеющие смысл только в ответе на вебхук, при `send()` пропускаются:
 Telegram не отвечает на исходный inline-запрос, а Viber не возвращает приветствие `conversation_started` телом
 ответа — сообщение уходит адресату обычной отправкой (и если пользователь Viber ещё не подписан, `send()` вернёт
 `false`).
@@ -1141,7 +1234,8 @@ Telegram не отвечает на исходный inline-запрос, а Vib
 
 ```ts
 const ref = await bot.sendTo({ platform: T_TELEGRAM, chatId: -100123456 }, 'Меню');
-await bot.editMessage({ ...ref!, messageId: ref!.messageId }, 'Обновлённое меню');
+if (!ref) throw new Error('sendTo не доставлено — причина в логе');
+await bot.editMessage({ ...ref, messageId: ref.messageId }, 'Обновлённое меню');
 await bot.deleteMessage(ref);
 ```
 
@@ -1163,6 +1257,11 @@ await bot.deleteMessage(ref);
 - Своему адаптеру — те же операции: опциональные методы контракта `getSentMessageId`,
   `editMessage`, `deleteMessage`, `sendTyping` описаны в
   [Адаптере платформ](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter).
+- Скрытые (ephemeral) сообщения (`bot.ephemeral()`, флаг `platformOptions.ephemeral`) не вошли
+  в таблицу сознательно: нативного API «видно только одному участнику» нет ни у одной встроенной
+  платформы — capability `sendEphemeral` реализуют пользовательские адаптеры. Без неё
+  `bot.ephemeral()` бросает `BotUnsupportedError`, публичной замены нет. Подробности — в
+  [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#скрытые-ephemeral-ответы-ephemeral).
 
 ### Typing и обновляемый ответ (`bot.typing`, `bot.streaming`)
 
@@ -1191,9 +1290,11 @@ for await (const chunk of llm.chat(ctx.userCommand)) {
 await stream.finish();
 ```
 
-Ошибки исходящих API по всем платформам нормализуются классом `BotPlatformError` (`kind`:
-auth/permission/rate_limit/unsupported/network/bad_request/server, `retryAfterMs` для 429,
-`retryable`) — см. [Справочник API](https://www.maxim-m.ru/docs/umbot/v-3.2/api-reference).
+Помощник `BotPlatformError` (`kind`: auth/permission/rate_limit/unsupported/network/bad_request/
+server, `retryAfterMs` для 429, `retryable`) позволяет своему адаптеру отдать типизированный
+отказ из `editMessage`/`deleteMessage` — см. [Справочник API](https://www.maxim-m.ru/docs/umbot/v-3.2/api-reference).
+Встроенные адаптеры сохраняют `null`/`false` с записью причины в лог; `getContent` на отказ API
+не бросает, иначе платформа повторит доставку вебхука.
 
 ### Рассылка многим пользователям (`bot.broadcast`)
 
@@ -1225,7 +1326,9 @@ bot.use(new TelegramAdapter(token, { send_rate_limit: 20 }));
 очереди не больше 10 сообщений.
 
 Ограничение «одно сообщение в секунду в один чат» у Telegram очередь не учитывает: при частых сообщениях одному
-пользователю Telegram ответит 429, адаптер один раз повторит отправку, если пауза не больше 5 секунд.
+пользователю Telegram ответит 429, адаптер один раз повторит отправку, если пауза не больше 5 секунд. Повторы с
+уважением `Retry-After` для всех платформ сразу (в том числе более долгие паузы) включаются плагином
+[`outboundRetry`](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/http-client#готовый-плагин-outboundretry).
 
 `telegram_webhook_reply` на `bot.send()` не влияет: входящего запроса нет, поэтому сообщение всегда уходит
 запросом к Bot API.

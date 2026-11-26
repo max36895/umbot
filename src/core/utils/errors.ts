@@ -97,9 +97,13 @@ export interface IBotPlatformErrorOptions {
  * кодом: тип не повтаряет ничего сам, поэтому неидемпотентные операции
  * не выполняются дважды без явного решения.
  *
- * Бросается адаптерами из `getContent`/`editMessage`/`deleteMessage` и всплывает
- * через `Bot.sendTo`/`editMessage`/`deleteMessage` к вызывающему коду. Собрать
- * ошибку из ответа HTTP-клиента помогает {@link platformErrorFromRequest}.
+ * Может бросаться адаптером из `editMessage`/`deleteMessage` (и всплывает через
+ * `Bot.sendTo`/`editMessage`/`deleteMessage` без изменений). Это опциональная
+ * типизация отказа, а не замена `null`/`false`: встроенные адаптеры сохраняют
+ * старый контракт — `editMessage` → `null`, `deleteMessage` → `false`, причина
+ * в логе. `getContent` не бросает на отказ API: иначе платформа повторит
+ * доставку вебхука. Собрать ошибку из ответа HTTP-клиента помогает
+ * {@link platformErrorFromRequest}.
  *
  * @example
  * ```ts

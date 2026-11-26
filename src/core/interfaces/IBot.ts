@@ -1,3 +1,4 @@
+import type { IAttachment } from './IAttachment';
 /**
  * Интерфейсы и типы для работы с приложением.
  * Определяют основные контракты и структуры данных для взаимодействия
@@ -343,7 +344,7 @@ export interface IPlatformAdapter<TQuery = unknown> extends IPlugin {
      *
      * @example
      * ```ts
-     * class MyAdapter extends BasePlatform {
+     * class MyAdapter extends BasePlatformAdapter {
      *     // Подписи у платформы нет — предупреждение при старте не нужно
      *     isSignatureSupported(): boolean {
      *         return false;
@@ -455,7 +456,7 @@ export interface IPlatformAdapter<TQuery = unknown> extends IPlugin {
      *
      * @example
      * ```ts
-     * class MyAdapter extends BasePlatform {
+     * class MyAdapter extends BasePlatformAdapter {
      *     // Платформа обрывает соединение, если нет ответа за 3 секунды
      *     getAckDeadline(): number | null {
      *         return 3000;
@@ -477,7 +478,7 @@ export interface IPlatformAdapter<TQuery = unknown> extends IPlugin {
      *
      * @example
      * ```ts
-     * class NoRetryAdapter extends BasePlatform {
+     * class NoRetryAdapter extends BasePlatformAdapter {
      *     // Протокол не допускает повторов через HTTP-ошибку.
      *     getRetryResponse(): IWebhookRefusal | null {
      *         return { statusCode: 200, body: 'ok' };
@@ -499,7 +500,7 @@ export interface IPlatformAdapter<TQuery = unknown> extends IPlugin {
      *
      * @example
      * ```ts
-     * class MyVoiceAdapter extends BasePlatform {
+     * class MyVoiceAdapter extends BasePlatformAdapter {
      *     // Платформа обрывает запрос через 3 секунды
      *     getResponseTimeout(): number | null {
      *         return 2900;
@@ -529,11 +530,11 @@ export interface IPlatformAdapter<TQuery = unknown> extends IPlugin {
      * @returns Обновления в формате тела вебхука платформы, `[]` — новых нет, `null` — остановить polling
      * @example
      * ```ts
-     * class MyAdapter extends BasePlatform {
+     * class MyAdapter extends BasePlatformAdapter {
      *     #offset = 0;
      *
      *     async getUpdates(signal: AbortSignal): Promise<unknown[] | null> {
-     *         const request = new Request(this.appContext as AppContext);
+     *         const request = new Request(this.appContext);
      *         request.maxTimeQuery = 35_000; // дольше, чем платформа держит запрос (25 с)
      *         request.signal = signal;
      *         const res = await request.send<{ id: number }[]>(
@@ -757,6 +758,39 @@ export interface IPlatformAdapter<TQuery = unknown> extends IPlugin {
     getSentMessageId?(result: unknown): string | number | null;
 
     /**
+     * Уточняет адрес доставленного сообщения после отправки — источник полей
+     * {@link IMessageRef}. Нужен адаптерам, которые резолвят адрес при отправке:
+     * `sendTo({ userId })` в Slack открывает DM, и `chat.postMessage` возвращает
+     * фактический `channel`; без этого ссылка осталась бы с `userId` и последующий
+     * `editMessage` не нашёл бы сообщение.
+     *
+     * Вызывается `BasePlatform.checkSendResult()` только при проактивной отправке
+     * (`isProactive`). Возвращаемые поля сливаются с адресом `sendTo()`: `chatId`/
+     * `threadId` из ответа API главнее адреса назначения, `userId` сохраняется.
+     * `messageId` можно не возвращать, если адаптер реализует {@link getSentMessageId}.
+     *
+     * @param result Ответ API платформы из запроса отправки
+     * @param destination Адрес, по которому отправляли
+     * @returns Уточнённые поля ссылки или `null`, если уточнять нечего
+     *
+     * @example
+     * ```ts
+     * getSentMessageRef(
+     *     result: unknown,
+     *     destination: IMessageDestination,
+     * ): Partial<IMessageRef> | null {
+     *     const chat = result as { channel?: string } | null;
+     *     // ts сообщения отдаёт getSentMessageId, здесь — фактический канал.
+     *     return chat?.channel ? { chatId: chat.channel } : null;
+     * }
+     * ```
+     */
+    getSentMessageRef?(
+        result: unknown,
+        destination: IMessageDestination,
+    ): Partial<IMessageRef> | null;
+
+    /**
      * Изменяет ранее отправленное сообщение — операция {@link Bot.editMessage}.
      * Реализуйте, если API платформы поддерживает редактирование (Telegram
      * `editMessageText`, VK `messages.edit`, MAX edit).
@@ -806,7 +840,7 @@ export interface IPlatformAdapter<TQuery = unknown> extends IPlugin {
      *
      * @example
      * ```ts
-     * class MyAdapter extends BasePlatform {
+     * class MyAdapter extends BasePlatformAdapter {
      *     async sendTyping(controller: BotController): Promise<boolean> {
      *         const chatId = controller.chatId ?? controller.userId;
      *         if (chatId == null) return false;
@@ -819,6 +853,44 @@ export interface IPlatformAdapter<TQuery = unknown> extends IPlugin {
     sendTyping?(controller: BotController): boolean | Promise<boolean>;
 
     /**
+     * Отправляет сообщение, видимое только получателю, — операция
+     * {@link Bot.ephemeral} (Slack `chat.postMessage`-эффект «ephemeral»,
+     * Discord interaction followup с флагом `EPHEMERAL`).
+     *
+     * Реализуйте, только если платформа умеет скрывать сообщение от остальных
+     * участников канала. Опционален: без метода `Bot.ephemeral()` бросит
+     * `BotUnsupportedError` — скрытый ответ сознательно НЕ заменяется
+     * публичным сообщением: деградация видимости была бы утечкой. Наличие
+     * метода — признак capability: адаптер, умеющий ephemeral, читает и
+     * `platformOptions.ephemeral` в `getContent` (скрытый ответ на текущий
+     * запрос); ядро по отсутствию метода предупреждает, если контроллер
+     * запроса выставил `platformOptions.ephemeral`, но платформа флаг не
+     * поддерживает.
+     *
+     * @param userId Получатель (пользователь, которому виден ответ)
+     * @param controllerOrText Контроллер с содержимым сообщения или строка
+     * @returns Ответ API платформы; `false` — платформа отклонила отправку
+     *
+     * @example
+     * ```ts
+     * class MyAdapter extends BasePlatformAdapter {
+     *     async sendEphemeral(
+     *         userId: string | number,
+     *         controllerOrText: BotController | string,
+     *     ): Promise<boolean> {
+     *         const text = typeof controllerOrText === 'string' ? controllerOrText : controllerOrText.text;
+     *         const res = await new MyRequest(this.appContext).postEphemeral(userId, text);
+     *         return res !== null;
+     *     }
+     * }
+     * ```
+     */
+    sendEphemeral?(
+        userId: string | number,
+        controllerOrText: BotController | string,
+    ): unknown | boolean | Promise<unknown | boolean>;
+
+    /**
      * Тело подтверждения для необработанного запроса в режиме
      * `turnConcurrency: 'drop'` / `'latest'` и при переполнении очереди `'serial'`:
      * платформа должна получить корректный ответ, хотя обработчик не выполнялся.
@@ -826,6 +898,22 @@ export interface IPlatformAdapter<TQuery = unknown> extends IPlugin {
      * 2xx-тело; переопределите, если платформе нужен особый формат.
      */
     getBusyResponse?(): string | object;
+
+    /**
+     * Возвращает вложения текущего запроса синхронно. Загрузка файла
+     * выполняется при вызове download().
+     *
+     * @param controller Контроллер запроса после setQueryData()
+     * @returns Нормализованные вложения в порядке входящего сообщения
+     *
+     * @example
+     * ```ts
+     * getAttachments(controller: BotController): IAttachment[] {
+     *     return extractMyAttachments(controller.requestObject);
+     * }
+     * ```
+     */
+    getAttachments?(controller: BotController): IAttachment[];
 
     /**
      * Создаёт API-фасад платформы для `controller.api`.
@@ -846,7 +934,7 @@ export interface IPlatformAdapter<TQuery = unknown> extends IPlugin {
      *
      * @example
      * ```ts
-     * class MyPlatformAdapter extends BasePlatform {
+     * class MyPlatformAdapter extends BasePlatformAdapter {
      *     // Своя платформа + свой фасад — достаточно переопределить один метод
      *     createApi(controller: BotController): IControllerApi | null {
      *         return makeMyApi(controller);
@@ -1224,7 +1312,8 @@ export interface IAddFormField<TBotController extends BotController = BotControl
      *
      * // Асинхронная (например, проверка через API)
      * validate: async (v) => {
-     *     const exists = await db.users.findOne({ email: v });
+     *     // userRepository — ваш слой доступа к данным
+     *     const exists = await userRepository.findByEmail(v);
      *     return exists ? 'Email уже занят' : true;
      * }
      * ```

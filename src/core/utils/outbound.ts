@@ -45,6 +45,8 @@ export class OutboundSender {
 
     /**
      * Отправляет сообщение пользователю через адаптер платформы — см. `Bot.send`.
+     * Адресат — личный диалог: тема (`threadId`) контроллера текущего запроса не
+     * наследуется, явная тема задаётся только через `sendTo`.
      * @param userId Ид пользователя, которому нужно отправить сообщение
      * @param controllerOrText Текст, сообщение `{ text, tts?, buttons? }` или контроллер
      * @param platform Платформа, на которую необходимо отправить запрос
@@ -130,6 +132,50 @@ export class OutboundSender {
     }
 
     /**
+     * Собирает ссылку на доставленное сообщение из адреса `sendTo()` и уточнений
+     * адаптера (`sentMessageId`, `sentMessageRef`). Уточнённый адрес главнее:
+     * фактический `chatId` важнее `userId`, по которому платформа открыла DM.
+     * @param destination Адрес отправки
+     * @param controller Контроллер отправленного сообщения
+     * @returns Ссылка или `null`, если адаптер не вернул идентификатор
+     */
+    #buildSentRef(destination: IMessageDestination, controller: BotController): IMessageRef | null {
+        const options = controller.platformOptions;
+        const sentRef = options.sentMessageRef;
+        // getSentMessageRef может вернуть messageId вместо getSentMessageId:
+        // адаптер, уточняющий адрес, часто уже разобрал ответ API.
+        const messageId = options.sentMessageId ?? sentRef?.messageId;
+        if (messageId === undefined) {
+            return null;
+        }
+        const ref: IMessageRef = { platform: destination.platform, messageId };
+        if (destination.userId !== undefined) {
+            ref.userId = destination.userId;
+        }
+        if (destination.chatId !== undefined) {
+            ref.chatId = destination.chatId;
+        }
+        if (destination.threadId !== undefined) {
+            ref.threadId = destination.threadId;
+        }
+        if (sentRef) {
+            if (sentRef.userId !== undefined) {
+                ref.userId = sentRef.userId;
+            }
+            if (sentRef.chatId !== undefined) {
+                ref.chatId = sentRef.chatId;
+            }
+            if (sentRef.threadId !== undefined) {
+                ref.threadId = sentRef.threadId;
+            }
+            if (sentRef.messageIdScope !== undefined) {
+                ref.messageIdScope = sentRef.messageIdScope;
+            }
+        }
+        return ref;
+    }
+
+    /**
      * Отправляет сообщение по адресу — см. `Bot.sendTo`. Ссылку на доставленное
      * сообщение собирает из `platformOptions.sentMessageId`, который адаптер
      * записывает через `checkSendResult` (`getSentMessageId`).
@@ -164,20 +210,30 @@ export class OutboundSender {
         const controller = this.#buildMessage(controllerOrText);
         const platformOptions = controller.platformOptions;
         const previousChatId = platformOptions.chatId;
+        const previousThreadId = platformOptions.threadId;
         const previousReplyTo = platformOptions.replyToMessageId;
-        const previousThreadId = controller.threadId;
+        const previousControllerThreadId = controller.threadId;
         if (destination.chatId !== undefined) {
             platformOptions.chatId = destination.chatId;
         } else {
             delete platformOptions.chatId;
         }
-        controller.threadId = destination.threadId ?? null;
+        // Явная тема адреса: `BasePlatform.send()` сохраняет её и очищает тему
+        // входящего запроса, если адрес темы не задан.
+        if (destination.threadId !== undefined) {
+            platformOptions.threadId = destination.threadId;
+            controller.threadId = destination.threadId;
+        } else {
+            delete platformOptions.threadId;
+            controller.threadId = null;
+        }
         if (options.replyTo !== undefined) {
             platformOptions.replyToMessageId = options.replyTo.messageId;
         } else {
             delete platformOptions.replyToMessageId;
         }
         delete platformOptions.sentMessageId;
+        delete platformOptions.sentMessageRef;
         try {
             const result = await adapter.send(recipient, controller);
             if (result === false) {
@@ -187,31 +243,28 @@ export class OutboundSender {
                 );
                 return null;
             }
-            const messageId = controller.platformOptions.sentMessageId;
-            if (messageId === undefined) {
+            const ref = this.#buildSentRef(destination, controller);
+            if (!ref) {
                 this.#appContext.logWarn(
                     `Bot.sendTo(): адаптер "${destination.platform}" не вернул идентификатор ` +
-                        'сообщения (реализуйте getSentMessageId в адаптере) — ссылку вернуть нельзя.',
+                        'сообщения (реализуйте getSentMessageId/getSentMessageRef) — ' +
+                        'ссылку вернуть нельзя.',
                 );
                 return null;
             }
-            const ref: IMessageRef = { platform: destination.platform, messageId };
-            if (destination.userId !== undefined) {
-                ref.userId = destination.userId;
-            }
-            if (destination.chatId !== undefined) {
-                ref.chatId = destination.chatId;
-            }
-            if (destination.threadId !== undefined) {
-                ref.threadId = destination.threadId;
-            }
             return ref;
         } finally {
-            controller.threadId = previousThreadId;
+            controller.threadId = previousControllerThreadId;
+            delete platformOptions.sentMessageRef;
             if (previousChatId === undefined) {
                 delete platformOptions.chatId;
             } else {
                 platformOptions.chatId = previousChatId;
+            }
+            if (previousThreadId === undefined) {
+                delete platformOptions.threadId;
+            } else {
+                platformOptions.threadId = previousThreadId;
             }
             if (previousReplyTo === undefined) {
                 delete platformOptions.replyToMessageId;
@@ -304,6 +357,70 @@ export class OutboundSender {
     }
 
     /**
+     * Отправляет сообщение, видимое только получателю, — см. `Bot.ephemeral`.
+     * Платформа без capability `sendEphemeral` получает исключение, а не тихую
+     * публичную отправку: деградация видимости была бы утечкой.
+     * @param destinationOrController Адрес (платформа и получатель) или контроллер
+     *   текущего запроса — адрес берётся из него
+     * @param controllerOrText Текст, сообщение `{ text, tts?, buttons? }` или контроллер
+     * @returns Ответ адаптера; `false` — платформа отклонила отправку
+     */
+    async ephemeral(
+        destinationOrController: IMessageDestination | BotController,
+        controllerOrText: BotController | string | ISendMessage,
+    ): Promise<unknown | boolean> {
+        const destination = this.#ephemeralAddress(destinationOrController);
+        const adapter = this.#appContext.platforms?.[destination.platform];
+        const sendEphemeral = adapter?.sendEphemeral;
+        if (!adapter || typeof sendEphemeral !== 'function') {
+            throw new BotUnsupportedError(
+                `Bot.ephemeral(): платформа "${destination.platform}" не поддерживает скрытые ` +
+                    '(ephemeral) сообщения — адаптер не реализовал sendEphemeral. Скрытый ответ ' +
+                    'сознательно не заменяется публичным: если публичная отправка допустима, ' +
+                    'вызовите bot.sendTo() сами.',
+            );
+        }
+        const recipient = destination.userId ?? destination.chatId;
+        if (recipient === undefined) {
+            throw new BotBadRequestError(
+                'Bot.ephemeral(): в адресе нет userId и chatId — получатель скрытого сообщения неизвестен.',
+            );
+        }
+        const controller = this.#buildMessage(controllerOrText);
+        const platformOptions = controller.platformOptions;
+        const previousUserId = controller.userId;
+        const previousChatId = platformOptions.chatId;
+        const previousThreadId = controller.threadId;
+        const previousEphemeral = platformOptions.ephemeral;
+        // Флаг — тот же контракт, что адаптеры читают в getContent: контроллер
+        // со скрытым сообщением помечен всегда, независимо от точки отправки.
+        platformOptions.ephemeral = true;
+        if (destination.userId !== undefined) {
+            controller.userId = destination.userId;
+        }
+        if (destination.chatId !== undefined) {
+            platformOptions.chatId = destination.chatId;
+        }
+        controller.threadId = destination.threadId ?? null;
+        try {
+            return await sendEphemeral.call(adapter, recipient, controller);
+        } finally {
+            controller.userId = previousUserId;
+            controller.threadId = previousThreadId;
+            if (previousChatId === undefined) {
+                delete platformOptions.chatId;
+            } else {
+                platformOptions.chatId = previousChatId;
+            }
+            if (previousEphemeral === undefined) {
+                delete platformOptions.ephemeral;
+            } else {
+                platformOptions.ephemeral = previousEphemeral;
+            }
+        }
+    }
+
+    /**
      * Показывает индикатор «печатает» — см. `Bot.typing`. Платформа без
      * capability `sendTyping` или без адреса получателя отвечает `false`
      * молча: для вызывающего кода это «индикатора не будет», а не ошибка.
@@ -391,6 +508,44 @@ export class OutboundSender {
             destination.chatId = controller.chatId;
         } else if (controller.userId !== null) {
             destination.userId = controller.userId;
+        }
+        if (controller.threadId !== null) {
+            destination.threadId = controller.threadId;
+        }
+        return destination;
+    }
+
+    /**
+     * Адрес скрытого сообщения для {@link ephemeral}: в отличие от
+     * {@link #destinationOf}, пользователь не уступает чату —
+     * скрытое сообщение адресовано человеку (`userId` в приоритете получателя),
+     * а чат и тред остаются контекстом канала, в котором оно видно только ему.
+     * @param destinationOrController Адрес или контроллер запроса
+     * @returns Адрес для отправки
+     */
+    #ephemeralAddress(
+        destinationOrController: IMessageDestination | BotController,
+    ): IMessageDestination {
+        if (
+            typeof destinationOrController !== 'object' ||
+            destinationOrController === null ||
+            !('platformOptions' in destinationOrController)
+        ) {
+            return destinationOrController as IMessageDestination;
+        }
+        const controller = destinationOrController as BotController;
+        if (!controller.appType) {
+            throw new Error(
+                'Bot: контроллер вне обработки запроса не знает свою платформу — ' +
+                    'передайте адрес объектом { platform, chatId или userId }.',
+            );
+        }
+        const destination: IMessageDestination = { platform: controller.appType };
+        if (controller.userId !== null) {
+            destination.userId = controller.userId;
+        }
+        if (controller.chatId !== null) {
+            destination.chatId = controller.chatId;
         }
         if (controller.threadId !== null) {
             destination.threadId = controller.threadId;

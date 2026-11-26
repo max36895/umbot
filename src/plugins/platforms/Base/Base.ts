@@ -6,6 +6,8 @@ import {
     BaseBotController,
     IDatabaseInfo,
     IControllerApi,
+    IMessageDestination,
+    IMessageRef,
 } from '../../../index';
 import type { TEventType } from '../../../core/events';
 import { isPromise } from '../../../utils/isPromise';
@@ -141,6 +143,21 @@ export abstract class BasePlatform<TQuery = unknown>
     }
 
     /**
+     * Уточнение адреса доставки — контракт `IPlatformAdapter.getSentMessageRef`.
+     * Опциональный метод класса не объявлен (его реализуют наследники), поэтому
+     * вызов идёт через интерфейс, как у `getSentMessageId`.
+     * @param result Ответ API платформы из запроса отправки
+     * @param destination Адрес, по которому отправляли
+     * @returns Уточнённые поля ссылки или `null`
+     */
+    #getSentMessageRef(
+        result: unknown,
+        destination: IMessageDestination,
+    ): Partial<IMessageRef> | null {
+        return (this as IPlatformAdapter<TQuery>).getSentMessageRef?.(result, destination) ?? null;
+    }
+
+    /**
      * Время (мс), с которого можно отправить следующее сообщение через {@link send}.
      */
     #nextSendAt = 0;
@@ -148,7 +165,7 @@ export abstract class BasePlatform<TQuery = unknown>
     /**
      * Контекст приложения
      */
-    appContext?: AppContext<unknown, TQuery>;
+    appContext?: AppContext;
     /**
      * Имя платформы
      */
@@ -231,7 +248,7 @@ export abstract class BasePlatform<TQuery = unknown>
      */
     init(appContext: AppContext<IDatabaseInfo, TQuery>): void {
         appContext.platforms[this.platformName] = this;
-        this.appContext = appContext;
+        this.appContext = appContext as AppContext;
         appContext.appConfig.tokens[this.platformName] ??= {};
         this.#warnUnknownPlatformOptions();
     }
@@ -523,7 +540,7 @@ export abstract class BasePlatform<TQuery = unknown>
     send(userId: string | number, controllerOrText: BotController | string): TContent | boolean {
         let controller: BotController;
         if (typeof controllerOrText === 'string') {
-            controller = new BaseBotController(this.appContext as AppContext);
+            controller = new BaseBotController(this.appContext);
             controller.text = controllerOrText;
         } else {
             controller = controllerOrText;
@@ -599,10 +616,10 @@ export abstract class BasePlatform<TQuery = unknown>
      * Отправляет сообщение (часть {@link send}) и переводит ошибку отправки в `false`.
      *
      * Адресат — аргумент `send()`: один контроллер можно по очереди отправить разным людям.
-     * После отправки `userId`, `chatId` и `isProactive` возвращаются прежними: если передан
-     * контроллер текущего запроса, его ответ и `userData` не должны уйти другому пользователю,
-     * а адрес чата запроса не должен перехватить рассылку. Адрес sendTo() живёт в
-     * `options.chatId` — его restore не трогает.
+     * После отправки `userId`, `chatId`, `threadId` и `isProactive` возвращаются прежними:
+     * если передан контроллер текущего запроса, его ответ и `userData` не должны уйти другому
+     * пользователю, а адрес чата/темы запроса не должен перехватить рассылку. Адрес sendTo()
+     * живёт в `options.chatId`/`options.threadId` — его restore не трогает.
      * @param controller Контроллер сообщения
      * @param userId Адресат
      * @returns Результат getContent() или `false`
@@ -611,18 +628,27 @@ export abstract class BasePlatform<TQuery = unknown>
         const options = controller.platformOptions;
         const previousUserId = controller.userId;
         const previousChatId = controller.chatId;
+        const previousThreadId = controller.threadId;
         const wasProactive = options.isProactive === true;
         const restore = (): void => {
             controller.userId = previousUserId;
             controller.chatId = previousChatId;
+            controller.threadId = previousThreadId;
             if (!wasProactive) {
                 delete options.isProactive;
             }
         };
         controller.userId = userId;
         controller.chatId = null;
+        // `send()` адресует личный диалог: тема входящего запроса осталась бы
+        // чужой (например, тема форума Telegram) и увела бы сообщение не туда.
+        // Явная тема — только через `sendTo()` (`options.threadId`).
+        controller.threadId = options.threadId ?? null;
         options.isProactive = true;
         options.sendFailed = false;
+        // Предыдущая отправка того же контроллера не должна отдавать свой id/адрес.
+        delete options.sentMessageId;
+        delete options.sentMessageRef;
         let content: TContent;
         try {
             content = this.getContent(controller);
@@ -671,6 +697,25 @@ export abstract class BasePlatform<TQuery = unknown>
             const id = this.#getSentMessageId(result);
             if (id !== null && id !== undefined) {
                 controller.platformOptions.sentMessageId = id;
+            }
+        }
+        // Адрес, который платформа фактически использовала: sendTo({userId})
+        // может открыть DM с другим chatId. Уточняем только при проактивной
+        // отправке — обычному ответу на вебхук ссылка не нужна.
+        if (
+            controller.platformOptions.isProactive === true &&
+            controller.platformOptions.sentMessageRef === undefined
+        ) {
+            const sentRef = this.#getSentMessageRef(result, {
+                platform: this.platformName,
+                ...(controller.userId !== null ? { userId: controller.userId } : {}),
+                ...(controller.platformOptions.chatId !== undefined
+                    ? { chatId: controller.platformOptions.chatId }
+                    : {}),
+                ...(controller.threadId !== null ? { threadId: controller.threadId } : {}),
+            });
+            if (sentRef) {
+                controller.platformOptions.sentMessageRef = sentRef;
             }
         }
     }

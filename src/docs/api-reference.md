@@ -12,40 +12,40 @@
 
 #### Свойства
 
-| Свойство            | Тип                                                      | Описание                                                                                                                                                       |
-| ------------------- | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| text                | string                                                   | Текст ответа пользователю                                                                                                                                      |
-| tts                 | string \| null                                           | Текст для озвучки (на голосовых платформах, если `null` — может быть автоматически подставлен из `text`)                                                       |
-| buttons             | Buttons                                                  | Компонент кнопок (инициализируется лениво через getter)                                                                                                        |
-| card                | Card                                                     | Компонент карточек/галерей (инициализируется лениво через getter)                                                                                              |
-| nlu                 | Nlu                                                      | Данные NLU (инициализируется лениво через getter)                                                                                                              |
-| sound               | Sound                                                    | Звуковые эффекты (инициализируется лениво через getter)                                                                                                        |
-| userId              | string \| number \| null                                 | Идентификатор пользователя                                                                                                                                     |
-| userToken           | string \| null                                           | Токен авторизации пользователя (если платформа его предоставляет)                                                                                              |
-| userMeta            | unknown \| null                                          | Доп. информация о пользователе (зависит от платформы)                                                                                                          |
-| messageId           | number \| string \| null                                 | Номер сообщения. `0` — начало новой сессии на голосовых платформах (по нему подставляется welcome)                                                             |
-| userCommand         | string \| null                                           | Команда пользователя в нижнем регистре                                                                                                                         |
-| originalUserCommand | string \| null                                           | Оригинальная команда пользователя                                                                                                                              |
-| payload             | Record\<string, unknown\> \| string \| null \| undefined | Дополнительные параметры запроса (payload)                                                                                                                     |
-| eventType           | TEventType                                               | Универсальный тип события (`'message'`, `'photo'`, `'callback'`, `'start'`, …). Заполняется адаптером платформы; основа роутинга `bot.addEvent`                |
-| match               | RegExpExecArray \| null                                  | Совпадение команды с регуляркой (лениво): группы в `match[1]`, `match.groups`. `null` для строковых команд                                                     |
-| api                 | IControllerApi \| null                                   | API-фасад активной платформы: `sendPhoto/sendDocument/sendAudio/sendVideo/answerCallback/can`. Ленивый объект; `null` на голосовых платформах                  |
-| userData            | TUserData                                                | Данные пользователя (БД или локальное хранилище, в зависимости от `setAppConfig`)                                                                              |
-| state               | TPlatformState \| null                                   | Локальное хранилище платформы (если платформа поддерживает и включено `isLocalStorage`)                                                                        |
-| isAuth              | boolean                                                  | Запросить авторизацию пользователя (account linking; Алиса)                                                                                                    |
-| userEvents          | IUserEvent \| null                                       | События пользователя (авторизация/оценка), если платформа присылает                                                                                            |
-| isScreen            | boolean                                                  | Есть ли экран у пользователя (если платформа сообщает)                                                                                                         |
-| isEnd               | boolean                                                  | Завершить сессию. Читают голосовые платформы; чат-платформы флаг игнорируют                                                                                    |
-| skipAutoReply       | boolean                                                  | Если `true`, фреймворк не будет пытаться “авто-отправить” ответ (актуально для платформ, где вы сами отправляете сообщения через API)                          |
-| requestObject       | Record<string, unknown> \| string \| unknown \| null     | Оригинальный объект запроса от платформы                                                                                                                       |
-| thisIntentName      | string \| null                                           | Имя шага/интента, которое нужно сохранить как “следующий шаг”                                                                                                  |
-| oldIntentName       | string \| null                                           | Имя предыдущего шага/интента (из `userData.oldIntentName` или из `state.oldIntentName`)                                                                        |
-| emotion             | string \| null                                           | Эмоция ответа ассистента (SmartApp: `'radost'`, `'pechal'`, …)                                                                                                 |
-| appeal              | 'official' \| 'no_official' \| null                      | Стиль обращения (SmartApp; приходит в запросе)                                                                                                                 |
-| isSendRating        | boolean                                                  | Запросить оценку навыка (специальный ответ уходит только на SmartApp)                                                                                          |
-| appContext          | AppContext                                               | Контекст приложения (конфиг, реестры, логгер)                                                                                                                  |
-| appType             | TAppType \| null                                         | Платформа, от которой получен запрос (заполняется фреймворком при обработке)                                                                                   |
-| platformOptions     | IPlatformOptions                                         | Служебные данные запроса от адаптера, ядра и middleware: `clientIp`, `requestId`, `rateLimitOverflow` и др. Читайте; пишите только в своём адаптере/middleware |
+| Свойство            | Тип                                                      | Описание                                                                                                                                                                            |
+| ------------------- | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| text                | string                                                   | Текст ответа пользователю                                                                                                                                                           |
+| tts                 | string \| null                                           | Текст для озвучки (на голосовых платформах, если `null` — может быть автоматически подставлен из `text`)                                                                            |
+| buttons             | Buttons                                                  | Компонент кнопок (инициализируется лениво через getter)                                                                                                                             |
+| card                | Card                                                     | Компонент карточек/галерей (инициализируется лениво через getter)                                                                                                                   |
+| nlu                 | Nlu                                                      | Данные NLU (инициализируется лениво через getter)                                                                                                                                   |
+| sound               | Sound                                                    | Звуковые эффекты (инициализируется лениво через getter)                                                                                                                             |
+| userId              | string \| number \| null                                 | Идентификатор пользователя                                                                                                                                                          |
+| userToken           | string \| null                                           | Токен авторизации пользователя (если платформа его предоставляет)                                                                                                                   |
+| userMeta            | unknown \| null                                          | Доп. информация о пользователе (зависит от платформы)                                                                                                                               |
+| messageId           | number \| string \| null                                 | Номер сообщения. `0` — начало новой сессии на голосовых платформах (по нему подставляется welcome)                                                                                  |
+| userCommand         | string \| null                                           | Команда пользователя в нижнем регистре                                                                                                                                              |
+| originalUserCommand | string \| null                                           | Оригинальная команда пользователя                                                                                                                                                   |
+| payload             | Record\<string, unknown\> \| string \| null \| undefined | Дополнительные параметры запроса (payload)                                                                                                                                          |
+| eventType           | TEventType                                               | Универсальный тип события (`'message'`, `'photo'`, `'callback'`, `'start'`, …). Заполняется адаптером платформы; основа роутинга `bot.addEvent`                                     |
+| match               | RegExpExecArray \| null                                  | Совпадение команды с регуляркой (лениво): группы в `match[1]`, `match.groups`. `null` для строковых команд                                                                          |
+| api                 | IControllerApi \| null                                   | API-фасад активной платформы: `sendPhoto/sendDocument/sendAudio/sendVideo/answerCallback/can` и опциональный `sendOutgoingDocument`. Ленивый объект; `null` на голосовых платформах |
+| userData            | TUserData                                                | Данные пользователя (БД или локальное хранилище, в зависимости от `setAppConfig`)                                                                                                   |
+| state               | TPlatformState \| null                                   | Локальное хранилище платформы (если платформа поддерживает и включено `isLocalStorage`)                                                                                             |
+| isAuth              | boolean                                                  | Запросить авторизацию пользователя (account linking; Алиса)                                                                                                                         |
+| userEvents          | IUserEvent \| null                                       | События пользователя (авторизация/оценка), если платформа присылает                                                                                                                 |
+| isScreen            | boolean                                                  | Есть ли экран у пользователя (если платформа сообщает)                                                                                                                              |
+| isEnd               | boolean                                                  | Завершить сессию. Читают голосовые платформы; чат-платформы флаг игнорируют                                                                                                         |
+| skipAutoReply       | boolean                                                  | Если `true`, фреймворк не будет пытаться “авто-отправить” ответ (актуально для платформ, где вы сами отправляете сообщения через API)                                               |
+| requestObject       | Record<string, unknown> \| string \| unknown \| null     | Оригинальный объект запроса от платформы                                                                                                                                            |
+| thisIntentName      | string \| null                                           | Имя шага/интента, которое нужно сохранить как “следующий шаг”                                                                                                                       |
+| oldIntentName       | string \| null                                           | Имя предыдущего шага/интента (из `userData.oldIntentName` или из `state.oldIntentName`)                                                                                             |
+| emotion             | string \| null                                           | Эмоция ответа ассистента (SmartApp: `'radost'`, `'pechal'`, …)                                                                                                                      |
+| appeal              | 'official' \| 'no_official' \| null                      | Стиль обращения (SmartApp; приходит в запросе)                                                                                                                                      |
+| isSendRating        | boolean                                                  | Запросить оценку навыка (специальный ответ уходит только на SmartApp)                                                                                                               |
+| appContext          | AppContext                                               | Контекст приложения (конфиг, реестры, логгер)                                                                                                                                       |
+| appType             | TAppType \| null                                         | Платформа, от которой получен запрос (заполняется фреймворком при обработке)                                                                                                        |
+| platformOptions     | IPlatformOptions                                         | Служебные данные запроса от адаптера, ядра и middleware: `clientIp`, `requestId`, `rateLimitOverflow` и др. Читайте; пишите только в своём адаптере/middleware                      |
 
 #### Методы
 
@@ -122,6 +122,7 @@ class Bot<
 | replyTo                  | ref: IMessageRef, controllerOrText: BotController \| string \| ISendMessage                                                                                              | Promise\<IMessageRef \| null\> | Ответ по ссылке на сообщение; цитирование зависит от возможностей адаптера                                                                                                                                                                     |
 | editMessage              | ref: IMessageRef, controllerOrText: BotController \| string \| ISendMessage                                                                                              | Promise\<IMessageRef \| null\> | Редактирование доставленного сообщения; возможности определяет адаптер. Неподдерживающий адаптер бросает `BotUnsupportedError`                                                                                                                 |
 | deleteMessage            | ref: IMessageRef                                                                                                                                                         | Promise\<boolean\>             | Удаление доставленного сообщения. Неподдерживающий адаптер бросает `BotUnsupportedError`                                                                                                                                                       |
+| ephemeral                | destinationOrController: IMessageDestination \| BotController, controllerOrText: BotController \| string \| ISendMessage                                                 | Promise\<unknown \| boolean\>  | Скрытое (ephemeral) сообщение, видимое только получателю. Операция платформ с capability `sendEphemeral`; без неё бросает `BotUnsupportedError` — публичной замены нет                                                                         |
 | typing                   | destinationOrController: IMessageDestination \| BotController                                                                                                            | Promise\<boolean\>             | Показ «печатает» в чате (Telegram `sendChatAction`, VK `messages.setActivity`, MAX `/chats/{id}/actions`). `false` — платформа не умеет или отказала; метод не бросает                                                                         |
 | streaming                | destinationOrController: IMessageDestination \| BotController, options?: IStreamingReplyOptions                                                                          | StreamingReply                 | Обновляемый ответ: один пост + правки вместо потока сообщений, «печатает» до первого поста, отмена через AbortSignal/`stop()`, финализация `finish()`                                                                                          |
 
@@ -175,6 +176,8 @@ const { sent, failed } = await bot.broadcast(userIds, 'Вышел новый в�
 ```
 
 - `userId` — тот же id, что `ctx.userId` в обработчиках этой платформы (храните его вместе с платформой).
+- `send` адресует личный диалог и не наследует тему: `threadId` контроллера текущего запроса сбрасывается.
+  Для отправки в тему форума используйте `sendTo({ platform, chatId, threadId })`.
 - Карточки и звуки отправляются контроллером: `bot.send(userId, controller, platform)` или фабрикой в `broadcast`.
 - Вне HTTP-сервера (задача cron, скрипт) сначала вызовите `await bot.connect()`, если нужна БД, и в конце
   `await bot.close()`. Готовый скрипт — в рецептах, «Рассылка по расписанию»; где запускать такие задачи — в
@@ -208,17 +211,18 @@ interface IMessageRef extends IMessageDestination {
 ```
 
 ```ts
+import type { IMessageRef } from 'umbot';
+
 // Отправка в конкретный чат: ссылка сохраняется для будущего edit
 const ref = await bot.sendTo({ platform: T_TELEGRAM, chatId: -100123456 }, 'Меню');
-if (ref) {
-    ctx.userData.menuRef = ref; // ref — плоский JSON: переживает рестарт
+if (!ref) {
+    throw new Error('sendTo не доставлено — причина в логе');
 }
+ctx.userData.menuRef = ref; // ref — плоский JSON: переживает рестарт
 
 // Перерисовать меню позже — из другого запроса или после перезапуска
-await bot.editMessage(
-    { ...ctx.userData.menuRef!, messageId: ctx.userData.menuRef!.messageId },
-    'Обновлённое меню',
-);
+const menuRef = ctx.userData.menuRef as IMessageRef;
+await bot.editMessage({ ...menuRef, messageId: menuRef.messageId }, 'Обновлённое меню');
 
 // Ответ с цитированием (Telegram); остальное — без цитирования
 await bot.replyTo(ref, 'Готово');
@@ -231,10 +235,41 @@ await bot.deleteMessage(ref);
   содержимого, которое не умещается в `{ text, buttons }`.
 - Неподдерживаемая платформой операция бросает `BotUnsupportedError` — молчаливого успеха нет;
   `null`/`false` означает «платформа попыталась, но не смогла» (сеть, отказ API — причина в логе).
+- Если адаптер резолвит адрес при отправке (Slack: `sendTo({ userId })` открывает DM), он уточняет
+  его опциональным `getSentMessageRef`: ссылка получает фактический `chatId`/`threadId`, и
+  `editMessage` находит сообщение. Без метода адрес остаётся тем, что передан в `sendTo()`.
 - В обработчике текущего запроса адрес готовым объектом даёт `ctx.messageRef` — типичный сценарий:
   перерисовать сообщение с кнопками после нажатия callback-кнопки.
 - Матрица поддержки edit/delete/reply по платформам — в
   [Интеграции с платформами](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration).
+
+#### Скрытые (ephemeral) ответы: `ephemeral`
+
+Slack-style ephemeral — сообщение, которое видит только его получатель, а не весь канал
+(Discord interaction followup с флагом `EPHEMERAL`). Операция существует только на платформах
+с нативной скрытостью: адаптер реализует capability `sendEphemeral`. Встроенные адаптеры её не
+реализуют — у Telegram, VK, MAX, Viber и голосовых платформ нет такого API; контракт предназначен
+для пользовательских адаптеров (см. [адаптер платформы](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter)).
+
+```ts
+// Проактивное скрытое сообщение автору запроса в общем канале.
+// Получатель — пользователь (в приоритете адреса), чат/тред — контекст канала.
+await bot.ephemeral(ctx, 'Ваш секретный код: 42');
+
+// Скрытый ответ на текущий запрос — флагом в теле вебхука
+bot.addCommand('secret', ['секрет'], (_, ctx) => {
+    ctx.platformOptions.ephemeral = true;
+    ctx.text = 'Это видите только вы';
+});
+```
+
+- Платформа без capability: `bot.ephemeral()` бросает `BotUnsupportedError` — скрытый ответ
+  сознательно НЕ заменяется публичным, молчаливая деградация видимости была бы утечкой. Если
+  публичная отправка допустима, вызовите `bot.sendTo()` сами.
+- Флаг `platformOptions.ephemeral` на пути синхронного ответа работает иначе: отказать платформе
+  нельзя (вебхук ждёт корректное тело), поэтому адаптер без capability отвечает публично, а ядро
+  пишет предупреждение в лог — один раз на платформу за жизнь процесса. Не передавайте через флаг
+  чувствительные данные на платформе без `sendEphemeral`.
 
 #### Typing и обновляемый ответ: `typing`, `streaming`
 
@@ -284,8 +319,10 @@ const ref = await stream.finish(); // финальный текст; ошибк�
 #### Ошибки платформ: `BotPlatformError`
 
 Исходящие операции отличают категорию отказа сравнением `kind` — без разбора текстов ошибок
-каждой платформы. Адаптеры бросают её из `getContent`/`editMessage`/`deleteMessage`, ошибка
-всплывает через `bot.sendTo`/`editMessage`/`deleteMessage`.
+каждой платформы. Адаптер может бросить её из `editMessage`/`deleteMessage`, и она всплывёт через
+`bot.sendTo`/`editMessage`/`deleteMessage`. Это опциональная типизация: встроенные адаптеры
+сохраняют контракт `null`/`false` (причина в логе), а `getContent` не бросает на отказ API —
+иначе платформа повторит доставку вебхука.
 
 ```ts
 interface IBotPlatformErrorOptions {
@@ -620,6 +657,43 @@ type TCommandResolver = (
 ) => string | null | Promise<string | null>;
 ```
 
+#### Аргументы команды (`defineCommand`)
+
+Декларативная схема аргументов поверх реестра команд: одна схема даёт разбор ввода
+(`parse()`), проверку типов и автосправку (`help()`). Поиск команд схема не меняет —
+регистрация остаётся в `bot.addCommand`, разбор идёт внутри обработчика.
+
+```ts
+const weather = defineCommand({
+    name: 'weather',
+    slots: ['погода'],
+    description: 'Прогноз погоды',
+    args: [
+        { kind: 'string', name: 'city', required: true, description: 'Город' },
+        { kind: 'number', name: 'days', defaultValue: 3, description: 'Дней' },
+        { kind: 'flag', name: 'hourly', description: 'Почасовой прогноз' },
+    ],
+});
+
+bot.addCommand('weather', [...weather.slots], (_, ctx) => {
+    const parsed = weather.parse(ctx.userCommand ?? '');
+    if (!parsed.ok) {
+        ctx.text = parsed.error; // понятная ошибка с подсказкой использования
+        return;
+    }
+    ctx.text = `Город ${parsed.args.city} на ${String(parsed.args.days)} дн.`;
+});
+```
+
+- `parse(text)` — триггер отрезается как подстрока (как его ищет реестр), остальное
+  токенизируется с поддержкой кавычек (`погода "новая зеландия" 3`); флаги `--имя`
+  могут стоять в любом месте. Результат — union по `ok`: успех даёт `args`
+  (обязательные значения, подставленные `defaultValue`, флаги `true`/`false`),
+  отказ — код (`missing_required` / `bad_number` / `unknown_token`) и человекочитаемое
+  объяснение со строкой использования.
+- `help()` — многострочная справка: строка использования (`<обязательный>`,
+  `[необязательный]`) и по строке на аргумент.
+
 ### Событийный роутинг (`addEvent`)
 
 Декларативная обработка не-текстовых апдейтов — аналог `bot.on(':photo')` в Telegram-фреймворках, но для всех подключённых платформ сразу. Адаптер определяет тип события и записывает его в `controller.eventType`; обработчики `addEvent` вызываются **до** шагов и команд.
@@ -654,6 +728,8 @@ function isEventType(event: string): event is TEventType; // true, если им
 
 Служебные события `message_edited` MAX и `unsubscribed` Viber вызывают только
 обработчики `addEvent`. Если обработчиков нет, событие сразу подтверждается.
+Свой адаптер включает это тем же флагом `controller.platformOptions.eventHandlersOnly = true`
+в `setQueryData` — команды и fallback не запускаются; разбор — в «Адаптере платформ».
 
 Сводная таблица `supportedEvents` по адаптерам (значения — из `supportedEvents` в коде адаптеров):
 
@@ -869,13 +945,33 @@ bot.addAction('buy', async (_, ctx) => {
 | Метод          | Описание                                                   | Telegram | VK         | MAX | Viber |
 | -------------- | ---------------------------------------------------------- | -------- | ---------- | --- | ----- |
 | sendPhoto      | Отправка фото (локальный путь, URL или file_id/attachment) | ✓        | ✓ (upload) | ✓   | —     |
-| sendDocument   | Отправка файла/документа                                   | ✓        | ✓ (upload) | ✓   | —     |
+| sendDocument   | Отправка файла/документа по локальному пути или URL        | ✓        | ✓ (upload) | ✓   | —     |
 | sendAudio      | Отправка аудио                                             | ✓        | —          | ✓   | —     |
 | sendVideo      | Отправка видео                                             | ✓        | —          | ✓   | —     |
 | answerCallback | Ответ на нажатие callback-кнопки                           | ✓        | ✓          | ✓   | —     |
 | can(method)    | Проверка поддержки метода текущей платформой               | ✓        | ✓          | ✓   | —     |
 
 Фасад — ленивый объект: создаётся при первом обращении к `ctx.api`, на голосовых платформах (Алиса, SmartApp, Маруся) равен `null` (их ответ формируется телом webhook — используйте `card`/`sound`). Неподдерживаемые методы логируют предупреждение и возвращают `null`; поддержка проверяется заранее через `can()`. У Viber `can()` возвращает `false` для всех методов — Bot API Viber требует URL и размер файла, поэтому фасад там недоступен.
+
+Входящие файлы доступны через `getAttachments(ctx)` из `umbot/plugins`. Сторонние адаптеры
+подключают их опциональным методом `IPlatformAdapter.getAttachments(controller)`.
+См. [контракт входящих вложений](adapter/platformAdapter.md#входящие-вложения).
+
+Исходящие документы отправляет `sendDocument(ctx, file)` из `umbot/plugins` (метод фасада —
+`ctx.api.sendOutgoingDocument?`):
+
+```ts
+sendDocument(ctx: BotController, file: TOutgoingDocument): Promise<boolean>
+```
+
+`TOutgoingDocument` — один из источников `{ path }`, `{ url, size }` (обязателен фактический
+размер) или `{ buffer, filename }`, плюс необязательные `caption` и `cache: false`. Telegram,
+VK и MAX загружают файл и кэшируют выданный токен в таблице `DocumentTokens`, поэтому
+повторная отправка того же файла не грузит его заново (нужен DB-адаптер; без него отправка
+работает, кэша нет). Viber принимает только публичный URL с размером — `path`/`buffer`
+дают `BotUnsupportedError`; голосовые платформы и фасады без этого метода — тоже
+`BotUnsupportedError`, а не молчаливый пропуск. Предел файла — 50 МБ. `url` скачивается на
+стороне бота: передавайте только доверенные адреса.
 
 Фасад выбирается адаптером: метод `createApi(controller)` контракта `IPlatformAdapter` (базовая реализация `BasePlatform` возвращает `null`). Кастомная платформа подключает свой фасад переопределением этого метода — возвращает объект, реализующий `IControllerApi`; пример — в [platform-integration.md](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration), раздел «API платформы».
 
@@ -1599,20 +1695,30 @@ interface IPluginFn {
 ## Метрики
 
 Фреймворк собирает метрики времени выполнения ключевых операций. Для включения реализуйте метод `metric()` в логгере.
+Значения длительностей — миллисекунды; счётчики передают `1`. Готовый экспорт в Prometheus —
+[рецепт 22](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/recipes#рецепт-22-экспорт-метрик-в-prometheus).
 
-| Метрика              | Константа               | Что измеряет                                                                       |
-| -------------------- | ----------------------- | ---------------------------------------------------------------------------------- |
-| Время запроса        | `EMetric.REQUEST`       | Время исходящего HTTP-запроса к API платформы (`url`, `method`, `status` в labels) |
-| Начало webhook       | `EMetric.START_WEBHOOK` | Момент начала обработки (значение — метка времени, не длительность)                |
-| Время webhook        | `EMetric.END_WEBHOOK`   | Общее время обработки webhook (входящий запрос)                                    |
-| Поиск интента        | `EMetric.GET_INTENT`    | Время поиска подходящего интента                                                   |
-| Поиск команды        | `EMetric.GET_COMMAND`   | Время поиска подходящей команды                                                    |
-| Выполнение action    | `EMetric.ACTION`        | Время выполнения `action()` контроллера                                            |
-| Middleware           | `EMetric.MIDDLEWARE`    | Время выполнения middleware-цепочки                                                |
-| Запрос к БД (SELECT) | `EMetric.DB_SELECT`     | Время выполнения SELECT                                                            |
-| Запрос к БД (INSERT) | `EMetric.DB_INSERT`     | Время выполнения INSERT                                                            |
-| Запрос к БД (UPDATE) | `EMetric.DB_UPDATE`     | Время выполнения UPDATE                                                            |
-| Запрос к БД (REMOVE) | `EMetric.DB_REMOVE`     | Время выполнения DELETE                                                            |
+| Метрика                  | Константа                     | Значение                                                                         | Labels                                 |
+| ------------------------ | ----------------------------- | -------------------------------------------------------------------------------- | -------------------------------------- |
+| Время запроса            | `EMetric.REQUEST`             | Длительность HTTP-запроса к API платформы                                        | `url`, `method`, `status`              |
+| Начало webhook           | `EMetric.START_WEBHOOK`       | Метка времени начала обработки (`Date.now`)                                      | —                                      |
+| Время webhook            | `EMetric.END_WEBHOOK`         | Полное время обработки вебхука                                                   | `appType`, `success`                   |
+| Поиск интента            | `EMetric.GET_INTENT`          | Длительность поиска интента                                                      | `intent`, `status` (при находке)       |
+| Поиск команды            | `EMetric.GET_COMMAND`         | Длительность поиска команды                                                      | `commandName`, `status`                |
+| Выполнение action        | `EMetric.ACTION`              | Длительность `action()` контроллера                                              | `commandName`, `platform`, `isCommand` |
+| Middleware               | `EMetric.MIDDLEWARE`          | Длительность цепочки middleware                                                  | `platform`                             |
+| Очередь: ожидание        | `EMetric.QUEUE_WAIT`          | Сколько запрос ждал слота очереди разговора (`turnConcurrency`)                  | `platform`                             |
+| Очередь: отказ           | `EMetric.QUEUE_DROPPED`       | Счётчик необработанных запросов (`drop`, переполнение `serial`, отмена `latest`) | `platform`, `reason`                   |
+| Вебхук: ранний ack       | `EMetric.WEBHOOK_ACK_EARLY`   | Счётчик подтверждений до завершения обработки (`ackEarly`)                       | `appType`                              |
+| Вебхук: ack не отправлен | `EMetric.WEBHOOK_ACK_BLOCKED` | Счётчик: дедлайн прошёл или `ackEarly` не разрешён                               | `appType`                              |
+| Batch: сбой события      | `EMetric.TURN_BATCH_FAILED`   | Счётчик необработанных событий batch-конверта (временная ошибка)                 | `appType`                              |
+| Запрос к БД (SELECT)     | `EMetric.DB_SELECT`           | Длительность SELECT                                                              | `tableName`                            |
+| Запрос к БД (INSERT)     | `EMetric.DB_INSERT`           | Длительность INSERT                                                              | `tableName`                            |
+| Запрос к БД (UPDATE)     | `EMetric.DB_UPDATE`           | Длительность UPDATE                                                              | `tableName`                            |
+| Запрос к БД (REMOVE)     | `EMetric.DB_REMOVE`           | Длительность DELETE                                                              | `tableName`                            |
+
+Labels с пользовательскими данными (`url`, `intent`, `commandName`) — данные запроса: экранируйте их при выводе
+и учитывайте рост кардинальности, если метрики уходят в долгосрочное хранилище.
 
 Пример подключения:
 
@@ -1799,6 +1905,19 @@ protected getUniqueKeys(): string[] {
 | `soundToken` | string | Уникальный ID звука на платформе (primary key) |
 | `path`       | string | Локальный путь или CDN URL оригинала           |
 | `platform`   | string | Имя платформы                                  |
+
+### Таблица: `DocumentTokens`
+
+Кэш исходящих документов (`sendDocument`): ключ — sha256 от платформы, получателя, имени и
+содержимого файла, поэтому повторная отправка того же файла не загружает его заново.
+
+| Поле    | Тип    | Описание                                            |
+| ------- | ------ | --------------------------------------------------- |
+| `id`    | string | Хэш содержимого файла (primary key)                 |
+| `token` | string | Токен вложения платформы (file_id/attachment/token) |
+
+Модель `DocumentTokens` не экспортируется: кэш ведётся фреймворком автоматически, а
+описание таблицы для DB-адаптеров есть в `DB_TABLES_SCHEMA`.
 
 ### Пользовательские таблицы
 

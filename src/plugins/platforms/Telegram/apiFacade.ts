@@ -10,7 +10,9 @@
 import { BotController } from '../../../controller';
 import type { IControllerApi, TApiMethod } from '../../../controller';
 import { TelegramRequest } from '../API/TelegramRequest';
+import { sendUploadedDocument } from '../Base/outgoingDocument';
 import { getPlatformRequestData } from '../Base/utils';
+import { T_TELEGRAM } from './constants';
 
 /**
  * Технические данные Telegram-адаптера, которые использует фасад.
@@ -82,6 +84,22 @@ export function makeTelegramApi(controller: BotController): IControllerApi {
                           withCaption(params?.caption),
                       ),
                   );
+        },
+        async sendOutgoingDocument(file): Promise<boolean> {
+            const id = requireChatId();
+            const client = request();
+            if (id === null || !client.token) {
+                return false;
+            }
+            return sendUploadedDocument(
+                controller.appContext,
+                file,
+                [T_TELEGRAM, client.token],
+                async (input) => {
+                    const result = await client.sendDocument(id, input, withCaption(file.caption));
+                    return { sent: result !== null, token: result?.result?.document?.file_id };
+                },
+            );
         },
         async sendAudio(
             file: string,

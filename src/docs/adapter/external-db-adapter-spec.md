@@ -53,7 +53,7 @@ import { BaseDbAdapter } from 'umbot/plugins';
 
 ### Подготовка схемы: `ensureSchema`
 
-Фреймворк хранит данные в трёх таблицах — `UsersData`, `ImageTokens`, `SoundTokens`. Кто их создаёт:
+Фреймворк хранит данные в четырёх таблицах — `UsersData`, `ImageTokens`, `SoundTokens`, `DocumentTokens`. Кто их создаёт:
 
 - **Хранилища без схемы** (`FileAdapter`, MongoDB) — сами: файл или коллекция появляются при первой записи.
 - **Базы со схемой** (PostgreSQL, MySQL, SQLite и т.д.) — **адаптер**. Без этого первый же запрос упадёт с ошибкой
@@ -73,6 +73,9 @@ import { BaseDbAdapter } from 'umbot/plugins';
 - при сбое (нет прав на DDL) вернуть `false` или бросить исключение — фреймворк запишет ошибку в лог и продолжит работу;
 - новые колонки в будущих версиях umbot появятся в `DB_TABLES_SCHEMA` — добавляйте недостающие (`ALTER TABLE ... ADD
 COLUMN`), а не только создавайте таблицу.
+
+Фрагмент: показан только `ensureSchema`; остальные методы контракта (`_select`, `_insert`, `_update`,
+`_remove`, `isConnected`) обязательны и опущены.
 
 ```ts
 import { BaseDbAdapter } from 'umbot/plugins';

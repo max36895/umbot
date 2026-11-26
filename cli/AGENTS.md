@@ -157,6 +157,8 @@ Cloud-режим `from-flow --usecloud` оставляет обычную сбо
     запускает `node --test`. Меняется контракт `BasePlatformAdapter`/`BaseDbAdapter`/middleware — правь шаблон.
     `src/index.ts` пользователя CLI не трогает, пара файлов пишется целиком или не пишется (без `--force`).
     В тестах каркаса нельзя использовать `@internal`-API (`getBotController()`): его нет в `.d.ts` пакета.
+    Каркас платформы показывает служебное событие (`message_edited`) через
+    `platformOptions.eventHandlersOnly` и проверяет, что без обработчика команды не запускаются.
 
 ### Исправленные баги
 

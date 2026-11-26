@@ -10,6 +10,8 @@ import { soundProcessing } from './Sound';
 import { T_VK } from './constants';
 import { IVkRequestContent, IVkCard } from './interfaces/IVkPlatform';
 import { makeVkApi } from './apiFacade';
+import { vkAttachments } from './attachments';
+import type { IAttachment } from '../../../core/interfaces/IAttachment';
 import {
     getChatText,
     getPlatformRequestData,
@@ -288,6 +290,11 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
      */
     #longPollTs: string | null = null;
 
+    /** @inheritDoc */
+    getAttachments(controller: BotController): IAttachment[] {
+        return vkAttachments(controller);
+    }
+
     /**
      * API-фасад VK для `controller.api` (sendPhoto/sendDocument через штатный
      * upload-flow, answerCallback-snackbar). Подключается ядром через контракт
@@ -351,7 +358,7 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
         if (!this.appContext) {
             return false;
         }
-        const vkApi = new VkRequest(this.appContext as AppContext);
+        const vkApi = new VkRequest(this.appContext);
         return await vkApi.messagesDelete(
             (ref.chatId ?? ref.userId ?? null) as number,
             ref.messageId,
@@ -374,7 +381,7 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
         if (peerId == null) {
             return false;
         }
-        const vkApi = new VkRequest(this.appContext as AppContext);
+        const vkApi = new VkRequest(this.appContext);
         return await vkApi.messagesSetActivity(peerId as number, 'typing');
     }
 
@@ -423,7 +430,7 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
      * ```
      */
     async getUpdates(signal: AbortSignal): Promise<unknown[] | null> {
-        const appContext = this.appContext as AppContext | undefined;
+        const appContext = this.appContext;
         const token = appContext?.appConfig.tokens[this.platformName]?.token;
         if (!appContext || !token) {
             appContext?.logError(
@@ -747,7 +754,7 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
      */
     async #loadUserInfo(controller: BotController): Promise<boolean> {
         const user = await getVkUserInfo(
-            this.appContext as AppContext,
+            this.appContext ?? controller.appContext,
             controller.userId as number,
         );
         if (user) {

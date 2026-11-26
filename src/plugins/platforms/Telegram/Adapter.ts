@@ -15,6 +15,8 @@ import {
 } from './interfaces/ITelegramPlatform';
 import { TelegramRequest, prepareTelegramMessageText } from '../API';
 import { makeTelegramApi } from './apiFacade';
+import { telegramAttachments } from './attachments';
+import type { IAttachment } from '../../../core/interfaces/IAttachment';
 import { getMessageAddressParams } from './utils';
 import {
     getChatText,
@@ -194,6 +196,11 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
      */
     #botUsernameResolved = false;
 
+    /** @inheritDoc */
+    getAttachments(controller: BotController): IAttachment[] {
+        return telegramAttachments(controller);
+    }
+
     /**
      * API-фасад Telegram для `controller.api` (отправка медиа, ответ на
      * callback-кнопку). Подключается ядром через контракт `IPlatformAdapter`.
@@ -242,7 +249,7 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         }
         if (controller.isButtonsInit() && controller.buttons.buttons.length > 0) {
             params.reply_markup = JSON.stringify(
-                buttonProcessing(controller.buttons.buttons, this.appContext as AppContext),
+                buttonProcessing(controller.buttons.buttons, this.appContext),
             );
         }
         const res = await telegramApi.call(
@@ -262,7 +269,7 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         if (!this.appContext) {
             return false;
         }
-        const telegramApi = new TelegramRequest(this.appContext as AppContext);
+        const telegramApi = new TelegramRequest(this.appContext);
         const res = await telegramApi.call(
             'deleteMessage',
             (ref.chatId ?? ref.userId ?? null) as TTelegramChatId,
@@ -286,7 +293,7 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         if (chatId == null) {
             return false;
         }
-        const telegramApi = new TelegramRequest(this.appContext as AppContext);
+        const telegramApi = new TelegramRequest(this.appContext);
         const res = await telegramApi.call('sendChatAction', chatId as TTelegramChatId, {
             action: 'typing',
         });
@@ -411,14 +418,14 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         }
         this.#trackPollingSession(signal);
         if (this._platformOptions?.telegram_delete_webhook === true && !this.#webhookDeleted) {
-            const deleted = await this.#deleteWebhook(appContext as AppContext, token, signal);
+            const deleted = await this.#deleteWebhook(appContext, token, signal);
             if (!deleted) {
                 return null;
             }
         }
         // Повторные вызовы отсекаются внутри метода
-        await this.#resolveBotUsername(appContext as AppContext, token, signal);
-        const request = new Request(appContext as AppContext);
+        await this.#resolveBotUsername(appContext, token, signal);
+        const request = new Request(appContext);
         request.maxTimeQuery = TELEGRAM_POLLING_TIMEOUT * 1000 + POLLING_REQUEST_MARGIN;
         request.signal = signal;
         request.header = Request.HEADER_JSON;
@@ -809,7 +816,7 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         const params: ITelegramParams = getMessageAddressParams(controller) ?? {};
         const hasButtons = controller.isButtonsInit() && controller.buttons.buttons.length > 0;
         const keyboard = hasButtons
-            ? buttonProcessing(controller.buttons.buttons, this.appContext as AppContext)
+            ? buttonProcessing(controller.buttons.buttons, this.appContext)
             : null;
         if (keyboard) {
             params.reply_markup = JSON.stringify(keyboard);

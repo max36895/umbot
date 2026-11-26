@@ -164,3 +164,17 @@ export { Sound, SoundConstants } from './sound';
 export type { IEffect, ISound } from './sound';
 export { Navigation } from './standard';
 export type { TElementType, TKeys } from './standard';
+export { defineCommand } from './command/defineCommand';
+export type {
+    IArgFlag,
+    IArgNumber,
+    IArgString,
+    ICommandParseFailure,
+    ICommandParseSuccess,
+    ICommandSchema,
+    ICommandSchemaOptions,
+    TCommandArg,
+    TCommandArgs,
+    TCommandParseErrorCode,
+    TCommandParseResult,
+} from './command/defineCommand';

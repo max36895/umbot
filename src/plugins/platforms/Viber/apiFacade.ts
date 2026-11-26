@@ -8,6 +8,9 @@
 
 import { BotController } from '../../../controller';
 import type { IControllerApi, TApiMethod } from '../../../controller';
+import { BotUnsupportedError } from '../../../core/utils/errors';
+import { ViberRequest } from '../API/ViberRequest';
+import { getDocumentUrl } from '../Base/outgoingDocument';
 
 /**
  * Создаёт API-фасад Viber для контроллера.
@@ -32,6 +35,36 @@ export function makeViberApi(controller: BotController): IControllerApi {
         },
         async sendDocument(): Promise<Record<string, unknown> | null> {
             return warn('sendDocument', 'Viber принимает файлы только по URL с обязательным size.');
+        },
+        async sendOutgoingDocument(file): Promise<boolean> {
+            if (file.url === undefined) {
+                throw new BotUnsupportedError(
+                    'sendDocument(): Viber поддерживает только документы по публичному URL.',
+                );
+            }
+            const url = getDocumentUrl(file);
+            if (!url) {
+                controller.appContext?.logWarn(
+                    'controller.api.sendOutgoingDocument(): Viber принимает файл по http(s)-URL с фактическим размером от 1 байта до 50 МБ.',
+                );
+                return false;
+            }
+            if (!controller.userId) {
+                controller.appContext?.logWarn(
+                    'controller.api.sendOutgoingDocument(): у текущего запроса Viber нет получателя — отправка невозможна.',
+                );
+                return false;
+            }
+            const result = await new ViberRequest(controller.appContext).sendFile(
+                String(controller.userId),
+                url.href,
+                {
+                    size: file.size,
+                    ...(file.caption ? { text: file.caption } : {}),
+                    ...(file.filename === undefined ? {} : { file_name: file.filename }),
+                },
+            );
+            return result !== null;
         },
         async sendAudio(): Promise<Record<string, unknown> | null> {
             return warn('sendAudio', 'в Bot API Viber нет аудиосообщений (только file/video).');

@@ -38,7 +38,7 @@ import {
     IStepParam,
     IEventParam,
 } from './utils/CommandReg';
-import { ALL_EVENT_TYPES, isEventType, type TEventType } from './events';
+import { isEventType, type TEventType } from './events';
 import { MemorySessionStorage } from './utils/MemorySessionStorage';
 import { DeliveryDedup, type IDelivery, type IDuplicateDelivery } from './utils/DeliveryDedup';
 import { UserQueues, type IUserQueueEntry } from './utils/UserQueues';
@@ -227,7 +227,7 @@ interface IAppConnectStatus {
  * ```ts
  * bot.setPlatformResolver((query, headers, detect) => {
  *   // Сначала пробуем стандартное определение
- *   const platform = detect(query, headers);
+ *   const platform = detect?.(query, headers) ?? null;
  *   if (platform === 'telegram' && headers?.['x-force-vk']) {
  *     return 'vk';
  *   }
@@ -512,6 +512,13 @@ export class Bot<
     readonly #warnedNoStatePersistence = new Set<TAppType>();
 
     /**
+     * Платформы, для которых уже выведено предупреждение о запрошенном
+     * `platformOptions.ephemeral` без capability `sendEphemeral` у адаптера —
+     * один раз на платформу за жизнь процесса.
+     */
+    readonly #warnedNoEphemeralPlatforms = new Set<TAppType>();
+
+    /**
      * Сессии userData в памяти процесса — по одному хранилищу на платформу:
      * `isLocalStorage: true`, платформа без локального хранилища, DB-адаптер
      * не подключён. Создаются лениво — конфигурации с БД или localStorage
@@ -643,16 +650,16 @@ export class Bot<
      * import { T_ALISA, T_TELEGRAM, T_VK } from 'umbot/plugins';
      *
      * // Создание навыка для Алисы
-     * const bot = new Bot(T_ALISA, MyController);
+     * const alisaBot = new Bot(T_ALISA, MyController);
      *
      * // Создание бота для Telegram
-     * const bot = new Bot(T_TELEGRAM, MyController);
+     * const telegramBot = new Bot(T_TELEGRAM, MyController);
      *
      * // Создание бота для VK
-     * const bot = new Bot(T_VK, MyController);
+     * const vkBot = new Bot(T_VK, MyController);
      *
      * // Создание приложения по умолчанию
-     * const bot = new Bot();
+     * const defaultBot = new Bot();
      * ```
      */
     constructor(type?: TAppType, botController?: TBotControllerClass<TUserData, TPlatformState>) {
@@ -754,7 +761,7 @@ export class Bot<
      * // Резолвер, который вызывает стандартное определение и при необходимости
      * // заменяет результат для конкретного заголовка.
      * bot.setPlatformResolver((query, headers, detect) => {
-     *   const platform = detect?.(query, headers);
+     *   const platform = detect?.(query, headers) ?? null;
      *   if (platform === 'telegram' && headers?.['x-force-vk']) {
      *     return 'vk';
      *   }
@@ -1002,13 +1009,16 @@ export class Bot<
         // Валидация имени события и поддержки подключёнными адаптерами.
         // Знание живёт у адаптеров (supportedEvents), а не в ядре: кастомная
         // платформа, унаследованная от BasePlatform, участвует в проверке
-        // автоматически. Регистрация до подключения адаптеров валидна —
+        // автоматически. События сторонних адаптеров ядро по имени не знает —
+        // если хоть один подключённый адаптер объявил имя, ложного
+        // предупреждения нет. Регистрация до подключения адаптеров валидна —
         // предупреждение выводится только когда ни один адаптер не поддерживает
         // событие; после подключения нужной платформы обработчик заработает.
-        if (!isEventType(eventType)) {
+        if (!isEventType(eventType) && !this.#isEventSupported(eventType)) {
             this.#appContext.logWarn(
-                `Bot:addEvent(): неизвестное событие "${eventType}". Обработчик зарегистрирован, ` +
-                    `но ни один адаптер его не выставит. Допустимые значения: ${ALL_EVENT_TYPES.join(', ')}.`,
+                `Bot:addEvent(): событие "${eventType}" не из стандартного перечня и не объявлено ` +
+                    `ни одним подключённым адаптером. Обработчик зарегистрирован, но не заработает, ` +
+                    `пока адаптер не начнёт выставлять это событие в controller.eventType.`,
             );
         } else if (!this.#isEventSupported(eventType)) {
             this.#appContext.logWarn(
@@ -1699,7 +1709,7 @@ export class Bot<
      * @example
      * ```ts
      * class MyController extends BotController {
-     *   public action(intentName: string): void {
+     *   public action(intentName: string | null): void {
      *     switch (intentName) {
      *       case 'greeting':
      *         this.text = 'Привет!';
@@ -2475,6 +2485,41 @@ export class Bot<
         }
     }
 
+    /**
+     * Предупреждает о запрошенной скрытости, которую платформа не умеет: контроллер
+     * выставил `platformOptions.ephemeral`, а у адаптера нет capability
+     * `sendEphemeral`. На пути синхронного ответа отказать нельзя — вебхук ждёт
+     * корректное тело, поэтому ответ уходит публично, но молчаливой деградации
+     * видимости нет: предупреждение в логе один раз на платформу за жизнь
+     * процесса. Проактивный вариант ({@link Bot.ephemeral}) в той же ситуации
+     * бросает `BotUnsupportedError` вместо отправки.
+     * @param botController Контроллер текущего запроса
+     * @param platformClass Адаптер платформы
+     */
+    #warnEphemeralUnsupported(
+        botController: BotController<TUserData, TPlatformState>,
+        platformClass: IPlatformAdapter,
+    ): void {
+        if (
+            botController.platformOptions.ephemeral !== true ||
+            typeof platformClass.sendEphemeral === 'function'
+        ) {
+            return;
+        }
+        const appType = botController.appType;
+        if (!appType || this.#warnedNoEphemeralPlatforms.has(appType)) {
+            return;
+        }
+        this.#warnedNoEphemeralPlatforms.add(appType);
+        this.#appContext.logWarn(
+            `Bot:run(): контроллер запросил скрытый ответ (platformOptions.ephemeral), но адаптер ` +
+                `платформы "${appType}" его не поддерживает (нет sendEphemeral) — ответ уйдёт ` +
+                'публично. Не передавайте через этот флаг чувствительные данные на данной платформе; ' +
+                'для проактивной отправки используйте bot.ephemeral(), который в такой ситуации ' +
+                'бросает BotUnsupportedError.',
+        );
+    }
+
     #setOldIntentName(botController: BotController<TUserData, TPlatformState>): void {
         if (
             !botController.oldIntentName &&
@@ -2584,6 +2629,7 @@ export class Bot<
         botController: BotController<TUserData, TPlatformState>,
         platformClass: IPlatformAdapter,
     ): string | object | Promise<string | object> {
+        this.#warnEphemeralUnsupported(botController, platformClass);
         const userDataLength = this.#applyOldIntentName(botController);
         const stateData = this.#getStateData(botController, userDataLength);
         if (botController.isSendRating) {
@@ -3217,7 +3263,7 @@ export class Bot<
      *              return state.defaultSend(_res, state);
      *          }
      *          _res.statusCode = 200;
-     *          _res.end(...);// Какое-то содержимое страницы
+     *          _res.end('Страница с ошибкой'); // Какое-то содержимое страницы
      *     });
      *   } else {
      *     res.statusCode = 404;
@@ -3937,15 +3983,15 @@ export class Bot<
      *
      * @example
      * ```ts
-     * // Запуск встроенного сервера
-     * const bot = new Bot();
-     * bot.start('0.0.0.0', 8080);
-     *
-     * // Интеграция с Express (вместо встроенного сервера)
-     * // webhookHandle сам читает тело запроса — не подключайте express.json().
      * import express from 'express';
      * import { Bot } from 'umbot';
      *
+     * // Запуск встроенного сервера
+     * const serverBot = new Bot();
+     * serverBot.start('0.0.0.0', 8080);
+     *
+     * // Интеграция с Express (вместо встроенного сервера)
+     * // webhookHandle сам читает тело запроса — не подключайте express.json().
      * const bot = new Bot();
      * const app = express();
      * app.post('/webhook', (req, res) => bot.webhookHandle(req, res));
@@ -3963,7 +4009,7 @@ export class Bot<
      *          return state.defaultSend(_res, state);
      *      }
      *      _res.statusCode = 200;
-     *      _res.end(...);// Какое-то содержимое страницы
+     *      _res.end('Страница с ошибкой'); // Какое-то содержимое страницы
      * });
      * ```
      */
@@ -4211,6 +4257,9 @@ export class Bot<
      * Метод делегирует отправку соответствующему адаптеру платформы.
      *
      * Если платформа не поддерживает возможность начать диалог самостоятельно, то вернется false
+     *
+     * Метод адресует личный диалог: тему (`threadId`) контроллера текущего запроса он не наследует.
+     * Отправка в конкретный чат или тему — {@link Bot.sendTo}.
      * @param userId Ид пользователя, которому нужно отправить сообщение
      * @param controllerOrText Текст, сообщение `{ text, tts?, buttons? }` ({@link ISendMessage}) или контроллер —
      *   для карточек, звуков и всего, что не умещается в сообщение
@@ -4397,6 +4446,50 @@ export class Bot<
      */
     public deleteMessage(ref: IMessageRef): Promise<boolean> {
         return this.#outboundSender.deleteMessage(ref);
+    }
+
+    /**
+     * Отправляет сообщение, видимое только получателю, — Slack-style ephemeral
+     * (Discord interaction followup с флагом `EPHEMERAL`). Операция для платформ
+     * с нативной скрытостью: адаптер реализует capability `sendEphemeral`
+     * (см. `IPlatformAdapter`). Получатель — пользователь (`userId` в приоритете
+     * адреса), чат и тред остаются контекстом канала, в котором сообщение видно
+     * только ему.
+     *
+     * Платформа без capability получает исключение {@link BotUnsupportedError}:
+     * скрытый ответ сознательно НЕ заменяется публичным сообщением — молчаливая
+     * деградация видимости была бы утечкой. Если публичная отправка допустима,
+     * вызовите {@link Bot.sendTo} сами.
+     *
+     * Скрытый ответ на текущий запрос (в теле вебхука) — флаг
+     * `controller.platformOptions.ephemeral = true`: его читают в `getContent`
+     * адаптеры с capability; на платформе без неё ядро предупреждает в логе,
+     * а ответ уходит публично — синхронный ответ платформе обязателен.
+     *
+     * @param destinationOrController Адрес (`platform` обязательно, далее `userId`
+     *   и/или `chatId`, `threadId` для тредов) или контроллер текущего запроса —
+     *   адрес берётся из него
+     * @param controllerOrText Текст, сообщение `{ text, tts?, buttons? }`
+     *   ({@link ISendMessage}) или контроллер
+     * @returns Ответ адаптера; `false` — платформа отклонила отправку
+     *
+     * @example
+     * ```ts
+     * // Проактивное скрытое сообщение автору запроса в общем канале
+     * await bot.ephemeral(ctx, 'Ваш секретный код: 42');
+     *
+     * // Скрытый ответ на текущий запрос (через тело вебхука)
+     * bot.addCommand('secret', ['секрет'], (_, ctx) => {
+     *     ctx.platformOptions.ephemeral = true;
+     *     ctx.text = 'Это видите только вы';
+     * });
+     * ```
+     */
+    public ephemeral(
+        destinationOrController: IMessageDestination | BotController,
+        controllerOrText: BotController | string | ISendMessage,
+    ): Promise<unknown | boolean> {
+        return this.#outboundSender.ephemeral(destinationOrController, controllerOrText);
     }
 
     /**

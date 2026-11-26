@@ -250,14 +250,27 @@ export class VkRequest {
      * }
      * ```
      */
-    public async upload(
+    public upload(
         url: string,
         file: string,
+        fieldName?: 'file' | 'photo',
+    ): Promise<IVkUploadFile | null>;
+    /** @internal */
+    public upload(url: string, file: string | File): Promise<IVkUploadFile | null>;
+    public async upload(
+        url: string,
+        file: string | File,
         fieldName: 'file' | 'photo' = 'file',
     ): Promise<IVkUploadFile | null> {
-        this._request.attach = file;
-        this._request.attachName = fieldName;
-        this._request.isAttachContent = this.isAttachContent;
+        if (typeof file === 'string') {
+            this._request.attach = file;
+            this._request.attachName = fieldName;
+            this._request.isAttachContent = this.isAttachContent;
+        } else {
+            const body = new FormData();
+            body.append(fieldName, file);
+            this._request.post = body;
+        }
         this._request.header = Request.HEADER_FORM_DATA;
         // Загрузка файла — тяжёлая операция: на медленном восходящем канале дефолтные
         // 5.5с обрывали загрузку по AbortSignal, и карточка молча терялась.

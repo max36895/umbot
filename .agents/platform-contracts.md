@@ -11,6 +11,23 @@
 
 ## Сверено с официальной документацией (2026-11)
 
+- **Incoming attachments (platform adapters)** — Telegram: every incoming file
+  carries a `file_id`; there is no direct URL in the payload. Download flow is
+  `POST /bot<token>/getFile` with `{file_id}` → `result.file_path` →
+  `GET /file/bot<token>/<file_path>`; Telegram serves files up to **20 MB** through this path
+  (larger uploads are download-restricted for bots). Photo messages carry an array of sizes,
+  each size has its own `file_id` — the largest size (by width×height) is the download target.
+  Source: Telegram Bot API `getFile`, `ResponseParameters`.
+  VK: webhook payload `object.message.attachments[]`; photo objects carry `sizes[]` with
+  direct `url` (sizes sorted ascending; umbot picks the largest width) — download works
+  without extra API calls. `audio_message`/`doc`/`video` do NOT carry URLs in the webhook
+  payload — `messages.getById` is required to resolve them (umbot's `download()` returns
+  `null` there). Source: VKCOM/vk-api-schema messages attachments (5.199).
+  Viber: `picture`/`video`/`file` messages carry the direct URL in `media`, with `file_name`
+  and `size` (bytes) on `file`/`video`. Source: Viber Bot API message types.
+  MAX: webhook `message.body.attachments[]` with `{type, payload}`; the payload holds an upload
+  `token` and sometimes a direct `url` — download works only via that `url`; token-based
+  download needs the attachments API (not implemented).
 - **Typing indicators** — Telegram `sendChatAction` takes `chat_id` + `action: 'typing'`;
   the action lasts ~5 s or until the bot sends a message, so refreshes are the engine's job
   (`Bot.streaming` re-sends every 4 s), not the adapter's. VK `messages.setActivity` takes
@@ -21,6 +38,14 @@
   typing endpoint — adapters answer `false`, `Bot.typing()` returns `false` without throwing.
   Source: Telegram Bot API `sendChatAction`, VK API `messages.setActivity` (vk-api-schema),
   TamTam/MAX bot-api schema.yaml (`/chats/{chatId}/actions`, `SenderAction`, `SimpleQueryResult`).
+- **Ephemeral (hidden) messages** — none of the built-in platforms has a native
+  "visible to one user only" API (Slack `chat.postEphemeral`, Discord interaction
+  `EPHEMERAL` flag are the canonical examples). `IPlatformAdapter.sendEphemeral` is a
+  capability contract for custom adapters only: `Bot.ephemeral()` throws
+  `BotUnsupportedError` without it — the hidden reply is never silently downgraded
+  to a public message. On the synchronous reply path a controller-set
+  `platformOptions.ephemeral` flag with no adapter capability logs a warning once per
+  platform and answers publicly, because the webhook must return a valid body.
 - **MAX message lifecycle** — edit is `PUT /messages?message_id=<mid>` (body: `NewMessageBody`),
   delete is `DELETE /messages?message_id=<mid>`; both are addressed by the string `mid`
   (`body.mid`), NOT by the numeric `seq` — `Max/Adapter.ts` puts `mid` into `controller.messageId`

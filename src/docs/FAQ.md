@@ -603,7 +603,7 @@ bot.setAppMode('dev');
 
 ```ts
 bot.setPlatformResolver((query, headers, detect) => {
-    const platform = detect?.(query, headers);
+    const platform = detect?.(query, headers) ?? null;
     if (platform === 'telegram' && headers?.['x-force-vk']) {
         return 'vk';
     }

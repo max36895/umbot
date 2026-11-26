@@ -10,6 +10,8 @@ import { soundProcessing } from './Sound';
 import { T_VIBER, VIBER_DEFAULT_API_VERSION } from './constants';
 import { IViberButtonObject, IViberContent } from './interfaces/IViberPlatform';
 import { makeViberApi } from './apiFacade';
+import { viberAttachments } from './attachments';
+import type { IAttachment } from '../../../core/interfaces/IAttachment';
 import { getChatText, setThisUserToNlu, tryParse, viberMessageEvent } from '../Base/utils';
 
 /**
@@ -86,6 +88,11 @@ export class ViberAdapter extends BasePlatform<IViberContent | string> {
      */
     limit = 30;
     signatureName = 'x-viber-content-signature';
+
+    /** @inheritDoc */
+    getAttachments(controller: BotController): IAttachment[] {
+        return viberAttachments(controller);
+    }
 
     /**
      * API-фасад Viber для `controller.api`. Методы медиа возвращают warn/null

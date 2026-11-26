@@ -14,6 +14,7 @@ import {
 } from '../core/utils/CommandReg';
 import type { TEventType } from '../core/events';
 import type { IAckEarly, IMessageRef } from '../core/interfaces/IBot';
+import type { TOutgoingDocument } from '../core/interfaces/IOutgoingDocument';
 import { __$usedRe2, type TPatternRegExp } from '../utils/standard/RegExp';
 
 /*
@@ -200,6 +201,16 @@ export interface IPlatformOptions {
      */
     error?: string;
     /**
+     * Ответ на текущий запрос должен быть виден только его автору
+     * (Slack-style ephemeral). Флаг — контракт для адаптеров, которые умеют
+     * скрывать сообщение: они читают его в `getContent` и формируют скрытый
+     * ответ. Адаптер без capability `sendEphemeral` флаг не умеет: ядро
+     * предупреждает, а ответ уйдёт публично — деградация видимости не
+     * выполняется молча. Проактивная отправка скрытого сообщения —
+     * `Bot.ephemeral()`.
+     */
+    ephemeral?: boolean;
+    /**
      * Время начала обработки запроса
      */
     timeStart?: number;
@@ -213,7 +224,14 @@ export interface IPlatformOptions {
 
     /**
      * Служебное событие передаётся только обработчикам `addEvent`.
-     * @internal
+     *
+     * Адаптер выставляет флаг в `setQueryData` для событий, которые не должны
+     * запускать шаги, команды и fallback (`message_edited`, реакции, отписка).
+     * Если обработчиков события нет, `bot.run()` отвечает `'ok'` до middleware
+     * и очереди; если есть — `controller.run()` останавливается после них.
+     *
+     * От `skipAutoReply` отличается: тот подавляет только отправку ответа,
+     * не отменяя конвейер команд.
      */
     eventHandlersOnly?: boolean;
 
@@ -274,6 +292,14 @@ export interface IPlatformOptions {
      */
     sentMessageId?: string | number;
 
+    /**
+     * Адрес доставленного сообщения, уточнённый адаптером при отправке
+     * (`getSentMessageRef`): например, фактический DM-канал после `sendTo({userId})`.
+     * `checkSendResult` заполняет поле при проактивной отправке, `bot.sendTo()`
+     * сливает его с адресом назначения. Временное поле запроса.
+     */
+    sentMessageRef?: Partial<IMessageRef>;
+
     /** Пространство ID входящего сообщения; без значения — platform. */
     messageIdScope?: 'platform' | 'conversation';
 
@@ -305,6 +331,13 @@ export interface IPlatformOptions {
      * текущего запроса адаптеры пишут в `controller.chatId`.
      */
     chatId?: number | string;
+    /**
+     * Тред проактивной отправки (`sendTo`): в отличие от `controller.threadId`
+     * (адрес текущего запроса), задаёт тему явно. `BasePlatform.send()` сохраняет
+     * это значение, а тему входящего запроса без него сбрасывает — `bot.send()`
+     * адресует личный диалог и не должен отвечать в чужую тему.
+     */
+    threadId?: string | number;
     /**
      * IP-адрес клиента, с которого пришёл webhook-запрос.
      * Заполняется фреймворком автоматически в `webhookHandle` (из сокета
@@ -354,6 +387,16 @@ export type TApiMethod =
  * здесь, чтобы контроллер не зависел от модулей платформ.
  */
 export interface IControllerApi {
+    /**
+     * Отправляет документ через `sendDocument` из `umbot/plugins`.
+     * @param file Источник, имя и подпись файла
+     * @returns `true` при успешной отправке, `false` при отказе
+     * @example
+     * ```ts
+     * await ctx.api?.sendOutgoingDocument?.({ path: './report.pdf' });
+     * ```
+     */
+    sendOutgoingDocument?(file: TOutgoingDocument): Promise<boolean>;
     /**
      * Отправляет фотографию пользователю текущего запроса.
      */

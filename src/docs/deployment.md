@@ -468,7 +468,7 @@ pm2 start dist/index.js -i max
 [umbot-ydb-adapter](https://github.com/max36895/umbot-ydb-adapter) (YDB) или свой
 (см. [адаптеры БД](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter)).
 
-Кэши токенов медиа (`ImageTokens`, `SoundTokens`) хранятся в той же БД, поэтому
+Кэши токенов медиа (`ImageTokens`, `SoundTokens`) и исходящих документов (`DocumentTokens`) хранятся в той же БД, поэтому
 все инстансы используют общие токены и не пере-загружают картинки и звуки
 повторно.
 
@@ -485,7 +485,9 @@ pm2 start dist/index.js -i max
 const bot = new Bot().use(new TelegramAdapter(process.env.TELEGRAM_TOKEN!));
 applySharedLogic(bot); // общие команды и шаги из вашего модуля
 bot.start('0.0.0.0', 3001);
+```
 
+```ts
 // process-alisa.ts
 const bot = new Bot().use(new AlisaAdapter());
 applySharedLogic(bot);

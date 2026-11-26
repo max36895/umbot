@@ -17,6 +17,7 @@
 | Токены, `.env`, режимы, проверка подписи вебхука                                  | [Конфигурация и безопасность](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/configuration) |
 | Особенности и лимиты каждой платформы                                             | [Подключение платформ](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration) |
 | Middleware и встроенные `rateLimiter`, `authGuard`, `permissionGuard`, `ipFilter` | [Middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware)                     |
+| Найти готовый адаптер, плагин или middleware                                      | [Экосистема и реестр плагинов](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/ecosystem)    |
 | `BotTest`, `simulate()`, Jest                                                     | [Тестирование](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing)                      |
 | HTTPS, Docker, PM2, serverless, масштабирование                                   | [Развертывание](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment)                  |
 | Готовые решения типовых задач                                                     | [Рецепты](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/recipes)                           |
@@ -35,6 +36,8 @@
 - [Команды и шаги — `addCommand` / `addStep`](#команды-и-шаги--addcommand--addstep)
 - [Состояние: где хранятся данные пользователя](#состояние-где-хранятся-данные-пользователя)
 - [UI-компоненты: кнопки, карточки, изображения, звуки, NLU, навигация](#ui-компоненты-кнопки-карточки-изображения-звуки-nlu-навигация)
+- [Перевод на несколько языков — плагин `createI18n`](#перевод-на-несколько-языков--плагин-createi18n)
+- [Входящие вложения — `getAttachments`](#входящие-вложения--getattachments)
 - [Платформы — регистрация и общие принципы](#платформы--регистрация-и-общие-принципы)
 - [Базы данных](#базы-данных)
 - [Middleware и `rateLimiter`](#middleware-и-ratelimiter)
@@ -678,6 +681,39 @@ bot.addCommand(
 > способов типизации (в команде, в шаге, в контроллере) — в разделе [«Типизированный
 > `userData`»](#типизированный-userdata).
 
+### Аргументы команды — `defineCommand`
+
+Ручной разбор текста после триггера (`userCommand.replace('погода', '')`) работает, но не проверяет типы и
+не объясняет пользователю, чего команда ждала. Хелпер `defineCommand` описывает аргументы схемой — обязательные
+и необязательные значения, числа, флаги `--имя`, кавычки для значений с пробелами — и даёт из одного описания
+разбор (`parse`), понятные ошибки и справку (`help`). Поиск команд не меняется: регистрация остаётся в
+`addCommand`, разбор — внутри обработчика.
+
+```ts
+import { defineCommand } from 'umbot';
+
+const weather = defineCommand({
+    name: 'weather',
+    slots: ['погода'],
+    description: 'Прогноз погоды',
+    args: [
+        { kind: 'string', name: 'city', required: true, description: 'Город' },
+        { kind: 'number', name: 'days', defaultValue: 3, description: 'Дней' },
+        { kind: 'flag', name: 'hourly', description: 'Почасовой прогноз' },
+    ],
+});
+
+bot.addCommand('weather', [...weather.slots], (_, ctx) => {
+    const parsed = weather.parse(ctx.userCommand ?? '');
+    ctx.text = parsed.ok
+        ? `Город ${parsed.args.city} на ${String(parsed.args.days)} дн.`
+        : parsed.error; // «Не хватает обязательного аргумента "city". Использование: …»
+});
+```
+
+Сигнатуры и правила разбора — в
+[справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#аргументы-команды-definecommand).
+
 ### Fallback-команда
 
 ```ts
@@ -1216,6 +1252,8 @@ export class MyController extends BotController<MyUserData> {
 Все компоненты доступны через геттеры `BotController`: `this.buttons`, `this.card`, `this.sound`, `this.nlu`.
 Инициализация — lazy. Сброс между запросами — автоматический.
 
+Обзор компонентов, функций `getButton`/`getImage` и `Navigation` — в [описании компонентов](../components/README.md).
+
 ### Buttons — кнопки
 
 ```ts
@@ -1698,6 +1736,39 @@ bot.addCommand('menu', ['меню', '/start'], (_, ctx) => menu.show(ctx));
 [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#меню-из-экранов-definemenu), полный
 пример — [рецепт «Меню из экранов»](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/recipes#рецепт-20-меню-из-экранов).
 
+### Перевод на несколько языков — плагин `createI18n`
+
+Ответы на нескольких языках собираются из каталогов переводов: плагин `createI18n` из `umbot/plugins` хранит
+каталог по локалям, подставляет `{параметры}`, выбирает форму множественного числа по правилам локали
+(встроенный `Intl.PluralRules` — для русского one/few/many, для английского one/other) и идёт по цепочке fallback,
+если ключа в запрошенной локали нет (`ru-RU` → `ru` → fallback-локаль). Ключа нет нигде — возвращается сам ключ,
+без исключений.
+
+Локаль пользователя живёт в `userData` и передаётся в `t()` явно из обработчика: у каждого пользователя свой язык.
+Плагин не держит состояния на пользователя — локаль между диалогами утечь не может. Каталог проверяется при
+подключении: опечатка в записи печатает предупреждение до старта бота.
+
+```ts
+import { createI18n } from 'umbot/plugins';
+
+const i18n = createI18n({
+    catalogs: {
+        ru: { 'menu.title': 'Главное меню' },
+        en: { 'menu.title': 'Main menu' },
+    },
+    defaultLocale: 'ru',
+});
+bot.use(i18n);
+
+bot.addCommand('menu', ['меню'], (_, ctx) => {
+    ctx.text = i18n.t('menu.title', {}, String(ctx.userData.locale ?? 'ru'));
+});
+```
+
+Полное решение с формами множественного числа —
+[рецепт 23](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/recipes#рецепт-23-локализация-на-несколько-языков-плагин-createi18n);
+низкоуровневый слот `plugins.i18n` и его ограничения — [рецепт 16](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/recipes#рецепт-16-i18n-плагин).
+
 ### API платформы — `controller.api`
 
 На чат-платформах из контроллера доступен ленивый фасад к API платформы: `ctx.api`. Он создаётся при первом
@@ -1729,6 +1800,60 @@ bot.addCommand('фото', ['фото'], async (_, ctx) => {
 - Своя платформа подключает фасад переопределением метода адаптера `createApi(controller)` — как, см.
   [platform-integration.md](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration), раздел «API платформы».
 - Полная матрица и сигнатуры — в [api-reference.md](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference), раздел «API платформы», и в
+  [platform-integration.md](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration).
+
+### Входящие вложения — `getAttachments`
+
+Событие `photo`/`voice`/`document` говорит, что файл пришёл; сам файл лежит в платформенных полях
+`requestObject`. Хелпер `getAttachments(ctx)` из `umbot/plugins` запрашивает нормализованные дескрипторы у зарегистрированного адаптера:
+категория (`kind`), MIME-тип, имя, размер и ленивая загрузка `download()` — файл не читается при разборе
+запроса, только при явном вызове, с пределом размера (`maxBytes`, по умолчанию 20 МБ) и тайм-аутом. Отказ
+загрузки — `null` с предупреждением в логе, не исключение.
+
+```ts
+import { getAttachments } from 'umbot/plugins';
+
+bot.addEvent('photo', async (ctx) => {
+    const [photo] = getAttachments(ctx);
+    const file = await photo?.download();
+    if (!file) return; // платформа не даёт загрузки или она не удалась — причина в логе
+});
+```
+
+Возможности по платформам (Telegram — через getFile, VK/Viber/MAX — прямые ссылки из payload) и нативный
+доступ — в [platform-integration.md](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration),
+раздел «Входящие вложения».
+
+### Исходящие документы — `sendDocument`
+
+Сформированный файл (PDF-отчёт, выгрузка, архив) отправляется одним вызовом на всех чат-платформах:
+`sendDocument(ctx, file)` из `umbot/plugins`. Платформенные ветки не нужны — Telegram, VK и MAX
+загружают файл сами, Viber принимает готовый публичный URL.
+
+```ts
+import { sendDocument } from 'umbot/plugins';
+
+bot.addCommand('отчёт', ['отчёт'], async (_, ctx) => {
+    const report = await buildPdfReport();
+    const sent = await sendDocument(ctx, {
+        buffer: report,
+        filename: 'report.pdf',
+        caption: 'Ваш отчёт',
+    });
+    if (sent) {
+        ctx.skipAutoReply = true; // файл уже отправлен в ответ на запрос
+    }
+});
+```
+
+- Источник файла — `path`, `url` с фактическим `size` или `buffer` с `filename`; `cache: false`
+  отключает кэширование.
+- Повторная отправка того же файла не загружает его снова: токен хранится в БД (`DocumentTokens`).
+  Без подключённой БД отправка работает, но грузит файл каждый раз.
+- Viber отправляет только публичный URL с размером — локальный файл и буфер дают `BotUnsupportedError`.
+- Голосовые платформы (Алиса, Маруся, SmartApp) файлов не отправляют: `sendDocument` бросает
+  `BotUnsupportedError`, а не пропускает отправку молча. Предел файла — 50 МБ.
+- Матрица загрузки по платформам — в
   [platform-integration.md](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration).
 
 ---
@@ -1848,6 +1973,8 @@ multi-process safe. Подходит для production-нагрузок.
 - `userData` (через модель `UsersData`) — основное пользовательское состояние.
 - `ImageTokens` / `SoundTokens` — кэш токенов загруженных медиа. **Этим кэшем вы не управляете вручную** — фреймворк сам
   загружает изображения/звуки на платформу при первом использовании и переиспользует токены потом.
+- `DocumentTokens` — кэш токенов отправленных документов (`sendDocument`). Модель внутренняя: ключ — хэш содержимого
+  файла, поэтому повторная отправка того же файла не загружает его снова.
 
 Прямой доступ к `ImageTokens` / `SoundTokens` нужен только для инспекции или инвалидации кэша (чтобы принудительно
 перезагрузить медиа). В 99% случаев вам это не понадобится.
@@ -1990,9 +2117,14 @@ console.log(`Доставлено ${sent.length}, не доставлено ${fa
 
 - `bot.send()` возвращает `false`, если сообщение не доставлено (пользователь заблокировал бота, неверный id, сбой
   сети) — по нему закрывайте «мёртвые» игры и подписки.
+- `bot.send()` адресует личный диалог и не наследует тему входящего запроса; сообщение в тред форума отправляйте
+  через `bot.sendTo({ platform, chatId, threadId })`.
 - `bot.broadcast()` сам держит темп платформы (Telegram — 30 сообщений в секунду) и не мешает ответам на входящие
   сообщения.
 - Чтобы написать пользователю позже, сохраните его `ctx.userId` вместе с `ctx.appType` — `send` нужны оба.
+- При flood control и сетевых сбоях отправку можно повторять автоматически: плагин `outboundRetry` дождётся паузы,
+  которую назвала платформа, и повторит в пределах бюджета попыток. Опционально и выключено по умолчанию —
+  [Кастомизация HTTP-слоя](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/http-client#готовый-плагин-outboundretry).
 
 Ссылки-приглашения (`t.me/<бот>?start=<код>`) приходят событием `start` с кодом в `ctx.payload` — см.
 [справочник API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#ссылка-приглашение-событие-start).
@@ -2017,6 +2149,12 @@ systemd timer или таймер-триггер облака — отдельн
 [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#typing-и-обновляемый-ответ-typing-streaming);
 сбои исходящих API приходят типизированной ошибкой `BotPlatformError` (`kind`, `retryAfterMs`, `retryable`) —
 сравнивайте категорию, а не текст ошибки.
+
+**Скрытые (ephemeral) ответы.** Платформы с нативной скрытостью (Slack-style «видно только вам») —
+через `bot.ephemeral(ctx, …)` или флаг `ctx.platformOptions.ephemeral = true` в обработчике. Встроенные
+платформы такого API не имеют, поэтому capability реализуют пользовательские адаптеры; на платформе без
+неё `bot.ephemeral()` бросает `BotUnsupportedError` — скрытый ответ сознательно не заменяется публичным.
+Подробности — в [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#скрытые-ephemeral-ответы-ephemeral).
 
 ---
 
@@ -2192,8 +2330,9 @@ this.appContext.logError('Описание ошибки', { additionalData: '...
 
 ## Метрики
 
-Фреймворк замеряет поиск команд и интентов, `action()`, middleware, запросы к БД и к API платформ. Метрики
-собираются, только если у логгера есть метод `metric()`:
+Фреймворк замеряет поиск команд и интентов, `action()`, middleware, запросы к БД и к API платформ, ожидание и
+отказы очередей разговоров, ранние подтверждения вебхуков. Метрики собираются, только если у логгера есть метод
+`metric()`:
 
 ```ts
 bot.setLogger({
@@ -2203,7 +2342,11 @@ bot.setLogger({
 });
 ```
 
-Список метрик (`EMetric`) и что каждая измеряет — в [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#метрики).
+Значения длительностей — миллисекунды, счётчики передают `1`. Полный список (`EMetric`) с тем, что каждая метрика
+измеряет и какие labels несёт, — в [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#метрики).
+Готовый экспорт в Prometheus без внешних зависимостей —
+[рецепт 22](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/recipes#рецепт-22-экспорт-метрик-в-prometheus);
+для serverless там же — push-модель выгрузки при `bot.close()`.
 
 ---
 

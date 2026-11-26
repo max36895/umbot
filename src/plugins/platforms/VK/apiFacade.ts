@@ -9,9 +9,11 @@
 import { BotController } from '../../../controller';
 import type { IControllerApi, TApiMethod } from '../../../controller';
 import { VkRequest } from '../API/VkRequest';
+import { sendUploadedDocument } from '../Base/outgoingDocument';
 import { getPlatformRequestData } from '../Base/utils';
 import { getVkDocAttachment } from './Sound';
 import { basename } from 'node:path';
+import { T_VK } from './constants';
 
 /**
  * Технические данные VK-адаптера, которые использует фасад.
@@ -38,6 +40,25 @@ export function makeVkApi(controller: BotController): IControllerApi {
         getPlatformRequestData<IVkApiData>(controller, 'vk').peerId ?? controller.userId ?? 0;
     const toRecord = (result: object | null): Record<string, unknown> | null =>
         result === null ? null : (result as unknown as Record<string, unknown>);
+    const uploadDocument = async (
+        client: VkRequest,
+        peer: string | number,
+        file: string | File,
+    ): Promise<string | null> => {
+        const uploadServer = await client.docsGetMessagesUploadServer(peer, 'doc');
+        if (!uploadServer?.upload_url) {
+            return null;
+        }
+        const upload = await client.upload(uploadServer.upload_url, file);
+        return upload?.file
+            ? getVkDocAttachment(
+                  await client.docsSave(
+                      upload.file,
+                      typeof file === 'string' ? basename(file) || 'document' : file.name,
+                  ),
+              )
+            : null;
+    };
     return {
         async sendPhoto(
             image: string,
@@ -71,17 +92,7 @@ export function makeVkApi(controller: BotController): IControllerApi {
             file: string,
             params?: { caption?: string },
         ): Promise<Record<string, unknown> | null> {
-            const uploadServer = await request().docsGetMessagesUploadServer(peerId(), 'doc');
-            if (!uploadServer?.upload_url) {
-                return null;
-            }
-            const upload = await request().upload(uploadServer.upload_url, file);
-            if (!upload?.file) {
-                return null;
-            }
-            const attachment = getVkDocAttachment(
-                await request().docsSave(upload.file, basename(file) || 'document'),
-            );
+            const attachment = await uploadDocument(request(), peerId(), file);
             if (!attachment) {
                 return null;
             }
@@ -89,6 +100,32 @@ export function makeVkApi(controller: BotController): IControllerApi {
                 await request().messagesSend(peerId(), params?.caption ?? '', {
                     attachments: [attachment],
                 }),
+            );
+        },
+        async sendOutgoingDocument(file): Promise<boolean> {
+            const peer = peerId();
+            const client = request();
+            if (!peer || !client.token) {
+                return false;
+            }
+            // VK выдаёт сервер загрузки для конкретного диалога.
+            return sendUploadedDocument(
+                controller.appContext,
+                file,
+                [T_VK, client.token, String(peer)],
+                async (input) => {
+                    const token =
+                        typeof input === 'string'
+                            ? input
+                            : await uploadDocument(client, peer, input);
+                    if (!token) {
+                        return { sent: false };
+                    }
+                    const result = await client.messagesSend(peer, file.caption ?? '', {
+                        attachments: [token],
+                    });
+                    return { sent: result !== null, token };
+                },
             );
         },
         async sendAudio(): Promise<Record<string, unknown> | null> {

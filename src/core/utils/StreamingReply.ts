@@ -63,8 +63,11 @@ export interface IStreamingReplyOptions {
  *
  * @example
  * ```ts
+ * if (!ctx.messageRef && !ctx.chatId) {
+ *     throw new Error('Нет адреса, куда отправлять поток');
+ * }
  * const stream = bot.streaming(
- *     ctx.messageRef ?? { platform: 'telegram', chatId: ctx.chatId },
+ *     ctx.messageRef ?? { platform: ctx.appType, chatId: ctx.chatId! },
  *     { signal: request.signal },
  * );
  * for await (const chunk of llm.chat(prompt)) {

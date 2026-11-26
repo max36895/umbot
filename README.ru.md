@@ -150,6 +150,10 @@ API сторонних платформ ставятся только тем, к
 | [umbot-ydb-adapter](https://github.com/max36895/umbot-ydb-adapter)       | YDB (Yandex Database): хранилище для навыков и ботов в Yandex Cloud Functions, таблицы создаются сами |
 | [umbot-wechat-adapter](https://github.com/max36895/umbot-wechat-adapter) | WeChat Official Account (Weixin)                                                                      |
 
+Полный реестр — версии, совместимость с umbot, статус conformance kit и порядок добавления своего пакета —
+в [экосистеме umbot](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/ecosystem). Адаптер для Slack сейчас
+в разработке и ещё не опубликован.
+
 ```bash
 npm install umbot umbot-knex-adapter knex pg
 ```

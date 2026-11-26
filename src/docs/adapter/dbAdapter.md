@@ -39,14 +39,15 @@
 
 ### Кто создаёт таблицы
 
-Фреймворк хранит данные в трёх таблицах — `UsersData`, `ImageTokens`, `SoundTokens`:
+Фреймворк хранит данные в четырёх таблицах — `UsersData`, `ImageTokens`, `SoundTokens`, `DocumentTokens`:
 
 - **Хранилища без схемы** (`FileAdapter`, MongoDB) создают их сами: файл или коллекция появляются при первой записи.
   `MongoAdapter` в `ensureSchema` дополнительно создаёт индексы.
 - **Базы со схемой** (PostgreSQL, MySQL, SQLite, YDB) — таблицы создаёт **адаптер** в `ensureSchema`. Без этого
   первый же запрос упадёт с ошибкой «таблица не существует». Готовые реализации, на которые можно опереться, —
   внешние пакеты [umbot-knex-adapter](https://github.com/max36895/umbot-knex-adapter) (SQL через Knex.js) и
-  [umbot-ydb-adapter](https://github.com/max36895/umbot-ydb-adapter) (YDB).
+  [umbot-ydb-adapter](https://github.com/max36895/umbot-ydb-adapter) (YDB). Полный список — в
+  [реестре экосистемы](../ecosystem.md).
 
 `ensureSchema` получает `DB_TABLES_SCHEMA` (экспортируется из `umbot`), а следом — таблицы приложения из
 `appConfig.dbTables`, если они заданы: имя таблицы, первичный ключ, `uniqueKeys`,
@@ -235,7 +236,22 @@ Callback возвращает `IModelRes`; адаптер отдаёт поль�
 import { BaseDbAdapter } from 'umbot/plugins';
 import { IQuery, IQueryData, IModelRes, TQueryCb } from 'umbot';
 
+/** Пул драйвера: адаптер использует его внутри своих методов. */
+interface IMyPool {
+    ping(): Promise<boolean>;
+    execute(sql: string): Promise<Record<string, unknown>[]>;
+    close(): Promise<void>;
+}
+
+// Драйвер вашей БД; в примере объявлен без реализации.
+declare const myDbDriver: { connect(options: unknown): Promise<IMyPool> };
+
 export class MyCustomDbAdapter extends BaseDbAdapter {
+    // databaseInfo хранит unknown: сужение до своего пула — ответственность адаптера.
+    private getPool(): IMyPool | undefined {
+        return this._appContext.database.databaseInfo as IMyPool | undefined;
+    }
+
     async connect(): Promise<boolean> {
         try {
             // 1. Создаем пул соединений
@@ -249,7 +265,7 @@ export class MyCustomDbAdapter extends BaseDbAdapter {
     }
 
     async isConnected(): Promise<boolean> {
-        const pool = this._appContext.database.databaseInfo?.pool;
+        const pool = this.getPool();
         return pool ? await pool.ping() : false;
     }
 
@@ -258,7 +274,7 @@ export class MyCustomDbAdapter extends BaseDbAdapter {
         where: IQueryData | null,
         isOne: boolean,
     ): Promise<IModelRes> {
-        const pool = this._appContext.database.databaseInfo?.pool;
+        const pool = this.getPool();
         if (!pool) return { status: false, error: 'No DB connection' };
 
         try {
@@ -278,7 +294,7 @@ export class MyCustomDbAdapter extends BaseDbAdapter {
     }
 
     async _insert(insertData: IQuery): Promise<boolean> {
-        const pool = this._appContext.database.databaseInfo?.pool;
+        const pool = this.getPool();
         if (!pool) return false;
 
         try {
@@ -293,7 +309,7 @@ export class MyCustomDbAdapter extends BaseDbAdapter {
     }
 
     async _update(updateData: IQuery): Promise<boolean> {
-        const pool = this._appContext.database.databaseInfo?.pool;
+        const pool = this.getPool();
         if (!pool) return false;
 
         try {
@@ -311,7 +327,7 @@ export class MyCustomDbAdapter extends BaseDbAdapter {
     }
 
     async _remove(removeData: IQuery): Promise<boolean> {
-        const pool = this._appContext.database.databaseInfo?.pool;
+        const pool = this.getPool();
         if (!pool) return false;
 
         try {
@@ -325,7 +341,7 @@ export class MyCustomDbAdapter extends BaseDbAdapter {
 
     // Переопределяем _query, чтобы поддержать сырые запросы от разработчика
     public async _query(callback: TQueryCb): Promise<unknown> {
-        const pool = this._appContext.database.databaseInfo?.pool;
+        const pool = this.getPool();
         if (pool) {
             // Передаем клиент и базу в callback разработчика.
             // Callback возвращает IModelRes; при status: true отдаем data.data
@@ -339,7 +355,7 @@ export class MyCustomDbAdapter extends BaseDbAdapter {
     }
 
     async destroy(): Promise<void> {
-        const pool = this._appContext.database.databaseInfo?.pool;
+        const pool = this.getPool();
         if (pool) await pool.close();
     }
 
@@ -361,7 +377,11 @@ export class MyCustomDbAdapter extends BaseDbAdapter {
             const conditions = Object.keys(where).map((key) => {
                 const val = where[key];
                 // Поддержка операторов
-                if (typeof val === 'object' && val !== null && val.$gt !== undefined) {
+                if (
+                    typeof val === 'object' &&
+                    val !== null &&
+                    (val as Record<string, unknown>).$gt !== undefined
+                ) {
                     return `${key} > ?`; // параметризованный запрос
                 }
                 return `${key} = ?`; // параметризованный запрос

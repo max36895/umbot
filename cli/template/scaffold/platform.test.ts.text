@@ -64,3 +64,26 @@ test('{{Name}}Adapter: неизвестное событие получает о
     assert.equal(result, 'ok');
     assert.deepEqual(calls, []);
 });
+
+test('{{Name}}Adapter: служебное событие выполняет addEvent и не запускает команды', async () => {
+    const { bot, calls } = createBot();
+    let edited = 0;
+    bot.addEvent('message_edited', (ctx: BotController) => {
+        edited += 1;
+        ctx.text = 'Событие обработано';
+    });
+    // Текст совпадает со слотом команды: команда не должна запуститься.
+    const query = { type: 'message_edited', user_id: '1', text: 'привет' };
+    const result = await bot.run('{{platformName}}', JSON.stringify(query));
+    assert.equal(result, 'ok');
+    assert.equal(edited, 1);
+    assert.deepEqual(calls, []);
+});
+
+test('{{Name}}Adapter: служебное событие без обработчика не запускает команды', async () => {
+    const { bot, calls } = createBot();
+    const query = { type: 'message_edited', user_id: '1', text: 'привет' };
+    const result = await bot.run('{{platformName}}', JSON.stringify(query));
+    assert.equal(result, 'ok');
+    assert.deepEqual(calls, []);
+});

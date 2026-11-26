@@ -10,6 +10,8 @@ import { soundProcessing } from './Sound';
 import { T_MAX_APP } from './constants';
 import { IMaxButtonObject, IMaxRequestContent } from './interfaces/IMaxPlatform';
 import { makeMaxApi } from './apiFacade';
+import { maxAttachments } from './attachments';
+import type { IAttachment } from '../../../core/interfaces/IAttachment';
 import { POLLING_REQUEST_MARGIN, describePollingError } from '../Base/polling';
 import {
     getChatText,
@@ -124,6 +126,11 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
      */
     #pollingMarker: number | null = null;
 
+    /** @inheritDoc */
+    getAttachments(controller: BotController): IAttachment[] {
+        return maxAttachments(controller);
+    }
+
     /**
      * API-фасад MAX для `controller.api` (медиа через `POST /uploads`,
      * ответ на callback). Подключается ядром через контракт `IPlatformAdapter`.
@@ -176,7 +183,7 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
         if (!this.appContext) {
             return false;
         }
-        const maxApi = new MaxRequest(this.appContext as AppContext);
+        const maxApi = new MaxRequest(this.appContext);
         return await maxApi.messagesDelete(String(ref.messageId));
     }
 
@@ -192,7 +199,7 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
         if (!this.appContext || controller.chatId == null) {
             return false;
         }
-        const maxApi = new MaxRequest(this.appContext as AppContext);
+        const maxApi = new MaxRequest(this.appContext);
         return await maxApi.sendAction(controller.chatId, 'typing_on');
     }
 
@@ -307,7 +314,7 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
      * ```
      */
     async getUpdates(signal: AbortSignal): Promise<unknown[] | null> {
-        const appContext = this.appContext as AppContext | undefined;
+        const appContext = this.appContext;
         const token = appContext?.appConfig.tokens[this.platformName]?.token;
         if (!appContext || !token) {
             appContext?.logError(
@@ -489,7 +496,7 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
     async #buildParams(controller: BotController): Promise<IMaxParams> {
         const keyboard = controller.isButtonsInit()
             ? controller.buttons.getButtons<IMaxButtonObject>((buttons) =>
-                  buttonProcessing(buttons, this.appContext as AppContext),
+                  buttonProcessing(buttons, this.appContext),
               )
             : null;
         const params: IMaxParams = {};

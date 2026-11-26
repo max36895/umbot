@@ -649,11 +649,31 @@ export class TelegramRequest {
      * - reply_markup: клавиатура в JSON
      * @returns Информация об отправленном документе или null при ошибке
      */
-    public async sendDocument(
+    public sendDocument(
         userId: TTelegramChatId,
         file: string,
+        params?: ITelegramParams | null,
+    ): Promise<ITelegramResult | null>;
+    /** @internal */
+    public sendDocument(
+        userId: TTelegramChatId,
+        file: string | File,
+        params?: Pick<ITelegramParams, 'caption'> | null,
+    ): Promise<ITelegramResult | null>;
+    public async sendDocument(
+        userId: TTelegramChatId,
+        file: string | File,
         params: ITelegramParams | null = null,
     ): Promise<ITelegramResult | null> {
+        if (typeof file !== 'string') {
+            const body = new FormData();
+            body.append('document', file);
+            if (params?.caption) {
+                body.append('caption', Text.resize(params.caption, TELEGRAM_CAPTION_MAX_LENGTH));
+            }
+            this.#request.post = body;
+            return this.call('sendDocument', userId);
+        }
         await this.#initPostFile('document', file);
         if (params) {
             this.#request.post = {

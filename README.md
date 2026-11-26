@@ -122,6 +122,10 @@ only when you need them.
 | [umbot-ydb-adapter](https://github.com/max36895/umbot-ydb-adapter)       | Yandex Database storage for skills and bots, including Yandex Cloud Functions  |
 | [umbot-wechat-adapter](https://github.com/max36895/umbot-wechat-adapter) | WeChat Official Account (Weixin)                                               |
 
+The full registry — versions, umbot compatibility, conformance status and the process for adding a package — is in the
+[ecosystem and plugin registry](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/ecosystem).
+A Slack adapter is in development and is not published yet.
+
 ```bash
 npm install umbot umbot-knex-adapter knex pg
 ```

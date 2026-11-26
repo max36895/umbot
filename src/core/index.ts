@@ -93,7 +93,7 @@ export {
     WELCOME_INTENT_SLOTS,
 } from './constants';
 export { ALL_EVENT_TYPES, isEventType } from './events';
-export type { TEventType } from './events';
+export type { IEventTypeRegistry, TEventType, TStandardEventType } from './events';
 export {
     CommandReg,
     type ICommandParam,

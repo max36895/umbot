@@ -430,6 +430,7 @@ export class ViberRequest {
      * @param params Дополнительные параметры:
      * - tracking_data: данные для отслеживания
      * - min_api_version: минимальная версия API
+     * - text: подпись к файлу (до 7000 символов)
      * - file_name: имя файла
      * - size: размер файла
      * @param sender Отправитель. Если не задан, используется sender из конфигурации
@@ -474,6 +475,8 @@ export class ViberRequest {
             }
             this.#request.post = {
                 ...params,
+                // Подпись к файлу: Viber показывает text и у медиасообщений.
+                ...(params.text ? { text: this.#resizeText(params.text, 'sendFile') } : {}),
                 receiver,
                 sender: normalizedSender,
                 type: 'file',

@@ -52,7 +52,7 @@ export class {{Name}}Adapter extends BasePlatformAdapter<I{{Name}}Query> {
     // TODO: лимит платформы, запросов в секунду (его использует middleware rateLimiter); null — без ограничения.
     limit: number | null = null;
     // TODO: добавьте события, которые адаптер выставляет в controller.eventType ('callback', 'photo', ...).
-    supportedEvents: readonly TEventType[] = ['message'];
+    supportedEvents: readonly TEventType[] = ['message', 'message_edited'];
 
     /**
      * Регистрирует адаптер и переносит токен конструктора в конфигурацию платформы.
@@ -93,6 +93,18 @@ export class {{Name}}Adapter extends BasePlatformAdapter<I{{Name}}Query> {
             // Адрес разговора: ядро строит из него ключ разговорной сессии
             // (состояние группы независимо от личного чата) и controller.messageRef.
             controller.chatId = query.chat_id;
+        }
+        if (query.type === 'message_edited') {
+            // Служебное событие: только обработчики bot.addEvent, без шагов,
+            // команд и fallback. Текст события намеренно заполняет userCommand —
+            // без флага команда по нему запустилась бы.
+            controller.eventType = 'message_edited';
+            controller.originalUserCommand = (query.text ?? '').trim();
+            controller.userCommand = controller.originalUserCommand.toLowerCase();
+            controller.messageId = query.message_id ?? 0;
+            controller.skipAutoReply = true;
+            controller.platformOptions.eventHandlersOnly = true;
+            return true;
         }
         if (query.type !== 'message') {
             // Событие без ответа всё равно должно получить HTTP 200, иначе платформа

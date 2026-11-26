@@ -1,10 +1,10 @@
 /**
  * Описание встроенных таблиц umbot для DB-адаптеров.
  *
- * Фреймворк хранит данные в трёх таблицах (коллекциях): `UsersData`, `ImageTokens`,
- * `SoundTokens`. Адаптер, которому нужна схема (SQL) или индексы (MongoDB), получает
- * это описание в `ensureSchema()` после подключения и создаёт недостающее сам —
- * разработчику не нужно заводить таблицы вручную.
+ * Фреймворк хранит данные в четырёх таблицах (коллекциях): `UsersData`, `ImageTokens`,
+ * `SoundTokens`, `DocumentTokens`. Адаптер, которому нужна схема (SQL) или индексы
+ * (MongoDB), получает это описание в `ensureSchema()` после подключения и создаёт
+ * недостающее сам — разработчику не нужно заводить таблицы вручную.
  *
  * @module models/db/schema
  */
@@ -63,8 +63,9 @@ export interface IDbTableSchema {
  * Встроенные таблицы umbot. Передаются в `IDatabaseAdapter.ensureSchema()` после
  * успешного подключения к базе.
  *
- * Описание синхронизировано с моделями `UsersData`, `ImageTokens`, `SoundTokens`
- * (имена таблиц, ключи, поля и правила длины); соответствие проверяется тестами.
+ * Описание синхронизировано с моделями `UsersData`, `ImageTokens`, `SoundTokens`,
+ * `DocumentTokens` (имена таблиц, ключи, поля и правила длины); соответствие
+ * проверяется тестами.
  *
  * @example
  * ```ts
@@ -109,5 +110,17 @@ export const DB_TABLES_SCHEMA: readonly IDbTableSchema[] = [
             platform: { type: 'string' },
         },
         indexes: [['platform', 'path']],
+    },
+    {
+        // Ключ — sha256 от платформы, получателя, имени и содержимого файла:
+        // отправка того же документа не загружает его повторно (см. sendUploadedDocument).
+        tableName: 'DocumentTokens',
+        primaryKeyName: 'id',
+        uniqueKeys: [],
+        fields: {
+            id: { type: 'string', maxLength: 150 },
+            token: { type: 'string', maxLength: 150 },
+        },
+        indexes: [],
     },
 ];

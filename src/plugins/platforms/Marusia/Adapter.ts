@@ -396,11 +396,7 @@ export class MarusiaAdapter extends BasePlatform<string | IMarusiaWebhookRequest
             response.buttons = controller.isButtonsInit()
                 ? (controller.buttons.getButtons(
                       (buttons: IButtonType[]) =>
-                          buttonProcessing(
-                              buttons,
-                              false,
-                              this.appContext as AppContext,
-                          ) as IMarusiaButton[],
+                          buttonProcessing(buttons, false, this.appContext) as IMarusiaButton[],
                   ) as IMarusiaButton[])
                 : [];
         }

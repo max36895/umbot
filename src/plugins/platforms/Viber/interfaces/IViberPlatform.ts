@@ -98,6 +98,9 @@ export interface IViberMessage {
      * Используется при type='file'
      */
     file_name?: string;
+
+    /** Размер вложения в байтах. */
+    size?: number;
     /**
      * Размер файла в байтах.
      * Используется при type='file'

@@ -606,11 +606,9 @@ bot.setAppConfig({
 `isLocalStorage`:
 
 ```ts
-bot.setAppConfig({
-    isLocalStorage: true, // Данные хранятся в локальном хранилище платформы (поддерживается голосовыми платформами)
-    // или
-    isLocalStorage: false, // данные хранятся в вашей БД (подключите адаптер: MongoAdapter и т.п.)
-});
+// true — локальное хранилище платформы (голосовые платформы);
+// false — ваша БД (подключите адаптер: MongoAdapter и т.п.)
+bot.setAppConfig({ isLocalStorage: true });
 ```
 
 > У чат-платформ (Telegram, VK, Max, Viber) локального хранилища нет: при

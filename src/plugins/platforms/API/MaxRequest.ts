@@ -315,7 +315,10 @@ export class MaxRequest {
      * @param type Тип загружаемого файла
      * @returns Информация о загруженном файле или null при ошибке
      */
-    public async upload(file: string, type: TMaxUploadFile): Promise<IMaxUploadFile | null> {
+    public upload(file: string, type: TMaxUploadFile): Promise<IMaxUploadFile | null>;
+    /** @internal */
+    public upload(file: File, type: 'file'): Promise<IMaxUploadFile | null>;
+    public async upload(file: string | File, type: TMaxUploadFile): Promise<IMaxUploadFile | null> {
         if (this.token) {
             // MAX сначала выдаёт временный upload URL, а файл принимается уже этим URL.
             this.#request.get = { type };
@@ -328,9 +331,15 @@ export class MaxRequest {
                 return null;
             }
 
-            this.#request.attach = file;
-            this.#request.attachName = 'data';
-            this.#request.isAttachContent = this.isAttachContent;
+            if (typeof file === 'string') {
+                this.#request.attach = file;
+                this.#request.attachName = 'data';
+                this.#request.isAttachContent = this.isAttachContent;
+            } else {
+                const body = new FormData();
+                body.append('data', file);
+                this.#request.post = body;
+            }
             this.#request.header = Request.HEADER_FORM_DATA;
             // Ответ сервера загрузки читаем текстом: для image/file это JSON
             // с token, а для audio/video — `retval` (не JSON), токен для них

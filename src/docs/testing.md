@@ -186,10 +186,10 @@ bot.addCommand('start', ['привет'], (_, ctx) => {
     ctx.text = 'Привет!';
 });
 
-// Для чат-платформ результат — 'ok' (отправка пропущена),
-// а текст ответа остаётся в контроллере
-await bot.simulate('привет', { platform: T_TELEGRAM });
-console.log(bot.getBotController()?.text); // 'Привет!'
+// Для чат-платформ результат — 'ok' (отправка пропущена);
+// текст ответа забирайте через withDetails
+const details = await bot.simulate('привет', { platform: T_TELEGRAM, withDetails: true });
+console.log(details.text); // 'Привет!'
 ```
 
 Параметры `simulate(query, options)`:
