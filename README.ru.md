@@ -22,6 +22,111 @@
 
 ---
 
+## Быстрый старт
+
+Для примеров ниже нужен **Node.js 22+**. Сам фреймворк поддерживает Node.js от 20.20.2.
+
+### 1. Получите ответ Алисы без регистрации навыка
+
+Сначала проверьте логику локально: аккаунт Яндекса, токены и сервер не нужны.
+
+```bash
+mkdir umbot-quickstart
+cd umbot-quickstart
+npm init -y
+npm install umbot
+```
+
+Создайте в этой папке файл `try.cjs`:
+
+```js
+const { BotTest } = require('umbot/test');
+const { AlisaAdapter } = require('umbot/plugins');
+
+const bot = new BotTest().use(new AlisaAdapter());
+
+bot.addCommand('hello', ['привет'], (_, ctx) => {
+    ctx.text = 'Привет! Это мой первый навык на umbot.';
+});
+
+async function main() {
+    const reply = await bot.simulate('привет');
+    console.log(reply.response.text);
+    await bot.close();
+}
+
+main().catch(() => {
+    console.error('Не удалось запустить локальный пример.');
+    process.exitCode = 1;
+});
+```
+
+Запустите его:
+
+```bash
+node try.cjs
+```
+
+Результат:
+
+```text
+Привет! Это мой первый навык на umbot.
+```
+
+`BotTest` создаёт запрос в формате Алисы и выполняет обработчик без обращения к платформе.
+Пример написан на JavaScript, чтобы первый запуск не требовал настройки TypeScript.
+Для диалога в терминале и автоматических тестов используйте
+[локальное тестирование](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing).
+
+### 2. Создайте TypeScript-проект навыка
+
+Откройте терминал в родительской папке для нового проекта и выполните:
+
+```bash
+npx umbot create echo
+cd echo
+npm install
+```
+
+Замените сгенерированный `src/index.ts` на:
+
+```ts
+import { Bot } from 'umbot';
+import { AlisaAdapter } from 'umbot/plugins';
+
+const bot = new Bot().use(new AlisaAdapter());
+
+bot.addCommand('hello', ['привет'], (_, ctx) => {
+    ctx.text = 'Привет! Я повторяю за вами.';
+});
+
+bot.addCommand('*', [], (_, ctx) => {
+    ctx.text = `Вы сказали: ${ctx.userCommand}`;
+});
+
+bot.start('localhost', 3000);
+```
+
+Сгенерированные файлы контроллера можно оставить: этот пример регистрирует команды напрямую.
+Из корня проекта выполните:
+
+```bash
+npm run build
+npm start
+```
+
+Сервер принимает запросы на `http://localhost:3000`. Для проверки в самой Алисе зарегистрируйте навык
+в [Яндекс Диалогах](https://dialogs.yandex.ru/developer), укажите публичный HTTPS-адрес сервера
+и откройте вкладку тестирования. При локальном запуске нужен HTTPS-туннель к порту 3000;
+пошаговый путь описан в [руководстве по отладке](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/getting-started#отладка).
+Для текстового навыка токен не нужен; загрузка собственных изображений и звуков настраивается отдельно.
+Нажмите **Ctrl+C** в терминале, чтобы остановить сервер.
+
+Для Telegram — [пошаговый пример с BotFather, `.env` и polling](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/README#2-run-your-bot-in-telegram).
+Для контроллеров, других платформ и публикации — [подробное руководство](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/getting-started).
+
+---
+
 ## Почему `umbot`?
 
 > Больше не нужно писать несколько версий одного приложения.  
@@ -175,60 +280,6 @@ const bot = new Bot()
 
 ---
 
-## 🚀 Быстрый старт
-
-Установите фреймворк:
-
-```bash
-npm install umbot
-```
-
-Создайте и запустите проект за пять команд:
-
-```bash
-npx umbot create echo
-cd echo
-npm i
-npm run build
-npm start
-```
-
-Поправьте файлы нужным вам образом.
-Например:
-
-```ts
-// index.ts
-import { Bot } from 'umbot';
-import { fullPlatforms } from 'umbot/plugins';
-import { EchoController } from './controller/EchoController';
-
-const bot = new Bot()
-    .use(fullPlatforms)
-    .setAppConfig({ json: './data', isLocalStorage: true })
-    .initBotController(EchoController);
-
-bot.start('localhost', 3000);
-```
-
-```ts
-// EchoController.ts
-import { BotController, WELCOME_INTENT_NAME } from 'umbot';
-
-export class EchoController extends BotController {
-    public action(intentName: string | null): void {
-        if (intentName === WELCOME_INTENT_NAME) {
-            this.text = 'Привет! Я повторяю за вами.';
-        } else {
-            this.text = `Вы сказали: ${this.userCommand}`;
-        }
-    }
-}
-```
-
-Протестируйте приложение, и в случае необходимости опубликуйте его.
-
-👉 [Подробное руководство по запуску](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/getting-started)
-
 ## Производительность
 
 В стресс-тестах на стандартном оборудовании (AMD Ryzen 5 5600G, Windows 10) фреймворк при 1003 командах показывает:
@@ -301,12 +352,14 @@ export class EchoController extends BotController {
 
 1. Откройте [редактор](https://flow.maxim-m.ru) в браузере
 2. Соберите логику бота на холсте
-3. Экспортируйте JSON-конфигурацию → скачайте `flow.json`
-4. Выполните:
+3. Откройте «Проверить и экспортировать», скачайте JSON-файл и скопируйте CLI-команду из диалога
+4. Выполните её в папке со скачанным файлом. Например, для `flow.json`:
     ```bash
     npx umbot create from-flow flow.json --output ./my-bot
     ```
-5. Готовый проект в папке `my-bot`
+5. Готовый проект в папке `my-bot`; следуйте инструкциям в его README.
+
+Имя JSON-файла зависит от названия проекта. Если оно отличается от `flow.json`, используйте имя скачанного файла.
 
 [Описание JSON-формата](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/json-format) — полная
 спецификация всех типов узлов, связей и правил генерации кода.

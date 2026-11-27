@@ -684,7 +684,9 @@ bot.addCommand('menu', ['меню', '/start'], (_, ctx) => menu.show(ctx));
 ### Serverless-деплой (Yandex Cloud Functions, AWS Lambda)
 
 В serverless вместо `bot.start()` используйте `bot.webhookEvent(body, headers, clientIp)`: он проверяет подпись
-вебхука и возвращает готовый `{ statusCode, body }` для облачной функции. Проект с готовым обработчиком и скриптом
+вебхука и возвращает готовый `{ statusCode, body, headers? }` для облачной функции. Для form-urlencoded и
+GET-challenge передайте четвёртым аргументом `{ method, url }` — включится тот же ingress, что у `webhookHandle`.
+Проект с готовым обработчиком и скриптом
 деплоя генерирует `npx umbot create from-flow flow.json --usecloud`; ручной обработчик — в
 [Развертывании](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment#serverless).
 

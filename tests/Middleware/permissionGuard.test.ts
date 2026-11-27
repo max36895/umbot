@@ -186,6 +186,66 @@ describe('permissionGuard middleware', () => {
             expect(permissionMap({ stats: 'stats:read' })(ctx)).toBe('stats:read');
             expect(permissionMap({ buy: 'billing:write' })(ctx)).toBeNull();
         });
+
+        /** Контекст с перехватом предупреждений: проверяется диагностика карты. */
+        function ctxWithWarnings(): { ctx: BaseBotController; warnings: string[] } {
+            const warnings: string[] = [];
+            const appContext = new AppContext();
+            appContext.setLogger({
+                log: () => {},
+                error: () => {},
+                warn: (message) => warnings.push(String(message)),
+            });
+            const ctx = new BaseBotController(appContext);
+            addCommands(appContext);
+            return { ctx, warnings };
+        }
+
+        it('ключ-опечатка: предупреждение о правиле, которое не сработает', () => {
+            const { ctx, warnings } = ctxWithWarnings();
+            ctx.userCommand = 'статистика';
+
+            expect(permissionMap({ statz: 'stats:read' })(ctx)).toBeNull();
+            expect(
+                warnings.some((line) => line.includes('permissionMap') && line.includes('statz')),
+            ).toBe(true);
+        });
+
+        it('команда только по регулярке: предупреждение, что правило не сработает', () => {
+            const { ctx, warnings } = ctxWithWarnings();
+            ctx.appContext.command.addCommand('digits', [/^\d+$/], () => {});
+            ctx.userCommand = '42';
+
+            expect(permissionMap({ digits: 'digits:read' })(ctx)).toBeNull();
+            expect(
+                warnings.some(
+                    (line) => line.includes('permissionMap') && line.includes('"digits"'),
+                ),
+            ).toBe(true);
+        });
+
+        it('корректные ключи не дают предупреждений', () => {
+            const { ctx, warnings } = ctxWithWarnings();
+            ctx.userCommand = 'статистика';
+
+            expect(permissionMap({ stats: 'stats:read', buy: 'billing:write' })(ctx)).toBe(
+                'stats:read',
+            );
+            expect(warnings).toEqual([]);
+        });
+
+        it('проверка карты выполняется один раз, а не на каждом запросе', () => {
+            const { ctx, warnings } = ctxWithWarnings();
+            const required = permissionMap({ statz: 'stats:read' });
+            ctx.userCommand = 'статистика';
+
+            required(ctx);
+            required(ctx);
+            required(ctx);
+
+            const mapWarnings = warnings.filter((line) => line.includes('permissionMap'));
+            expect(mapWarnings).toHaveLength(1);
+        });
     });
 
     it('отказ пишется в лог с недостающими разрешениями', async () => {
@@ -240,6 +300,7 @@ describe('permissionGuard middleware', () => {
             },
         } as unknown as IPlatformAdapter;
         const bot = new Bot()
+            .setLogger({ log: jest.fn(), error: jest.fn(), warn: jest.fn() })
             .use(echo)
             .use(
                 permissionGuard({

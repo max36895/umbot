@@ -153,6 +153,15 @@ describe('umbot add: файлы проекта', () => {
         expect(res.hint).toContain('bot.use(new DiscordAdapter(discordToken));');
         const adapter = readFileSync(join(dir, 'src/platforms/DiscordAdapter.ts'), 'utf8');
         expect(adapter).toContain("platformName = 'discord';");
+        // Каркас показывает и опциональные возможности, а не только базовый текст.
+        expect(adapter).toContain('getAttachments');
+        expect(adapter).toContain('makeAttachment');
+        // IAttachment экспортируется из umbot/plugins, а не из umbot: пример
+        // должен компилироваться после раскомментирования.
+        expect(adapter).toContain("import type { IAttachment } from 'umbot/plugins';");
+        expect(adapter).toContain('sendEphemeral');
+        expect(adapter).not.toMatch(/sendEphemeral\([^]*?return this\.send\(/);
+        expect(adapter).toContain('handleIngress');
         expect(adapter).not.toMatch(/\{\{\w+\}\}/);
     });
 

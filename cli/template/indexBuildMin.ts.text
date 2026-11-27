@@ -25,4 +25,4 @@ const config = {
     plugins: [fullPlatforms, new FileAdapter()] // Замените FileAdapter на свой адаптер для работы с базой данных
 };
 const mode = 'prod';// Режим работы приложения: prod соответствует strict_prod (проверка ReDoS-регулярок, без отладочной информации). (prod, dev, dev-online)
-run(config, mode);
+run(config, mode, {{hostname}}, {{port}});

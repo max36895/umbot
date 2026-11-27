@@ -47,7 +47,7 @@
   первый же запрос упадёт с ошибкой «таблица не существует». Готовые реализации, на которые можно опереться, —
   внешние пакеты [umbot-knex-adapter](https://github.com/max36895/umbot-knex-adapter) (SQL через Knex.js) и
   [umbot-ydb-adapter](https://github.com/max36895/umbot-ydb-adapter) (YDB). Полный список — в
-  [реестре экосистемы](../ecosystem.md).
+  [реестре экосистемы](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/ecosystem).
 
 `ensureSchema` получает `DB_TABLES_SCHEMA` (экспортируется из `umbot`), а следом — таблицы приложения из
 `appConfig.dbTables`, если они заданы: имя таблицы, первичный ключ, `uniqueKeys`,

@@ -199,12 +199,11 @@ describe('MaxRequest', () => {
     });
 
     describe('attachment.not.ready', () => {
-        const notReady = {
-            ok: false,
-            status: 400,
-            text: async (): Promise<string> =>
+        const notReady = (): Response =>
+            new Response(
                 '{"code":"attachment.not.ready","message":"Key: errors.process.attachment.file.not.processed"}',
-        };
+                { status: 400 },
+            );
         const sent = {
             ok: true,
             json: async (): Promise<Record<string, unknown>> => ({
@@ -219,8 +218,8 @@ describe('MaxRequest', () => {
             jest.useFakeTimers();
             try {
                 (global.fetch as jest.Mock)
-                    .mockResolvedValueOnce(notReady)
-                    .mockResolvedValueOnce(notReady)
+                    .mockResolvedValueOnce(notReady())
+                    .mockResolvedValueOnce(notReady())
                     .mockResolvedValueOnce(sent);
                 const promise = max.messagesSend(909_101, 'С картинкой', attachments);
                 await jest.advanceTimersByTimeAsync(500);
@@ -240,7 +239,7 @@ describe('MaxRequest', () => {
         it('после 3 повторов сдаётся и логирует ошибку', async () => {
             jest.useFakeTimers();
             try {
-                (global.fetch as jest.Mock).mockResolvedValue(notReady);
+                (global.fetch as jest.Mock).mockImplementation(async () => notReady());
                 const promise = max.messagesSend(909_102, 'С картинкой', attachments);
                 await jest.advanceTimersByTimeAsync(3500);
                 expect(await promise).toBeNull();
@@ -253,7 +252,7 @@ describe('MaxRequest', () => {
         });
 
         it('без вложений ошибку не повторяет', async () => {
-            (global.fetch as jest.Mock).mockResolvedValueOnce(notReady);
+            (global.fetch as jest.Mock).mockResolvedValueOnce(notReady());
             expect(await max.messagesSend(909_103, 'Только текст')).toBeNull();
             expect(global.fetch).toHaveBeenCalledTimes(1);
         });

@@ -9,7 +9,7 @@
  * как неуспех.
  */
 import { createPlugin } from '../core';
-import { extractRetryAfterSeconds } from '../api/request/PlatformError';
+import { extractRetryAfterSeconds, parseRetryAfterHeader } from '../api/request/PlatformError';
 import type { AppContext, IPluginFn, THttpClient } from '../core';
 
 /**
@@ -79,9 +79,10 @@ interface IResolvedRetryOptions {
  * Он оборачивает клиент, установленный на момент подключения: меняйте
  * `appContext.httpClient` до `bot.use(outboundRetry())`, иначе обёртка
  * останется на прежнем клиенте и повтора не будет.
- * При остановке бота (`bot.close()`) идущий повтор дожидается своей паузы
- * (до `maxDelayMs` на попытку) и завершает текущую отправку — держите
- * `maxDelayMs` умеренным, если ответы вебхука не должны задерживаться надолго.
+ * Пауза повтора живёт в бюджете вызова: сигнал `Request` (тайм-аут `maxTimeQuery`
+ * или остановка бота) прерывает её, и вызывающий получает последний отказ платформы
+ * — 429 с `retry_after` в теле, а не ошибку тайм-аута. Держите `maxDelayMs`
+ * умеренным, если ответы вебхука не должны задерживаться надолго.
  *
  * @param options Пределы попыток и пауз
  * @returns Плагин для `bot.use()`
@@ -178,6 +179,11 @@ function makeRetryClient(
     options: IResolvedRetryOptions,
 ): TRetryWrappedClient {
     const wrapped = (async (url: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
+        // Сигнал вызова — это бюджет времени Request (AbortSignal.timeout по
+        // maxTimeQuery) вместе с отменой бота. Пауза повтора не должна пережить
+        // его: иначе повтор уйдёт с уже отменённым сигналом, а вызывающий получит
+        // TimeoutError вместо отказа платформы (например, 429 с retry_after).
+        const signal = init?.signal ?? undefined;
         let attempt = 1;
         for (;;) {
             let response: Response;
@@ -190,12 +196,16 @@ function makeRetryClient(
                 // (ошибка кода вызывающего) повтором не лечатся.
                 if (
                     attempt >= options.maxAttempts ||
-                    init?.signal?.aborted ||
+                    signal?.aborted ||
                     !(e instanceof TypeError)
                 ) {
                     throw e;
                 }
-                await waitBeforeRetry(backoffDelayMs(attempt, options));
+                if (!(await waitBeforeRetry(backoffDelayMs(attempt, options), signal))) {
+                    // Бюджет вызова истёк во время паузы — исходная ошибка остаётся
+                    // ответом вызывающему, повторять её уже нечем.
+                    throw e;
+                }
                 attempt += 1;
                 continue;
             }
@@ -208,7 +218,14 @@ function makeRetryClient(
                 // раньше её просьбы повторять нельзя, отказ возвращается как есть.
                 return response;
             }
-            await waitBeforeRetry(delayMs);
+            if (!(await waitBeforeRetry(delayMs, signal))) {
+                // Пауза не влезла в оставшийся бюджет запроса: отдаём отказ платформы
+                // (429 с retry_after), чтобы вызывающий код сам решил, когда повторять.
+                return response;
+            }
+            // Повтор: тело отказа прочитано через clone() и больше не нужно —
+            // освобождаем поток, иначе сокет держится до сборки мусора.
+            response.body?.cancel().catch(() => undefined);
             attempt += 1;
         }
     }) as TRetryWrappedClient;
@@ -241,16 +258,7 @@ async function rateLimitDelayMs(
  * @returns Пауза в мс; `null` — заголовка нет или он не разобран
  */
 function retryAfterHeaderMs(response: Response): number | null {
-    const header = response.headers?.get('retry-after');
-    if (!header) {
-        return null;
-    }
-    const seconds = Number(header);
-    if (Number.isFinite(seconds)) {
-        return Math.max(0, seconds * 1000);
-    }
-    const dateMs = Date.parse(header);
-    return Number.isNaN(dateMs) ? null : Math.max(0, dateMs - Date.now());
+    return parseRetryAfterHeader(response.headers?.get('retry-after') ?? undefined);
 }
 
 /**
@@ -280,13 +288,30 @@ function backoffDelayMs(attempt: number, options: IResolvedRetryOptions): number
 }
 
 /**
- * Ждёт паузу повтора. Таймер без `unref()`, как и очередь отправок `BasePlatform`:
- * отправку ждёт вызывающий код (рассылка, ответ вебхука), и процесс не должен
- * завершиться, пока сообщение не доставлено или не исчерпаны попытки. Пауза
- * ограничена потолком, поэтому задержка выхода ограничена сверху.
+ * Ждёт паузу повтора, прерываясь сигналом вызова.
+ *
+ * Таймер без `unref()`, как и очередь отправок `BasePlatform`: отправку ждёт
+ * вызывающий код (рассылка, ответ вебхука), и процесс не должен завершиться,
+ * пока сообщение не доставлено или не исчерпаны попытки. Сигнал снимает паузу
+ * сразу: бюджет вызова (`AbortSignal.timeout`) или остановка бота важнее повтора.
+ *
+ * @param ms Длительность паузы
+ * @param signal Сигнал вызова; уже сработавший — пауза не начинается
+ * @returns `true` — пауза выдержана, `false` — сигнал сработал раньше
  */
-function waitBeforeRetry(ms: number): Promise<void> {
+function waitBeforeRetry(ms: number, signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) {
+        return Promise.resolve(false);
+    }
     return new Promise((resolve) => {
-        setTimeout(resolve, ms);
+        const onAbort = (): void => {
+            clearTimeout(timer);
+            resolve(false);
+        };
+        const timer = setTimeout(() => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve(true);
+        }, ms);
+        signal?.addEventListener('abort', onAbort, { once: true });
     });
 }

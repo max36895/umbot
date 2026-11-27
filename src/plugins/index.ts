@@ -354,7 +354,13 @@ export type {
     TI18nEntry,
 } from './createI18n';
 
-export { downloadAttachmentFile, getAttachments } from './attachments';
+export {
+    asNumber,
+    asString,
+    downloadAttachmentFile,
+    getAttachments,
+    makeAttachment,
+} from './attachments';
 export type { IAttachment, IAttachmentDownloadOptions, TAttachmentKind } from './attachments';
 
 export { sendDocument } from './sendDocument';

@@ -6,7 +6,12 @@ export type {
     IAttachmentDownloadOptions,
     TAttachmentKind,
 } from '../core/interfaces/IAttachment';
-export { downloadAttachmentFile } from './platforms/Base/attachmentFile';
+export {
+    asNumber,
+    asString,
+    downloadAttachmentFile,
+    makeAttachment,
+} from './platforms/Base/attachmentFile';
 
 /**
  * Возвращает нормализованные вложения текущего запроса.

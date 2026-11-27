@@ -29,6 +29,7 @@ import {
     TFormContext,
     TPlugin,
     TRunResult,
+    TTurnConcurrencyMode,
 } from './interfaces/IBot';
 
 import {
@@ -40,8 +41,16 @@ import {
 } from './utils/CommandReg';
 import { isEventType, type TEventType } from './events';
 import { MemorySessionStorage } from './utils/MemorySessionStorage';
-import { DeliveryDedup, type IDelivery, type IDuplicateDelivery } from './utils/DeliveryDedup';
-import { UserQueues, type IUserQueueEntry } from './utils/UserQueues';
+import { DeliveryDedup } from './utils/DeliveryDedup';
+import type {
+    ICoordinationProviders,
+    IDeliveryDedup,
+    IDeliveryHandle,
+    ITurnQueue,
+    TDeliveryAcceptance,
+} from './interfaces/ICoordination';
+import { USER_QUEUE_MAX_DEPTH, USER_QUEUE_MAX_WAIT, UserQueues } from './utils/UserQueues';
+import { TurnQueueContext } from './utils/TurnQueueContext';
 import { PollingRunner } from './utils/PollingRunner';
 import { BotBadRequestError } from './utils/errors';
 import { WebhookServer } from './utils/WebhookServer';
@@ -60,7 +69,7 @@ import {
     normalizeWebhookHeaders,
     type IRequestData,
 } from './utils/http';
-import { IncomingMessage, ServerResponse, type Server } from 'node:http';
+import { IncomingMessage, ServerResponse, type IncomingHttpHeaders, type Server } from 'node:http';
 import type { BotController, IControllerApi, IPlatformData, IUserData } from '../controller';
 import { AppContext, T_AUTO } from './AppContext';
 import {
@@ -105,7 +114,7 @@ interface IWebhookExchange {
     query: TBotContent;
     receiptMs: number;
     startTimer: number;
-    delivery: IDelivery | null;
+    delivery: IDeliveryHandle | null;
     serverError: boolean;
     queryParsed: boolean;
     acked: boolean;
@@ -133,7 +142,46 @@ export interface IWebhookEventResult {
      * Тело ответа платформы или `null`, если ответ отсутствует.
      */
     body: TRunResult | null;
+    /**
+     * Заголовки ответа, если их задал ingress-хук (`IIngressAck.headers`):
+     * например, `Content-Type` для challenge-ответа.
+     */
+    headers?: Record<string, string>;
 }
+
+/**
+ * Опции `webhookEvent` для serverless-события с HTTP-метаданными.
+ *
+ * Передача объекта включает ingress-путь: `handleIngress` адаптеров получает
+ * метод, URL, заголовки и исходные байты тела. Без опций `webhookEvent`
+ * разбирает тело как JSON.
+ *
+ * @example
+ * ```ts
+ * declare const bot: Bot;
+ *
+ * const event = {
+ *     body: 'payload=%7B%22message%22%3A%7B%22text%22%3A%22hi%22%7D%7D',
+ *     headers: { 'content-type': 'application/x-www-form-urlencoded' },
+ *     httpMethod: 'POST',
+ *     url: '/webhook',
+ * };
+ * const result = await bot.webhookEvent(event.body, event.headers, '203.0.113.10', {
+ *     method: event.httpMethod,
+ *     url: event.url,
+ * });
+ * ```
+ */
+export interface IWebhookEventOptions {
+    /** HTTP-метод исходного запроса; по умолчанию `POST` */
+    method?: string;
+    /** URL исходного запроса с query-строкой; по умолчанию `/` */
+    url?: string;
+}
+
+/** Итог ingress для webhookEvent: готовый ответ или продолжение pipeline. */
+type TWebhookEventIngressResult =
+    { response: IWebhookEventResult } | { ingress: Awaited<ReturnType<typeof routeIngress>> };
 
 /**
  * Максимальная длина пользовательской команды, урезанная до 7000 символов
@@ -538,11 +586,12 @@ export class Bot<
     readonly #pendingDestroys = new Set<Promise<void>>();
 
     /**
-     * Очереди запросов пользователей: запросы одного пользователя выполняются
+     * Очередь запросов разговоров: запросы одного ключа сессии выполняются
      * по очереди — иначе параллельные апдейты читают один и тот же userData,
-     * и сохраняется только последний.
+     * и сохраняется только последний. По умолчанию — in-memory `UserQueues`,
+     * заменяется через {@link Bot.setCoordination}.
      */
-    readonly #userQueues: UserQueues;
+    #turnQueue: ITurnQueue;
 
     /**
      * Фабрики API-фасада по адаптеру: одна на адаптер, а не новое замыкание
@@ -554,10 +603,16 @@ export class Bot<
     >();
 
     /**
-     * Дедупликация доставок вебхуков: повтор той же доставки (платформа не
-     * дождалась ответа) подтверждается без повторного выполнения логики.
+     * Дедупликация доставок вебхуков. По умолчанию — in-memory `DeliveryDedup`,
+     * заменяется через {@link Bot.setCoordination}.
      */
-    readonly #deliveryDedup: DeliveryDedup;
+    #deliveryDedup: IDeliveryDedup;
+
+    /**
+     * Координация уже использовалась запросом: замена провайдеров после этого
+     * потеряла бы задачи и соединения, поэтому `setCoordination` её отклоняет.
+     */
+    #coordinationUsed = false;
 
     /**
      * Регистрирует операцию в реестре close(). Запись удаляется после
@@ -665,21 +720,8 @@ export class Bot<
     constructor(type?: TAppType, botController?: TBotControllerClass<TUserData, TPlatformState>) {
         this.#botControllerClass = this.#getBotController(botController);
         this.#appContext = new AppContext();
-        this.#deliveryDedup = new DeliveryDedup();
-        // Контроллер приводим обратно к дженерикам Bot: TQueueRunner типизирован
-        // базовым BotController, чтобы не ломать совместимость Bot<T> с plugin(bot)
-        // (см. TQueueRunner). UserQueues контроллер только пробрасывает.
-        this.#userQueues = new UserQueues(
-            (controller, platformClass, appType, entry, sessionKey) =>
-                this.#runApp(
-                    controller as BotController<TUserData, TPlatformState>,
-                    platformClass,
-                    appType,
-                    entry,
-                    sessionKey,
-                ),
-            this.#appContext,
-        );
+        this.#deliveryDedup = new DeliveryDedup(this.#appContext);
+        this.#turnQueue = new UserQueues();
         this.#defaultAppType = type || T_AUTO;
     }
 
@@ -1629,6 +1671,48 @@ export class Bot<
     }
 
     /**
+     * Заменяет координацию между инстансами: дедупликацию доставок и очередь
+     * разговоров.
+     *
+     * По умолчанию обе реализации живут в памяти процесса. Для нескольких
+     * реплик или serverless подключите внешние `IDeliveryDedup`/`ITurnQueue`
+     * (Redis, БД, общий сервис). Готовых реализаций в пакете нет — контракт
+     * описан в документации, реализации делаются отдельными проектами.
+     *
+     * Вызывайте до первого запроса: после начала работы провайдеры не меняются,
+     * иначе потеряются ожидающие задачи и соединения. `null` возвращает
+     * встроенную in-memory реализацию.
+     *
+     * @param providers Провайдеры координации
+     * @returns Текущий экземпляр Bot для цепочки вызовов
+     * @throws {Error} Если запрос уже обрабатывался или начат `close()`
+     *
+     * @example
+     * ```ts
+     * declare const bot: Bot;
+     * declare const deliveryDedup: IDeliveryDedup;
+     * declare const turnQueue: ITurnQueue;
+     *
+     * bot.setCoordination({ deliveryDedup, turnQueue });
+     * ```
+     */
+    public setCoordination(providers: ICoordinationProviders): this {
+        if (this.#closing || this.#coordinationUsed) {
+            throw new Error(
+                'Bot.setCoordination(): провайдеры задаются до первого запроса — ' +
+                    'замена во время работы потеряет ожидающие задачи и соединения.',
+            );
+        }
+        if (providers.deliveryDedup !== undefined) {
+            this.#deliveryDedup = providers.deliveryDedup ?? new DeliveryDedup(this.#appContext);
+        }
+        if (providers.turnQueue !== undefined) {
+            this.#turnQueue = providers.turnQueue ?? new UserQueues();
+        }
+        return this;
+    }
+
+    /**
      * Возвращает контекст приложения — центральный объект для расширенной настройки фреймворка.
      *
      * **Когда использовать:**
@@ -2222,7 +2306,7 @@ export class Bot<
      * @param botController - Контроллер с бизнес-логикой приложения
      * @param platformClass - Экземпляр адаптера платформы, который будет подготавливать корректный ответ в зависимости от платформы
      * @param appType - Тип приложения
-     * @param queueEntry - Запись очереди пользователя: освобождается по завершении запроса
+     * @param release - Запись очереди пользователя: освобождается по завершении запроса
      * @param sessionKey - Ключ разговорной сессии запроса (`#getSessionKey`): он же
      *   ключ memory-сессии и записи БД
      */
@@ -2230,7 +2314,7 @@ export class Bot<
         botController: BotController<TUserData, TPlatformState>,
         platformClass: IPlatformAdapter,
         appType: TAppType,
-        queueEntry: IUserQueueEntry | null,
+        release: (() => void | Promise<void>) | null,
         sessionKey: string | null,
     ): Promise<TRunResult> {
         this.#activeOperations++;
@@ -2318,10 +2402,38 @@ export class Bot<
         } finally {
             // Очередь освобождается до того, как вызывающий код получит ответ:
             // следующий запрос пользователя пойдёт без ожидания.
-            if (queueEntry !== null && queueEntry.owner === botController) {
-                queueEntry.owner = null;
+            const released = this.#releaseTurn(release);
+            if (isPromise(released)) {
+                await released;
             }
             this.#finishOperation();
+        }
+    }
+
+    /**
+     * Освобождает слот очереди после запроса. Синхронная для in-memory очереди:
+     * промис возвращается только внешнему провайдеру. Ошибка логируется и не
+     * подменяет результат запроса.
+     * @param release Функция освобождения или `null`, если очередь не использовалась
+     * @returns Промис, если провайдер освобождает слот асинхронно
+     */
+    #releaseTurn(release: (() => void | Promise<void>) | null): void | Promise<void> {
+        if (release === null) {
+            return;
+        }
+        try {
+            const released = release();
+            if (isPromise(released)) {
+                return released.catch((error: unknown) => {
+                    this.#appContext.logError('Bot: очередь не смогла освободить слот разговора.', {
+                        error,
+                    });
+                });
+            }
+        } catch (error) {
+            this.#appContext.logError('Bot: очередь не смогла освободить слот разговора.', {
+                error,
+            });
         }
     }
 
@@ -3037,12 +3149,78 @@ export class Bot<
         }
         // Ключ вычисляется после setQueryData: адаптер уже заполнил chatId/threadId.
         const sessionKey = this.#getSessionKey(botController);
-        return this.#userQueues.run(
-            botController,
-            platformClass,
-            botController.appType as string,
+        const appType = botController.appType as string;
+        this.#coordinationUsed = true;
+        if (sessionKey === null || sessionKey === '') {
+            return this.#runApp(botController, platformClass, appType, null, sessionKey);
+        }
+        return this.#enqueueTurn(botController, platformClass, appType, sessionKey);
+    }
+
+    /**
+     * Ставит запрос в очередь разговора. Режим и пределы считаются здесь:
+     * голосовая поправка зависит от адаптера, а очередь остаётся заменяемой.
+     * @param botController Контроллер запроса
+     * @param platformClass Адаптер платформы
+     * @param appType Тип платформы
+     * @param sessionKey Ключ разговорной сессии (непустой)
+     * @returns Промис ответа платформы
+     */
+    #enqueueTurn(
+        botController: BotController<TUserData, TPlatformState>,
+        platformClass: IPlatformAdapter,
+        appType: TAppType,
+        sessionKey: string,
+    ): Promise<TRunResult> {
+        const concurrency = this.#appContext.appConfig.turnConcurrency;
+        // Срок ответа читается один раз: голосовые адаптеры возвращают константу,
+        // но повторный вызов в #getTurnWait — лишняя работа на каждом запросе.
+        const responseTimeout = platformClass.getResponseTimeout?.() ?? null;
+        const mode: TTurnConcurrencyMode =
+            responseTimeout !== null ? 'wait' : (concurrency?.mode ?? 'wait');
+        const context = new TurnQueueContext(
+            appType,
             sessionKey,
+            mode,
+            this.#getTurnWait(
+                platformClass,
+                botController,
+                responseTimeout,
+                concurrency?.maxWait ?? USER_QUEUE_MAX_WAIT,
+            ),
+            concurrency?.maxQueue ?? USER_QUEUE_MAX_DEPTH,
+            this.#appContext,
+            platformClass,
         );
+        return this.#turnQueue.run(context, (release) =>
+            this.#runApp(botController, platformClass, appType, release, sessionKey),
+        );
+    }
+
+    /**
+     * Сколько запрос ждёт предыдущий запрос того же разговора (режим `'wait'`).
+     *
+     * Без срока ответа у платформы — `turnConcurrency.maxWait`. Если платформа ждёт
+     * ответ ограниченное время (`getResponseTimeout`, голосовые платформы), на ожидание
+     * уходит не больше половины оставшегося времени: вторая половина остаётся на запрос.
+     *
+     * @param adapter Адаптер платформы запроса
+     * @param controller Контроллер запроса (время начала обработки)
+     * @param responseTimeout Срок ответа платформы (`getResponseTimeout`), уже прочитанный
+     * @param configured Настроенный предел ожидания
+     * @returns Предел ожидания, мс; `0` — не ждать
+     */
+    #getTurnWait(
+        adapter: IPlatformAdapter,
+        controller: BotController,
+        responseTimeout: number | null,
+        configured: number,
+    ): number {
+        if (responseTimeout === null) {
+            return configured;
+        }
+        const remaining = responseTimeout - adapter.getProcessingTime(controller);
+        return Math.max(0, Math.min(configured, remaining / 2));
     }
 
     #parseContent(content: TBotContent): TBotContent {
@@ -3340,6 +3518,7 @@ export class Bot<
                 );
             }
             if (exchange.appType && exchange.adapter) {
+                this.#coordinationUsed = true;
                 const acceptance = this.#deliveryDedup.accept(
                     exchange.adapter,
                     exchange.query,
@@ -3366,16 +3545,16 @@ export class Bot<
         } finally {
             (clientAbort as WebhookClientSignal | null)?.dispose();
             exchange.ackContext?.dispose();
-            this.#deliveryDedup.finish(exchange.delivery, !exchange.serverError);
+            const finished = this.#finishDelivery(exchange.delivery, !exchange.serverError);
+            if (isPromise(finished)) {
+                await finished;
+            }
             this.#finishOperation();
         }
     }
 
     /** Фиксирует принятую доставку либо завершает повтор готовым подтверждением. */
-    #acceptWebhookDelivery(
-        exchange: IWebhookExchange,
-        accepted: IDelivery | IDuplicateDelivery | null,
-    ): boolean {
+    #acceptWebhookDelivery(exchange: IWebhookExchange, accepted: TDeliveryAcceptance): boolean {
         if (accepted && 'duplicate' in accepted) {
             this.#sendAckResponse(
                 exchange.req,
@@ -3530,7 +3709,7 @@ export class Bot<
         context.promise
             .then((allowed) => {
                 exchange.acked = true;
-                this.#deliveryDedup.setDeliveryAck(delivery, allowed);
+                this.#ackDelivery(delivery, allowed);
                 if (this.#appContext.usedMetric) {
                     this.#appContext.logMetric(EMetric.WEBHOOK_ACK_EARLY, 1, { appType });
                 }
@@ -3542,6 +3721,54 @@ export class Bot<
                 });
             });
         return context;
+    }
+
+    /**
+     * Сохраняет ранний ack у провайдера дедупликации. Ответ уже отправляется,
+     * поэтому ошибка асинхронного провайдера только логируется.
+     * @param delivery Дескриптор доставки
+     * @param ack Разрешённое раннее подтверждение
+     */
+    #ackDelivery(delivery: IDeliveryHandle | null, ack: IAckEarly): void {
+        try {
+            const stored = this.#deliveryDedup.setDeliveryAck(delivery, ack);
+            if (isPromise(stored)) {
+                // Запись ack должна завершиться до destroy провайдера в close().
+                void this.#track(
+                    stored.catch((error: unknown) => {
+                        this.#appContext.logError(
+                            'Bot: дедупликация не сохранила ранний ack доставки.',
+                            { error },
+                        );
+                    }),
+                );
+            }
+        } catch (error) {
+            this.#appContext.logError('Bot: дедупликация не сохранила ранний ack доставки.', {
+                error,
+            });
+        }
+    }
+
+    /**
+     * Сообщает провайдеру дедупликации исход доставки. Ошибка не должна
+     * подменять ответ платформе или ломать batch.
+     * @param delivery Дескриптор доставки
+     * @param processed `false` — сбой сервера, повтор обрабатывается заново
+     */
+    #finishDelivery(delivery: IDeliveryHandle | null, processed: boolean): void | Promise<void> {
+        try {
+            const finished = this.#deliveryDedup.finish(delivery, processed);
+            if (isPromise(finished)) {
+                return finished.catch((error: unknown) => {
+                    this.#appContext.logError('Bot: дедупликация не сохранила исход доставки.', {
+                        error,
+                    });
+                });
+            }
+        } catch (error) {
+            this.#appContext.logError('Bot: дедупликация не сохранила исход доставки.', { error });
+        }
     }
 
     /** Завершает метрики и отправляет результат, если ранний ack ещё не занял ответ. */
@@ -3782,6 +4009,7 @@ export class Bot<
                 );
                 continue;
             }
+            this.#coordinationUsed = true;
             const accepted = await this.#deliveryDedup.acceptEvent(adapter, event, clientAbort);
             if (accepted && 'duplicate' in accepted) {
                 if (accepted.respond === null || accepted.respond.statusCode >= 400) {
@@ -3793,12 +4021,18 @@ export class Bot<
             }
             try {
                 await this.#runRequest(appType, event, auth, clientIp);
-                this.#deliveryDedup.finish(accepted, true);
+                const finished = this.#finishDelivery(accepted, true);
+                if (isPromise(finished)) {
+                    await finished;
+                }
             } catch (error) {
                 if (error instanceof BotBadRequestError) {
                     // Некорректное событие: повтор бесполезен, доставка
                     // считается обработанной.
-                    this.#deliveryDedup.finish(accepted, true);
+                    const rejected = this.#finishDelivery(accepted, true);
+                    if (isPromise(rejected)) {
+                        await rejected;
+                    }
                     this.#appContext.logWarn(
                         `Bot:batch(): событие конверта платформы "${appType}" отклонено как некорректное: ${error.message}`,
                         { platform: appType, error },
@@ -3808,7 +4042,10 @@ export class Bot<
                 // Временная ошибка: запись дедупликации забывается —
                 // повтор доставит событие заново. Соседние события не
                 // останавливаются.
-                this.#deliveryDedup.finish(accepted, false);
+                const failed = this.#finishDelivery(accepted, false);
+                if (isPromise(failed)) {
+                    await failed;
+                }
                 retryable++;
                 if (this.#appContext.usedMetric) {
                     this.#appContext.logMetric(EMetric.TURN_BATCH_FAILED, 1, {
@@ -3839,59 +4076,200 @@ export class Bot<
      * - Приложение разворачивается как serverless-функция (Yandex Cloud Functions, AWS Lambda и т.п.),
      *   где нет нативных `IncomingMessage`/`ServerResponse` для {@link webhookHandle}.
      *
-     * @param {string | object | null} data - Тело запроса. Рекомендуется передавать сырую строку
-     *        (как она пришла от платформы), чтобы проверка подписи (HMAC) считалась от исходного тела.
+     * @param {string | Buffer | object | null} data - Тело запроса. Рекомендуется передавать сырую
+     *        строку или `Buffer` (как пришло от платформы), чтобы проверка подписи (HMAC) считалась
+     *        от исходных байтов. `Buffer` нужен, если serverless-платформа отдаёт тело в base64.
      * @param {Record<string, unknown>} [headers] - Заголовки запроса (для проверки подписи и авторизации).
      *        Регистр имён не важен: они приводятся к нижнему регистру (serverless-платформы
      *        передают заголовки как `X-Telegram-Bot-Api-Secret-Token`).
      * @param {string} [clientIp] - IP-адрес клиента (опционально, для middleware и логирования).
-     * @returns {Promise<IWebhookEventResult>} Объект с HTTP-статусом и телом ответа для возврата из cloud-функции.
+     * @param {IWebhookEventOptions} [options] - HTTP-метод и URL исходного запроса. Передача объекта
+     *        включает ingress-путь (`handleIngress`): form-urlencoded, GET-challenge, подпись по байтам.
+     *        Без опций тело разбирается как JSON.
+     * @returns {Promise<IWebhookEventResult>} Объект с HTTP-статусом, телом и заголовками ответа
+     *          (заголовки задаёт ingress-хук, например для challenge).
+     *
+     * @remarks
+     * Ранний ack, batch и `splitDelivery` в `webhookEvent` не выполняются: после возврата ответа
+     * serverless-процесс может быть заморожен. Эти возможности доступны через {@link webhookHandle}.
      *
      * @example
      * ```ts
      * // Обработчик Yandex Cloud Function
      * export const handler = async (event: Record<string, unknown>) => {
      *     const requestContext = event.requestContext as { identity?: { sourceIp?: string } } | undefined;
-     *     // Третий аргумент — IP клиента (нужен middleware ipFilter)
+     *     // Третий аргумент — IP клиента (нужен middleware ipFilter).
+     *     // Четвёртый включает ingress: form-urlencoded (Slack interactions) и GET-challenge.
      *     const result = await bot.webhookEvent(
-     *         event.body as string,
+     *         event.body as string | Buffer,
      *         event.headers as Record<string, unknown>,
      *         requestContext?.identity?.sourceIp,
+     *         { method: event.httpMethod as string, url: event.url as string },
      *     );
      *     return {
      *         statusCode: result.statusCode,
-     *         headers: { 'Content-Type': 'application/json' },
+     *         // Заголовки ingress-ack (challenge) — из result.headers.
+     *         headers: { 'Content-Type': 'application/json', ...result.headers },
      *         body: typeof result.body === 'string' ? result.body : JSON.stringify(result.body),
      *     };
      * };
      * ```
      */
     public webhookEvent(
-        data: string | object | null,
+        data: string | Buffer | object | null,
         headers: Record<string, unknown> = {},
         clientIp?: string,
+        options?: IWebhookEventOptions,
     ): Promise<IWebhookEventResult> {
         // Флаг закрытия — синхронно: новые внешние операции отклоняются сразу.
         if (this.#closing) {
             return Promise.resolve({ statusCode: 503, body: 'Service Unavailable' });
         }
-        return this.#track(this.#webhookEventImpl(data, headers, clientIp));
+        // Cloud-функция обязана вернуть HTTP-ответ: неожиданное исключение
+        // (например, circular-объект в data) не должно стать unhandled rejection.
+        return this.#track(
+            this.#webhookEventImpl(data, headers, clientIp, options).catch((error: unknown) => {
+                this.#appContext.logError(
+                    'Bot:webhookEvent(): необработанная ошибка подготовки ответа.',
+                    { error },
+                );
+                return { statusCode: 500, body: 'Internal Server Error' };
+            }),
+        );
     }
 
     /**
-     * Реализация {@link webhookEvent}: JSON-путь без ingress-хука. Serverless-платформа
-     * не расширяется в 3.2: после возврата ответа процесс может быть заморожен,
-     * фоновое продолжение turn'а (ackEarly) и ingress там бессмысленны.
+     * Реализация {@link webhookEvent}: ingress-путь при переданных `options`,
+     * иначе разбор тела как JSON. Тело приводится к строке и точным байтам:
+     * подпись ingress-хука считается от байтов, JSON — от строки.
      */
     async #webhookEventImpl(
-        data: string | object | null,
+        data: string | Buffer | object | null,
         headers: Record<string, unknown> = {},
         clientIp?: string,
+        options?: IWebhookEventOptions,
     ): Promise<IWebhookEventResult> {
-        let query: string | object | null;
-        if (typeof data === 'string') {
+        // Байты нужны только ingress-пути: JSON-вход не платит за копию тела.
+        const input = this.#readWebhookEventBody(
+            options !== undefined && data === null ? '' : data,
+            options !== undefined,
+        );
+        if (input === null) {
+            return { statusCode: 400, body: 'Empty request' };
+        }
+        const normalizedHeaders = normalizeWebhookHeaders(headers);
+        let ingress: Awaited<ReturnType<typeof routeIngress>> = null;
+        if (options) {
             try {
-                query = JSON.parse(data) as object;
+                const routed = this.#routeEventIngress(input, normalizedHeaders, options);
+                const result = isPromise(routed) ? await routed : routed;
+                if ('response' in result) {
+                    return result.response;
+                }
+                ingress = result.ingress;
+            } catch (error) {
+                // Исключение/отказ handleIngress не должны оставлять cloud-функцию
+                // без ответа: платформа получит 500 и повторит доставку.
+                this.#appContext.logError('Bot:webhookEvent(): ingress-хук завершился ошибкой.', {
+                    error,
+                });
+                return { statusCode: 500, body: 'Internal Server Error' };
+            }
+        }
+        const resolved = this.#resolveWebhookEventQuery(input, ingress);
+        if ('response' in resolved) {
+            return resolved.response;
+        }
+        const query = resolved.query;
+        const auth = getBearerToken(normalizedHeaders.authorization);
+        const appType = ingress?.appType ?? this.#getAppType(query, normalizedHeaders);
+        const adapter =
+            ingress?.adapter ?? (appType ? this.#appContext.platforms[appType] : undefined);
+        return this.#runWebhookEventTurn({
+            appType,
+            adapter,
+            query,
+            body: input.body,
+            auth,
+            clientIp,
+            verified: ingress !== null,
+            headers: normalizedHeaders,
+        });
+    }
+
+    /**
+     * Прогоняет ingress-хуки для serverless-запроса.
+     * @param input Тело события
+     * @param headers Нормализованные заголовки
+     * @param options HTTP-метод и URL
+     * @returns Либо готовый ответ (ack/404), либо найденный ingress
+     */
+    #routeEventIngress(
+        input: { text: string; buffer: Buffer | null },
+        headers: Record<string, unknown>,
+        options: IWebhookEventOptions,
+    ): TWebhookEventIngressResult | Promise<TWebhookEventIngressResult> {
+        const routed = routeIngress(
+            this.#appContext.platforms,
+            {
+                method: options.method ?? 'POST',
+                url: options.url ?? '/',
+                headers: this.#toIngressHeaders(headers),
+            },
+            { buffer: input.buffer ?? Buffer.from(input.text, 'utf8'), text: input.text },
+        );
+        return isPromise(routed)
+            ? routed.then((ingress) => this.#eventIngressResult(ingress, options))
+            : this.#eventIngressResult(routed, options);
+    }
+
+    /**
+     * Превращает результат ingress в готовый ack/404 или найденный ingress.
+     * @param ingress Найденный ingress или `null`
+     * @param options HTTP-метод и URL
+     * @returns Готовый ответ или ingress для продолжения pipeline
+     */
+    #eventIngressResult(
+        ingress: Awaited<ReturnType<typeof routeIngress>>,
+        options: IWebhookEventOptions,
+    ): TWebhookEventIngressResult {
+        if (ingress?.result.ack) {
+            const ack = ingress.result.ack;
+            return {
+                response: {
+                    statusCode: ack.statusCode ?? 200,
+                    body: ack.body ?? 'ok',
+                    ...(ack.headers ? { headers: ack.headers } : {}),
+                },
+            };
+        }
+        // Не-POST без ingress — как webhookHandle: payload у такого запроса нет.
+        if (!ingress && (options.method ?? 'POST') !== 'POST') {
+            return { response: { statusCode: 404, body: 'Not Found' } };
+        }
+        return { ingress };
+    }
+
+    /**
+     * Достаёт разобранный запрос из ingress или JSON-тела.
+     * @param input Тело события
+     * @param ingress Найденный ingress или `null`
+     * @returns Запрос либо готовый ответ об ошибке разбора
+     */
+    #resolveWebhookEventQuery(
+        input: { body: string | object },
+        ingress: Awaited<ReturnType<typeof routeIngress>>,
+    ): { query: string | object } | { response: IWebhookEventResult } {
+        if (ingress) {
+            const ingressQuery = ingress.result.query;
+            return ingressQuery
+                ? { query: ingressQuery }
+                : { response: { statusCode: 400, body: 'Bad Request' } };
+        }
+        if (typeof input.body === 'string') {
+            try {
+                const query = JSON.parse(input.body) as string | object | null;
+                return query ? { query } : { response: { statusCode: 400, body: 'Empty request' } };
             } catch (error) {
                 this.#appContext.logError(
                     `Bot:webhookEvent(): Невозможно распарсить тело запроса как JSON: ${
@@ -3900,43 +4278,46 @@ export class Bot<
                     { file: 'Bot:webhookEvent()' },
                 );
                 // 400, как и webhookHandle: некорректный запрос — не ошибка сервера.
-                return { statusCode: 400, body: 'Invalid JSON' };
+                return { response: { statusCode: 400, body: 'Invalid JSON' } };
             }
-        } else {
-            query = data;
         }
-        if (!query) {
-            return { statusCode: 400, body: 'Empty request' };
-        }
+        return { query: input.body };
+    }
 
-        const normalizedHeaders = normalizeWebhookHeaders(headers);
-
-        const auth = getBearerToken(normalizedHeaders.authorization);
-
-        const appType = this.#getAppType(query, normalizedHeaders);
-        const platformAdapter = appType ? this.#appContext.platforms[appType] : undefined;
-        let delivery: IDelivery | null = null;
-        if (platformAdapter) {
-            if (!platformAdapter.isCorrectQuery(data, normalizedHeaders, query)) {
+    /**
+     * Выполняет turn serverless-запроса: проверка подписи JSON-пути,
+     * дедупликация доставки и обработка с ответом платформе.
+     * @param params Параметры запроса и найденный адаптер
+     * @returns HTTP-результат для cloud-функции
+     */
+    async #runWebhookEventTurn(params: {
+        appType: string | null;
+        adapter: IPlatformAdapter | undefined;
+        query: string | object;
+        body: string | object;
+        auth: TBotAuth;
+        clientIp?: string | undefined;
+        verified: boolean;
+        headers: Record<string, unknown>;
+    }): Promise<IWebhookEventResult> {
+        const { appType, adapter, query, body, auth, clientIp, verified, headers } = params;
+        let delivery: IDeliveryHandle | null = null;
+        if (adapter) {
+            // Ingress уже проверил подпись; повторная проверка нужна только JSON-пути.
+            if (!verified && !adapter.isCorrectQuery(body, headers, query)) {
                 // Логируем только мета-информацию, не всё тело запроса.
                 this.#appContext.logError(
                     `Bot:webhookEvent(): Для платформы "${appType}" пришёл запрос с неверным токеном. Дальнейшая обработка остановлена.`,
-                    { userAgent: normalizedHeaders['user-agent'] },
+                    { userAgent: headers['user-agent'] },
                 );
                 return { statusCode: 401, body: 'Unauthorized' };
             }
-            const accepted = await this.#deliveryDedup.accept(
-                platformAdapter,
-                query,
-                data ?? query,
-            );
+            this.#coordinationUsed = true;
+            const accepted = await this.#deliveryDedup.accept(adapter, query, body);
             if (accepted && 'duplicate' in accepted) {
                 // Повтор доставки: подтверждение протокола или ответ-отказ
                 // (предел ожидания истёк без разрешения раннего ack).
-                if (accepted.respond) {
-                    return accepted.respond;
-                }
-                return { statusCode: 200, body: 'ok' };
+                return accepted.respond ?? { statusCode: 200, body: 'ok' };
             }
             delivery = accepted;
         }
@@ -3959,8 +4340,62 @@ export class Bot<
             serverError = true;
             return { statusCode: 500, body: 'Internal Server Error' };
         } finally {
-            this.#deliveryDedup.finish(delivery, !serverError);
+            const finished = this.#finishDelivery(delivery, !serverError);
+            if (isPromise(finished)) {
+                await finished;
+            }
         }
+    }
+
+    /**
+     * Приводит тело serverless-события к строке и исходным байтам.
+     *
+     * @param data Строка, `Buffer` или уже разобранный объект
+     * @returns Тело для JSON/подписи; `null` — тело отсутствует
+     */
+    #readWebhookEventBody(
+        data: string | Buffer | object | null,
+        needBuffer: boolean,
+    ): { body: string | object; text: string; buffer: Buffer | null } | null {
+        if (data === null) {
+            return null;
+        }
+        if (typeof data === 'string') {
+            return {
+                body: data,
+                text: data,
+                buffer: needBuffer ? Buffer.from(data, 'utf8') : null,
+            };
+        }
+        if (Buffer.isBuffer(data)) {
+            const text = data.toString('utf8');
+            return { body: text, text, buffer: data };
+        }
+        const text = JSON.stringify(data);
+        return {
+            body: data,
+            text,
+            buffer: needBuffer ? Buffer.from(text, 'utf8') : null,
+        };
+    }
+
+    /**
+     * Оставляет в заголовках ingress только строковые значения: serverless
+     * transport может положить туда массивы или служебные объекты.
+     *
+     * @param headers Нормализованные заголовки события
+     * @returns Заголовки в формате `IncomingHttpHeaders`
+     */
+    #toIngressHeaders(headers: Record<string, unknown>): IncomingHttpHeaders {
+        const result: IncomingHttpHeaders = {};
+        for (const [name, value] of Object.entries(headers)) {
+            if (typeof value === 'string') {
+                result[name] = value;
+            } else if (Array.isArray(value)) {
+                result[name] = value.filter((item): item is string => typeof item === 'string');
+            }
+        }
+        return result;
     }
 
     /**
@@ -4224,7 +4659,12 @@ export class Bot<
         // пустого: снимок текущих промисов недостаточен, продолжения добавляются
         // позже (например, acked-запрос, чей HTTP-ответ уже отправлен, и события
         // batch, ещё не дошедшие до своей очереди).
-        await this.#userQueues.drain();
+        try {
+            await this.#turnQueue.drain();
+        } catch (error) {
+            // Ошибка внешней очереди не должна оставлять бота незакрытым.
+            this.#appContext.logError('Bot:close(): очередь не завершила drain.', { error });
+        }
         while (this.#operations.size > 0 || this.#activeOperations > 0) {
             if (this.#operations.size > 0) {
                 await Promise.allSettled([...this.#operations]);
@@ -4235,6 +4675,9 @@ export class Bot<
                 });
             }
         }
+        // Провайдеры координации освобождаются до clearUse и закрытия БД:
+        // внешняя реализация может пользоваться тем же DB-адаптером.
+        await this.#destroyCoordination();
         // Удаляем обработчики сигналов
         this.#shutdownSignals.remove();
         // Также необходимо почистить все подключенные плагины.
@@ -4249,6 +4692,29 @@ export class Bot<
         }
         this.#memorySessions.clear();
         await this.#appContext.close();
+    }
+
+    /**
+     * Освобождает ресурсы провайдеров координации. Ошибка одного провайдера
+     * не мешает закрыть второй и сам Bot.
+     */
+    async #destroyCoordination(): Promise<void> {
+        for (const provider of [this.#turnQueue, this.#deliveryDedup]) {
+            if (provider.destroy === undefined) {
+                continue;
+            }
+            try {
+                const destroyed = provider.destroy();
+                if (isPromise(destroyed)) {
+                    await destroyed;
+                }
+            } catch (error) {
+                this.#appContext.logError(
+                    'Bot:close(): провайдер координации не освободил ресурсы.',
+                    { error },
+                );
+            }
+        }
     }
 
     /**

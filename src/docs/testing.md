@@ -203,6 +203,9 @@ console.log(details.text); // 'Привет!'
 | `options.state`       | `object \| string` | `{}`                                                 | Предзаполненное состояние сессии                        |
 | `options.withDetails` | `boolean`          | `false`                                              | Вернуть детали ответа: `{ result, text, tts, buttons }` |
 
+Тип опций — `ISimulateOptions` (экспортируется из `umbot/test`) вместе с `captureOutgoing`
+и `httpClient`, описанными ниже.
+
 Метод возвращает тот же результат, что и `run()`: для голосовых платформ — JSON-ответ,
 для чат-платформ — строку `'ok'`, так как отправка в API в режиме симуляции пропускается.
 
@@ -218,6 +221,43 @@ expect(details.buttons.map((b) => b.title)).toEqual(['Вариант A', 'Вар
 Для ассертов в формате конкретной платформы используйте
 `buttons.getButtons(AlisaButton.buttonProcessing)` (или аналогичный processing-класс платформы) —
 так тесты самого фреймворка проверяют платформенный вывод.
+
+### Проверка исходящих запросов: `captureOutgoing`
+
+`withDetails` показывает текст и кнопки, но не HTTP-запрос, который адаптер отправил в API платформы.
+Для проверки отправки используйте `captureOutgoing: true`: метод снимает `skipAutoReply`, подменяет
+`appContext.httpClient` на перехватчик и возвращает детали с массивом `outgoing`:
+
+```ts
+const details = await bot.simulate('меню', {
+    platform: T_TELEGRAM,
+    captureOutgoing: true,
+});
+
+expect(details.outgoing).toHaveLength(1);
+const [request] = details.outgoing;
+expect(request.url).toContain('sendMessage');
+expect(request.method).toBe('POST');
+const body = JSON.parse(request.body as string) as { chat_id: string; text: string };
+expect(body.text).toBe('Выберите:');
+```
+
+- Возвращается `IBotTestOutgoingDetails`: как `IBotTestDetails`, но `outgoing` обязателен —
+  без non-null assertion в тестах.
+- Запросы не уходят в сеть: перехватчик отвечает универсальным успешным телом.
+- Перехватываются только вызовы через `appContext.httpClient`; адаптер, который ходит глобальным
+  `fetch` напрямую, не покрывается.
+- Если обработчик зависит от ответа API, передайте `httpClient` в опциях `simulate`:
+  он задаёт ответы при `captureOutgoing: true`. Без него возвращается универсальный успешный
+  ответ без идентификаторов сообщений. Для `sendTo`/`editMessage` и других зависимых операций
+  задавайте реалистичные ответы платформы.
+- `httpClient` и `skipAutoReply` восстанавливаются в `finally`, даже если обработчик упал.
+- Для `fetch(Request, init)` учитываются параметры исходного Request и переопределения `init`.
+  Тело из `init` сохраняется как есть; копия тела Request читается как текст, `FormData` или
+  бинарный `Buffer`, исходный поток не расходуется.
+- URL, заголовки и тело сохраняются без маскирования. Используйте тестовые токены и обезличенные
+  payload; реальные записи нужно очистить перед сохранением в fixtures и snapshots.
+- Одновременные перехваты на одном Bot отклоняются: для параллельных тестов создавайте разные Bot.
 
 Перед каждым вызовом `simulate()` сбрасывает состояние контроллера, включая текст,
 кнопки и `oldIntentName`. Для проверки сценария с состоянием используйте один
@@ -236,6 +276,58 @@ await bot.simulate('играть', { platform: T_TELEGRAM, userId: 'boris' }); /
 
 expect(send).toHaveBeenCalledWith('anna', expect.anything(), T_TELEGRAM); // первому игроку сообщили о сопернике
 ```
+
+### Replay нескольких акторов и чатов
+
+`replayConversation` из `umbot/test` последовательно передаёт native-события в `webhookEvent` обычного
+`Bot`. Идентификаторы пользователя, чата, темы и доставки остаются в fixture: работают реальные
+адаптер, форма, разговорное состояние и дедупликация callback/retry. Нового способа исполнения
+handler нет. Для каждого независимого сценария создавайте и закрывайте свой Bot.
+
+```ts
+import { Bot } from 'umbot';
+import { TelegramAdapter } from 'umbot/plugins';
+import { replayConversation, type IReplayStep } from 'umbot/test';
+import fixture from './fixtures/conversation.json'; // вымышленные акторы и чаты
+
+jest.useFakeTimers({ doNotFake: ['performance', 'nextTick', 'setImmediate'] });
+const bot = new Bot();
+bot.setAppConfig({ isLocalStorage: true });
+bot.use(new TelegramAdapter('test-token'));
+// Зарегистрируйте команды и формы приложения на этом bot.
+const steps: IReplayStep[] = fixture;
+try {
+    const results = await replayConversation(bot, steps, {
+        // Только мок: ответ с message_id позволяет проверить reply/edit после отправки.
+        httpClient: async () =>
+            new Response(JSON.stringify({ ok: true, result: { message_id: 7 } })),
+        beforeStep: (_step, index) => {
+            // Тест управляет временем; библиотека не меняет глобальные часы сама.
+            jest.setSystemTime(1_800_000_000_000 + index * 1000);
+        },
+        afterStep: (result) => {
+            expect(result.response.statusCode).toBe(200);
+            // Здесь также проверяют своё хранилище и побочные эффекты приложения.
+        },
+    });
+    expect(results.at(-1)?.outgoing).toEqual([]); // повтор уже обработанного callback
+} finally {
+    await bot.close();
+    jest.useRealTimers();
+}
+```
+
+Шаг содержит `name`, `body`, необязательные `headers`, `clientIp`, `request: { method, url }` для ingress.
+Результат — `{ name, response, outgoing }` для каждого шага; отрицательные HTTP-ответы тоже сохраняются.
+`httpClient` обязателен и задаёт ответы API, включая ошибки: настоящий fetch передавать нельзя.
+Сетевые вызовы мимо `appContext.httpClient` не перехватываются. При исключении в hook ошибка содержит имя
+шага и исходную причину в `cause`; клиент восстанавливается в `finally`.
+
+Fixture хранит только данные, поэтому его можно повторно запускать на новых Bot. Готовый тест репозитория
+`tests/BotTest/replayConversation.test.ts` проверяет форму в чате A, сообщение того же актора в B,
+другого актора в A, завершение формы, callback и его повтор. Он сравнивает адреса и тексты отправок,
+сохранённые данные и отсутствие повторного прикладного эффекта. Часы контролирует Jest, ответы API — мок.
+Это deterministic replay; недетерминированные ответы LLM требуют отдельной методики eval.
 
 ### Jest-тесты с полной настройкой
 
@@ -383,6 +475,7 @@ shutdown-batch, ack-queue-modes, unsupported-ui, shutdown-drain. Для batch-re
 
 В CI внешнего пакета отдельно запускайте `tsc --noEmit` против установленного umbot 3.2:
 используйте только публичные импорты umbot/umbot/plugins/umbot/test. В репозитории этот
-контракт проверяет `tests/helpers/typecheck.ts`; snapshot `tests/PublicApi` фиксирует символы
-каждого exports entry по dist/*.d.ts. Snapshot обновляют только после ревью изменения API.
+контракт проверяет `tests/helpers/typecheck.ts`: он компилирует проект-потребитель против
+собранных деклараций. Фикстуры и примеры покрывают используемый ими набор символов; изменение
+или удаление символа вне этого набора фиксируется ревью диффа, а не компилятором.
 Live smoke запускается отдельно с тестовым workspace платформы и секретами из окружения.

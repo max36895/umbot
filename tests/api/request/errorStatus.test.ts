@@ -14,11 +14,7 @@ function makeContext(httpClient: jest.Mock): AppContext {
 describe('Request: статус и тело ответа с ошибкой', () => {
     it('ответ не 2xx — httpStatus и errorBody заполнены', async () => {
         const body = '{"ok":false,"error_code":429,"parameters":{"retry_after":3}}';
-        const httpClient = jest.fn().mockResolvedValue({
-            ok: false,
-            status: 429,
-            text: async () => body,
-        });
+        const httpClient = jest.fn().mockResolvedValue(new Response(body, { status: 429 }));
         const req = new Request(makeContext(httpClient));
 
         const res = await req.send('https://example.com/api');
@@ -26,6 +22,22 @@ describe('Request: статус и тело ответа с ошибкой', () 
         expect(res.status).toBe(false);
         expect(res.httpStatus).toBe(429);
         expect(res.errorBody).toBe(body);
+    });
+
+    it('неполный Response без headers не теряет статус и тело отказа', async () => {
+        const body = '{"ok":false,"parameters":{"retry_after":3}}';
+        // Такой объект возвращали кастомные клиенты и моки до перехода на Response.
+        const httpClient = jest
+            .fn()
+            .mockResolvedValue({ ok: false, status: 429, text: async () => body });
+        const req = new Request(makeContext(httpClient));
+
+        const res = await req.send('https://example.com/api');
+
+        expect(res.status).toBe(false);
+        expect(res.httpStatus).toBe(429);
+        expect(res.errorBody).toBe(body);
+        expect(res.headers).toBeUndefined();
     });
 
     it('сетевая ошибка — httpStatus и errorBody отсутствуют', async () => {
@@ -62,7 +74,7 @@ describe('Request: статус и тело ответа с ошибкой', () 
     it('статус предыдущего вызова не протекает в следующий', async () => {
         const httpClient = jest
             .fn()
-            .mockResolvedValueOnce({ ok: false, status: 500, text: async () => 'fail' })
+            .mockResolvedValueOnce(new Response('fail', { status: 500 }))
             .mockRejectedValueOnce(new Error('timeout'));
         const req = new Request(makeContext(httpClient));
 

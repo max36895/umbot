@@ -9,6 +9,7 @@
 
 import { BotController } from '../../../controller';
 import type { IControllerApi, TApiMethod } from '../../../controller';
+import type { TOutgoingDocument } from '../../../core/interfaces/IOutgoingDocument';
 import { TelegramRequest } from '../API/TelegramRequest';
 import { sendUploadedDocument } from '../Base/outgoingDocument';
 import { getPlatformRequestData } from '../Base/utils';
@@ -30,6 +31,71 @@ const TG_SUPPORTED: readonly TApiMethod[] = [
     'sendVideo',
     'answerCallback',
 ];
+
+/**
+ * Отправляет исходящий документ в Telegram с кэшем токена.
+ *
+ * @param controller Контроллер текущего запроса
+ * @param chatId Получатель
+ * @param file Источник документа
+ * @returns `true`, если документ доставлен
+ */
+async function sendTelegramOutgoingDocument(
+    controller: BotController,
+    chatId: string | number,
+    file: TOutgoingDocument,
+): Promise<boolean> {
+    const client = new TelegramRequest(controller.appContext);
+    if (!client.token) {
+        return false;
+    }
+    return sendUploadedDocument(
+        controller.appContext,
+        file,
+        [T_TELEGRAM, client.token],
+        async (input) => {
+            const result = await client.sendDocument(
+                chatId,
+                input,
+                file.caption ? { caption: file.caption } : null,
+            );
+            return { sent: result !== null, token: result?.result?.document?.file_id };
+        },
+    );
+}
+
+/**
+ * Отвечает на callback-кнопку текущего запроса.
+ *
+ * @param controller Контроллер текущего запроса
+ * @param text Текст ответа
+ * @param showAlert Показать всплывающее окно вместо уведомления
+ * @returns Ответ API или `null`, если кнопка не нажималась
+ */
+async function answerTelegramCallback(
+    controller: BotController,
+    text: string,
+    showAlert?: boolean,
+): Promise<Record<string, unknown> | null> {
+    const callbackQueryId =
+        getPlatformRequestData<ITgApiData>(controller, 'telegram').callbackQueryId ??
+        controller.platformOptions.callbackQueryId ??
+        null;
+    if (!callbackQueryId) {
+        controller.appContext?.logWarn(
+            'controller.api.answerCallback(): у текущего запроса Telegram нет callback_query_id — кнопка не была нажата.',
+        );
+        return null;
+    }
+    const result = await new TelegramRequest(controller.appContext).answerCallbackQuery(
+        callbackQueryId,
+        text,
+        showAlert === true,
+        undefined,
+        0,
+    );
+    return result === null ? null : (result as unknown as Record<string, unknown>);
+}
 
 /**
  * Создаёт API-фасад Telegram для контроллера.
@@ -87,19 +153,7 @@ export function makeTelegramApi(controller: BotController): IControllerApi {
         },
         async sendOutgoingDocument(file): Promise<boolean> {
             const id = requireChatId();
-            const client = request();
-            if (id === null || !client.token) {
-                return false;
-            }
-            return sendUploadedDocument(
-                controller.appContext,
-                file,
-                [T_TELEGRAM, client.token],
-                async (input) => {
-                    const result = await client.sendDocument(id, input, withCaption(file.caption));
-                    return { sent: result !== null, token: result?.result?.document?.file_id };
-                },
-            );
+            return id === null ? false : sendTelegramOutgoingDocument(controller, id, file);
         },
         async sendAudio(
             file: string,
@@ -127,25 +181,7 @@ export function makeTelegramApi(controller: BotController): IControllerApi {
             text: string,
             showAlert?: boolean,
         ): Promise<Record<string, unknown> | null> {
-            const callbackQueryId =
-                getPlatformRequestData<ITgApiData>(controller, 'telegram').callbackQueryId ??
-                controller.platformOptions.callbackQueryId ??
-                null;
-            if (!callbackQueryId) {
-                controller.appContext?.logWarn(
-                    'controller.api.answerCallback(): у текущего запроса Telegram нет callback_query_id — кнопка не была нажата.',
-                );
-                return null;
-            }
-            return toRecord(
-                await request().answerCallbackQuery(
-                    callbackQueryId,
-                    text,
-                    showAlert === true,
-                    undefined,
-                    0,
-                ),
-            );
+            return answerTelegramCallback(controller, text, showAlert);
         },
         can(method: TApiMethod): boolean {
             return (TG_SUPPORTED as readonly string[]).includes(method);

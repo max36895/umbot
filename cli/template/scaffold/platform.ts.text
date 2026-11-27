@@ -32,7 +32,7 @@ const TEXT_LIMIT = 4096;
  * Адаптер платформы {{Name}}: разбирает вебхук в контроллер и отправляет ответ через API платформы.
  *
  * Разбор каждого метода и необязательные точки расширения (подпись вебхука, long polling,
- * кнопки, карточки, дедупликация доставок):
+ * кнопки, карточки, дедупликация доставок, вложения, ephemeral, HTTP ingress):
  * https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter
  *
  * @example
@@ -129,6 +129,27 @@ export class {{Name}}Adapter extends BasePlatformAdapter<I{{Name}}Query> {
         return controller.skipAutoReply ? 'ok' : this.#send(controller);
     }
 
+    // Входящие вложения (опционально). Документация: раздел «Входящие вложения».
+    // Импорты добавьте в начало файла:
+    // import type { IAttachment } from 'umbot/plugins';
+    // import { downloadAttachmentFile, makeAttachment } from 'umbot/plugins';
+    //
+    // getAttachments(controller: BotController): IAttachment[] {
+    //     const photo = (controller.requestObject as { photo_url?: string } | null)?.photo_url;
+    //     if (!photo) return [];
+    //     // makeAttachment собирает общий IAttachment, download остаётся ленивым.
+    //     return [
+    //         makeAttachment(
+    //             this.platformName,
+    //             { kind: 'photo', url: photo, native: controller.requestObject },
+    //             (options) => downloadAttachmentFile(controller.appContext, photo, options),
+    //         ),
+    //     ];
+    // }
+
+    // sendEphemeral добавляйте только при наличии native API скрытых сообщений.
+    // Обычный send() не сохраняет скрытую видимость. Документация: «Адресация сообщений».
+
     /**
      * Пример запроса платформы — по нему работают BotTest и тесты адаптера.
      * @param query Текст пользователя
@@ -145,6 +166,36 @@ export class {{Name}}Adapter extends BasePlatformAdapter<I{{Name}}Query> {
             message_id: count,
         };
     }
+
+    // HTTP ingress (опционально): GET-challenge, form-urlencoded, подпись по байтам.
+    // Для serverless передайте метод и URL: bot.webhookEvent(body, headers, clientIp,
+    // { method, url }). Документация: «HTTP ingress, ранний ack и batch».
+    // Импорты добавьте в начало файла:
+    // import type { IIngressRequest, IIngressResult } from 'umbot';
+    //
+    // handleIngress(request: IIngressRequest): IIngressResult | null {
+    //     const url = new URL(request.url, 'http://localhost');
+    //     if (url.pathname !== '/webhook/{{platformName}}') return null;
+    //     if (request.method === 'GET') {
+    //         const challenge = url.searchParams.get('challenge') ?? '';
+    //         return { ack: { statusCode: 200, body: challenge } };
+    //     }
+    //     const signature = request.headers['x-{{platformName}}-signature'];
+    //     // Ключ подписи зависит от протокола: у части платформ это _token,
+    //     // у части — отдельный webhookSecret; подставьте нужный.
+    //     if (
+    //         !pUtils.verifyHmacSha256(
+    //             this._token ?? '',
+    //             request.rawBodyBuffer,
+    //             signature,
+    //         )
+    //     ) {
+    //         return { ack: { statusCode: 401 } };
+    //     }
+    //     // form-urlencoded: payload — вложенный JSON.
+    //     const form = pUtils.parseFormBody(request.rawBody);
+    //     return { query: JSON.parse(form.payload ?? '{}') as object };
+    // }
 
     /**
      * Данные текущего запроса, отложенные до отправки ответа.

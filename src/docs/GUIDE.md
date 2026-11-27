@@ -1252,7 +1252,7 @@ export class MyController extends BotController<MyUserData> {
 Все компоненты доступны через геттеры `BotController`: `this.buttons`, `this.card`, `this.sound`, `this.nlu`.
 Инициализация — lazy. Сброс между запросами — автоматический.
 
-Обзор компонентов, функций `getButton`/`getImage` и `Navigation` — в [описании компонентов](../components/README.md).
+Обзор компонентов, функций `getButton`/`getImage` и `Navigation` — в [описании компонентов](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/src/components/README).
 
 ### Buttons — кнопки
 
@@ -1853,6 +1853,9 @@ bot.addCommand('отчёт', ['отчёт'], async (_, ctx) => {
 - Viber отправляет только публичный URL с размером — локальный файл и буфер дают `BotUnsupportedError`.
 - Голосовые платформы (Алиса, Маруся, SmartApp) файлов не отправляют: `sendDocument` бросает
   `BotUnsupportedError`, а не пропускает отправку молча. Предел файла — 50 МБ.
+- Память: `path` читается лениво и целиком в память не загружается; `url` скачивается целиком
+  (до 50 МБ) и буферизуется; `buffer` уже в памяти вызывающего. Для больших и частых файлов
+  предпочтителен `path`.
 - Матрица загрузки по платформам — в
   [platform-integration.md](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration).
 
@@ -2082,11 +2085,13 @@ const res = await bot.simulate('привет', { platform: 'alisa' });
   сам завершается по SIGTERM/SIGINT.
 - **Свой сервер (Express, Fastify)** — `app.post('/webhook', (req, res) => bot.webhookHandle(req, res))`; не
   подключайте `express.json()`, `webhookHandle` читает тело сам.
-- **Serverless** (Yandex Cloud Functions) — `bot.webhookEvent(body, headers, clientIp)` возвращает готовый
-  `{ statusCode, body }`; проект с обработчиком генерирует `npx umbot create from-flow flow.json --usecloud`.
+- **Serverless** (Yandex Cloud Functions) — `bot.webhookEvent(body, headers, clientIp, { method, url })`
+  возвращает готовый `{ statusCode, body, headers? }`; с опциями работают form-urlencoded и GET-challenge
+  через `handleIngress`. Проект с обработчиком генерирует `npx umbot create from-flow flow.json --usecloud`.
 - **Long polling** (Telegram, VK, MAX) — `bot.startPolling()`, публичный адрес не нужен.
 
-HTTPS и nginx, Docker, PM2, CI/CD, несколько процессов и чеклист перед запуском — в [Развертывании](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment).
+HTTPS и nginx, Docker, PM2, CI/CD, несколько процессов, координация между инстансами и чеклист перед запуском —
+в [Развертывании](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment#несколько-инстансов-и-координация).
 
 ---
 
@@ -2422,7 +2427,8 @@ bot.setLogger({
 
 1. **Начните с CLI.** `npx umbot create my-skill` даёт рабочий шаблон за минуту.
 2. **Используйте `BotTest` для разработки.** REPL в консоли экономит часы — не нужно публиковать навык и тестировать
-   через Яндекс.Диалоги.
+   через Яндекс.Диалоги. Для повторяемых сценариев с несколькими акторами и чатами используйте
+   [replayConversation](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing#replay-нескольких-акторов-и-чатов).
 3. **Всегда `setAppMode('strict_prod')` в продакшене** (или `NODE_ENV=production`). Он отбрасывает опасные
    регулярные выражения; маскировка секретов в логах работает во всех режимах.
 4. **Включайте `Preload` для медиа.** Первый пользователь не должен ждать upload.

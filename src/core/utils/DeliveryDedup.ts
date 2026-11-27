@@ -1,28 +1,36 @@
 import { hash } from 'node:crypto';
-import type { IAckEarly, IPlatformAdapter, TBotContent } from '../interfaces/IBot';
+import type { AppContext } from '../AppContext';
+import type { IAckEarly, IPlatformAdapter } from '../interfaces/IBot';
+import type {
+    IDeliveryDedup,
+    IDeliveryHandle,
+    IDeliveryResponse,
+    IDuplicateDelivery,
+} from '../interfaces/ICoordination';
 
-/** Сколько ID доставок помнит дедупликация вебхуков (старые вытесняются). */
-const DELIVERY_CACHE_SIZE = 10_000;
+/** Сколько ID доставок помнит дедупликация вебхуков по умолчанию (старые вытесняются). */
+export const DELIVERY_CACHE_SIZE = 10_000;
+/** Меньше этого настраиваемый предел не имеет смысла: окно схлопнется до секунд. */
+const DELIVERY_CACHE_MIN_SIZE = 100;
+/**
+ * Больше этого предел не принимается: миллион записей — примерно 200 МБ при
+ * полном заполнении, и значение сверх предела JS-массива роняло бы
+ * `new Array()` с RangeError на первом вебхуке.
+ */
+const DELIVERY_CACHE_MAX_SIZE = 1_000_000;
 /**
  * Сколько помнится ID доставки, мс. Платформы повторяют доставку через секунды
  * или минуты (MAX — через 60 с, затем с множителем 2.5), час покрывает эти повторы.
  */
 const DELIVERY_CACHE_TTL = 60 * 60 * 1000;
-/** Ответ, которым ядро подтверждает или отклоняет повтор доставки. */
-export interface IDeliveryResponse {
-    statusCode: number;
-    body: TBotContent;
-    headers?: Record<string, string>;
-}
 
 /**
  * Принятая доставка вебхука (см. {@link DeliveryDedup.accept}).
+ *
+ * Внутреннее состояние in-memory реализации: `waiters` и `ackEarly` не входят
+ * в публичный `IDeliveryHandle`, внешние реализации хранят своё состояние сами.
  */
-export interface IDelivery {
-    /** Платформа доставки */
-    platform: string;
-    /** Ключ доставки внутри платформы: ID (подписанный вебхук) или хэш тела/события */
-    key: string;
+export interface IDelivery extends IDeliveryHandle {
     /** Время, после которого запись забывается, мс */
     expiresAt: number;
     /**
@@ -43,15 +51,6 @@ export interface IDelivery {
     waiters: Set<(processed: boolean | 'ack' | 'aborted') => void> | null;
 }
 
-/**
- * Повтор доставки, который не обрабатывается заново: ядро отвечает платформе
- * готовым ответом. `respond: null` — клиент уже отключился, отвечать не нужно.
- */
-export interface IDuplicateDelivery {
-    duplicate: true;
-    respond: IDeliveryResponse | null;
-}
-
 /** Исход исходной доставки с точки зрения повтора: обработана / упала / ранний ack отправлен. */
 type TDeliveryOutcome = boolean | 'ack';
 
@@ -69,6 +68,16 @@ type TDeliveryOutcome = boolean | 'ack';
  */
 function hashBody(body: string | object): string {
     return hash('sha1', typeof body === 'string' ? body : JSON.stringify(body), 'base64');
+}
+
+/**
+ * Отличает дескриптор этой реализации от произвольного `IDeliveryHandle`
+ * внешнего провайдера: полям `waiters`/`ackEarly` чужие объекты не доверяем.
+ * @param handle Дескриптор доставки
+ * @returns true, если это внутренняя доставка in-memory реализации
+ */
+function isOwnDelivery(handle: IDeliveryHandle): handle is IDelivery {
+    return 'expiresAt' in handle && 'waiters' in handle;
 }
 
 /**
@@ -92,7 +101,7 @@ function hashBody(body: string | object): string {
  * Внутренний класс ядра: вызывается из `Bot.webhookHandle`/`Bot.webhookEvent`.
  * @internal
  */
-export class DeliveryDedup {
+export class DeliveryDedup implements IDeliveryDedup {
     /**
      * Принятые доставки вебхуков: платформа → ключ доставки. Повтор той же доставки
      * (платформа не дождалась ответа) подтверждается без повторного выполнения логики.
@@ -100,13 +109,79 @@ export class DeliveryDedup {
     readonly #deliveries = new Map<string, Map<string, IDelivery>>();
 
     /**
-     * Доставки в порядке поступления (кольцевой буфер на DELIVERY_CACHE_SIZE):
+     * Доставки в порядке поступления (кольцевой буфер на предел записей):
      * старейшая вытесняется за O(1). Обход Map с начала после удалений проходит
      * «дыры» хэш-таблицы V8 и стоил O(ёмкости) на каждый запрос.
+     * Создаётся при первой доставке: размер задаёт конфигурация приложения.
      */
-    readonly #deliveryRing: (IDelivery | undefined)[] = [];
+    #deliveryRing: (IDelivery | undefined)[] | null = null;
     #deliveryHead = 0;
     #deliveryCount = 0;
+
+    /** Контекст приложения: конфигурация предела и предупреждение о сокращении окна. */
+    readonly #appContext: AppContext | undefined;
+    /** Предел записей, прочитанный из конфигурации при первой доставке. */
+    #maxEntries: number | null = null;
+    /** О сокращении окна дедупликации предупреждаем один раз за процесс. */
+    #warnedCapacity = false;
+
+    /**
+     * @param appContext Контекст приложения; без него действует предел по умолчанию
+     *   и предупреждения не выводятся (прямое использование в тестах)
+     */
+    constructor(appContext?: AppContext) {
+        this.#appContext = appContext;
+    }
+
+    /**
+     * Предел числа записей: `appConfig.deliveryDedupSize` или значение по умолчанию.
+     * Неверное значение (дробное, вне диапазона) не ломает дедупликацию —
+     * действует предел по умолчанию, о значении сообщается в лог.
+     * @returns Предел записей в кольцевом буфере
+     */
+    #resolveMaxEntries(): number {
+        if (this.#maxEntries !== null) {
+            return this.#maxEntries;
+        }
+        const configured = this.#appContext?.appConfig.deliveryDedupSize;
+        if (
+            configured !== undefined &&
+            (!Number.isInteger(configured) ||
+                configured < DELIVERY_CACHE_MIN_SIZE ||
+                configured > DELIVERY_CACHE_MAX_SIZE)
+        ) {
+            this.#appContext?.logWarn(
+                `DeliveryDedup: deliveryDedupSize=${String(configured)} — нужно целое число от ` +
+                    `${DELIVERY_CACHE_MIN_SIZE} до ${DELIVERY_CACHE_MAX_SIZE}; используется предел ` +
+                    `по умолчанию (${DELIVERY_CACHE_SIZE}).`,
+            );
+        } else if (configured !== undefined) {
+            this.#maxEntries = configured;
+            return configured;
+        }
+        this.#maxEntries = DELIVERY_CACHE_SIZE;
+        return this.#maxEntries;
+    }
+
+    /**
+     * Предупреждает, что окно дедупликации сократилось: запись вытесняется
+     * по пределу размера раньше TTL, и повтор, пришедший после этого, будет
+     * обработан заново. Один раз за процесс: предупреждение на каждое
+     * вытеснение превратилось бы в поток логов под нагрузкой.
+     * @param maxEntries Действующий предел записей
+     */
+    #warnCapacity(maxEntries: number): void {
+        if (this.#warnedCapacity) {
+            return;
+        }
+        this.#warnedCapacity = true;
+        this.#appContext?.logWarn(
+            `DeliveryDedup: кэш доставок заполнен (${maxEntries} записей) — актуальные записи ` +
+                'вытесняются раньше часа, и повтор платформы после этого обработается заново. ' +
+                'Увеличьте appConfig.deliveryDedupSize или подключите общий провайдер через ' +
+                'bot.setCoordination().',
+        );
+    }
 
     /**
      * Регистрирует доставку вебхука для дедупликации.
@@ -187,8 +262,8 @@ export class DeliveryDedup {
      * @param delivery Доставка из {@link accept}
      * @param ack Разрешённое раннее подтверждение операции
      */
-    setDeliveryAck(delivery: IDelivery | null, ack: IAckEarly): void {
-        if (!delivery) {
+    setDeliveryAck(delivery: IDeliveryHandle | null, ack: IAckEarly): void {
+        if (!delivery || !isOwnDelivery(delivery)) {
             return;
         }
         delivery.ackEarly = ack;
@@ -296,14 +371,18 @@ export class DeliveryDedup {
     }
 
     /**
-     * Запоминает новую доставку и вытесняет истёкшие и лишние (сверх
-     * DELIVERY_CACHE_SIZE) — старейшие по кольцевому буферу, за O(1).
+     * Запоминает новую доставку и вытесняет истёкшие и лишние (сверх предела
+     * записей) — старейшие по кольцевому буферу, за O(1).
      * @param platform Платформа
      * @param key Ключ доставки
      * @returns Новая доставка
      */
     #register(platform: string, key: string): IDelivery {
         const now = Date.now();
+        const maxEntries = this.#resolveMaxEntries();
+        if (this.#deliveryRing === null) {
+            this.#deliveryRing = new Array<IDelivery | undefined>(maxEntries);
+        }
         let byPlatform = this.#deliveries.get(platform);
         if (byPlatform === undefined) {
             byPlatform = new Map();
@@ -315,15 +394,21 @@ export class DeliveryDedup {
         const ring = this.#deliveryRing;
         while (this.#deliveryCount > 0) {
             const old = ring[this.#deliveryHead] as IDelivery;
-            if (old.expiresAt > now && this.#deliveryCount < DELIVERY_CACHE_SIZE) {
+            const isAlive = old.expiresAt > now;
+            if (isAlive && this.#deliveryCount < maxEntries) {
                 break;
+            }
+            if (isAlive) {
+                // Живую запись вытесняет только предел размера: окно дедупликации
+                // сократилось — оператор должен узнать, как его восстановить.
+                this.#warnCapacity(maxEntries);
             }
             const oldMap = this.#deliveries.get(old.platform);
             if (oldMap?.get(old.key) === old) {
                 oldMap.delete(old.key);
             }
             ring[this.#deliveryHead] = undefined;
-            this.#deliveryHead = (this.#deliveryHead + 1) % DELIVERY_CACHE_SIZE;
+            this.#deliveryHead = (this.#deliveryHead + 1) % maxEntries;
             this.#deliveryCount--;
         }
         const delivery: IDelivery = {
@@ -335,7 +420,7 @@ export class DeliveryDedup {
             waiters: null,
         };
         byPlatform.set(key, delivery);
-        ring[(this.#deliveryHead + this.#deliveryCount) % DELIVERY_CACHE_SIZE] = delivery;
+        ring[(this.#deliveryHead + this.#deliveryCount) % maxEntries] = delivery;
         this.#deliveryCount++;
         return delivery;
     }
@@ -346,8 +431,8 @@ export class DeliveryDedup {
      * @param delivery Доставка из {@link accept}
      * @param processed `false` — сбой сервера (ответ-отказ)
      */
-    finish(delivery: IDelivery | null, processed: boolean): void {
-        if (!delivery) {
+    finish(delivery: IDeliveryHandle | null, processed: boolean): void {
+        if (!delivery || !isOwnDelivery(delivery)) {
             return;
         }
         if (!processed) {

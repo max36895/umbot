@@ -18,19 +18,6 @@ import {
     trace,
 } from '../helpers/transportAdapters';
 
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-/** Ждёт выполнения условия с тайм-аутом — для проверки «ack ушёл раньше события». */
-async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
-    const deadline = Date.now() + timeoutMs;
-    while (!predicate()) {
-        if (Date.now() > deadline) {
-            throw new Error('waitFor: условие не выполнилось за тайм-аут');
-        }
-        await sleep(10);
-    }
-}
-
 describe('A4: раннее подтверждение ackEarly', () => {
     let metricCalls: Array<{ name: string; value: unknown }>;
 
@@ -53,41 +40,55 @@ describe('A4: раннее подтверждение ackEarly', () => {
     }
 
     it("'now' — подтверждение уходит до завершения handler'а, turn продолжается", async () => {
-        const adapter = new AckTestAdapter();
-        adapter.ackEarly = { when: 'now', body: { early: true } };
-        setHandlerDelay(300);
-        const bot = createBot(adapter);
-        const res = createMockRes();
-        const handled = bot.webhookHandle(createMockReq(ackUpdate(1)), res);
-        // Ack уже отправлен, handler ещё работает.
-        await sleep(100);
-        expect(res.writableEnded).toBe(true);
-        expect(trace).toEqual(['start:1']);
-        await handled;
-        // Turn завершился после ack; HTTP-ответ ровно один.
-        expect(trace).toEqual(['start:1', 'end:1']);
-        expect(res.ends).toHaveLength(1);
-        expect(res.ends[0]).toBe(JSON.stringify({ early: true }));
-        expect(metricCalls.some((m) => m.name === EMetric.WEBHOOK_ACK_EARLY)).toBe(true);
+        // Fake timers: под нагрузкой реальные паузы дают ложные падения сюиты.
+        jest.useFakeTimers({ doNotFake: ['nextTick'] });
+        try {
+            const adapter = new AckTestAdapter();
+            adapter.ackEarly = { when: 'now', body: { early: true } };
+            setHandlerDelay(300);
+            const bot = createBot(adapter);
+            const res = createMockRes();
+            const handled = bot.webhookHandle(createMockReq(ackUpdate(1)), res);
+            // Ack уже отправлен, handler ещё работает.
+            await jest.advanceTimersByTimeAsync(100);
+            expect(res.writableEnded).toBe(true);
+            expect(trace).toEqual(['start:1']);
+            await jest.advanceTimersByTimeAsync(200);
+            await handled;
+            // Turn завершился после ack; HTTP-ответ ровно один.
+            expect(trace).toEqual(['start:1', 'end:1']);
+            expect(res.ends).toHaveLength(1);
+            expect(res.ends[0]).toBe(JSON.stringify({ early: true }));
+            expect(metricCalls.some((m) => m.name === EMetric.WEBHOOK_ACK_EARLY)).toBe(true);
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     it("'deadline' с webhookAckTimeout — подтверждение к целевому моменту (дедлайн минус запас)", async () => {
-        const adapter = new AckTestAdapter();
-        adapter.ackEarly = { when: 'deadline', body: { early: true } };
-        setHandlerDelay(600);
-        const bot = createBot(adapter, { webhookAckTimeout: 300 });
-        const res = createMockRes();
-        const handled = bot.webhookHandle(createMockReq(ackUpdate(1)), res);
-        await sleep(100);
-        // До целевого момента (~300 - 75 = 225 мс) подтверждения нет.
-        expect(res.writableEnded).toBe(false);
-        // Ack пришёл в целевой момент: handler (600 мс) ещё не завершился.
-        await waitFor(() => res.writableEnded);
-        expect(trace).toEqual(['start:1']);
-        await handled;
-        expect(trace).toEqual(['start:1', 'end:1']);
-        expect(res.ends).toHaveLength(1);
-        expect(res.ends[0]).toBe(JSON.stringify({ early: true }));
+        jest.useFakeTimers({ doNotFake: ['nextTick'] });
+        try {
+            const adapter = new AckTestAdapter();
+            adapter.ackEarly = { when: 'deadline', body: { early: true } };
+            setHandlerDelay(600);
+            const bot = createBot(adapter, { webhookAckTimeout: 300 });
+            const res = createMockRes();
+            const handled = bot.webhookHandle(createMockReq(ackUpdate(1)), res);
+            await jest.advanceTimersByTimeAsync(100);
+            // До целевого момента (~300 - 75 = 225 мс) подтверждения нет.
+            expect(res.writableEnded).toBe(false);
+            // Ack пришёл в целевой момент: handler (600 мс) ещё не завершился.
+            await jest.advanceTimersByTimeAsync(200);
+            expect(res.writableEnded).toBe(true);
+            expect(trace).toEqual(['start:1']);
+            await jest.advanceTimersByTimeAsync(300);
+            await handled;
+            expect(trace).toEqual(['start:1', 'end:1']);
+            expect(res.ends).toHaveLength(1);
+            expect(res.ends[0]).toBe(JSON.stringify({ early: true }));
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     it('разрешение появилось после целевого момента, но в пределах дедлайна — ack немедленно', async () => {
@@ -179,33 +180,45 @@ describe('A4: раннее подтверждение ackEarly', () => {
     });
 
     it('протокольный дедлайн адаптера работает без конфигурации', async () => {
-        const adapter = new AckTestAdapter();
-        adapter.ackEarly = { when: 'deadline', body: { early: true } };
-        adapter.protocolDeadline = 300;
-        setHandlerDelay(600);
-        const bot = createBot(adapter);
-        const res = createMockRes();
-        const handled = bot.webhookHandle(createMockReq(ackUpdate(1)), res);
-        // Целевой момент ~225 мс: ack ушёл раньше конца handler'а (600 мс).
-        await waitFor(() => res.writableEnded);
-        expect(res.ends).toHaveLength(1);
-        expect(res.ends[0]).toBe(JSON.stringify({ early: true }));
-        await handled;
+        jest.useFakeTimers({ doNotFake: ['nextTick'] });
+        try {
+            const adapter = new AckTestAdapter();
+            adapter.ackEarly = { when: 'deadline', body: { early: true } };
+            adapter.protocolDeadline = 300;
+            setHandlerDelay(600);
+            const bot = createBot(adapter);
+            const res = createMockRes();
+            const handled = bot.webhookHandle(createMockReq(ackUpdate(1)), res);
+            // Целевой момент ~225 мс: ack ушёл раньше конца handler'а (600 мс).
+            await jest.advanceTimersByTimeAsync(300);
+            expect(res.ends).toHaveLength(1);
+            expect(res.ends[0]).toBe(JSON.stringify({ early: true }));
+            await jest.advanceTimersByTimeAsync(300);
+            await handled;
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     it('из конфигурации и протокольного дедлайна берётся минимум', async () => {
-        const adapter = new AckTestAdapter();
-        adapter.ackEarly = { when: 'deadline', body: { early: true } };
-        adapter.protocolDeadline = 200; // эффективный дедлайн — 200, не 1000
-        setHandlerDelay(500);
-        const bot = createBot(adapter, { webhookAckTimeout: 1000 });
-        const res = createMockRes();
-        const handled = bot.webhookHandle(createMockReq(ackUpdate(1)), res);
-        // Целевой момент 200 - 50 = 150 мс: подтверждение ушло задолго до 1000.
-        await waitFor(() => res.writableEnded, 400);
-        expect(res.ends).toHaveLength(1);
-        expect(res.ends[0]).toBe(JSON.stringify({ early: true }));
-        await handled;
+        jest.useFakeTimers({ doNotFake: ['nextTick'] });
+        try {
+            const adapter = new AckTestAdapter();
+            adapter.ackEarly = { when: 'deadline', body: { early: true } };
+            adapter.protocolDeadline = 200; // эффективный дедлайн — 200, не 1000
+            setHandlerDelay(500);
+            const bot = createBot(adapter, { webhookAckTimeout: 1000 });
+            const res = createMockRes();
+            const handled = bot.webhookHandle(createMockReq(ackUpdate(1)), res);
+            // Целевой момент 200 - 50 = 150 мс: подтверждение ушло задолго до 1000.
+            await jest.advanceTimersByTimeAsync(200);
+            expect(res.ends).toHaveLength(1);
+            expect(res.ends[0]).toBe(JSON.stringify({ early: true }));
+            await jest.advanceTimersByTimeAsync(300);
+            await handled;
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     it('без ackEarly подтверждение не отправляется — прежнее поведение', async () => {

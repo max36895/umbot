@@ -552,6 +552,31 @@ describe('Bot.startForm и расширенные поля формы', () => {
         expect(ctx.text).toBe('ок');
     });
 
+    it('next: имена формы и поля с подчёркиваниями не путают переход между формами', async () => {
+        const bot = makeBot();
+        // Имена дают одинаковую склейку «форма_поле»: «user_data» + «name»
+        // и «user» + «data_name». Индекс полей не должен смешиваться.
+        bot.addForm('user_data', {
+            fields: [
+                { name: 'first', prompt: 'Первый?', next: 'name' },
+                { name: 'name', prompt: 'Имя?' },
+            ],
+            onComplete: () => {},
+        });
+        bot.addForm('user', {
+            fields: [{ name: 'data_name', prompt: 'Имя данных?' }],
+            onComplete: () => {},
+        });
+
+        const ctx = new BotController(bot.getAppContext());
+        bot.startForm(ctx, 'user_data');
+        await reply(bot, ctx, 'значение');
+
+        // Переход внутри user_data — на её поле «name», а не в чужую форму.
+        expect(ctx.thisIntentName).toBe('__form_user_data_1');
+        expect(ctx.text).toBe('Имя?');
+    });
+
     it('next: несуществующее имя поля — предупреждение в лог и переход к следующему по порядку', async () => {
         const bot = new Bot();
         const logError = jest.fn();

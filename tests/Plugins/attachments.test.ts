@@ -6,9 +6,12 @@
 import { AppContext, Bot, BotController } from '../../src';
 import {
     AlisaAdapter,
+    asNumber,
+    asString,
     BasePlatformAdapter,
     downloadAttachmentFile,
     getAttachments,
+    makeAttachment,
     MaxAdapter,
     TelegramAdapter,
     ViberAdapter,
@@ -472,5 +475,51 @@ describe('downloadAttachmentFile', () => {
         await expect(downloadAttachmentFile(ctx, url)).resolves.toBeNull();
         expect(warn).toHaveBeenCalled();
         expect(JSON.stringify(warn.mock.calls)).not.toContain('private-value');
+    });
+});
+
+describe('публичный makeAttachment и парсеры полей payload', () => {
+    it('makeAttachment собирает дескриптор и не зовёт loader заранее', async () => {
+        const loader = jest.fn().mockResolvedValue(Buffer.from('file'));
+        const attachment = makeAttachment(
+            'custom',
+            {
+                kind: 'document',
+                mimeType: 'application/pdf',
+                fileName: 'report.pdf',
+                fileSize: 4,
+                url: 'https://cdn.example/report.pdf',
+                native: { id: 1 },
+            },
+            loader,
+        );
+
+        expect(attachment).toMatchObject({
+            kind: 'document',
+            platform: 'custom',
+            mimeType: 'application/pdf',
+            fileName: 'report.pdf',
+            fileSize: 4,
+            url: 'https://cdn.example/report.pdf',
+            native: { id: 1 },
+        });
+        expect(loader).not.toHaveBeenCalled();
+        await expect(attachment.download({ maxBytes: 10 })).resolves.toEqual(Buffer.from('file'));
+        expect(loader).toHaveBeenCalledWith({ maxBytes: 10 });
+    });
+
+    it('без loader download() возвращает null', async () => {
+        const attachment = makeAttachment('custom', { kind: 'video', native: null }, null);
+        await expect(attachment.download()).resolves.toBeNull();
+    });
+
+    it('asString/asNumber отсекают пустые и нечисловые значения', () => {
+        expect(asString('id')).toBe('id');
+        expect(asString('')).toBeNull();
+        expect(asString(1)).toBeNull();
+        expect(asNumber(4)).toBe(4);
+        expect(asNumber(Number.NaN)).toBeNull();
+        expect(asNumber(Number.POSITIVE_INFINITY)).toBeNull();
+        expect(asNumber('4')).toBeNull();
     });
 });

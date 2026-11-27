@@ -38,6 +38,11 @@ my-bot/
 | `utils.js`, `index.ts`              | Файловые хелперы CLI и TS-обёртка.                                                                                                                      |
 | `template/`                         | Шаблоны генерируемого проекта: восемь вариантов `index*.ts.text`, `package.json.text` (ручной пин версии `umbot`), `tsconfig.json`, `gitignore.text`, `scripts/bundle.js.text` (общий скрипт бандла для `create` и `from-flow`).   |
 
+`template/scaffold/platform.ts.text` — рабочий каркас с TODO и закомментированными примерами
+опциональных возможностей: вложения через `makeAttachment`, `sendEphemeral`, `handleIngress`
+(form-urlencoded/challenge) и адресация сообщений. Примеры не компилируются, пока их не
+раскомментировали; тест `scaffoldController` проверяет их наличие в сгенерированном файле.
+
 Тесты: каталог `tests/cli/` (Jest) — `flowGenerator`, `flowGeneratorUserScenario`, `flowUtilsIsEqual`,
 `createController`, `consoleController`, `deploySanitize`, `webhookController`, `doctorController`, `scaffoldController`. При изменении генератора или шаблонов добавляй проверку
 именно того кода/файла, который получит пользователь.
@@ -125,6 +130,12 @@ Cloud-режим `from-flow --usecloud` оставляет обычную сбо
     диагностике адаптеров (`constructor.name`), менять её пер-instance ценой дорог не стоит.
     Тесты ассертят отсутствие `keepNames` в сгенерированных бандл-скриптах.
 
+21. **Стартовые адреса в index-шаблонах.** Каждый шаблон `index*.ts.text` передаёт host и port из
+    параметров `create` (`{{hostname}}`/`{{port}}`, по умолчанию `0.0.0.0`/`3000`) — и в
+    `bot.start(...)`, и в `run(config, mode, host, port)` для `mode: 'build'`. Иначе контейнер
+    слушал бы `localhost:3000` в обход `--port`/`EXPOSE`, и опубликованный порт был бы недоступен.
+    Тест — `tests/cli/createController.test.ts`, «режим build передаёт hostname и порт в run()».
+
 1. **Блоки** (action/condition/response) → переиспользуемые функции `__name(ctrl)`.
 2. **Команды** вызывают функции блоков, затем навигируют.
 3. **Шаги** сохраняют ввод, вызывают функции, навигируют.
@@ -162,6 +173,13 @@ Cloud-режим `from-flow --usecloud` оставляет обычную сбо
 
 ### Исправленные баги
 
+- **Скрытая видимость в каркасе платформы** — `sendEphemeral` нельзя реализовывать через обычный `send`:
+  при групповом адресе он отправит публичное сообщение. Каркас описывает требование native API, но
+  не объявляет capability без её реализации. Тест `scaffoldController` запрещает такой fallback.
+- **Импорт `IAttachment` в каркасе адаптера** — пример вложений импортировал тип из `umbot`, где его нет
+  (`IAttachment` живёт в `umbot/plugins`), и не компилировался после раскомментирования. Тест
+  `scaffoldController` проверяет правильный модуль импорта.
+
 - **Пустой `.gitignore` из npm-пакета** — npm никогда не публикует файлы с именем `.gitignore` (и `.npmrc`, `.npmignore`),
   поэтому шаблон называется `template/gitignore.text`. Без шаблона `create` и `from-flow` падают с ошибкой, а не пишут
   пустой файл. Тест в `flowGenerator.test.ts` («Шаблоны в npm-пакете») запрещает такие имена в `cli/template`.
@@ -198,8 +216,10 @@ Cloud-режим `from-flow --usecloud` оставляет обычную сбо
   пустые значения); на Windows команда передаётся одной строкой (массив аргументов с `shell: true` — DEP0190).
 - **serverless.yml** — убран блок `secrets`, которого деплой не использует; вместо него — комментарий про Lockbox.
 - **fetchWithTimeout** — таймаут покрывает и чтение тела ответа (раньше снимался после заголовков).
-- **Cloud handler** — передаёт IP клиента (`event.requestContext.identity.sourceIp`) в `webhookEvent` для `ipFilter`
-  и декодирует тело при `isBase64Encoded`.
+- **Cloud handler** — передаёт IP клиента (`event.requestContext.identity.sourceIp`) в `webhookEvent` для `ipFilter`,
+  `method`/`url` (из `httpMethod`, `path` и `queryStringParameters`) для ingress и декодирует тело при
+  `isBase64Encoded` в `Buffer` (HMAC считается от исходных байтов). Заголовки `result.headers` (challenge)
+  возвращаются вызывающему коду; `Content-Type` по умолчанию — JSON, только если ingress его не задал.
 - **mode** — без поля `mode` генерируется `strict_prod`; `setAppMode` стоит сразу после `new Bot()`, до регистрации
   команд (strict_prod проверяет регулярки при регистрации). В шаблонах `create` — тот же порядок.
 - **Dockerfile** — каталоги `/app/json` и `/app/logs` создаются и отдаются пользователю `umbot` до `USER`.

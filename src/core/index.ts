@@ -76,8 +76,20 @@ export type {
     TAppType,
     THttpClient,
 } from './interfaces/IAppContext';
+export type {
+    ICoordinationProviders,
+    IDeliveryDedup,
+    IDeliveryHandle,
+    IDeliveryResponse,
+    IDuplicateDelivery,
+    ITurnQueue,
+    ITurnQueueContext,
+    TDeliveryAcceptance,
+    TTurnTask,
+} from './interfaces/ICoordination';
 export { Bot } from './Bot';
 export type {
+    IWebhookEventOptions,
     IWebhookEventResult,
     MiddlewareFn,
     MiddlewareNext,

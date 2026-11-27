@@ -8,6 +8,7 @@
 
 import { BotController } from '../../../controller';
 import type { IControllerApi, TApiMethod } from '../../../controller';
+import type { TOutgoingDocument } from '../../../core/interfaces/IOutgoingDocument';
 import { VkRequest } from '../API/VkRequest';
 import { sendUploadedDocument } from '../Base/outgoingDocument';
 import { getPlatformRequestData } from '../Base/utils';
@@ -26,6 +27,114 @@ type IVkApiData = Record<string, unknown> & {
 
 const VK_SUPPORTED: readonly TApiMethod[] = ['sendPhoto', 'sendDocument', 'answerCallback'];
 
+/** Приводит ответ VK к универсальному Record. */
+function toRecord(result: object | null): Record<string, unknown> | null {
+    return result === null ? null : (result as unknown as Record<string, unknown>);
+}
+
+/**
+ * Загружает документ в VK: getUploadServer → upload → save.
+ *
+ * @param client Клиент VK
+ * @param peer Получатель (сервер загрузки выдаётся для конкретного диалога)
+ * @param file Путь или File
+ * @returns Attachment документа или `null`
+ */
+async function uploadVkDocument(
+    client: VkRequest,
+    peer: string | number,
+    file: string | File,
+): Promise<string | null> {
+    const uploadServer = await client.docsGetMessagesUploadServer(peer, 'doc');
+    if (!uploadServer?.upload_url) {
+        return null;
+    }
+    const upload = await client.upload(uploadServer.upload_url, file);
+    return upload?.file
+        ? getVkDocAttachment(
+              await client.docsSave(
+                  upload.file,
+                  typeof file === 'string' ? basename(file) || 'document' : file.name,
+              ),
+          )
+        : null;
+}
+
+/**
+ * Отправляет фото в VK: uploadServer → upload (поле `photo`) → save → messages.send.
+ *
+ * @param request Фабрика клиента VK
+ * @param peer Получатель
+ * @param image Путь или URL изображения
+ * @param caption Подпись
+ * @returns Ответ messages.send или `null`
+ */
+async function sendVkPhoto(
+    request: () => VkRequest,
+    peer: () => string | number,
+    image: string,
+    caption?: string,
+): Promise<Record<string, unknown> | null> {
+    const uploadServer = await request().photosGetMessagesUploadServer(peer());
+    if (!uploadServer?.upload_url) {
+        return null;
+    }
+    // Сервер загрузки фото VK принимает файл только в поле `photo`.
+    const upload = await request().upload(uploadServer.upload_url, image, 'photo');
+    if (!upload) {
+        return null;
+    }
+    const saved = await request().photosSaveMessagesPhoto(
+        upload.photo ?? '',
+        String(upload.server ?? ''),
+        upload.hash ?? '',
+    );
+    const first = Array.isArray(saved) ? saved[0] : null;
+    if (!first?.id) {
+        return null;
+    }
+    return toRecord(
+        await request().messagesSend(peer(), caption ?? '', {
+            attachments: [`photo${first.owner_id}_${first.id}`],
+        }),
+    );
+}
+
+/**
+ * Отправляет исходящий документ с кэшем токена VK.
+ *
+ * @param controller Контроллер текущего запроса
+ * @param peer Получатель
+ * @param file Источник документа
+ * @returns `true`, если документ доставлен
+ */
+async function sendVkOutgoingDocument(
+    controller: BotController,
+    peer: string | number,
+    file: TOutgoingDocument,
+): Promise<boolean> {
+    const client = new VkRequest(controller.appContext);
+    if (!client.token) {
+        return false;
+    }
+    return sendUploadedDocument(
+        controller.appContext,
+        file,
+        [T_VK, client.token, String(peer)],
+        async (input) => {
+            const token =
+                typeof input === 'string' ? input : await uploadVkDocument(client, peer, input);
+            if (!token) {
+                return { sent: false };
+            }
+            const result = await client.messagesSend(peer, file.caption ?? '', {
+                attachments: [token],
+            });
+            return { sent: result !== null, token };
+        },
+    );
+}
+
 /**
  * Создаёт API-фасад VK для контроллера.
  *
@@ -38,61 +147,18 @@ export function makeVkApi(controller: BotController): IControllerApi {
     const request = (): VkRequest => new VkRequest(controller.appContext);
     const peerId = (): string | number =>
         getPlatformRequestData<IVkApiData>(controller, 'vk').peerId ?? controller.userId ?? 0;
-    const toRecord = (result: object | null): Record<string, unknown> | null =>
-        result === null ? null : (result as unknown as Record<string, unknown>);
-    const uploadDocument = async (
-        client: VkRequest,
-        peer: string | number,
-        file: string | File,
-    ): Promise<string | null> => {
-        const uploadServer = await client.docsGetMessagesUploadServer(peer, 'doc');
-        if (!uploadServer?.upload_url) {
-            return null;
-        }
-        const upload = await client.upload(uploadServer.upload_url, file);
-        return upload?.file
-            ? getVkDocAttachment(
-                  await client.docsSave(
-                      upload.file,
-                      typeof file === 'string' ? basename(file) || 'document' : file.name,
-                  ),
-              )
-            : null;
-    };
     return {
-        async sendPhoto(
+        sendPhoto(
             image: string,
             params?: { caption?: string },
         ): Promise<Record<string, unknown> | null> {
-            const uploadServer = await request().photosGetMessagesUploadServer(peerId());
-            if (!uploadServer?.upload_url) {
-                return null;
-            }
-            // Сервер загрузки фото VK принимает файл только в поле `photo`.
-            const upload = await request().upload(uploadServer.upload_url, image, 'photo');
-            if (!upload) {
-                return null;
-            }
-            const saved = await request().photosSaveMessagesPhoto(
-                upload.photo ?? '',
-                String(upload.server ?? ''),
-                upload.hash ?? '',
-            );
-            const first = Array.isArray(saved) ? saved[0] : null;
-            if (!first?.id) {
-                return null;
-            }
-            return toRecord(
-                await request().messagesSend(peerId(), params?.caption ?? '', {
-                    attachments: [`photo${first.owner_id}_${first.id}`],
-                }),
-            );
+            return sendVkPhoto(request, peerId, image, params?.caption);
         },
         async sendDocument(
             file: string,
             params?: { caption?: string },
         ): Promise<Record<string, unknown> | null> {
-            const attachment = await uploadDocument(request(), peerId(), file);
+            const attachment = await uploadVkDocument(request(), peerId(), file);
             if (!attachment) {
                 return null;
             }
@@ -104,29 +170,7 @@ export function makeVkApi(controller: BotController): IControllerApi {
         },
         async sendOutgoingDocument(file): Promise<boolean> {
             const peer = peerId();
-            const client = request();
-            if (!peer || !client.token) {
-                return false;
-            }
-            // VK выдаёт сервер загрузки для конкретного диалога.
-            return sendUploadedDocument(
-                controller.appContext,
-                file,
-                [T_VK, client.token, String(peer)],
-                async (input) => {
-                    const token =
-                        typeof input === 'string'
-                            ? input
-                            : await uploadDocument(client, peer, input);
-                    if (!token) {
-                        return { sent: false };
-                    }
-                    const result = await client.messagesSend(peer, file.caption ?? '', {
-                        attachments: [token],
-                    });
-                    return { sent: result !== null, token };
-                },
-            );
+            return peer ? sendVkOutgoingDocument(controller, peer, file) : false;
         },
         async sendAudio(): Promise<Record<string, unknown> | null> {
             controller.appContext?.logWarn(

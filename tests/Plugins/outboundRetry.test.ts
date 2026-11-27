@@ -316,6 +316,64 @@ describe('outboundRetry: подключение плагина', () => {
     });
 });
 
+describe('outboundRetry: бюджет вызова (AbortSignal)', () => {
+    afterEach(() => {
+        jest.useRealTimers();
+    });
+
+    it('сигнал срабатывает во время паузы — возвращается 429, повтора нет', async () => {
+        jest.useFakeTimers({ doNotFake: ['nextTick'] });
+        const underlying = jest.fn().mockResolvedValue(
+            rate429Response({
+                retryAfterHeader: '3',
+                body: '{"ok":false,"parameters":{"retry_after":3}}',
+            }),
+        );
+        const { client } = makeBot(underlying);
+        const controller = new AbortController();
+
+        const pending = client('https://api.example.com/send', { signal: controller.signal });
+        await jest.advanceTimersByTimeAsync(1000);
+        controller.abort();
+        const response = await pending;
+
+        expect(response.status).toBe(429);
+        // Тело отказа не прочитано повтором — вызывающий код видит retry_after.
+        expect(await response.text()).toContain('retry_after');
+        expect(underlying).toHaveBeenCalledTimes(1);
+    });
+
+    it('уже отменённый сигнал — 429 возвращается сразу, паузы нет', async () => {
+        jest.useFakeTimers({ doNotFake: ['nextTick'] });
+        const underlying = jest.fn().mockResolvedValue(rate429Response({ retryAfterHeader: '3' }));
+        const { client } = makeBot(underlying);
+        const controller = new AbortController();
+        controller.abort();
+
+        const response = await client('https://api.example.com/send', {
+            signal: controller.signal,
+        });
+
+        expect(response.status).toBe(429);
+        expect(underlying).toHaveBeenCalledTimes(1);
+    });
+
+    it('сетевая ошибка и сигнал во время паузы — исходная ошибка, без повтора', async () => {
+        jest.useFakeTimers({ doNotFake: ['nextTick'] });
+        const underlying = jest.fn().mockRejectedValue(new TypeError('fetch failed'));
+        const { client } = makeBot(underlying, { baseDelayMs: 1000 });
+        const controller = new AbortController();
+
+        const pending = client('https://api.example.com/send', { signal: controller.signal });
+        const rejection = expect(pending).rejects.toThrow('fetch failed');
+        await jest.advanceTimersByTimeAsync(100);
+        controller.abort();
+        await rejection;
+
+        expect(underlying).toHaveBeenCalledTimes(1);
+    });
+});
+
 describe('outboundRetry: интеграция с Request.send', () => {
     afterEach(() => {
         jest.useRealTimers();
@@ -359,6 +417,26 @@ describe('outboundRetry: интеграция с Request.send', () => {
         expect(res.status).toBe(false);
         expect(res.httpStatus).toBe(429);
         expect(underlying).toHaveBeenCalledTimes(3);
+    });
+
+    it('таймаут Request короче Retry-After — вызывающий получает 429, а не TimeoutError', async () => {
+        const underlying = jest.fn().mockResolvedValue(
+            rate429Response({
+                retryAfterHeader: '1',
+                body: '{"ok":false,"parameters":{"retry_after":1}}',
+            }),
+        );
+        const { bot } = makeBot(underlying);
+
+        const request = new Request(bot.getAppContext());
+        // Бюджет вызова (50 мс) истекает раньше паузы Retry-After (1 с).
+        request.maxTimeQuery = 50;
+        const res = await request.send('https://api.example.com/send');
+
+        expect(res.status).toBe(false);
+        expect(res.httpStatus).toBe(429);
+        expect(res.errorBody).toContain('retry_after');
+        expect(underlying).toHaveBeenCalledTimes(1);
     });
 });
 

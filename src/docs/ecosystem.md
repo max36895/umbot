@@ -2,13 +2,13 @@
 
 > Реестр отвечает на три вопроса: что уже входит в `umbot`, какой пакет поставить для нужной платформы или
 > базы данных и как опубликовать своё расширение, чтобы его нашли другие. Контракты разработки —
-> в [контракте платформенного адаптера](adapter/platformAdapter.md), [контракте адаптера БД](adapter/dbAdapter.md)
-> и [архитектуре расширений](adapter/readme.md).
+> в [контракте платформенного адаптера](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter), [контракте адаптера БД](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter)
+> и [архитектуре расширений](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/readme).
 
 ## Уровни расширений
 
 Всё, что расширяет функциональность, подключается через `bot.use()` и реализует `IPlugin` или `IPluginFn`
-(подробности — [архитектура расширений](adapter/readme.md)). На практике расширения делятся на три уровня:
+(подробности — [архитектура расширений](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/readme)). На практике расширения делятся на три уровня:
 
 | Уровень           | Кто поддерживает | Откуда берётся                                                                            |
 | ----------------- | ---------------- | ----------------------------------------------------------------------------------------- |
@@ -22,19 +22,19 @@
 
 | Расширение                                                                | Что делает                                                                            | Точка входа        | Документация                                                       |
 | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------ | ------------------------------------------------------------------ |
-| Адаптеры платформ                                                         | Алиса, Маруся, Сбер SmartApp, Telegram, VK, MAX, Viber                                | `umbot/plugins`    | [Подключение платформ](platform-integration.md)                    |
-| Адаптеры БД: `FileAdapter`, `MongoAdapter`                                | Файловое хранилище для разработки и небольших проектов, MongoDB                       | `umbot/plugins`    | [Адаптер БД](adapter/dbAdapter.md)                                 |
-| `createI18n`                                                              | Каталоги переводов, формы множественного числа, fallback локалей                      | `umbot/plugins`    | [GUIDE](GUIDE.md)                                                  |
+| Адаптеры платформ                                                         | Алиса, Маруся, Сбер SmartApp, Telegram, VK, MAX, Viber                                | `umbot/plugins`    | [Подключение платформ](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration)                    |
+| Адаптеры БД: `FileAdapter`, `MongoAdapter`                                | Файловое хранилище для разработки и небольших проектов, MongoDB                       | `umbot/plugins`    | [Адаптер БД](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter)                                 |
+| `createI18n`                                                              | Каталоги переводов, формы множественного числа, fallback локалей                      | `umbot/plugins`    | [GUIDE](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE)                                                  |
 | `outboundRetry`                                                           | Повтор исходящих запросов при 429 и сетевых сбоях с учётом `Retry-After`              | `umbot/plugins`    | [HTTP-клиент](http-client.md)                                      |
-| `sendDocument`                                                            | Исходящие документы и файлы без платформенных веток                                   | `umbot/plugins`    | [GUIDE](GUIDE.md)                                                  |
-| `getAttachments`, `downloadAttachmentFile`                                | Нормализованные входящие вложения с ленивой загрузкой                                 | `umbot/plugins`    | [GUIDE](GUIDE.md)                                                  |
-| API-клиенты: `TelegramRequest`, `VkRequest`, `MaxRequest`, `ViberRequest` | Прямые вызовы API платформ, включая `call(method)`                                    | `umbot/plugins`    | [Контракт адаптера](adapter/platformAdapter.md)                    |
-| Middleware                                                                | `rateLimiter`, `authGuard`, `permissionGuard`, `requestId`, `maintenance`, `ipFilter` | `umbot/middleware` | [Middleware](middleware.md)                                        |
-| Conformance kit                                                           | Проверка внешнего платформенного адаптера без сети и патчей ядра                      | `umbot/test`       | [Conformance kit](testing.md#conformance-kit-внешнего-адаптера-32) |
-| `Preload`                                                                 | Предзагрузка изображений и звуков на платформы с кэшем токенов                        | `umbot/preload`    | [GUIDE](GUIDE.md)                                                  |
+| `sendDocument`                                                            | Исходящие документы и файлы без платформенных веток                                   | `umbot/plugins`    | [GUIDE](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE)                                                  |
+| `getAttachments`, `downloadAttachmentFile`                                | Нормализованные входящие вложения с ленивой загрузкой                                 | `umbot/plugins`    | [GUIDE](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE)                                                  |
+| API-клиенты: `TelegramRequest`, `VkRequest`, `MaxRequest`, `ViberRequest` | Прямые вызовы API платформ, включая `call(method)`                                    | `umbot/plugins`    | [Контракт адаптера](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter)                    |
+| Middleware                                                                | `rateLimiter`, `authGuard`, `permissionGuard`, `requestId`, `maintenance`, `ipFilter` | `umbot/middleware` | [Middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware)                                        |
+| Conformance kit                                                           | Проверка внешнего платформенного адаптера без сети и патчей ядра                      | `umbot/test`       | [Conformance kit](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing#conformance-kit-внешнего-адаптера-32) |
+| `Preload`                                                                 | Предзагрузка изображений и звуков на платформы с кэшем токенов                        | `umbot/preload`    | [GUIDE](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE)                                                  |
 
-Состав модуля `umbot/plugins` и выбор адаптера — в [гайде по плагинам](../plugins/README.md); каталог готовых
-middleware и шаблон своего — в [README middleware](../middleware/README.md).
+Состав модуля `umbot/plugins` и выбор адаптера — в [гайде по плагинам](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/src/plugins/README); каталог готовых
+middleware и шаблон своего — в [README middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/src/middleware/README).
 
 ## Официальные пакеты
 
@@ -93,8 +93,8 @@ middleware и шаблон своего — в [README middleware](../middleware
 ## Как добавить пакет в реестр
 
 1. **Проверьте контракт.** Платформенный адаптер прогоняется через conformance kit из `umbot/test`
-   ([инструкция](testing.md#conformance-kit-внешнего-адаптера-32)), адаптер БД — по
-   [спецификации внешнего адаптера](adapter/external-db-adapter-spec.md). Отчёт или ссылку на CI приложите к заявке.
+   ([инструкция](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing#conformance-kit-внешнего-адаптера-32)), адаптер БД — по
+   [спецификации внешнего адаптера](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/external-db-adapter-spec). Отчёт или ссылку на CI приложите к заявке.
 2. **Оформите пакет.** Имя по шаблону, `peerDependencies` с проверенным диапазоном umbot, README с бейджем
    совместимости и примером `bot.use()`.
 3. **Откройте PR в этот реестр.** Добавьте строку в «Официальные» или «Сторонние пакеты»: имя, назначение,
@@ -126,8 +126,8 @@ middleware и шаблон своего — в [README middleware](../middleware
 
 4. Проверьте `peerDependencies` пакета: если ваш `umbot` младше указанного диапазона, обновите фреймворк.
 
-Если нужного пакета нет — напишите своё расширение: [платформенный адаптер](adapter/platformAdapter.md),
-[адаптер БД](adapter/dbAdapter.md) или [функциональный плагин](adapter/readme.md). Готовый каркас создаёт CLI:
+Если нужного пакета нет — напишите своё расширение: [платформенный адаптер](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter),
+[адаптер БД](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter) или [функциональный плагин](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/readme). Готовый каркас создаёт CLI:
 `npx umbot add platform <Name>`, `npx umbot add db <Name>`, `npx umbot add middleware <name>`.
 
 ## Актуальность реестра
@@ -141,8 +141,8 @@ middleware и шаблон своего — в [README middleware](../middleware
 
 ## См. также
 
-- [Архитектура расширений: плагины и адаптеры](adapter/readme.md)
-- [Контракт платформенного адаптера](adapter/platformAdapter.md)
-- [Контракт адаптера базы данных](adapter/dbAdapter.md)
-- [Middleware](middleware.md)
-- [Conformance kit внешнего адаптера](testing.md#conformance-kit-внешнего-адаптера-32)
+- [Архитектура расширений: плагины и адаптеры](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/readme)
+- [Контракт платформенного адаптера](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter)
+- [Контракт адаптера базы данных](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter)
+- [Middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware)
+- [Conformance kit внешнего адаптера](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing#conformance-kit-внешнего-адаптера-32)

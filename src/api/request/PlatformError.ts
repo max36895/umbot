@@ -14,7 +14,10 @@ export interface IPlatformErrorOptions {
     action?: string;
     /** Исходный код ошибки платформы, извлечённый адаптером из тела отказа. */
     nativeCode?: string | number;
-    /** Явная пауза до повтора (мс); без неё для 429 берётся `retry_after` из тела. */
+    /**
+     * Явная пауза до повтора (мс); без неё для 429 берётся `Retry-After`
+     * из заголовков ответа, затем `retry_after` из тела.
+     */
     retryAfterMs?: number;
     /** Дополнительный контекст (объект ответа API), сохраняется в `cause`. */
     cause?: unknown;
@@ -43,6 +46,60 @@ export function extractRetryAfterSeconds(errorBody: string | undefined): number 
         // Тело не JSON (HTML-страница ошибки, текст) — паузы повтора в нём нет.
         return null;
     }
+}
+
+/**
+ * Разбирает заголовок `Retry-After` (RFC 7231): секунды либо HTTP-дата.
+ *
+ * Slack и часть других API сообщают паузу только заголовком: разбор нужен,
+ * чтобы `platformErrorFromRequest` заполнил `retryAfterMs` и из него.
+ *
+ * @param value Значение заголовка
+ * @returns Пауза в миллисекундах или `null`, если заголовка нет либо он не разобран
+ *
+ * @example
+ * ```ts
+ * parseRetryAfterHeader('5'); // 5000
+ * parseRetryAfterHeader('Wed, 21 Oct 2015 07:28:00 GMT'); // мс до указанной даты
+ * ```
+ */
+export function parseRetryAfterHeader(value: string | undefined): number | null {
+    if (value === undefined || value.trim() === '') {
+        return null;
+    }
+    const seconds = Number(value);
+    if (Number.isFinite(seconds)) {
+        return seconds >= 0 ? seconds * 1000 : null;
+    }
+    const dateMs = Date.parse(value);
+    return Number.isNaN(dateMs) ? null : Math.max(0, dateMs - Date.now());
+}
+
+/**
+ * Ищет заголовок без учёта регистра: Request отдаёт имена в нижнем регистре,
+ * но `IRequestSend` может собрать и внешний код.
+ * @param headers Заголовки ответа
+ * @param name Имя в нижнем регистре
+ * @returns Значение или `undefined`
+ */
+function getResponseHeader(
+    headers: Readonly<Record<string, string>> | undefined,
+    name: string,
+): string | undefined {
+    if (!headers) {
+        return undefined;
+    }
+    const direct = headers[name];
+    if (typeof direct === 'string') {
+        return direct;
+    }
+    for (const key of Object.keys(headers)) {
+        const value = headers[key];
+        if (key.toLowerCase() === name && typeof value === 'string') {
+            return value;
+        }
+    }
+    return undefined;
 }
 
 /**
@@ -109,12 +166,18 @@ export function platformErrorFromRequest<T>(
     }
     const kind = classifyStatus(result.httpStatus);
     // Пауза повтора в мс: явное значение опций главнее; для rate_limit без него —
-    // retry_after из тела отказа (там секунды). Отсутствует — поле станет null.
+    // заголовок Retry-After (так делает Slack), затем retry_after из тела
+    // (Telegram). Отсутствует — поле станет null.
     let retryAfterMs: number | undefined = options.retryAfterMs;
     if (retryAfterMs === undefined && kind === 'rate_limit') {
-        const seconds = extractRetryAfterSeconds(result.errorBody);
-        if (seconds !== null) {
-            retryAfterMs = seconds * 1000;
+        const headerMs = parseRetryAfterHeader(getResponseHeader(result.headers, 'retry-after'));
+        if (headerMs !== null) {
+            retryAfterMs = headerMs;
+        } else {
+            const seconds = extractRetryAfterSeconds(result.errorBody);
+            if (seconds !== null) {
+                retryAfterMs = seconds * 1000;
+            }
         }
     }
     const reason = result.err !== undefined ? String(result.err) : 'Ответ API без ошибки клиента';

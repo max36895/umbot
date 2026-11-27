@@ -30,6 +30,50 @@ const MAX_SUPPORTED: readonly TApiMethod[] = [
     'answerCallback',
 ];
 
+/** Что отправителю медиа нужно от фасада: клиент, получатель и его тип. */
+interface IMaxSendContext {
+    request: () => MaxRequest;
+    recipient: () => string | number;
+    recipientType: () => 'chat' | 'user';
+}
+
+/**
+ * Создаёт отправителя вложения MAX: upload → messagesSend с токеном.
+ *
+ * Тип вложения обязан совпадать с типом загрузки: токен видео — это
+ * видео-токен, токен файла — файловый. Mismatch MAX отклоняет.
+ *
+ * @param context Клиент, получатель и тип получателя текущего запроса
+ * @returns Отправитель медиа
+ */
+function makeSendUploaded(
+    context: IMaxSendContext,
+): (
+    file: string,
+    type: 'image' | 'audio' | 'file' | 'video',
+    caption?: string,
+) => Promise<Record<string, unknown> | null> {
+    return async (file, type, caption) => {
+        const upload = await context.request().upload(file, type);
+        if (!upload?.token) {
+            return null;
+        }
+        const attachmentsByType: Record<
+            'image' | 'audio' | 'file' | 'video',
+            IMaxCard | IMaxAudio | IMaxVideo | IMaxFile
+        > = {
+            image: { type: 'image', payload: { token: upload.token } },
+            audio: { type: 'audio', payload: { token: upload.token } },
+            video: { type: 'video', payload: { token: upload.token } },
+            file: { type: 'file', payload: { token: upload.token } },
+        };
+        const params: IMaxParams = { attachments: [attachmentsByType[type]] };
+        return context
+            .request()
+            .messagesSend(context.recipient(), caption ?? '', params, context.recipientType());
+    };
+}
+
 /**
  * Создаёт API-фасад MAX для контроллера.
  *
@@ -42,30 +86,7 @@ export function makeMaxApi(controller: BotController): IControllerApi {
     const data = (): IMaxApiData => getPlatformRequestData<IMaxApiData>(controller, 'max_app');
     const recipient = (): string | number => data().chatId ?? controller.userId ?? 0;
     const recipientType = (): 'chat' | 'user' => (data().chatId !== undefined ? 'chat' : 'user');
-    // Универсальный отправитель вложения: upload → messagesSend с токеном.
-    const sendUploaded = async (
-        file: string,
-        type: 'image' | 'audio' | 'file' | 'video',
-        caption?: string,
-    ): Promise<Record<string, unknown> | null> => {
-        const upload = await request().upload(file, type);
-        if (!upload?.token) {
-            return null;
-        }
-        // Тип вложения обязан совпадать с типом загрузки: токен видео — это
-        // видео-токен, токен файла — файловый. MIX mismatch MAX отклоняет.
-        const attachmentsByType: Record<
-            'image' | 'audio' | 'file' | 'video',
-            IMaxCard | IMaxAudio | IMaxVideo | IMaxFile
-        > = {
-            image: { type: 'image', payload: { token: upload.token } },
-            audio: { type: 'audio', payload: { token: upload.token } },
-            video: { type: 'video', payload: { token: upload.token } },
-            file: { type: 'file', payload: { token: upload.token } },
-        };
-        const params: IMaxParams = { attachments: [attachmentsByType[type]] };
-        return request().messagesSend(recipient(), caption ?? '', params, recipientType());
-    };
+    const sendUploaded = makeSendUploaded({ request, recipient, recipientType });
     return {
         async sendPhoto(
             image: string,

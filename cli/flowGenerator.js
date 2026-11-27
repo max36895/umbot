@@ -2386,7 +2386,8 @@ function generateIndexTs(doc, useCloud = false, outputPath = '.') {
         lines.push(`        typeof event.body !== 'string'`);
         lines.push(`            ? JSON.stringify(event.body ?? '')`);
         lines.push(`            : event.isBase64Encoded === true`);
-        lines.push(`              ? Buffer.from(rawBody, 'base64').toString('utf8')`);
+        // Buffer, а не строка: ingress-хуки считают HMAC от исходных байтов.
+        lines.push(`              ? Buffer.from(rawBody, 'base64')`);
         lines.push(`              : rawBody;`);
         lines.push(`    const headers = (event.headers ?? {}) as Record<string, unknown>;`);
         // IP клиента нужен middleware ipFilter: без него фильтр пропускает
@@ -2395,10 +2396,34 @@ function generateIndexTs(doc, useCloud = false, outputPath = '.') {
             `    const requestContext = event.requestContext as { identity?: { sourceIp?: string } } | undefined;`,
         );
         lines.push(`    const clientIp = requestContext?.identity?.sourceIp;`);
-        lines.push(`    const result = await bot.webhookEvent(content, headers, clientIp);`);
+        // HTTP-триггер Yandex Cloud Functions не передаёт готовый url:
+        // путь и query-строка собираются из path/queryStringParameters.
+        lines.push(
+            `    const path = typeof event.path === 'string' && event.path ? event.path : '/';`,
+        );
+        lines.push(
+            `    const query = event.queryStringParameters as Record<string, string> | undefined;`,
+        );
+        lines.push(`    const search = query ? new URLSearchParams(query).toString() : '';`);
+        lines.push(`    const result = await bot.webhookEvent(content, headers, clientIp, {`);
+        lines.push(
+            `        method: typeof event.httpMethod === 'string' ? event.httpMethod : 'POST',`,
+        );
+        lines.push(`        url: path + (search ? '?' + search : ''),`);
+        lines.push(`    });`);
+        // Заголовки ingress-ack (challenge) главнее JSON; Content-Type
+        // сравнивается без учёта регистра, иначе в ответе два ключа.
+        lines.push(
+            `    const responseHeaders: Record<string, string> = { ...(result.headers ?? {}) };`,
+        );
+        lines.push(
+            `    if (!Object.keys(responseHeaders).some((name) => name.toLowerCase() === 'content-type')) {`,
+        );
+        lines.push(`        responseHeaders['Content-Type'] = 'application/json';`);
+        lines.push(`    }`);
         lines.push(`    return {`);
         lines.push(`        statusCode: result.statusCode,`);
-        lines.push(`        headers: { 'Content-Type': 'application/json' },`);
+        lines.push(`        headers: responseHeaders,`);
         lines.push(
             `        body: typeof result.body === 'string' ? result.body : JSON.stringify(result.body ?? ''),`,
         );

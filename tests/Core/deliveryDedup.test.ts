@@ -1,3 +1,4 @@
+import type { AppContext } from '../../src/core/AppContext';
 import type { IDelivery } from '../../src/core/utils/DeliveryDedup';
 import { DeliveryDedup } from '../../src/core/utils/DeliveryDedup';
 import { AckTestAdapter, ackUpdate } from '../helpers/transportAdapters';
@@ -108,5 +109,114 @@ describe('DeliveryDedup: TTL и вытеснение', () => {
             duplicate: true,
             respond: { statusCode: 200, body: 'ok' },
         });
+    });
+});
+
+describe('DeliveryDedup: предел записей и окно дедупликации', () => {
+    function eventOf(id: number): { body: string; event: unknown } {
+        const body = ackUpdate(id);
+        return { body, event: JSON.parse(body) as object };
+    }
+
+    /** Контекст с настраиваемым пределом: проверяется конфигурация и лог. */
+    function contextWith(size?: number): { appContext: AppContext; logWarn: jest.Mock } {
+        const logWarn = jest.fn();
+        const appConfig = size === undefined ? {} : { deliveryDedupSize: size };
+        return {
+            appContext: { appConfig, logWarn } as unknown as AppContext,
+            logWarn,
+        };
+    }
+
+    it('повтор в пределах окна распознаётся', async () => {
+        const { appContext } = contextWith(100);
+        const dedup = new DeliveryDedup(appContext);
+        const adapter = new AckTestAdapter();
+        const first = eventOf(1);
+
+        const delivery = (await dedup.accept(adapter, first.event, first.body)) as IDelivery;
+        dedup.finish(delivery, true);
+        const again = await dedup.accept(adapter, first.event, first.body);
+
+        expect(again).toHaveProperty('duplicate', true);
+    });
+
+    it('настроенный предел: живая запись вытесняется, повтор обрабатывается заново', async () => {
+        const { appContext, logWarn } = contextWith(100);
+        const dedup = new DeliveryDedup(appContext);
+        const adapter = new AckTestAdapter();
+        const first = eventOf(1);
+        await dedup.accept(adapter, first.event, first.body);
+        for (let id = 2; id <= 100; id++) {
+            const { body, event } = eventOf(id);
+            await dedup.accept(adapter, event, body);
+        }
+
+        // Предел 100 записей: следующая живая доставка вытесняет первую.
+        const extra = eventOf(101);
+        await dedup.accept(adapter, extra.event, extra.body);
+        const again = await dedup.accept(adapter, first.event, first.body);
+
+        expect(again).not.toHaveProperty('duplicate');
+        const capacityWarnings = logWarn.mock.calls.filter((call) =>
+            String(call[0]).includes('кэш доставок заполнен'),
+        );
+        expect(capacityWarnings).toHaveLength(1);
+    });
+
+    it('о сокращении окна предупреждаем один раз за процесс', async () => {
+        const { appContext, logWarn } = contextWith(100);
+        const dedup = new DeliveryDedup(appContext);
+        const adapter = new AckTestAdapter();
+        for (let id = 1; id <= 100; id++) {
+            const { body, event } = eventOf(id);
+            await dedup.accept(adapter, event, body);
+        }
+        for (let id = 101; id <= 110; id++) {
+            const { body, event } = eventOf(id);
+            await dedup.accept(adapter, event, body);
+        }
+
+        const capacityWarnings = logWarn.mock.calls.filter((call) =>
+            String(call[0]).includes('кэш доставок заполнен'),
+        );
+        expect(capacityWarnings).toHaveLength(1);
+    });
+
+    it('неверный предел: предупреждение и предел по умолчанию', async () => {
+        const { appContext, logWarn } = contextWith(5);
+        const dedup = new DeliveryDedup(appContext);
+        const adapter = new AckTestAdapter();
+        const first = eventOf(1);
+
+        const delivery = (await dedup.accept(adapter, first.event, first.body)) as IDelivery;
+        dedup.finish(delivery, true);
+        const again = await dedup.accept(adapter, first.event, first.body);
+
+        expect(again).toHaveProperty('duplicate', true);
+        expect(
+            logWarn.mock.calls.some((call) => String(call[0]).includes('deliveryDedupSize=5')),
+        ).toBe(true);
+    });
+
+    it('слишком большой предел не роняет первый вебхук: предупреждение и default', async () => {
+        const { appContext, logWarn } = contextWith(10_000_000_000);
+        const dedup = new DeliveryDedup(appContext);
+        const adapter = new AckTestAdapter();
+        const first = eventOf(1);
+
+        // Раньше new Array(10_000_000_000) бросал RangeError на первом accept.
+        const delivery = (await dedup.accept(adapter, first.event, first.body)) as IDelivery;
+        dedup.finish(delivery, true);
+        const again = await dedup.accept(adapter, first.event, first.body);
+
+        expect(again).toHaveProperty('duplicate', true);
+        expect(
+            logWarn.mock.calls.some(
+                (call) =>
+                    String(call[0]).includes('deliveryDedupSize=10000000000') &&
+                    String(call[0]).includes('от 100 до 1000000'),
+            ),
+        ).toBe(true);
     });
 });

@@ -10,13 +10,20 @@ import {
     BotUnsupportedError,
     platformErrorFromRequest,
 } from '../../../src';
-import { extractRetryAfterSeconds } from '../../../src/api/request/PlatformError';
+import {
+    extractRetryAfterSeconds,
+    parseRetryAfterHeader,
+} from '../../../src/api/request/PlatformError';
 import { BasePlatformAdapter } from '../../../src/plugins';
 
 /** Собирает неуспешный IRequestSend, как его отдаёт Request.send(). */
 function failedRequest(
     err: string,
-    options: { httpStatus?: number; errorBody?: string } = {},
+    options: {
+        httpStatus?: number;
+        errorBody?: string;
+        headers?: Readonly<Record<string, string>>;
+    } = {},
 ): { status: false; data: null; err: string } & typeof options {
     return { status: false, data: null, err, ...options };
 }
@@ -66,6 +73,55 @@ describe('platformErrorFromRequest: классификация статуса', 
         expect(error.kind).toBe('rate_limit');
         expect(error.retryAfterMs).toBeNull();
         expect(error.retryable).toBe(true);
+    });
+
+    it('429 → пауза из заголовка Retry-After (Slack)', () => {
+        const error = platformErrorFromRequest(
+            failedRequest('ratelimited', {
+                httpStatus: 429,
+                errorBody: '{"ok":false,"error":"ratelimited"}',
+                headers: { 'retry-after': '7' },
+            }),
+        );
+        expect(error.kind).toBe('rate_limit');
+        expect(error.retryAfterMs).toBe(7000);
+    });
+
+    it('429 → заголовок главнее тела, имя заголовка в любом регистре', () => {
+        const error = platformErrorFromRequest(
+            failedRequest('flood', {
+                httpStatus: 429,
+                errorBody: '{"parameters":{"retry_after":1}}',
+                headers: { 'Retry-After': '3' },
+            }),
+        );
+        expect(error.retryAfterMs).toBe(3000);
+    });
+
+    it('429 → пауза из HTTP-даты Retry-After', () => {
+        jest.useFakeTimers().setSystemTime(new Date('2026-01-01T00:00:00Z'));
+        try {
+            const error = platformErrorFromRequest(
+                failedRequest('flood', {
+                    httpStatus: 429,
+                    headers: { 'retry-after': 'Thu, 01 Jan 2026 00:00:05 GMT' },
+                }),
+            );
+            expect(error.retryAfterMs).toBe(5000);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
+    it('явный retryAfterMs из опций главнее заголовка', () => {
+        const error = platformErrorFromRequest(
+            failedRequest('flood', {
+                httpStatus: 429,
+                headers: { 'retry-after': '9' },
+            }),
+            { retryAfterMs: 1500 },
+        );
+        expect(error.retryAfterMs).toBe(1500);
     });
 
     it('явный retryAfterMs из опций главнее тела ответа', () => {
@@ -142,6 +198,33 @@ describe('extractRetryAfterSeconds', () => {
         expect(extractRetryAfterSeconds(undefined)).toBeNull();
         expect(extractRetryAfterSeconds('<html></html>')).toBeNull();
         expect(extractRetryAfterSeconds('{"parameters":{"retry_after":-2}}')).toBeNull();
+    });
+});
+
+describe('parseRetryAfterHeader', () => {
+    it('секунды переводятся в миллисекунды', () => {
+        expect(parseRetryAfterHeader('5')).toBe(5000);
+        expect(parseRetryAfterHeader('0')).toBe(0);
+    });
+
+    it('HTTP-дата считается от текущего момента', () => {
+        jest.useFakeTimers().setSystemTime(new Date('2026-01-01T00:00:00Z'));
+        try {
+            expect(parseRetryAfterHeader('Thu, 01 Jan 2026 00:00:10 GMT')).toBe(10000);
+            // Дата в прошлом — пауза 0, а не отрицательное число.
+            expect(parseRetryAfterHeader('Wed, 31 Dec 2025 00:00:00 GMT')).toBe(0);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
+    it('пустое и неразбираемое значение дают null', () => {
+        expect(parseRetryAfterHeader(undefined)).toBeNull();
+        expect(parseRetryAfterHeader('')).toBeNull();
+        expect(parseRetryAfterHeader('soon')).toBeNull();
+        // Отрицательная и бесконечная пауза — некорректны: не превращаем в вечное ожидание.
+        expect(parseRetryAfterHeader('-1')).toBeNull();
+        expect(parseRetryAfterHeader('Infinity')).toBeNull();
     });
 });
 

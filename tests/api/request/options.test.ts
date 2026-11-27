@@ -109,11 +109,11 @@ describe('Request: формирование параметров', () => {
     });
 
     it('кладёт тело ошибочного ответа в err', async () => {
-        const httpClient = jest.fn().mockResolvedValue({
-            ok: false,
-            status: 400,
-            text: async () => '{"ok":false,"description":"chat not found"}',
-        });
+        const httpClient = jest
+            .fn()
+            .mockResolvedValue(
+                new Response('{"ok":false,"description":"chat not found"}', { status: 400 }),
+            );
         const req = new Request(makeContext(httpClient));
         req.url = 'https://example.com/api';
         req.post = { a: 1 };
@@ -122,6 +122,33 @@ describe('Request: формирование параметров', () => {
 
         expect(result.status).toBe(false);
         expect(String(result.err)).toContain('chat not found');
+    });
+
+    it('сохраняет заголовки не-2xx ответа и сбрасывает их между вызовами', async () => {
+        const httpClient = jest
+            .fn()
+            .mockResolvedValueOnce({
+                ok: false,
+                status: 429,
+                headers: new Headers({ 'Retry-After': '7' }),
+                text: async () => '{"ok":false}',
+            })
+            .mockResolvedValueOnce({
+                ok: true,
+                status: 200,
+                json: async () => ({ result: 'ok' }),
+            });
+        const req = new Request(makeContext(httpClient));
+        req.url = 'https://example.com/api';
+
+        const failed = await req.send();
+        expect(failed.status).toBe(false);
+        expect(failed.headers).toEqual({ 'retry-after': '7' });
+        expect(failed.httpStatus).toBe(429);
+
+        const success = await req.send('https://example.com/other');
+        expect(success.status).toBe(true);
+        expect(success.headers).toBeUndefined();
     });
 
     it('отправляет attach как содержимое, когда isAttachContent=true', async () => {

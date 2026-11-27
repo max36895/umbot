@@ -1,0 +1,76 @@
+[
+    {
+        "name": "форма в чате A",
+        "body": {
+            "update_id": 1,
+            "message": {
+                "message_id": 1,
+                "from": { "id": 101, "is_bot": false, "first_name": "actor-a" },
+                "chat": { "id": -1001, "type": "group" },
+                "text": "начать"
+            }
+        }
+    },
+    {
+        "name": "тот же актор в чате B",
+        "body": {
+            "update_id": 2,
+            "message": {
+                "message_id": 2,
+                "from": { "id": 101, "is_bot": false, "first_name": "actor-a" },
+                "chat": { "id": -1002, "type": "group" },
+                "text": "привет"
+            }
+        }
+    },
+    {
+        "name": "другой актор в чате A",
+        "body": {
+            "update_id": 3,
+            "message": {
+                "message_id": 3,
+                "from": { "id": 202, "is_bot": false, "first_name": "actor-b" },
+                "chat": { "id": -1001, "type": "group" },
+                "text": "привет"
+            }
+        }
+    },
+    {
+        "name": "завершение формы A",
+        "body": {
+            "update_id": 4,
+            "message": {
+                "message_id": 4,
+                "from": { "id": 101, "is_bot": false, "first_name": "actor-a" },
+                "chat": { "id": -1001, "type": "group" },
+                "text": "участник"
+            }
+        }
+    },
+    {
+        "name": "callback в чате A",
+        "body": {
+            "update_id": 5,
+            "callback_query": {
+                "id": "test-callback",
+                "from": { "id": 101, "is_bot": false, "first_name": "actor-a" },
+                "data": "confirm",
+                "chat_instance": "test-chat",
+                "message": { "message_id": 4, "chat": { "id": -1001, "type": "group" } }
+            }
+        }
+    },
+    {
+        "name": "повтор callback",
+        "body": {
+            "update_id": 5,
+            "callback_query": {
+                "id": "test-callback",
+                "from": { "id": 101, "is_bot": false, "first_name": "actor-a" },
+                "data": "confirm",
+                "chat_instance": "test-chat",
+                "message": { "message_id": 4, "chat": { "id": -1001, "type": "group" } }
+            }
+        }
+    }
+]

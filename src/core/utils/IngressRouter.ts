@@ -1,7 +1,17 @@
-import type { IncomingMessage } from 'node:http';
+import type { IncomingHttpHeaders } from 'node:http';
 import type { IIngressResult, IPlatformAdapter } from '../interfaces/IBot';
 import type { IRequestData } from './http';
 import { isPromise } from '../../utils/isPromise';
+
+/**
+ * Минимальные поля HTTP-запроса для ingress-хука. `webhookHandle` передаёт
+ * `IncomingMessage`, `webhookEvent` — восстановленный запрос serverless-события.
+ */
+export interface IIngressTransport {
+    method?: string | undefined;
+    url?: string | undefined;
+    headers: IncomingHttpHeaders;
+}
 
 interface IIngressMatch {
     appType: string;
@@ -12,7 +22,7 @@ interface IIngressMatch {
 /** Ingress в порядке регистрации. JSON-путь не создаёт промис или объект запроса. */
 export function routeIngress(
     platforms: Record<string, IPlatformAdapter>,
-    req: IncomingMessage,
+    request: IIngressTransport,
     data: IRequestData,
     skip = 0,
 ): IIngressMatch | null | Promise<IIngressMatch | null> {
@@ -26,16 +36,16 @@ export function routeIngress(
             continue;
         }
         const result = adapter.handleIngress({
-            method: req.method ?? '',
-            url: req.url ?? '',
-            headers: req.headers,
+            method: request.method ?? '',
+            url: request.url ?? '',
+            headers: request.headers,
             rawBodyBuffer: data.buffer,
             rawBody: data.text,
         });
         if (isPromise(result)) {
             return result.then((resolved) =>
                 resolved === null
-                    ? routeIngress(platforms, req, data, position)
+                    ? routeIngress(platforms, request, data, position)
                     : { appType, adapter, result: resolved },
             );
         }

@@ -68,6 +68,7 @@ import {
 } from './interfaces/IAppContext';
 
 import { CommandReg, ICommandParam, IGroupData, IStepParam } from './utils/CommandReg';
+import { DELIVERY_CACHE_SIZE } from './utils/DeliveryDedup';
 import { IEnvConfig, loadEnvFile } from '../utils/EnvConfig';
 import { saveData, safeStringify } from '../utils';
 import {
@@ -347,6 +348,8 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
         Pick<IAppConfig, 'memorySession' | 'turnConcurrency' | 'conversationKey'> = {
         // 0 — deadline-подтверждение вебхука невозможно (поведение прежних версий)
         webhookAckTimeout: 0,
+        // 10 000 — окно дедупликации не меньше минуты примерно до 165 запросов/с
+        deliveryDedupSize: DELIVERY_CACHE_SIZE,
         // 'text' — человекочитаемый вывод прежних версий; 'json' — для агрегаторов
         logFormat: 'text',
         // «Печатает» показывает только разработчик (bot.typing/bot.streaming)

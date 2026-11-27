@@ -2891,11 +2891,18 @@ describe('flowGenerator', () => {
 
             expect(code).not.toContain("bot.start('localhost', 3000)");
             // Cloud-handler должен идти через авторизованный webhook-путь, а не прямой run()
-            expect(code).toContain('bot.webhookEvent(content, headers, clientIp)');
+            expect(code).toContain('bot.webhookEvent(content, headers, clientIp, {');
+            // HTTP-триггер не передаёт url: путь и query собираются из event.path.
+            expect(code).toContain(
+                "method: typeof event.httpMethod === 'string' ? event.httpMethod : 'POST'",
+            );
+            expect(code).toContain("url: path + (search ? '?' + search : ''),");
             // IP клиента для ipFilter и декодирование base64-тела Cloud Functions
             expect(code).toContain('requestContext?.identity?.sourceIp');
             expect(code).toContain("Buffer.from(rawBody, 'base64')");
             expect(code).toContain('event.headers');
+            // Заголовки ingress-ack (challenge) возвращаются вызывающему коду.
+            expect(code).toContain('headers: responseHeaders,');
             expect(code).not.toContain('bot.setContent(');
             expect(code).not.toContain('await bot.run()');
             expect(serverlessYml).toContain('name: cloud-bot');

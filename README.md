@@ -16,9 +16,66 @@ to keep conversation logic separate from its API.
 
 ## Quick start
 
-Use **Node.js 22 or later** for the generated project. The framework itself supports Node.js 20.20.2 or later.
+Use **Node.js 22 or later** for the examples below. The framework itself supports Node.js 20.20.2 or later.
 
-Generate a TypeScript project with the CLI:
+### 1. Get a reply without a token
+
+Try the conversation logic locally first. No Telegram account, bot token, or server is needed:
+
+```bash
+mkdir umbot-quickstart
+cd umbot-quickstart
+npm init -y
+npm install umbot
+```
+
+Create `try.cjs` in this folder:
+
+```js
+const { BotTest } = require('umbot/test');
+const { TelegramAdapter } = require('umbot/plugins');
+
+const bot = new BotTest().use(new TelegramAdapter());
+
+bot.addCommand('hello', ['hello'], (_, ctx) => {
+    ctx.text = 'Hello from umbot!';
+    console.log(ctx.text);
+});
+
+bot.simulate('hello', { userId: '12345' })
+    .then(() => bot.close())
+    .catch(() => {
+        console.error('Could not run the offline example.');
+        process.exitCode = 1;
+    });
+```
+
+Run it:
+
+```bash
+node try.cjs
+```
+
+Expected output:
+
+```text
+Hello from umbot!
+```
+
+`BotTest` simulates an incoming Telegram message and runs your handler without calling Telegram.
+The handler prints its reply to the terminal so you can see the result immediately.
+This example uses JavaScript so you can try it without a TypeScript build step. The same handler works in the
+TypeScript bot below. See [local testing](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/testing)
+for interactive console testing and automated tests.
+
+### 2. Run your bot in Telegram
+
+**Create a bot and get its token.** Open [@BotFather](https://t.me/BotFather) in Telegram, press **Start**, and send
+`/newbot`. Follow the prompts: choose a display name, then an available username ending in `bot`, such as
+`my_umbot_echo_bot`. BotFather sends you a token and a link to your new bot. Keep both for the next steps.
+The token controls your bot; treat it like a password. See the [official Telegram tutorial](https://core.telegram.org/bots/tutorial#obtain-your-bot-token).
+
+**Generate a TypeScript project.** Open a terminal in the parent folder where you want to create it:
 
 ```bash
 npx umbot create echo
@@ -26,10 +83,16 @@ cd echo
 npm install
 ```
 
-For a local Telegram bot, put your bot token in the generated `.env` file as `TELEGRAM_TOKEN`. The CLI uses mode `0600` when writing `.env` files on POSIX.
-Keep this file out of version control. The generated project uses a controller class and a webhook server; this quick
-start replaces it with a smaller polling example so the first run works locally. Both styles are equivalent — commands
-(`bot.addCommand`) for small bots, a controller class for larger ones. Replace the generated `src/index.ts` with:
+**Save the token.** Open the generated `.env` file in the `echo` project root, next to `package.json`.
+Find `TELEGRAM_TOKEN` and paste the token from BotFather after `=`:
+
+```dotenv
+TELEGRAM_TOKEN=paste_your_token_here
+```
+
+Keep `.env` out of version control; the generated `.gitignore` already excludes it.
+
+**Add your handlers.** Replace the generated `src/index.ts` with:
 
 ```ts
 import { Bot } from 'umbot';
@@ -53,23 +116,28 @@ bot.startPolling().catch(() => {
 });
 ```
 
-Build and run:
+`setAppConfig` loads `.env` before the adapter reads the token. This example uses command callbacks;
+the generated controller files can stay in place. For larger bots, you can use controller classes instead.
+
+**Build and run** from the `echo` project root:
 
 ```bash
 npm run build
 npm start
 ```
 
-Send `/start` to your bot in Telegram. Long polling lets you try it locally without HTTPS or a tunnel.
-If the bot already has a webhook, remove it before switching to polling.
+Keep the terminal running. Open your bot using the link from BotFather, then press **Start** or send `/start`.
+It should reply `Hello! Send me a message and I will repeat it.` Send `hello` to get the greeting again,
+or another message to see it echoed. Press **Ctrl+C** in the terminal to stop the bot.
 
-To add umbot to an existing project:
+Long polling runs on your computer without HTTPS or a tunnel. Use a new bot for this example: an existing webhook
+or another polling process using the same token prevents polling. If you are reusing a bot, see
+[local platform testing](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/getting-started).
+If it does not reply, check that the token is saved in the project-root `.env`, that you ran `npm start` from that
+folder, and that the terminal reports no polling errors. `npx umbot doctor` can check your token and webhook setup.
 
-```bash
-npm install umbot
-```
-
-See the [getting started guide](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/getting-started)
+To add umbot to an existing project, run `npm install umbot`. See the
+[getting started guide](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/getting-started)
 for controller-based applications and webhook setup.
 
 ## Why umbot?
@@ -160,12 +228,15 @@ See the [CLI reference](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/cli/RE
 
 ### Visual editor
 
-[Umbot Flow](https://flow.maxim-m.ru) lets you design a conversation on a canvas, export `flow.json`, and generate
-a TypeScript project:
+[Umbot Flow](https://flow.maxim-m.ru) lets you design a conversation on a canvas and export a JSON file.
+Open **Validate & Export**, download the file, and copy the CLI command shown in the dialog. Run it in the
+folder containing the downloaded file. For an export named `flow.json`, the command is:
 
 ```bash
 npx umbot create from-flow flow.json --output ./my-bot
 ```
+
+The filename comes from your project name; use the actual downloaded filename instead of `flow.json` if it differs.
 
 Add `--usecloud` to generate a Yandex Cloud Functions project. Its `npm run deploy` builds
 the handler and umbot into one JavaScript file before uploading it.

@@ -318,6 +318,7 @@ describe('Bot.streaming: buffered fallback без editMessage', () => {
     it('голосовая платформа без отправки возвращает null и не падает', async () => {
         const adapter = makeAdapter({ name: 'voice-like', sendResult: () => false });
         const bot = new Bot().use(adapter);
+        bot.setLogger({ log: jest.fn(), error: jest.fn(), warn: jest.fn() });
         const stream = bot.streaming({ platform: 'voice-like', chatId: 'c' });
         stream.append('текст');
         expect(await stream.finish()).toBeNull();
@@ -379,6 +380,7 @@ describe('Bot.streaming/typing с контроллером вместо адре
         };
         const bot = new Bot().use(adapter);
         const stream = bot.streaming({ platform: 'no-msgid', chatId: 'c' });
+        bot.setLogger({ log: jest.fn(), error: jest.fn(), warn: jest.fn() });
         stream.append('один раз');
         await flush();
 
@@ -404,6 +406,7 @@ describe('Bot.typing', () => {
         };
         const bot = new Bot().use(adapter);
 
+        bot.setLogger({ log: jest.fn(), error: jest.fn(), warn: jest.fn() });
         expect(await bot.typing({ platform: 'typing-fail', chatId: 42 })).toBe(false);
     });
 

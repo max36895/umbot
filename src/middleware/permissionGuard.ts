@@ -1,6 +1,6 @@
 // middleware/permissionGuard.ts
 import { BotController } from '../controller';
-import { MiddlewareNext } from '../core';
+import { AppContext, MiddlewareNext } from '../core';
 
 /**
  * Источник разрешений пользователя: возвращает права, которыми пользователь
@@ -131,6 +131,10 @@ export function permissionGuard(
  * и для кнопки. Запросы без точного совпадения (свободный текст, медиа)
  * не ограничиваются — проверяйте их отдельно, если нужно.
  *
+ * При первом запросе карта сверяется с реестром команд: ключ, который не совпал
+ * ни с одной командой (опечатка), и команда, находимая только регуляркой или
+ * подстрокой, дают предупреждение в лог — иначе правило молча не срабатывало бы.
+ *
  * @param map Карта разрешений; значение — разрешение или список (все обязательны).
  *
  * @example
@@ -141,7 +145,15 @@ export function permissionGuard(
 export function permissionMap(
     map: Record<string, TPermissionRequirement>,
 ): TPermissionRequirementFn {
+    const keys = Object.keys(map);
+    let validated = false;
     return (ctx: BotController): TPermissionRequirement | null => {
+        if (!validated) {
+            // Карта статична, регистрация команд завершена до первого запроса:
+            // повторять проверку на каждом запросе незачем.
+            validated = true;
+            validatePermissionMap(ctx.appContext, keys);
+        }
         const command = ctx.appContext.command.getExactMatchCommand(
             (ctx.userCommand ?? '').trim().toLowerCase(),
         );
@@ -151,4 +163,39 @@ export function permissionMap(
         // ?? null — noUncheckedIndexedAccess: hasOwn гарантирует наличие, но не тип.
         return map[command] ?? null;
     };
+}
+
+/**
+ * Сверяет ключи карты с реестром команд и предупреждает о правилах, которые
+ * не могут сработать. Отказ в доступе остаётся за обработчиком: предупреждение
+ * адресовано разработчику, а не пользователю.
+ * @param appContext Контекст приложения (реестр команд и логгер)
+ * @param keys Ключи карты разрешений
+ */
+function validatePermissionMap(appContext: AppContext, keys: readonly string[]): void {
+    for (const key of keys) {
+        const command = appContext.command.commands.get(key);
+        if (command === undefined) {
+            appContext.logWarn(
+                `permissionMap: ключ "${key}" не совпадает ни с одной зарегистрированной ` +
+                    'командой — правило не сработает. Укажите имя из bot.addCommand/addAction.',
+            );
+            continue;
+        }
+        // Точный индекс строится по литеральным слотам: если ни один слот не
+        // приводит к этой команде, ограничение по ней не сработает ни разу.
+        const reachable = (command.slots ?? []).some(
+            (slot) =>
+                typeof slot === 'string' &&
+                slot !== '' &&
+                appContext.command.getExactMatchCommand(slot) === key,
+        );
+        if (!reachable) {
+            appContext.logWarn(
+                `permissionMap: команда "${key}" находится только по регулярному выражению ` +
+                    '(или слотам без точного совпадения) — правило для неё не сработает. ' +
+                    'Проверяйте права внутри обработчика или добавьте точный слот.',
+            );
+        }
+    }
 }

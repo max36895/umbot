@@ -13,6 +13,11 @@
 
 ## Быстрый старт
 
+Сначала можно получить ответ без токенов и регистрации платформы:
+[локальный пример Алисы](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/README.ru#1-получите-ответ-алисы-без-регистрации-навыка)
+или [Telegram-пример на английском](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/README#1-get-a-reply-without-a-token).
+Оба используют `BotTest` и работают без сети после установки пакета.
+
 ### 1. Установка
 
 Быстрее всего создать готовый проект через CLI:
@@ -28,7 +33,8 @@ npm start
 На POSIX CLI записывает `.env` с правами `0600`. CLI создаст контроллер, конфигурацию, `package.json`, `tsconfig.json`, `.gitignore` и `.env` с пустыми переменными
 токенов — впишите токены платформ, которые используете. Флаг `--minimal` создаёт
 проект без класса-контроллера, `--prod` добавляет Dockerfile и файл деплоя. Проект из визуального редактора
-собирается командой `npx umbot create from-flow flow.json --output ./my-bot`.
+собирается командой из диалога экспорта, например `npx umbot create from-flow flow.json --output ./my-bot`.
+Если скачанный файл называется иначе, передайте его фактическое имя вместо `flow.json`.
 Флаг `--usecloud` добавляет сборку `npm run build:cloud` и деплой в
 [Yandex Cloud Functions](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment#яндекс-cloud-functions).
 `npm run build` в сгенерированном проекте собирает esbuild-бандл: `dist/index.js` — один файл

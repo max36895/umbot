@@ -1,5 +1,4 @@
 import fs = require('node:fs');
-import * as os from 'os';
 import * as path from 'path';
 import { main, generateEnv } from '../../cli/controllers/ConsoleController.js';
 import { utils } from '../../cli/utils.js';
@@ -136,8 +135,10 @@ describe('CLI security: предупреждение о params.path вне те�
     });
 
     it('params.path вне cwd даёт предупреждение, проект создаётся по указанному пути', async () => {
-        // Каталог вне cwd jest-процесса: temp каталог системы
-        const outsideDir = path.join(os.tmpdir(), `umbot-path-warning-${Date.now()}`);
+        const workingDir = path.join(tmpDir, 'work');
+        fs.mkdirSync(workingDir);
+        jest.spyOn(process, 'cwd').mockReturnValue(workingDir);
+        const outsideDir = path.join(tmpDir, 'outside');
         const existsAtWarning: boolean[] = [];
         (console.warn as jest.Mock).mockImplementation((msg: string) => {
             if (msg.includes('params.path')) {

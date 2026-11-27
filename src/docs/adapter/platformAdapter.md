@@ -8,8 +8,8 @@
 > `src/platforms/<Name>Adapter.ts` и тест к нему. Каркас компилируется и проходит тест сразу, места под API платформы
 > отмечены `TODO` (подробнее — в [описании CLI](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/cli/README)).
 
-Перед публикацией адаптер прогоняется через [conformance kit](../testing.md#conformance-kit-внешнего-адаптера-32).
-Готовые встроенные и сторонние адаптеры перечислены в [реестре экосистемы](../ecosystem.md).
+Перед публикацией адаптер прогоняется через [conformance kit](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing#conformance-kit-внешнего-адаптера-32).
+Готовые встроенные и сторонние адаптеры перечислены в [реестре экосистемы](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/ecosystem).
 
 Адаптер наследуется от базового класса `BasePlatformAdapter<TQuery>` из `umbot/plugins` (в исходниках фреймворка
 класс называется `BasePlatform` — `BasePlatformAdapter` это его публичный алиас при реэкспорте). Для примеров ниже
@@ -226,6 +226,10 @@ getDeliveryId(query: IMyUpdate): string | null {
 - Возвращайте `null` для событий, ответ на которые несёт содержимое (строка подтверждения VK, приветствие
   Viber, ответ телом вебхука у Telegram в режиме `telegram_webhook_reply`): повтор получит пустой `ok`.
 - Голосовым платформам (ответ всегда телом вебхука) метод не нужен.
+- Дедупликация по умолчанию живёт в памяти процесса (`IDeliveryDedup`). Для нескольких реплик
+  или serverless подключите внешнюю реализацию через `bot.setCoordination` — иначе повтор,
+  пришедший на другую реплику, запустит логику заново. Топология и требования к провайдеру —
+  в разделе «Несколько инстансов и координация» документа «Развёртывание».
 
 ### Срок ответа платформы (`getResponseTimeout`)
 
@@ -784,25 +788,33 @@ controller.originalUserCommand = controller.userCommand;
 
 ```ts
 import type { BotController } from 'umbot';
-import { downloadAttachmentFile, type IAttachment } from 'umbot/plugins';
+import { downloadAttachmentFile, makeAttachment, type IAttachment } from 'umbot/plugins';
 
 // Метод внутри класса адаптера.
 getAttachments(controller: BotController): IAttachment[] {
     const photo = this.readPhoto(controller.requestObject);
     if (!photo) return [];
     const { appContext } = controller;
-    return [{
-        kind: 'photo',
-        platform: this.platformName,
-        mimeType: photo.mimeType,
-        fileName: null,
-        fileSize: null,
-        url: photo.url,
-        native: photo,
-        download: (options) => downloadAttachmentFile(appContext, photo.url, options),
-    }];
+    return [
+        makeAttachment(
+            this.platformName,
+            {
+                kind: 'photo',
+                mimeType: photo.mimeType,
+                fileName: null,
+                fileSize: null,
+                url: photo.url,
+                native: photo,
+            },
+            (options) => downloadAttachmentFile(appContext, photo.url, options),
+        ),
+    ];
 }
 ```
+
+`makeAttachment(platform, fields, loader)` — публичный хелпер `umbot/plugins`: приводит поля
+payload к общему `IAttachment`, а сетевой запрос оставляет в ленивом `download()`. `asString` и
+`asNumber` из того же модуля отсекают пустые/нечисловые значения полей платформы.
 
 В примере `readPhoto` разбирает формат платформы и проверяет происхождение URL.
 Общий загрузчик читает тело порциями с пределом размера и тайм-аутом. Для запроса
@@ -1288,10 +1300,13 @@ const upload = await myApi.uploadPhoto(controller, path);
   публично. Наличие метода — признак capability: тогда же адаптер читает флаг
   `controller.platformOptions.ephemeral` в `getContent` и формирует скрытый ответ на текущий
   запрос. Получатель — первый аргумент; канал и тред — `controller.platformOptions.chatId` и
-  `controller.threadId`. `false` — платформа отклонила отправку.
+  `controller.threadId`. `false` — платформа отклонила отправку. Не делегируйте этот метод
+  обычному `send()`: такой fallback может опубликовать скрытое содержимое в канале.
 
 Также реализуйте **`getBusyResponse()`**, если платформе не подходит пустое `'ok'` как подтверждение
 для необработанного запроса (`turnConcurrency: 'drop'`/`'latest'`, переполнение очереди `'serial'`).
+Очередь вычисляет этот ответ только при отказе; внешние провайдеры также должны читать
+`context.busyResponse` лениво, когда задача действительно не будет выполнена.
 
 Если ID сообщения уникален только внутри диалога, выставьте
 `controller.platformOptions.messageIdScope = 'conversation'` при разборе события.
@@ -1361,7 +1376,8 @@ async function sendMyMessage(
     if (!res.status) {
         // Категория по HTTP-статусу (401 → auth, 403 → permission, 429 → rate_limit,
         // 4xx → bad_request, 5xx → server, нет ответа → network), нативный код платформы,
-        // если вы его извлекли, и retry_after из тела 429 сохраняются в ошибке.
+        // если вы его извлекли, и Retry-After из заголовка или retry_after из тела 429
+        // сохраняются в ошибке.
         throw platformErrorFromRequest(res, { platform: 'my_platform', action: 'sendMessage' });
     }
     return res.data;
@@ -1438,4 +1454,8 @@ per-event `ackEarly` не управляет HTTP-ответом пачки. Д�
 
 Если протокол требует успешного HTTP-ответа даже при отказе обработки, адаптер выбирает его явно.
 Недолговечный ack может потерять событие при падении процесса; долговечная очередь/outbox — отдельная интеграция.
-`webhookEvent` в 3.2 остаётся legacy JSON-входом: ingress/early ack/batch доступны в `webhookHandle`.
+`webhookEvent` с `options: { method, url }` прогоняет ingress так же, как `webhookHandle`: подходит для
+serverless-платформ с form-urlencoded и GET-challenge; для запроса без тела допустим `data: null`.
+Без `options` остаётся legacy JSON-вход. Early ack,
+batch и `splitDelivery` в `webhookEvent` не выполняются — после возврата ответа serverless-процесс может быть
+заморожен; эти возможности доступны только в `webhookHandle`.

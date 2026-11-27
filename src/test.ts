@@ -14,7 +14,16 @@
  * @module test
  */
 export { BotTest } from './core/BotTest';
-export type { TUserBotConfigCb, IBotTestParams, IBotTestDetails } from './core/BotTest';
+export { replayConversation } from './core/ConversationReplay';
+export type { IReplayOptions, IReplayResult, IReplayStep } from './core/ConversationReplay';
+export type {
+    TUserBotConfigCb,
+    IBotTestParams,
+    IBotTestDetails,
+    IBotTestOutgoingDetails,
+    IBotTestOutgoingRequest,
+    ISimulateOptions,
+} from './core/BotTest';
 export { runAdapterConformance } from './core/AdapterConformanceKit';
 export type {
     IAdapterCapabilities,

@@ -90,8 +90,28 @@ export async function downloadAttachmentFile(
 }
 
 /**
- * Общий дескриптор: поля из payload + ленивая загрузка.
- * `loader` — платформенный способ получить содержимое (null — способа нет).
+ * Собирает нормализованный дескриптор вложения `IAttachment`.
+ *
+ * Хелпер для авторов адаптеров: поля платформенного payload приводятся к общему
+ * виду, а сетевой запрос остаётся в ленивом `download()`. Без `loader` метод
+ * `download()` возвращает `null` — для вложений, которые платформа не отдаёт.
+ *
+ * @param platform Имя платформы (`'telegram'`, `'vk'`, …)
+ * @param fields Нормализованные поля: категория, MIME-тип, имя, размер, URL и нативный объект
+ * @param loader Загрузчик содержимого или `null`, если платформа его не предоставляет
+ * @returns Дескриптор вложения для `getAttachments(controller)`
+ *
+ * @example
+ * ```ts
+ * declare const appContext: AppContext;
+ * const url = 'https://cdn.example/photo.jpg';
+ *
+ * const attachment: IAttachment = makeAttachment(
+ *     'telegram',
+ *     { kind: 'photo', url, native: { url } },
+ *     (options) => downloadAttachmentFile(appContext, url, options),
+ * );
+ * ```
  */
 export function makeAttachment(
     platform: string,
@@ -117,12 +137,34 @@ export function makeAttachment(
     };
 }
 
-/** Строковое поле payload или `null`. */
+/**
+ * Достаёт непустую строку из поля payload.
+ *
+ * @param value Значение из ответа платформы
+ * @returns Строка или `null`, если значение не строка/пустое
+ *
+ * @example
+ * ```ts
+ * const payload: { file_id?: unknown } = { file_id: 'abc' };
+ * const fileId = asString(payload.file_id); // 'abc'
+ * ```
+ */
 export function asString(value: unknown): string | null {
     return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
-/** Числовое поле payload или `null`. */
+/**
+ * Достаёт конечное число из поля payload.
+ *
+ * @param value Значение из ответа платформы
+ * @returns Число или `null`, если значение не число/`NaN`/`Infinity`
+ *
+ * @example
+ * ```ts
+ * const payload: { file_size?: unknown } = { file_size: 1024 };
+ * const size = asNumber(payload.file_size); // 1024
+ * ```
+ */
 export function asNumber(value: unknown): number | null {
     return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }

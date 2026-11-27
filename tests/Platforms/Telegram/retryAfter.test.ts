@@ -5,18 +5,16 @@
 import { AppContext } from '../../../src';
 import { TelegramRequest } from '../../../src/plugins';
 
-function tooManyRequests(retryAfter: number): Record<string, unknown> {
-    return {
-        ok: false,
-        status: 429,
-        text: async (): Promise<string> =>
-            JSON.stringify({
-                ok: false,
-                error_code: 429,
-                description: `Too Many Requests: retry after ${retryAfter}`,
-                parameters: { retry_after: retryAfter },
-            }),
-    };
+function tooManyRequests(retryAfter: number): Response {
+    return new Response(
+        JSON.stringify({
+            ok: false,
+            error_code: 429,
+            description: `Too Many Requests: retry after ${retryAfter}`,
+            parameters: { retry_after: retryAfter },
+        }),
+        { status: 429 },
+    );
 }
 
 const SUCCESS = {
@@ -63,11 +61,11 @@ describe('TelegramRequest: 429 и retry_after', () => {
     });
 
     it('ошибка не 429 не повторяется', async () => {
-        const httpClient = jest.fn().mockResolvedValue({
-            ok: false,
-            status: 400,
-            text: async () => '{"ok":false,"error_code":400,"description":"Bad Request"}',
-        });
+        const httpClient = jest.fn().mockResolvedValue(
+            new Response('{"ok":false,"error_code":400,"description":"Bad Request"}', {
+                status: 400,
+            }),
+        );
         const api = makeApi(httpClient);
 
         await api.sendMessage(42, 'привет');

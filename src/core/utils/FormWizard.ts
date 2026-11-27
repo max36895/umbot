@@ -71,9 +71,10 @@ export class FormWizard {
     readonly #forms = new Map<string, IAddFormOptions<BotController, Record<string, unknown>>>();
     /**
      * Индекс полей зарегистрированных форм для переходов `next` и back-навигации:
-     * ключ `<имя формы>_<имя поля>` → номер поля.
+     * имя формы → (имя поля → номер поля). Вложенная карта, а не склейка ключей:
+     * имена с подчёркиваниями не должны давать коллизий между формами.
      */
-    readonly #keyMap = new Map<string, number>();
+    readonly #keyMap = new Map<string, Map<string, number>>();
 
     constructor(appContext: AppContext, hooks: IFormWizardHooks) {
         this.#appContext = appContext;
@@ -100,8 +101,10 @@ export class FormWizard {
                 form.onExhaustedText ?? 'Превышен лимит попыток ввода. Форма завершена.',
         };
         let usedNext = false;
+        const fieldIndex = new Map<string, number>();
+        this.#keyMap.set(formName, fieldIndex);
         form.fields.forEach((field, index) => {
-            this.#keyMap.set(`${formName}_${field.name}`, index);
+            fieldIndex.set(field.name, index);
             if (field.next) {
                 usedNext = true;
             }
@@ -121,7 +124,7 @@ export class FormWizard {
             form.fields.forEach((field) => {
                 const nextProp = field.next;
                 if (typeof nextProp === 'string') {
-                    if (!this.#keyMap.has(`${formName}_${nextProp}`)) {
+                    if (!fieldIndex.has(nextProp)) {
                         // Критическая ошибка: форма настроена неверно
                         this.#appContext.logError(
                             `Form "${formName}": поле "${field.name}" ссылается на несуществующее поле "${nextProp}" в next.`,
@@ -169,9 +172,7 @@ export class FormWizard {
      * @param formName Имя формы
      */
     remove(formName: string): void {
-        this.#forms.get(formName)?.fields.forEach((field) => {
-            this.#keyMap.delete(`${formName}_${field.name}`);
-        });
+        this.#keyMap.delete(formName);
         this.#forms.delete(formName);
         const stepPrefix = `__form_${formName}_`;
         this.#appContext.steps.forEach((step) => {
@@ -503,8 +504,7 @@ export class FormWizard {
             }
             // Если функция осознанно вернула null/undefined, значит перехода нет
             if (targetFieldName) {
-                const key = `${name}_${targetFieldName}`;
-                const newIndex = this.#keyMap.get(key);
+                const newIndex = this.#keyMap.get(name)?.get(targetFieldName);
 
                 if (newIndex !== undefined) {
                     nextIndex = newIndex;

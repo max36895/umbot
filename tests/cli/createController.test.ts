@@ -395,6 +395,24 @@ describe('CreateController', () => {
             expectProjectToTypeCheck(projectDir);
         });
 
+        it('режим build передаёт hostname и порт в run() во всех вариантах шаблона', async () => {
+            for (const minimal of [false, true]) {
+                const projectDir = path.join(TEST_DIR, `build-params-${minimal ? 'min' : 'full'}`);
+                const ctrl = new CreateController();
+                ctrl.params = { path: projectDir, mode: 'build', port: 8080 };
+                ctrl.flags = minimal ? ['--minimal'] : [];
+
+                await ctrl.init(
+                    `build-params-${minimal ? 'min' : 'full'}`,
+                    CreateController.T_DEFAULT,
+                );
+
+                const index = fs.readFileSync(path.join(projectDir, 'src', 'index.ts'), 'utf8');
+                // hostname по умолчанию — 0.0.0.0: контейнер должен слушать внешний интерфейс.
+                expect(index).toContain('run(config, mode, "0.0.0.0", 8080);');
+            }
+        });
+
         it('использует выбранный порт и Node.js 24 во всех production-артефактах', async () => {
             const projectDir = path.join(TEST_DIR, 'production-port');
             const ctrl = new CreateController();
