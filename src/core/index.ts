@@ -127,3 +127,15 @@ export { BotBadRequestError, BotUnsupportedError, BotPlatformError } from './uti
 export type { IBotPlatformErrorOptions, TBotPlatformErrorKind } from './utils/errors';
 export { StreamingReply } from './utils/StreamingReply';
 export type { IStreamingReplyOptions } from './utils/StreamingReply';
+
+export type {
+    IDiagnosticsConfig,
+    IRequestDiagnostics,
+    IErrorReport,
+    ISlowReport,
+    ISafeDiagnosticEvent,
+    TDiagnosticEventName,
+    TDiagnosticStage,
+    TDiagnosticOutcome,
+    TDiagnosticErrorKind,
+} from './utils/diagnostics/types';

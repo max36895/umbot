@@ -1,3 +1,10 @@
+import {
+    MAX_REDIRECTS,
+    REDIRECT_STATUSES,
+    resolveRedirectUrl,
+    withoutSensitiveHeaders,
+} from './redirects';
+import { platformErrorFromRequest } from './PlatformError';
 /**
  * Модуль для отправки HTTP-запросов.
  * Предоставляет функционал для работы с различными типами запросов и ответов
@@ -6,17 +13,6 @@ import { fread, httpBuildQuery, IGetParams, isFile } from '../../utils';
 import { AppContext, EMetric, THttpClient } from '../../core';
 import { IRequestSend } from '../interfaces/IRequest';
 import { basename } from 'path';
-
-/** Сколько переходов по редиректам допускает один вызов в режиме `'follow'`. */
-const MAX_REDIRECTS = 3;
-/** Статусы, которые Request обрабатывает как редирект в режиме `'follow'`. */
-const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-/**
- * Заголовки, которые не переносятся на другой origin при редиректе: они выданы
- * исходному хосту, и передача их следующему серверу была бы утечкой. Поведение
- * совпадает с fetch (undici), который так же снимает их при смене origin.
- */
-const SENSITIVE_REDIRECT_HEADERS = new Set(['authorization', 'cookie', 'proxy-authorization']);
 
 /**
  * Класс для отправки HTTP-запросов к API различных платформ. Используется внутри адаптеров для взаимодействия с внешними сервисами.
@@ -226,6 +222,9 @@ export class Request {
             this.url = url;
         }
 
+        if (this.#appContext?.diagnostics?.current) {
+            delete this.#appContext.diagnostics.current.lastError;
+        }
         this.#error = null;
         this.#httpStatus = null;
         this.#errorBody = null;
@@ -254,6 +253,14 @@ export class Request {
         this.redirect = 'manual';
         this.allowRedirectHosts = null;
         if (this.#error) {
+            this.#appContext?.diagnostics?.apiError(
+                platformErrorFromRequest({
+                    status: false,
+                    data: null,
+                    err: this.#error,
+                    ...(this.#httpStatus === null ? {} : { httpStatus: this.#httpStatus }),
+                }),
+            );
             return {
                 status: false,
                 data: null,
@@ -394,7 +401,7 @@ export class Request {
             }
             let next: { url: string; crossOrigin: boolean };
             try {
-                next = this.#resolveRedirectUrl(url, location);
+                next = resolveRedirectUrl(url, location, this.allowRedirectHosts ?? []);
             } catch (error) {
                 this.#httpStatus = response.status;
                 this.#responseHeaders = this.#collectResponseHeaders(response);
@@ -402,63 +409,10 @@ export class Request {
             }
             current = this.#switchToGetIfNeeded(current, response.status);
             if (next.crossOrigin) {
-                current = this.#withoutSensitiveHeaders(current);
+                current = withoutSensitiveHeaders(current);
             }
             url = next.url;
         }
-    }
-
-    /**
-     * Проверяет адрес редиректа: протокол без понижения, без логина/пароля и
-     * только на хост из allowlist. Запись allowlist — `host` (порт протокола
-     * по умолчанию) или `host:port` (ровно этот порт): редирект на другой порт
-     * того же хоста увёл бы запрос к другому сервису.
-     *
-     * @param currentUrl URL, с которого пришёл редирект
-     * @param location Значение заголовка `Location` (может быть относительным)
-     * @returns Абсолютный URL следующего запроса и признак смены origin
-     * @throws {Error} Адрес не прошёл проверку безопасности
-     */
-    #resolveRedirectUrl(
-        currentUrl: string,
-        location: string,
-    ): { url: string; crossOrigin: boolean } {
-        let next: URL;
-        try {
-            next = new URL(location, currentUrl);
-        } catch {
-            throw new Error('Request: редирект содержит некорректный Location.');
-        }
-        const current = new URL(currentUrl);
-        if (next.username || next.password) {
-            throw new Error('Request: редирект с логином или паролем в URL запрещён.');
-        }
-        // Понижение https → http унесло бы заголовки с секретами открытым текстом.
-        if (
-            next.protocol !== 'https:' &&
-            !(current.protocol === 'http:' && next.protocol === 'http:')
-        ) {
-            throw new Error('Request: редирект с понижением протокола запрещён.');
-        }
-        const host = next.hostname.toLowerCase();
-        const hostWithPort = next.host.toLowerCase();
-        const allowed = (this.allowRedirectHosts ?? []).some((item) => {
-            const allowedHost = item.trim().toLowerCase();
-            if (allowedHost.length === 0) {
-                return false;
-            }
-            // Запись с портом — точное совпадение hostname:port; без порта —
-            // только порт протокола по умолчанию (URL нормализует его в '').
-            return allowedHost.includes(':')
-                ? allowedHost === hostWithPort
-                : allowedHost === host && next.port === '';
-        });
-        if (!allowed) {
-            throw new Error(
-                `Request: редирект на адрес "${hostWithPort}" не разрешён (allowRedirectHosts).`,
-            );
-        }
-        return { url: next.href, crossOrigin: next.origin !== current.origin };
     }
 
     /**
@@ -484,34 +438,6 @@ export class Request {
             next.headers = this.#withoutBodyHeaders(options.headers);
         }
         return next;
-    }
-
-    /**
-     * Убирает заголовки, выданные исходному origin, при переходе на другой
-     * (другой хост или порт). `Authorization` и `Cookie` — учётные данные
-     * конкретного сервера; отправлять их следующему allowlist-хосту нельзя.
-     *
-     * @param options Параметры текущего запроса
-     * @returns Параметры запроса без чувствительных заголовков
-     */
-    #withoutSensitiveHeaders(options: RequestInit): RequestInit {
-        if (!options.headers) {
-            return options;
-        }
-        if (options.headers instanceof Headers || Array.isArray(options.headers)) {
-            const copy = new Headers(options.headers);
-            for (const name of SENSITIVE_REDIRECT_HEADERS) {
-                copy.delete(name);
-            }
-            return { ...options, headers: copy };
-        }
-        const copy: Record<string, string> = {};
-        for (const [name, value] of Object.entries(options.headers)) {
-            if (!SENSITIVE_REDIRECT_HEADERS.has(name.toLowerCase())) {
-                copy[name] = value;
-            }
-        }
-        return { ...options, headers: copy };
     }
 
     /**

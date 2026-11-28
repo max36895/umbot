@@ -821,6 +821,12 @@ payload к общему `IAttachment`, а сетевой запрос остав
 с токеном задайте разрешённый хост в адаптере, передайте `headers` и
 `redirect: 'error'` четвёртым аргументом загрузчика.
 
+`IAttachmentDownloadOptions.allowRedirectHosts` задаёт разрешённые цели переходов;
+без него `downloadAttachmentFile` разрешает только исходный хост и порт, максимум
+три редиректа в пределах одного тайм-аута. Секретные URL следует загружать с
+`requestInit: { redirect: 'error' }`, как Telegram. Явный `follow` не отключает
+проверку хостов; детали — [HTTP-клиент](../http-client.md#редиректы-при-загрузке-вложений).
+
 ## API-фасад платформы (`createApi`)
 
 `controller.api` — унифицированный доступ к исходящим возможностям платформы прямо из бизнес-логики:
@@ -1459,3 +1465,12 @@ serverless-платформ с form-urlencoded и GET-challenge; для запр
 Без `options` остаётся legacy JSON-вход. Early ack,
 batch и `splitDelivery` в `webhookEvent` не выполняются — после возврата ответа serverless-процесс может быть
 заморожен; эти возможности доступны только в `webhookHandle`.
+
+## Диагностика адаптера
+
+При включённой диагностике контекст доступен как `controller.diagnostics`;
+`reportError(stage, error)` сообщает об ошибке без обхода пользовательского payload.
+Встроенный `checkSendResult` отмечает успешную отправку в `platformOptions.responseSent`.
+При явной ветке «нечего отправлять» адаптер может выставить опциональный
+`platformOptions.emptyResponse`; это отличается от отказа API (`sendFailed`).
+Политика идентификаторов, minimal/trace и доверенная ошибка — [Диагностика](../diagnostics.md).

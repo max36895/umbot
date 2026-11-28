@@ -601,6 +601,9 @@ export class MaxRequest {
      * @param error Текст ошибки для логирования
      */
     #log(error: Error | string = ''): void {
+        if (this.#request.getError() === null) {
+            this.#appContext.diagnostics?.apiError(error);
+        }
         this.#appContext.logError(getErrorMsg(error, 'MaxRequest', this.#request.url), {
             error: this.#error,
         });

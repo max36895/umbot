@@ -187,3 +187,13 @@
 - Доступ к `button.options` в адаптерах — только через `?.` (или `?? {}`): компонент `Buttons` всегда задаёт `options`, но кнопка может прийти объектом, собранным вручную вне компонента (JS-потребители, тесты). Образец — Telegram/VK/Max/Viber.
 - `setQueryData`/`getContent` не объявляются `async`, если внутри нечего ждать: возвращай значение, а промис — только при сетевом вызове (VK: имя из кэша — синхронно, запрос `users.get` — промисом; `getContent` без автоответа — `'ok'` сразу). Каждый лишний async-метод — аллокации на каждом запросе.
 - Подпись в теле запроса (как `secret` у VK) проверяй по третьему аргументу `isCorrectQuery(query, headers, parsedQuery)` — тело уже разобрано ядром; повторный `JSON.parse` на каждом запросе не нужен.
+
+## Диагностика адаптеров
+
+Диагностика включается явно через diagnostics.enabled. Не меняет форматы API и HTTP-ответы.
+checkSendResult отмечает responseSent; ветка без содержимого может выставить emptyResponse.
+Оба поля platformOptions опциональны. Контракт и политика данных — src/docs/diagnostics.md.
+
+## Редиректы загрузки вложений
+
+downloadAttachmentFile проверяет каждый Location общей политикой Request: host:port, без userinfo и понижения HTTPS, максимум три перехода с одним сигналом тайм-аута. По умолчанию допустим исходный хост; дополнительные цели задаёт IAttachmentDownloadOptions.allowRedirectHosts. На другой origin снимаются Authorization, Cookie, Proxy-Authorization и Referer. Telegram-файлы и URL исходящих документов используют redirect:error и не переходят даже на allowlist-хост. Это политика umbot; CDN других платформ не получают неограниченный follow.

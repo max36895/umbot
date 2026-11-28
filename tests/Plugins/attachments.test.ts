@@ -131,6 +131,29 @@ describe('getAttachments: Telegram', () => {
         expect(String(httpClient.mock.calls[1][0])).toContain('documents/a.txt');
     });
 
+    it('Telegram не следует даже разрешённому редиректу файла с токеном', async () => {
+        const { controller, ctx } = makeController('telegram', {
+            message: { document: { file_id: 'doc-id' } },
+        });
+        const client = jest
+            .fn()
+            .mockResolvedValueOnce(
+                new Response(
+                    JSON.stringify({ ok: true, result: { file_path: 'documents/a.txt' } }),
+                ),
+            )
+            .mockResolvedValueOnce(
+                new Response(null, { status: 302, headers: { location: '/another-file' } }),
+            );
+        ctx.httpClient = client;
+        const [file] = getAttachments(controller);
+        await expect(
+            file!.download({ allowRedirectHosts: ['api.telegram.org'] }),
+        ).resolves.toBeNull();
+        expect(client).toHaveBeenCalledTimes(2);
+        expect(client.mock.calls[1]?.[1].redirect).toBe('error');
+    });
+
     it('загрузка не идёт без токена платформы', async () => {
         const httpClient = jest.fn();
         const { controller, ctx } = makeController('telegram', {

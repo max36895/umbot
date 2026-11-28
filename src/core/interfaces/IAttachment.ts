@@ -26,6 +26,13 @@ export interface IAttachmentDownloadOptions {
      * @defaultValue 30000
      */
     timeoutMs?: number;
+    /**
+     * Хосты, на которые разрешены редиректы (host или host:port, без wildcard).
+     * По умолчанию — только исходный хост и порт. Telegram-файлы не следуют
+     * редиректам даже при заданном списке: URL содержит токен бота.
+     * @example `await attachment.download({ allowRedirectHosts: ['cdn.example', 'files.example:8443'] });`
+     */
+    allowRedirectHosts?: readonly string[];
 }
 
 /**
@@ -56,7 +63,7 @@ export interface IAttachment {
     /**
      * Скачивает файл. Повторный вызов скачивает заново (кэша нет: файл может
      * быть большим, а повторная загрузка — редкий сценарий).
-     * @param options Предел размера и тайм-аут
+     * @param options Предел размера, общий тайм-аут и разрешённые хосты редиректов
      * @returns Содержимое файла; `null` — платформа не даёт способа загрузки,
      *   токена нет, файл больше предела или сервер отказал
      */

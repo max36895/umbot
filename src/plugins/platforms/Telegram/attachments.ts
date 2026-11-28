@@ -176,5 +176,7 @@ async function downloadTelegramFile(
         appContext,
         `https://api.telegram.org/file/bot${telegram.token}/${file.file_path}`,
         options,
+        // URL содержит токен: Location не должен переносить его даже на доверенный CDN.
+        { redirect: 'error' },
     );
 }

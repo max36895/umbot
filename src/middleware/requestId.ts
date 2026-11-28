@@ -36,7 +36,9 @@ export function requestId(): (ctx: BotController, next: MiddlewareNext) => Promi
     return async (ctx: BotController, next: MiddlewareNext): Promise<void> => {
         let id: string;
         try {
-            id = randomUUID();
+            id = ctx.appContext.diagnostics
+                ? (ctx.platformOptions.requestId ?? ctx.traceId ?? randomUUID())
+                : randomUUID();
         } catch {
             // На случай экзотических рантаймов без crypto.
             id = `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;

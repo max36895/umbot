@@ -887,17 +887,20 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         const hasKeyboard = hasOtherContent.buttons || params.reply_markup;
         if (hasKeyboard || (!hasOtherContent.cards && !hasOtherContent.sounds)) {
             const isRemove = controller.isButtonsInit() && controller.buttons.isRemove;
-            this.appContext?.logWarn(
-                'TelegramAdapter.getContent(): ответ не содержит ни текста, ни tts. ' +
-                    'Telegram не принимает пустое сообщение, поэтому ни текст, ни клавиатура отправлены не будут.' +
-                    (isRemove
-                        ? ' Для снятия клавиатуры через buttons.remove() ответ должен содержать текст.'
-                        : ''),
-            );
+            if (!this.appContext?.diagnostics) {
+                this.appContext?.logWarn(
+                    'TelegramAdapter.getContent(): ответ не содержит ни текста, ни tts. ' +
+                        'Telegram не принимает пустое сообщение, поэтому ни текст, ни клавиатура отправлены не будут.' +
+                        (isRemove
+                            ? ' Для снятия клавиатуры через buttons.remove() ответ должен содержать текст.'
+                            : ''),
+                );
+            }
         }
         if (!hasOtherContent.cards && !hasOtherContent.sounds) {
             // Карточек и звуков не будет — пользователю не уходит ничего. Отмечаем
             // недоставку: send()/broadcast() обязаны видеть это как failure, а не «ok».
+            this.markEmptyResponse(controller);
             this.checkSendResult(controller, null);
         }
     }

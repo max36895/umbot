@@ -526,6 +526,9 @@ export class BotTest extends Bot {
         const oldSkipAutoReply = this._botController.skipAutoReply;
         this._botController.clearStoreData();
         this._botController.skipAutoReply = !captureOutgoing;
+        if (this.getAppContext().diagnostics) {
+            this._botController.platformOptions.simulated = true;
+        }
         try {
             const result = await this.run(
                 platform,

@@ -366,3 +366,9 @@ export function myMiddleware(options: { skip?: boolean } = {}) {
    платформе 200, но команды не выполнятся и пользователь останется без ответа.
 3. Middleware вызываются в порядке регистрации (`bot.use(mw1); bot.use(mw2);` → сначала mw1).
 4. Если middleware платформо-специфично — используйте `bot.use(T_TELEGRAM, mw)`.
+
+### requestId и диагностика
+
+При явно включённой диагностике `requestId()` переиспользует `ctx.traceId`.
+`appContext.lastRequestId` — последний выданный ID, для текущего запроса используйте
+`ctx.traceId` / `ctx.platformOptions.requestId`. Подписки и режимы — [Диагностика](diagnostics.md).

@@ -426,7 +426,7 @@ export class ViberAdapter extends BasePlatform<IViberContent | string> {
                 params,
             );
             this.checkSendResult(controller, sent);
-        } else if (keyboard) {
+        } else if (keyboard && !this.appContext?.diagnostics) {
             controller.appContext.logWarn(
                 'ViberAdapter.getContent(): клавиатура задана без текста и не может быть отправлена отдельным сообщением.',
             );
@@ -452,6 +452,7 @@ export class ViberAdapter extends BasePlatform<IViberContent | string> {
         if (!delivered) {
             // Ничего не отправлено: send()/broadcast() обязаны видеть это как failure,
             // а не «ok». Звуки не в счёт: у Viber нет отправки аудио.
+            this.markEmptyResponse(controller);
             this.checkSendResult(controller, null);
         }
         return 'ok';

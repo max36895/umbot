@@ -80,6 +80,7 @@ import {
 import * as process from 'node:process';
 import { join } from 'node:path';
 import { rename, stat } from 'node:fs/promises';
+import { Diagnostics } from './utils/diagnostics/Diagnostics';
 
 /**
  * Тип платформы: Автоопределение
@@ -124,29 +125,34 @@ const regYandexIam = /\bt1\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
  * (`db: {host, user, pass}`) не покрывался.
  */
 const SECRET_KEY_PATTERN =
-    /token|secret|password|passwd|pass\b|api[_-]?key|private[_-]?key|authorization|response[_-]?url|credential|access[_-]?key|client[_-]?secret/i;
+    /token|secret|password|passwd|pass\b|api[_-]?key|private[_-]?key|authorization|response[_-]?url|credential|access[_-]?key|client[_-]?secret|hash[_-]?salt|(?:^|[_-])salt(?:$|[_-])/i;
 
 // response_url — bearer-секрет; путь не должен попадать в метрики HTTP-клиента.
 const regSlackResponseUrl = /https:\/\/hooks\.slack\.com\/actions\/[^\s"'<>]+/g;
 const regSlackToken = /\bxox[baprs]-[A-Za-z0-9-]+/g;
 
 const PATTERNS = [
-    { regex: regSlackResponseUrl, replacement: 'https://hooks.slack.com/actions/***' },
-    { regex: regSlackToken, replacement: 'xox*-***' },
-    { regex: regBot, replacement: 'bot***' },
-    { regex: regTelegramBare, replacement: '***' },
-    { regex: regVk, replacement: 'vk1.a.***' },
-    { regex: regJwt, replacement: '***' },
-    { regex: regYandexOAuth, replacement: '***' },
-    { regex: regYandexIam, replacement: 't1.***' },
-    { regex: regUuid, replacement: '***' },
-    { regex: regApiKey, replacement: '***' },
+    {
+        regex: regSlackResponseUrl,
+        minLength: 33,
+        replacement: 'https://hooks.slack.com/actions/***',
+    },
+    { regex: regSlackToken, minLength: 6, replacement: 'xox*-***' },
+    { regex: regBot, minLength: 40, replacement: 'bot***' },
+    { regex: regTelegramBare, minLength: 41, replacement: '***' },
+    { regex: regVk, minLength: 26, replacement: 'vk1.a.***' },
+    { regex: regJwt, minLength: 29, replacement: '***' },
+    { regex: regYandexOAuth, minLength: 23, replacement: '***' },
+    { regex: regYandexIam, minLength: 24, replacement: 't1.***' },
+    { regex: regUuid, minLength: 36, replacement: '***' },
+    { regex: regApiKey, minLength: 32, replacement: '***' },
     {
         regex: regVk2,
+        minLength: 15,
         replacement: '$1:"***"',
     },
-    { regex: regToken, replacement: '"***"' },
-    { regex: regToken2, replacement: '***' },
+    { regex: regToken, minLength: 32, replacement: '"***"' },
+    { regex: regToken2, minLength: 40, replacement: '***' },
 ];
 
 /**
@@ -273,6 +279,25 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      */
     #logStoragePausedUntil = 0;
 
+    /** @internal Активный сервис; null сохраняет короткий выключенный путь. */
+    public diagnostics: Diagnostics | null = null;
+    #diagnosticsService: Diagnostics | undefined;
+    #diagnosticLoggerWarnAt = Number.NEGATIVE_INFINITY;
+
+    /** @internal Создаёт сервис для подписок, не включая диагностику. */
+    public ensureDiagnostics(): Diagnostics {
+        return (this.#diagnosticsService ??= new Diagnostics(
+            this,
+            (text) => this.#maskDiagnosticText(text),
+            (name, value, labels) => this.#writeMetric(name, value, labels),
+        ));
+    }
+
+    /** @internal Дожидается хуков, если сервис создавался. */
+    public async ensureDiagnosticsIfCreatedFlush(): Promise<void> {
+        await this.#diagnosticsService?.flush();
+    }
+
     #logErrorBind = this.logError.bind(this);
 
     /**
@@ -343,25 +368,26 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      * Конфигурация приложения
      */
     public appConfig: Required<
-        Omit<IAppConfig, 'memorySession' | 'turnConcurrency' | 'conversationKey'>
+        Omit<IAppConfig, 'memorySession' | 'turnConcurrency' | 'conversationKey' | 'diagnostics'>
     > &
-        Pick<IAppConfig, 'memorySession' | 'turnConcurrency' | 'conversationKey'> = {
-        // 0 — deadline-подтверждение вебхука невозможно (поведение прежних версий)
-        webhookAckTimeout: 0,
-        // 10 000 — окно дедупликации не меньше минуты примерно до 165 запросов/с
-        deliveryDedupSize: DELIVERY_CACHE_SIZE,
-        // 'text' — человекочитаемый вывод прежних версий; 'json' — для агрегаторов
-        logFormat: 'text',
-        // «Печатает» показывает только разработчик (bot.typing/bot.streaming)
-        autoTyping: false,
-        error_log: join(process.cwd(), 'logs'),
-        json: join(process.cwd(), 'json'),
-        db: { host: '', user: '', pass: '', database: '' },
-        dbTables: [],
-        isLocalStorage: false,
-        tokens: {},
-        env: '',
-    };
+        Pick<IAppConfig, 'memorySession' | 'turnConcurrency' | 'conversationKey' | 'diagnostics'> =
+        {
+            // 0 — deadline-подтверждение вебхука невозможно (поведение прежних версий)
+            webhookAckTimeout: 0,
+            // 10 000 — окно дедупликации не меньше минуты примерно до 165 запросов/с
+            deliveryDedupSize: DELIVERY_CACHE_SIZE,
+            // 'text' — человекочитаемый вывод прежних версий; 'json' — для агрегаторов
+            logFormat: 'text',
+            // «Печатает» показывает только разработчик (bot.typing/bot.streaming)
+            autoTyping: false,
+            error_log: join(process.cwd(), 'logs'),
+            json: join(process.cwd(), 'json'),
+            db: { host: '', user: '', pass: '', database: '' },
+            dbTables: [],
+            isLocalStorage: false,
+            tokens: {},
+            env: '',
+        };
 
     /**
      * Параметры приложения
@@ -695,6 +721,25 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      */
     public setAppConfig(config: Partial<IAppConfig>): void {
         const correctConfig: Partial<IAppConfig> = { ...config };
+        if (correctConfig.diagnostics) {
+            correctConfig.diagnostics = {
+                ...this.appConfig.diagnostics,
+                ...correctConfig.diagnostics,
+                logRateLimit: {
+                    ...this.appConfig.diagnostics?.logRateLimit,
+                    ...correctConfig.diagnostics.logRateLimit,
+                },
+            };
+            if (
+                correctConfig.diagnostics.identifiers === 'hash' &&
+                correctConfig.diagnostics.hashSalt === undefined
+            ) {
+                const salt = process.env.UMBOT_DIAGNOSTICS_SALT;
+                if (salt !== undefined) {
+                    correctConfig.diagnostics.hashSalt = salt;
+                }
+            }
+        }
         if (correctConfig.tokens) {
             for (const platform of Object.keys(correctConfig.tokens)) {
                 this.appConfig.tokens[platform] = {
@@ -708,6 +753,7 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
             ...this.appConfig,
             ...correctConfig,
         };
+        this.diagnostics = this.appConfig.diagnostics?.enabled ? this.ensureDiagnostics() : null;
         if (correctConfig.env) {
             const envVars = this.#getEnvVars(correctConfig.env);
             if (envVars) {
@@ -841,7 +887,14 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
         }
         const [maskedText, maskedMeta] = this.#maskLogData(str, meta);
         if (this.#logger?.error) {
-            this.#logger.error(maskedText, maskedMeta);
+            try {
+                this.#logger.error(maskedText, maskedMeta);
+            } catch (error) {
+                if (!this.diagnostics) {
+                    throw error;
+                }
+                this.#diagnosticLoggerFailure();
+            }
         } else if (this.#isJsonLogs()) {
             // Одна и та же строка уходит и в файл, и в stderr: два вызова #jsonLine
             // дали бы разные time и stack — две «разные» записи об одной ошибке.
@@ -905,8 +958,20 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      */
     public logMetric(name: string, value: unknown, label: Record<string, unknown>): void {
         if (this.#logger?.metric) {
-            const [maskedName, maskedLabel] = this.#maskLogData(name, label);
-            this.#logger.metric(maskedName, value, maskedLabel ?? label);
+            const [maskedName, maskedLabel] = this.#maskLogData(name, label, false);
+            this.#writeMetric(maskedName, value, maskedLabel ?? label);
+        }
+    }
+
+    /** Принимает только проверенные метаданные: публичный logMetric очищает их до вызова. */
+    #writeMetric(name: string, value: unknown, labels: Record<string, unknown>): void {
+        try {
+            this.#logger?.metric?.(name, value, labels);
+        } catch (error) {
+            if (!this.diagnostics) {
+                throw error;
+            }
+            this.#diagnosticLoggerFailure();
         }
     }
 
@@ -1035,7 +1100,14 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
         }
         const [maskedText, maskedMeta] = this.#maskLogData(str, meta);
         if (this.#logger?.warn) {
-            this.#logger.warn(maskedText, maskedMeta);
+            try {
+                this.#logger.warn(maskedText, maskedMeta);
+            } catch (error) {
+                if (!this.diagnostics) {
+                    throw error;
+                }
+                this.#diagnosticLoggerFailure();
+            }
         } else if (this.#isJsonLogs()) {
             const line = this.#jsonLine('warn', maskedText, maskedMeta);
             if (this.appMode === 'dev') {
@@ -1126,18 +1198,60 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
         });
     }
 
+    /** Маскирует известные секреты конфигурации также при нестандартном формате токена. */
+    #maskDiagnosticText(text: string): string {
+        let result = this.#maskSecrets(text, true);
+        const salt = this.appConfig.diagnostics?.hashSalt;
+        if (salt) {
+            result = result.replaceAll(salt, '***');
+        }
+        for (const platform in this.appConfig.tokens) {
+            const values = this.appConfig.tokens[platform];
+            for (const key in values) {
+                const value = values[key];
+                if (
+                    typeof value === 'string' &&
+                    value.length > 0 &&
+                    value.length <= result.length &&
+                    SECRET_KEY_PATTERN.test(key)
+                ) {
+                    result = result.replaceAll(value, '***');
+                }
+            }
+        }
+        return result;
+    }
+
+    /** Ошибка пользовательского логгера не должна повторно попасть в тот же логгер. */
+    #diagnosticLoggerFailure(): void {
+        const now = Date.now();
+        if (now - this.#diagnosticLoggerWarnAt < 60_000) {
+            return;
+        }
+        this.#diagnosticLoggerWarnAt = now;
+        try {
+            process.stderr.write('[umbot] diagnostic logger failed\n');
+        } catch {
+            /* Канал stderr может быть закрыт приложением. */
+        }
+    }
+
     /**
-     * Скрывает секретные данные в тексте
-     * @param text - Текст для маскировки секретов
+     * Скрывает секретные данные в тексте.
+     * @param text Текст для маскировки секретов
+     * @param force Маскировать независимо от настройки пользовательского логгера
      */
-    #maskSecrets(text: string): string {
-        if (!text || this.#logger?.maskSecrets === false) {
+    #maskSecrets(text: string, force = false): string {
+        if (!text || (!force && this.#logger?.maskSecrets === false)) {
             return text;
         }
 
         let result = text;
-        for (const { regex, replacement } of PATTERNS) {
-            result = result.replace(regex, replacement);
+        for (const { regex, minLength, replacement } of PATTERNS) {
+            // Граница задана рядом с шаблоном; короткие labels не запускают лишние RegExp.
+            if (result.length >= minLength) {
+                result = result.replace(regex, replacement);
+            }
         }
 
         return result;
@@ -1153,7 +1267,15 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
     #maskLogData(
         text: string,
         meta?: Record<string, unknown>,
+        diagnosticContext = true,
     ): [string, Record<string, unknown> | undefined] {
+        if (diagnosticContext && this.diagnostics?.config.errorMessages === 'kind-only') {
+            const host = this.diagnostics.current;
+            return [
+                'Диагностика: текст записи отключён (kind-only)',
+                host ? this.diagnostics.snapshot(host).toLogMeta() : undefined,
+            ];
+        }
         if (this.#logger?.maskSecrets === false) {
             return [text, meta];
         }
@@ -1167,6 +1289,10 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
                 // logError вызывается в catch-блоках, и исключение там потеряет исходную ошибку.
                 maskedMeta = { meta: '[meta unserializable]' };
             }
+        }
+        const host = diagnosticContext ? this.diagnostics?.current : undefined;
+        if (diagnosticContext && host && !maskedMeta?.diagnostics) {
+            maskedMeta = { ...maskedMeta, ...this.diagnostics!.snapshot(host).toLogMeta() };
         }
         return [this.#maskSecrets(text), maskedMeta];
     }

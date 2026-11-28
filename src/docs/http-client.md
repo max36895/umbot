@@ -280,3 +280,41 @@ type THttpClient = (url: URL | RequestInfo, init?: RequestInit) => Promise<Respo
 ```
 
 Это совместимо с глобальным `fetch` в Node.js 20.19+, а также с библиотеками типа `node-fetch`, `undici`, `got` (через обёртку).
+
+## Диагностика отказов
+
+При явно включённой диагностике отказ `Request.send` сообщает `api.error`,
+сохраняя результат `status:false`. В исходящей операции ошибку представляет
+`outbound.failed`, чтобы не дублировать одно событие. Категории HTTP переиспользуют
+`platformErrorFromRequest`; семантические ошибки при HTTP 200 распознаёт
+платформенный клиент. Подробности — [Диагностика](diagnostics.md).
+
+## Редиректы при загрузке вложений
+
+`downloadAttachmentFile` из `umbot/plugins` использует ту же проверку адресов,
+что `Request`: только HTTP(S), без понижения HTTPS до HTTP, без userinfo,
+с точным сопоставлением host и порта. В цепочке не больше трёх переходов;
+один `timeoutMs` охватывает все запросы и чтение файла. Промежуточные тела закрываются.
+
+По умолчанию загрузчик разрешает переходы только на исходный хост и порт.
+Для другого доверенного CDN укажите `IAttachmentDownloadOptions.allowRedirectHosts`
+(список допустимых целей, без wildcard):
+
+```ts
+const data = await attachment.download({
+    maxBytes: 10 * 1024 * 1024,
+    timeoutMs: 30_000,
+    allowRedirectHosts: ['cdn.example', 'files.example:8443'],
+});
+```
+
+Каждый переход выполняется вручную после проверки `Location`. При смене origin
+снимаются `Authorization`, `Cookie`, `Proxy-Authorization` и `Referer`.
+Для публичного helper параметр `requestInit.redirect:'follow'` не обходит проверку;
+`manual` и `error` полностью запрещают переходы. Это отличается от настроек
+`Request`, где follow всегда требует явного allowlist.
+
+Telegram-файлы и URL исходящих документов вообще не следуют редиректам:
+у Telegram токен находится в пути URL; пользовательский allowlist этого не меняет.
+Отказ политики возвращает `null` и предупреждение без исходного URL и секретов.
+Allowlist ограничивает цели переходов, а не доверие к самому начальному URL.

@@ -347,8 +347,9 @@ re2, за счёт чего время обработки может сущес�
 После начала close нельзя снова вызвать `start()` или `startPolling()`; нужен новый Bot.
 Обычный перезапуск polling через `stopPolling()` → `startPolling()` до close поддерживается.
 Подробный контракт — [адаптер платформы](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter#http-ingress-ранний-ack-и-batch-32).
-Накладные расходы относительно `main` и методика замера приведены в
-[BENCHMARKS](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/BENCHMARKS#пустой-json-http-вход); нулевая регрессия не гарантируется.
+
+Методика проверки HTTP-входа приведена в
+[BENCHMARKS](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/BENCHMARKS#пустой-json-http-вход).
 
 ### Несколько инстансов и внешняя координация
 

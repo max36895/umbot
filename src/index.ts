@@ -361,3 +361,15 @@ export type {
     TPatternReg,
     TPatternRegExp,
 } from './utils';
+
+export type {
+    IDiagnosticsConfig,
+    IRequestDiagnostics,
+    IErrorReport,
+    ISlowReport,
+    ISafeDiagnosticEvent,
+    TDiagnosticEventName,
+    TDiagnosticStage,
+    TDiagnosticOutcome,
+    TDiagnosticErrorKind,
+} from './core/utils/diagnostics/types';

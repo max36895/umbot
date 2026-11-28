@@ -1,3 +1,5 @@
+import type { IErrorReport, ISafeDiagnosticEvent, ISlowReport } from './utils/diagnostics/types';
+import type { TraceHost } from './utils/diagnostics/Diagnostics';
 import { WebhookClientSignal } from './utils/WebhookClientSignal';
 import { routeIngress } from './utils/IngressRouter';
 import { createAckContext, type IAckContext } from './utils/AckContext';
@@ -49,7 +51,12 @@ import type {
     ITurnQueue,
     TDeliveryAcceptance,
 } from './interfaces/ICoordination';
-import { USER_QUEUE_MAX_DEPTH, USER_QUEUE_MAX_WAIT, UserQueues } from './utils/UserQueues';
+import {
+    USER_QUEUE_MAX_DEPTH,
+    USER_QUEUE_MAX_WAIT,
+    UserQueues,
+    type IUserQueueEntry,
+} from './utils/UserQueues';
 import { TurnQueueContext } from './utils/TurnQueueContext';
 import { PollingRunner } from './utils/PollingRunner';
 import { BotBadRequestError } from './utils/errors';
@@ -90,6 +97,7 @@ const DEFAULT_WELCOME_INTENT_NAME = WELCOME_INTENT_NAME;
 const DEFAULT_WELCOME_INTENT_SLOTS = WELCOME_INTENT_SLOTS;
 
 interface IBatchDelivery {
+    diagnosticHost: TraceHost | undefined;
     req: IncomingMessage;
     res: ServerResponse;
     responseCb: TBotResponseCb | undefined;
@@ -721,7 +729,7 @@ export class Bot<
         this.#botControllerClass = this.#getBotController(botController);
         this.#appContext = new AppContext();
         this.#deliveryDedup = new DeliveryDedup(this.#appContext);
-        this.#turnQueue = new UserQueues();
+        this.#turnQueue = this.#createDefaultQueue();
         this.#defaultAppType = type || T_AUTO;
     }
 
@@ -1707,7 +1715,7 @@ export class Bot<
             this.#deliveryDedup = providers.deliveryDedup ?? new DeliveryDedup(this.#appContext);
         }
         if (providers.turnQueue !== undefined) {
-            this.#turnQueue = providers.turnQueue ?? new UserQueues();
+            this.#turnQueue = providers.turnQueue ?? this.#createDefaultQueue();
         }
         return this;
     }
@@ -2034,9 +2042,15 @@ export class Bot<
         // Метод вызывается только когда localStorage платформы не используется
         // (выключен в конфиге ИЛИ платформа его не поддерживает — чат-платформы),
         // поэтому источник userData — БД, независимо от appConfig.isLocalStorage.
-        return userData
-            ? this.#loadUserData(botController, userData, storageKey ?? botController.userId)
-            : true;
+        if (!userData) {
+            return true;
+        }
+        const diagnostics = this.#appContext.diagnostics;
+        return diagnostics
+            ? diagnostics.run(diagnostics.host(botController), () =>
+                  this.#loadUserData(botController, userData, storageKey ?? botController.userId),
+              )
+            : this.#loadUserData(botController, userData, storageKey ?? botController.userId);
     }
 
     /**
@@ -2071,6 +2085,13 @@ export class Bot<
             botController.userData = {} as TUserData;
         }
         if (res?.error) {
+            this.#appContext.diagnostics?.error(
+                this.#appContext.diagnostics.host(botController),
+                'persist',
+                res.error,
+                undefined,
+                true,
+            );
             this.#appContext.logError(
                 `Bot:run(): Не удалось загрузить данные пользователя "${String(botController.userId)}": ` +
                     'запрос обработан с пустыми userData, изменения не сохранены.',
@@ -2150,6 +2171,7 @@ export class Bot<
         sessionKey: string | null,
         storageKey: string | null,
     ): IRequestState | Promise<IRequestState> {
+        this.#appContext.diagnostics?.loading(botController);
         botController.platformOptions.usedLocalStorage =
             platformClass.isLocalStorage(botController);
         const isLocalStorage: boolean =
@@ -2178,7 +2200,12 @@ export class Bot<
         }
 
         if (isLocalStorage) {
-            const localStateData: unknown = platformClass.getLocalStorage(botController);
+            const diagnostics = this.#appContext.diagnostics;
+            const localStateData: unknown = diagnostics
+                ? diagnostics.run(diagnostics.host(botController), () =>
+                      platformClass.getLocalStorage(botController),
+                  )
+                : platformClass.getLocalStorage(botController);
             if (isPromise(localStateData)) {
                 return localStateData.then((data) => {
                     botController.userData = this.#acceptLocalStateData(data, platformClass);
@@ -2307,6 +2334,7 @@ export class Bot<
      * @param platformClass - Экземпляр адаптера платформы, который будет подготавливать корректный ответ в зависимости от платформы
      * @param appType - Тип приложения
      * @param release - Запись очереди пользователя: освобождается по завершении запроса
+     *   (быстрый путь) либо функция освобождения внешнего провайдера очереди
      * @param sessionKey - Ключ разговорной сессии запроса (`#getSessionKey`): он же
      *   ключ memory-сессии и записи БД
      */
@@ -2314,25 +2342,16 @@ export class Bot<
         botController: BotController<TUserData, TPlatformState>,
         platformClass: IPlatformAdapter,
         appType: TAppType,
-        release: (() => void | Promise<void>) | null,
+        release: (() => void | Promise<void>) | IUserQueueEntry | null,
         sessionKey: string | null,
     ): Promise<TRunResult> {
         this.#activeOperations++;
+        const diagnostics = this.#appContext.diagnostics;
         try {
-            const dbAdapter = this.#appContext.database.adapter
-                ? await this.#getDbAdapter(this.#appContext.database.adapter)
+            const userData = this.#appContext.database.adapter
+                ? await this.#prepareUserModel(platformClass)
                 : undefined;
-            let userData: UsersData | undefined;
-            let storageKey: string | null = null;
-            if (dbAdapter) {
-                userData = new UsersData(this.#appContext);
-                userData.platform = platformClass.platformName;
-                // Ключ записи в БД — разговорная сессия (в группах пара
-                // «пользователь + чат»), экранированная адаптером. Настоящий
-                // userId контроллера не затрагивается: он нужен отправкам и
-                // прикладному коду как идентификатор человека.
-                storageKey = userData.escapeString(sessionKey ?? '');
-            }
+            const storageKey = userData ? userData.escapeString(sessionKey ?? '') : null;
             const stateRes = this.#initRequestState(
                 botController,
                 platformClass,
@@ -2345,13 +2364,8 @@ export class Bot<
                 ? await stateRes
                 : stateRes;
 
-            this.#showTypingIfConfigured(botController, platformClass);
-            truncateUserCommand(botController);
-            this.#initNLU(botController);
-            const shouldProceed =
-                this.#globalMiddlewares.length || this.#platformMiddlewares[appType]?.length
-                    ? await this.#runMiddlewares(botController, appType)
-                    : true;
+            const middleware = this.#prepareMiddleware(botController, platformClass, appType);
+            const shouldProceed = isPromise(middleware) ? await middleware : middleware;
             let content: string | object;
             try {
                 if (shouldProceed) {
@@ -2395,6 +2409,7 @@ export class Bot<
             if (botController.platformOptions.error) {
                 this.#appContext.logError(botController.platformOptions.error);
             }
+            diagnostics?.finish(botController, shouldProceed, platformClass);
             if (this.#$botController) {
                 this._clearState(botController);
             }
@@ -2402,12 +2417,59 @@ export class Bot<
         } finally {
             // Очередь освобождается до того, как вызывающий код получит ответ:
             // следующий запрос пользователя пойдёт без ожидания.
-            const released = this.#releaseTurn(release);
+            const released = this.#releaseQueueSlot(release);
             if (isPromise(released)) {
                 await released;
             }
+            diagnostics?.detach(botController);
             this.#finishOperation();
         }
+    }
+
+    /**
+     * Освобождает слот очереди запроса: быстрый путь снимает владение сбросом
+     * `owner`, внешний провайдер — вызовом release-функции.
+     * @param release Запись встроенной очереди, функция освобождения внешнего
+     *   провайдера или `null`, если очередь не использовалась
+     * @returns Промис, если провайдер освобождает слот асинхронно
+     */
+    #releaseQueueSlot(
+        release: (() => void | Promise<void>) | IUserQueueEntry | null,
+    ): void | Promise<void> {
+        if (typeof release === 'function') {
+            return this.#releaseTurn(release);
+        }
+        if (release !== null) {
+            // Быстрый путь: владение снимается сбросом owner, замыкание не нужно.
+            release.owner = null;
+        }
+    }
+
+    /** Готовит модель только для подключённого DB-адаптера. */
+    async #prepareUserModel(platform: IPlatformAdapter): Promise<UsersData | undefined> {
+        const adapter = await this.#getDbAdapter(this.#appContext.database.adapter!);
+        if (!adapter) {
+            return undefined;
+        }
+        const model = new UsersData(this.#appContext);
+        model.platform = platform.platformName;
+        return model;
+    }
+
+    /** Подготавливает контроллер к middleware, сохраняя синхронный путь без подписок. */
+    #prepareMiddleware(
+        controller: BotController<TUserData, TPlatformState>,
+        platform: IPlatformAdapter,
+        appType: TAppType,
+    ): boolean | Promise<boolean> {
+        this.#showTypingIfConfigured(controller, platform);
+        truncateUserCommand(controller);
+        this.#initNLU(controller);
+        const diagnostics = this.#appContext.diagnostics;
+        diagnostics?.stage(diagnostics.host(controller), 'middleware');
+        return this.#globalMiddlewares.length || this.#platformMiddlewares[appType]?.length
+            ? this.#runMiddlewares(controller, appType)
+            : true;
     }
 
     /**
@@ -2560,7 +2622,13 @@ export class Bot<
         ) {
             return undefined;
         }
-        return this.#storeUserData(botController, userData, isNewUser, storageKey);
+        const diagnostics = this.#appContext.diagnostics;
+        diagnostics?.loading(botController);
+        return diagnostics
+            ? diagnostics.run(diagnostics.host(botController), () =>
+                  this.#storeUserData(botController, userData, isNewUser, storageKey),
+              )
+            : this.#storeUserData(botController, userData, isNewUser, storageKey);
     }
 
     /**
@@ -2582,6 +2650,13 @@ export class Bot<
         const userId = botController.userId;
         if (isNewUser) {
             await userData.save(true).catch((e) => {
+                this.#appContext.diagnostics?.error(
+                    this.#appContext.diagnostics.host(botController),
+                    'persist',
+                    e,
+                    undefined,
+                    true,
+                );
                 this.#appContext.logError(
                     `Bot:run(): Произошла ошибка при сохранении данных для нового пользователя "${userId}". Текст ошибки: ${e.message}`,
                     { error: e },
@@ -2589,6 +2664,13 @@ export class Bot<
             });
         } else {
             await userData.update().catch((e) => {
+                this.#appContext.diagnostics?.error(
+                    this.#appContext.diagnostics.host(botController),
+                    'persist',
+                    e,
+                    undefined,
+                    true,
+                );
                 this.#appContext.logError(
                     `Bot:run(): Произошла ошибка при сохранении данных для пользователя: "${userId}". Текст ошибки: ${e.message}`,
                     { error: e },
@@ -2760,7 +2842,13 @@ export class Bot<
         // Ответ адаптера дожидаемся до валидации: проверка на null должна
         // применяться к ответу, а не к промису. Заодно состояние сохраняется уже
         // после готового ответа.
-        const raw = platformClass.getContent(botController, stateData);
+        const diagnostics = this.#appContext.diagnostics;
+        diagnostics?.stage(diagnostics.host(botController), 'response');
+        const raw = diagnostics
+            ? diagnostics.run(diagnostics.host(botController), () =>
+                  platformClass.getContent(botController, stateData),
+              )
+            : platformClass.getContent(botController, stateData);
         if (isPromise(raw)) {
             return (raw as Promise<string | object>).then((r) =>
                 this.#finishPlatformContent(
@@ -2796,7 +2884,12 @@ export class Bot<
         // Пустое состояние сохранять нечего: у платформ с внешним хранилищем
         // (SmartApp) такой вызов уходил лишним HTTP-запросом на каждый ответ.
         if (botController.platformOptions.usedLocalStorage && stateData) {
-            const res = platformClass.setLocalStorage(stateData, botController);
+            const diagnostics = this.#appContext.diagnostics;
+            const res = diagnostics
+                ? diagnostics.run(diagnostics.host(botController), () =>
+                      platformClass.setLocalStorage(stateData, botController),
+                  )
+                : platformClass.setLocalStorage(stateData, botController);
             if (res) {
                 return res.then(() => content);
             }
@@ -2936,6 +3029,13 @@ export class Bot<
                     await next();
                 }
             } catch (err) {
+                this.#appContext.diagnostics?.error(
+                    this.#appContext.diagnostics.host(controller),
+                    'middleware',
+                    err,
+                    undefined,
+                    true,
+                );
                 this.#appContext.logError(
                     `Bot:runMiddlewares: Произошла ошибка при обработке middleware. Текст ошибки: ${(err as Error).message}`,
                     {
@@ -3039,8 +3139,19 @@ export class Bot<
         auth: TBotAuth,
         clientIp: string | undefined,
         onAckEarly?: (ack: IAckEarly) => void,
+        ingressHost?: TraceHost,
     ): Promise<TRunResult> {
-        return this.#runTurn(appType, content, auth, clientIp, onAckEarly);
+        const diagnostics = this.#appContext.diagnostics;
+        if (!diagnostics) {
+            return this.#runTurn(appType, content, auth, clientIp, onAckEarly);
+        }
+        const host = ingressHost ?? diagnostics.create(appType, 'parse');
+        if (ingressHost) {
+            diagnostics.stage(host, 'parse');
+        }
+        return diagnostics.inbound(host, () =>
+            this.#runTurn(appType, content, auth, clientIp, onAckEarly, host),
+        );
     }
 
     /**
@@ -3059,6 +3170,7 @@ export class Bot<
         auth: TBotAuth,
         clientIp: string | undefined,
         onAckEarly?: (ack: IAckEarly) => void,
+        host?: TraceHost,
     ): Promise<TRunResult> {
         if (!this.#botControllerClass) {
             const errMsg =
@@ -3085,6 +3197,9 @@ export class Bot<
             ? this.#appContext.platforms[botController.appType]
             : null;
         if (platformClass) {
+            if (host) {
+                this.#appContext.diagnostics?.attach(botController, host);
+            }
             botController.userToken ??= auth;
             if (clientIp) {
                 botController.platformOptions.clientIp = clientIp;
@@ -3095,7 +3210,12 @@ export class Bot<
             this.#initApiFacade(botController, platformClass);
 
             platformClass.updateTimeStart(botController);
-            const res = platformClass.setQueryData(correctContent, botController);
+            const diagnostics = this.#appContext.diagnostics;
+            const res = diagnostics
+                ? diagnostics.run(host, () =>
+                      platformClass.setQueryData(correctContent, botController),
+                  )
+                : platformClass.setQueryData(correctContent, botController);
             if (isPromise(res)) {
                 return this.#track(
                     res.then((parsed) =>
@@ -3148,6 +3268,10 @@ export class Bot<
             onAckEarly(botController.platformOptions.ackEarly);
         }
         // Ключ вычисляется после setQueryData: адаптер уже заполнил chatId/threadId.
+        this.#appContext.diagnostics?.stage(
+            this.#appContext.diagnostics.sync(botController),
+            'queue',
+        );
         const sessionKey = this.#getSessionKey(botController);
         const appType = botController.appType as string;
         this.#coordinationUsed = true;
@@ -3155,6 +3279,23 @@ export class Bot<
             return this.#runApp(botController, platformClass, appType, null, sessionKey);
         }
         return this.#enqueueTurn(botController, platformClass, appType, sessionKey);
+    }
+
+    /**
+     * Создаёт встроенную очередь с готовым раннером: замыкание одно на бота,
+     * а не на запрос.
+     * @returns In-memory очередь разговоров
+     */
+    #createDefaultQueue(): UserQueues {
+        return new UserQueues((controller, platformClass, appType, entry, sessionKey) =>
+            this.#runApp(
+                controller as BotController<TUserData, TPlatformState>,
+                platformClass,
+                appType,
+                entry,
+                sessionKey,
+            ),
+        );
     }
 
     /**
@@ -3172,6 +3313,20 @@ export class Bot<
         appType: TAppType,
         sessionKey: string,
     ): Promise<TRunResult> {
+        // Свободный разговор встроенной очереди идёт напрямую, без контекста
+        // и замыканий. Занятый вернёт null — ниже общий путь с ожиданием,
+        // поэтому семантика режимов не меняется.
+        if (this.#turnQueue instanceof UserQueues) {
+            const direct = this.#turnQueue.runDirect(
+                botController,
+                platformClass,
+                appType,
+                sessionKey,
+            );
+            if (direct !== null) {
+                return direct;
+            }
+        }
         const concurrency = this.#appContext.appConfig.turnConcurrency;
         // Срок ответа читается один раз: голосовые адаптеры возвращают константу,
         // но повторный вызов в #getTurnWait — лишняя работа на каждом запросе.
@@ -3191,6 +3346,7 @@ export class Bot<
             concurrency?.maxQueue ?? USER_QUEUE_MAX_DEPTH,
             this.#appContext,
             platformClass,
+            this.#appContext.diagnostics?.host(botController),
         );
         return this.#turnQueue.run(context, (release) =>
             this.#runApp(botController, platformClass, appType, release, sessionKey),
@@ -3482,6 +3638,8 @@ export class Bot<
         res: ServerResponse,
         responseCb?: TBotResponseCb,
     ): Promise<void> {
+        const diagnostics = this.#appContext.diagnostics;
+        const ingressHost = diagnostics?.create(null, 'ingress');
         const exchange: IWebhookExchange = {
             req,
             res,
@@ -3508,27 +3666,25 @@ export class Bot<
             const clientIp = req.socket?.remoteAddress;
             const routed = routeIngress(this.#appContext.platforms, req, data);
             const ingress = isPromise(routed) ? await routed : routed;
-            if (!this.#resolveWebhookInput(exchange, data, ingress)) {
+            if (!this.#resolveWebhookInput(exchange, data, ingress, ingressHost)) {
                 return;
             }
             const split = exchange.adapter?.splitDelivery?.(exchange.query);
             if (split !== null && split !== undefined && exchange.adapter) {
                 return await this.#processBatchDelivery(
-                    this.#createBatchDelivery(exchange, split, getClientSignal, auth, clientIp),
+                    this.#createBatchDelivery(
+                        exchange,
+                        split,
+                        getClientSignal,
+                        auth,
+                        clientIp,
+                        ingressHost,
+                    ),
                 );
             }
-            if (exchange.appType && exchange.adapter) {
-                this.#coordinationUsed = true;
-                const acceptance = this.#deliveryDedup.accept(
-                    exchange.adapter,
-                    exchange.query,
-                    data.text,
-                    getClientSignal,
-                );
-                const accepted = isPromise(acceptance) ? await acceptance : acceptance;
-                if (!this.#acceptWebhookDelivery(exchange, accepted)) {
-                    return;
-                }
+            const acceptance = this.#acceptSingleDelivery(exchange, data.text, getClientSignal);
+            if (!(isPromise(acceptance) ? await acceptance : acceptance)) {
+                return;
             }
             const result = await this.#runRequest(
                 exchange.appType,
@@ -3538,11 +3694,14 @@ export class Bot<
                 (ack) => {
                     exchange.ackContext = this.#scheduleWebhookAck(exchange, ack);
                 },
+                ingressHost,
             );
             this.#completeWebhookTurn(exchange, result);
         } catch (error) {
+            diagnostics?.unhandled(ingressHost, error);
             exchange.serverError = this.#handleWebhookFailure(exchange, error);
         } finally {
+            diagnostics?.endOptional(ingressHost);
             (clientAbort as WebhookClientSignal | null)?.dispose();
             exchange.ackContext?.dispose();
             const finished = this.#finishDelivery(exchange.delivery, !exchange.serverError);
@@ -3551,6 +3710,27 @@ export class Bot<
             }
             this.#finishOperation();
         }
+    }
+
+    /** Принимает одиночную доставку до запуска логики, сохраняя синхронный in-memory путь. */
+    #acceptSingleDelivery(
+        exchange: IWebhookExchange,
+        body: string,
+        clientSignal: () => AbortSignal,
+    ): boolean | Promise<boolean> {
+        if (!exchange.appType || !exchange.adapter) {
+            return true;
+        }
+        this.#coordinationUsed = true;
+        const accepted = this.#deliveryDedup.accept(
+            exchange.adapter,
+            exchange.query,
+            body,
+            clientSignal,
+        );
+        return isPromise(accepted)
+            ? accepted.then((value) => this.#acceptWebhookDelivery(exchange, value))
+            : this.#acceptWebhookDelivery(exchange, accepted);
     }
 
     /** Фиксирует принятую доставку либо завершает повтор готовым подтверждением. */
@@ -3573,8 +3753,17 @@ export class Bot<
         exchange: IWebhookExchange,
         data: IRequestData,
         ingress: Awaited<ReturnType<typeof routeIngress>>,
+        ingressHost?: TraceHost,
     ): boolean {
         if (ingress?.result.ack) {
+            if (ingress.result.ack.statusCode === 401 || ingress.result.ack.statusCode === 403) {
+                const diagnostics = this.#appContext.diagnostics;
+                if (diagnostics) {
+                    const host = ingressHost ?? diagnostics.create(ingress.appType, 'ingress');
+                    host.platform = ingress.appType;
+                    diagnostics.error(host, 'ingress', undefined, 'webhook.auth_failed', true);
+                }
+            }
             if (this.#appContext.usedMetric) {
                 this.#recordWebhookEnd(
                     ingress.appType,
@@ -3622,6 +3811,7 @@ export class Bot<
                 exchange.req,
                 data.text,
                 exchange.query,
+                ingressHost,
             )
         ) {
             this.#webhookHandleError(exchange.req, exchange.res, 401, exchange.responseCb);
@@ -3638,8 +3828,10 @@ export class Bot<
         clientAbort: () => AbortSignal,
         auth: TBotAuth,
         clientIp: string | undefined,
+        diagnosticHost?: TraceHost,
     ): IBatchDelivery {
         return {
+            diagnosticHost,
             req: exchange.req,
             res: exchange.res,
             responseCb: exchange.responseCb,
@@ -3685,9 +3877,16 @@ export class Bot<
         req: IncomingMessage,
         body: string,
         query: TBotContent,
+        ingressHost?: TraceHost,
     ): boolean {
         if (adapter.isCorrectQuery(body, req.headers, query)) {
             return true;
+        }
+        const diagnostics = this.#appContext.diagnostics;
+        if (diagnostics) {
+            const host = ingressHost ?? diagnostics.create(appType, 'ingress');
+            host.platform = appType;
+            diagnostics.error(host, 'ingress', undefined, 'webhook.auth_failed', true);
         }
         this.#appContext.logError(
             `Bot:webhookHandle(): Для платформы "${appType}", пришел запрос с неверным токеном. Дальнейшая обработка запроса остановлена.`,
@@ -4020,7 +4219,9 @@ export class Bot<
                 continue;
             }
             try {
-                await this.#runRequest(appType, event, auth, clientIp);
+                const diagnostics = this.#appContext.diagnostics;
+                const host = diagnostics?.create(appType, 'parse', params.diagnosticHost ?? null);
+                await this.#runRequest(appType, event, auth, clientIp, undefined, host);
                 const finished = this.#finishDelivery(accepted, true);
                 if (isPromise(finished)) {
                     await finished;
@@ -4675,6 +4876,7 @@ export class Bot<
                 });
             }
         }
+        await this.#appContext.ensureDiagnosticsIfCreatedFlush();
         // Провайдеры координации освобождаются до clearUse и закрытия БД:
         // внешняя реализация может пользоваться тем же DB-адаптером.
         await this.#destroyCoordination();
@@ -4715,6 +4917,32 @@ export class Bot<
                 );
             }
         }
+    }
+
+    /** Подписывает на безопасные диагностические события; сбор включается конфигурацией.
+     * @param handler Обработчик, промис отслеживается до close(). @returns Отписка.
+     * @example `const off = bot.onDiagnostic(event => console.log(event.name));`
+     */
+    public onDiagnostic(
+        handler: (event: ISafeDiagnosticEvent) => void | Promise<void>,
+    ): () => void {
+        return this.#appContext.ensureDiagnostics().subscribe(handler);
+    }
+
+    /** Подписывает на ошибки, сохраняя стандартную обработку ответа.
+     * @param handler Доверенный обработчик; для внешних систем используйте safeError. @returns Отписка.
+     * @example `bot.onError(report => console.error(report.safeError));`
+     */
+    public onError(handler: (report: IErrorReport) => void | Promise<void>): () => void {
+        return this.#appContext.ensureDiagnostics().onError(handler);
+    }
+
+    /** Подписывает на медленные запросы.
+     * @param handler Получатель времени и контекста. @returns Отписка.
+     * @example `bot.onSlowRequest(report => console.log(report.totalMs));`
+     */
+    public onSlowRequest(handler: (report: ISlowReport) => void | Promise<void>): () => void {
+        return this.#appContext.ensureDiagnostics().onSlow(handler);
     }
 
     /**

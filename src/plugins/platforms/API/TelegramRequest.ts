@@ -844,6 +844,9 @@ export class TelegramRequest {
      *
      */
     #log(error: Error | string = ''): void {
+        if (this.#request.getError() === null) {
+            this.#appContext.diagnostics?.apiError(error);
+        }
         this.#appContext.logError(getErrorMsg(error, 'TelegramRequest', this.#request.url), {
             error: this.#error,
         });

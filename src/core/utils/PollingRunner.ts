@@ -170,7 +170,13 @@ export class PollingRunner {
             const startedAt = Date.now();
             let updates: unknown[] | null;
             try {
-                updates = (await adapter.getUpdates?.(signal)) ?? null;
+                const diagnostics = this.#appContext.diagnostics;
+                updates =
+                    (await (diagnostics
+                        ? diagnostics.run(diagnostics.create(adapter.platformName, 'polling'), () =>
+                              adapter.getUpdates?.(signal),
+                          )
+                        : adapter.getUpdates?.(signal))) ?? null;
             } catch (error) {
                 if (signal.aborted) {
                     return 'aborted';

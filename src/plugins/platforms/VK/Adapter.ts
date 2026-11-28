@@ -946,6 +946,13 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
         return controller.skipAutoReply ? 'ok' : this.#sendContent(controller);
     }
 
+    /** Не считает отказом API ответ без текста и вложений. */
+    #markEmptyContent(controller: BotController, text: string, params: object): void {
+        if (!text.trim() && Object.keys(params).length === 0) {
+            this.markEmptyResponse(controller);
+        }
+    }
+
     /**
      * Отправляет ответ в VK API (часть {@link getContent}).
      * @param controller Контроллер приложения
@@ -1021,6 +1028,7 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
                 ? (controller.platformOptions.chatId ?? controller.userId)
                 : (requestData.peerId ?? controller.userId)
         ) as string;
+        this.#markEmptyContent(controller, text, params);
         const sent = await vkApi.messagesSend(peerId, Text.resize(text, 4096), params);
         this.checkSendResult(controller, sent);
         return 'ok';

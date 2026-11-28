@@ -371,9 +371,11 @@ export class VkRequest {
     ): Promise<IVKSendMessage | null> {
         const hasParamsContent = !!params && Object.keys(params).some((key) => key !== 'random_id');
         if (!message.trim() && !hasParamsContent) {
-            this._appContext.logWarn(
-                'VkRequest.messagesSend(): сообщение не содержит текста, вложений, клавиатуры или шаблона и не будет отправлено.',
-            );
+            if (!this._appContext.diagnostics) {
+                this._appContext.logWarn(
+                    'VkRequest.messagesSend(): сообщение не содержит текста, вложений, клавиатуры или шаблона и не будет отправлено.',
+                );
+            }
             return null;
         }
         if (message.length > VK_MESSAGE_MAX_LENGTH) {
@@ -732,6 +734,9 @@ export class VkRequest {
      * @param error Текст или объект ошибки для логирования
      */
     protected _log(error: Error | string = ''): void {
+        if (this._request.getError() === null) {
+            this._appContext.diagnostics?.apiError(error);
+        }
         this._appContext.logError(getErrorMsg(error, 'VkRequest', this._request.url), {
             error: this._error,
         });

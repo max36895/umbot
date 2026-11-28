@@ -1735,30 +1735,57 @@ interface IPluginFn {
 | `Text.getText`   | `str?: string \| string[]`                                                                                                                            | `string`              | Выбор случайного элемента из массива |
 | `Text.isSayText` | `find: string \| RegExp \| (string \| RegExp)[]`, `text: string`, `isPattern?: boolean`, `useDirectRegExp?: boolean`, `customReg?: RegExpConstructor` | `boolean`             | Проверка совпадения слота с текстом  |
 
+### Загрузка вложений и редиректы
+
+`IAttachment.download(options?: IAttachmentDownloadOptions): Promise<Buffer | null>`
+принимает `maxBytes`, `timeoutMs` и `allowRedirectHosts?: readonly string[]`.
+Экспортируемый `downloadAttachmentFile(appContext, url, options?, requestInit?)`
+использует ту же политику: исходный host:port по умолчанию, явный список целей CDN,
+не более трёх переходов, общий тайм-аут, без понижения HTTPS. Telegram-файлы и
+URL исходящих документов не следуют редиректам. [Полный контракт](http-client.md#редиректы-при-загрузке-вложений).
+
+## Диагностика
+
+Явно включаемая опция `IAppConfig.diagnostics: IDiagnosticsConfig` (по умолчанию
+выключена). Методы `Bot.onDiagnostic(handler)`, `Bot.onError(handler)`,
+`Bot.onSlowRequest(handler)` возвращают отписку; обработчик возвращает `void`
+или `Promise<void>`. Подписка не включает сбор автоматически.
+
+`BotController.diagnostics: IRequestDiagnostics | null` — безопасный снимок;
+`traceId: string | null` — ленивый ID. Снимок содержит `toLogMeta()` и
+`reportError(stage, error)`. Типы событий и полный контракт — [Диагностика](diagnostics.md).
+
 ## Метрики
 
 Фреймворк собирает метрики времени выполнения ключевых операций. Для включения реализуйте метод `metric()` в логгере.
 Значения длительностей — миллисекунды; счётчики передают `1`. Готовый экспорт в Prometheus —
 [рецепт 22](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/recipes#рецепт-22-экспорт-метрик-в-prometheus).
 
-| Метрика                  | Константа                     | Значение                                                                         | Labels                                 |
-| ------------------------ | ----------------------------- | -------------------------------------------------------------------------------- | -------------------------------------- |
-| Время запроса            | `EMetric.REQUEST`             | Длительность HTTP-запроса к API платформы                                        | `url`, `method`, `status`              |
-| Начало webhook           | `EMetric.START_WEBHOOK`       | Метка времени начала обработки (`Date.now`)                                      | —                                      |
-| Время webhook            | `EMetric.END_WEBHOOK`         | Полное время обработки вебхука                                                   | `appType`, `success`                   |
-| Поиск интента            | `EMetric.GET_INTENT`          | Длительность поиска интента                                                      | `intent`, `status` (при находке)       |
-| Поиск команды            | `EMetric.GET_COMMAND`         | Длительность поиска команды                                                      | `commandName`, `status`                |
-| Выполнение action        | `EMetric.ACTION`              | Длительность `action()` контроллера                                              | `commandName`, `platform`, `isCommand` |
-| Middleware               | `EMetric.MIDDLEWARE`          | Длительность цепочки middleware                                                  | `platform`                             |
-| Очередь: ожидание        | `EMetric.QUEUE_WAIT`          | Сколько запрос ждал слота очереди разговора (`turnConcurrency`)                  | `platform`                             |
-| Очередь: отказ           | `EMetric.QUEUE_DROPPED`       | Счётчик необработанных запросов (`drop`, переполнение `serial`, отмена `latest`) | `platform`, `reason`                   |
-| Вебхук: ранний ack       | `EMetric.WEBHOOK_ACK_EARLY`   | Счётчик подтверждений до завершения обработки (`ackEarly`)                       | `appType`                              |
-| Вебхук: ack не отправлен | `EMetric.WEBHOOK_ACK_BLOCKED` | Счётчик: дедлайн прошёл или `ackEarly` не разрешён                               | `appType`                              |
-| Batch: сбой события      | `EMetric.TURN_BATCH_FAILED`   | Счётчик необработанных событий batch-конверта (временная ошибка)                 | `appType`                              |
-| Запрос к БД (SELECT)     | `EMetric.DB_SELECT`           | Длительность SELECT                                                              | `tableName`                            |
-| Запрос к БД (INSERT)     | `EMetric.DB_INSERT`           | Длительность INSERT                                                              | `tableName`                            |
-| Запрос к БД (UPDATE)     | `EMetric.DB_UPDATE`           | Длительность UPDATE                                                              | `tableName`                            |
-| Запрос к БД (REMOVE)     | `EMetric.DB_REMOVE`           | Длительность DELETE                                                              | `tableName`                            |
+| Метрика                             | Константа                     | Значение                                                                         | Labels                                                      |
+| ----------------------------------- | ----------------------------- | -------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| Время запроса                       | `EMetric.REQUEST`             | Длительность HTTP-запроса к API платформы                                        | `url`, `method`, `status`                                   |
+| Начало webhook                      | `EMetric.START_WEBHOOK`       | Метка времени начала обработки (`Date.now`)                                      | —                                                           |
+| Время webhook                       | `EMetric.END_WEBHOOK`         | Полное время обработки вебхука                                                   | `appType`, `success`                                        |
+| Поиск интента                       | `EMetric.GET_INTENT`          | Длительность поиска интента                                                      | `intent`, `status` (при находке)                            |
+| Поиск команды                       | `EMetric.GET_COMMAND`         | Длительность поиска команды                                                      | `commandName`, `status`                                     |
+| Выполнение action                   | `EMetric.ACTION`              | Длительность `action()` контроллера                                              | `commandName`, `platform`, `isCommand`                      |
+| Middleware                          | `EMetric.MIDDLEWARE`          | Длительность цепочки middleware                                                  | `platform`                                                  |
+| Очередь: ожидание                   | `EMetric.QUEUE_WAIT`          | Сколько запрос ждал слота очереди разговора (`turnConcurrency`)                  | `platform`                                                  |
+| Очередь: отказ                      | `EMetric.QUEUE_DROPPED`       | Счётчик необработанных запросов (`drop`, переполнение `serial`, отмена `latest`) | `platform`, `reason`                                        |
+| Вебхук: ранний ack                  | `EMetric.WEBHOOK_ACK_EARLY`   | Счётчик подтверждений до завершения обработки (`ackEarly`)                       | `appType`                                                   |
+| Вебхук: ack не отправлен            | `EMetric.WEBHOOK_ACK_BLOCKED` | Счётчик: дедлайн прошёл или `ackEarly` не разрешён                               | `appType`                                                   |
+| Batch: сбой события                 | `EMetric.TURN_BATCH_FAILED`   | Счётчик необработанных событий batch-конверта (временная ошибка)                 | `appType`                                                   |
+| Запрос к БД (SELECT)                | `EMetric.DB_SELECT`           | Длительность SELECT                                                              | `tableName`                                                 |
+| Запрос к БД (INSERT)                | `EMetric.DB_INSERT`           | Длительность INSERT                                                              | `tableName`                                                 |
+| Запрос к БД (UPDATE)                | `EMetric.DB_UPDATE`           | Длительность UPDATE                                                              | `tableName`                                                 |
+| Запрос к БД (REMOVE)                | `EMetric.DB_REMOVE`           | Длительность DELETE                                                              | `tableName`                                                 |
+| Диагностика: полное время           | `EMetric.REQUEST_TOTAL`       | Длительность в мс                                                                | `platform`, `stage`, `outcome`, `commandName`, `intentName` |
+| Диагностика: медленный запрос       | `EMetric.REQUEST_SLOW`        | Счётчик                                                                          | `platform`, `stage`, `outcome`, `commandName`, `intentName` |
+| Диагностика: пустой ответ           | `EMetric.RESPONSE_EMPTY`      | Счётчик                                                                          | `platform`, `stage`, `outcome`, `commandName`, `intentName` |
+| Диагностика: отказ отправки         | `EMetric.OUTBOUND_FAILED`     | Счётчик                                                                          | `platform`, `stage`, `outcome`, `commandName`, `intentName` |
+| Диагностика: ошибки                 | `EMetric.ERROR_TOTAL`         | Счётчик                                                                          | `event`                                                     |
+| Диагностика: строки отброшены       | `EMetric.EVENTS_DROPPED`      | Счётчик                                                                          | `event`                                                     |
+| Диагностика: вызовы хуков отброшены | `EMetric.HOOK_DROPPED`        | Счётчик                                                                          | `event`                                                     |
 
 Labels с пользовательскими данными (`url`, `intent`, `commandName`) — данные запроса: экранируйте их при выводе
 и учитывайте рост кардинальности, если метрики уходят в долгосрочное хранилище.

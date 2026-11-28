@@ -646,6 +646,8 @@ export abstract class BasePlatform<TQuery = unknown>
         controller.threadId = options.threadId ?? null;
         options.isProactive = true;
         options.sendFailed = false;
+        delete options.emptyResponse;
+        delete options.responseSent;
         // Предыдущая отправка того же контроллера не должна отдавать свой id/адрес.
         delete options.sentMessageId;
         delete options.sentMessageRef;
@@ -672,6 +674,16 @@ export abstract class BasePlatform<TQuery = unknown>
         return options.sendFailed ? false : content;
     }
 
+    /** Отмечает отсутствие содержимого отдельно от ошибки API.
+     * @param controller Контроллер запроса. @returns Ничего.
+     * @example `this.markEmptyResponse(controller);`
+     */
+    protected markEmptyResponse(controller: BotController): void {
+        if (this.appContext?.diagnostics) {
+            controller.platformOptions.emptyResponse = true;
+        }
+    }
+
     /**
      * Отмечает в контроллере, что платформа отклонила отправку: тогда {@link send} вернёт `false`.
      * Вызывается в `getContent` с результатом запроса отправки; тело ответа на вебхук не меняется.
@@ -688,6 +700,9 @@ export abstract class BasePlatform<TQuery = unknown>
         if (!result) {
             controller.platformOptions.sendFailed = true;
             return;
+        }
+        if (this.appContext?.diagnostics) {
+            controller.platformOptions.responseSent = true;
         }
         // Ссылка для bot.sendTo(): идентификатор доставленного сообщения извлекает
         // сам адаптер — формат ответа API знает только он. Берём первую отправку
@@ -779,6 +794,9 @@ export abstract class BasePlatform<TQuery = unknown>
      * Пороги вынесены в `protected` поля — при необходимости переопределите в потомке.
      */
     protected _timeLimitLog(controller: BotController): void {
+        if (this.appContext?.diagnostics) {
+            return;
+        }
         const timeEnd: number = this.getProcessingTime(controller);
         if (timeEnd >= this.MAX_TIME_REQUEST) {
             controller.platformOptions.error = `${this.constructor.name}:getContent(): Превышено ограничение на отправку ответа. Время ответа составило: ${timeEnd / 1000} сек.`;

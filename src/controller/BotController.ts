@@ -1,3 +1,6 @@
+import { TRACE_HOST } from '../core/utils/diagnostics/context';
+import type { TraceHost } from '../core/utils/diagnostics/Diagnostics';
+import type { IRequestDiagnostics } from '../core/utils/diagnostics/types';
 /**
  * Модуль контроллера - основной компонент для обработки бизнес-логики вашего приложения
  */
@@ -356,6 +359,12 @@ export interface IPlatformOptions {
      * когда запрос отправки вернул ошибку; `BasePlatform.send()` тогда возвращает `false`.
      */
     sendFailed?: boolean;
+    /** @internal Адаптеру нечего отправлять: отличается от отказа API. */
+    emptyResponse?: boolean;
+    /** @internal Симуляция BotTest: отсутствие автоотправки не считается намеренным молчанием. */
+    simulated?: boolean;
+    /** @internal Хотя бы один ответ успешно отправлен. */
+    responseSent?: boolean;
 }
 
 /**
@@ -1255,6 +1264,37 @@ export abstract class BotController<
      */
     #api: IControllerApi | null | undefined;
 
+    /** Контекст текущего запроса; освобождается ядром после выполнения. */
+    #diagnosticHost: TraceHost | undefined;
+
+    /** @internal Доступен только по внутреннему символу ядра. */
+    get [TRACE_HOST](): TraceHost | undefined {
+        return this.#diagnosticHost;
+    }
+
+    /** @internal Контекст не переиспользуется между запросами. */
+    set [TRACE_HOST](host: TraceHost | undefined) {
+        this.#diagnosticHost = host;
+    }
+
+    /** Безопасный снимок текущей операции; null при выключенной диагностике.
+     * @returns Снимок контекста. @example `ctx.diagnostics?.reportError('action', error);`
+     */
+    get diagnostics(): IRequestDiagnostics | null {
+        const diagnostics = this.appContext?.diagnostics;
+        const host = diagnostics?.sync(this);
+        return diagnostics && host ? diagnostics.snapshot(host) : null;
+    }
+
+    /** Идентификатор причинной цепочки, создаваемый при первом обращении.
+     * @returns Идентификатор или null. @example `const id = ctx.traceId;`
+     */
+    get traceId(): string | null {
+        const diagnostics = this.appContext?.diagnostics;
+        const host = diagnostics?.sync(this);
+        return diagnostics && host ? diagnostics.traceId(host) : null;
+    }
+
     /**
      * Фабрика API-фасада: устанавливается ядром при запуске, чтобы контроллер
      * не зависел от модулей платформ (архитектурное правило core/controller
@@ -1281,6 +1321,9 @@ export abstract class BotController<
     get api(): IControllerApi | null {
         if (this.#api === undefined) {
             this.#api = this.#apiFactory ? this.#apiFactory(this) : null;
+            if (this.#api && this.appContext.diagnostics) {
+                this.#api = this.appContext.diagnostics.wrapApi(this, this.#api);
+            }
         }
         return this.#api;
     }
@@ -1471,6 +1514,7 @@ export abstract class BotController<
                         status: true,
                     });
                 }
+                this.appContext.diagnostics?.search(this, 'intent', start);
                 return intent.name;
             }
         }
@@ -1479,6 +1523,7 @@ export abstract class BotController<
                 status: false,
             });
         }
+        this.appContext.diagnostics?.search(this, 'intent', start);
         return null;
     }
 
@@ -1567,6 +1612,8 @@ export abstract class BotController<
     }
 
     #commandCb(commandName: string, command: ICommandParam, start: number): void | Promise<void> {
+        this.appContext.diagnostics?.search(this, 'command', start);
+        this.appContext.diagnostics?.select(this, commandName, 'command');
         if (!command) {
             return;
         }
@@ -1583,6 +1630,13 @@ export abstract class BotController<
                     return this._actionMetric(commandName, true);
                 })
                 .catch((err) => {
+                    this.appContext.diagnostics?.error(
+                        this.appContext.diagnostics.host(this),
+                        'command',
+                        err,
+                        undefined,
+                        true,
+                    );
                     this.appContext.logError(
                         `BotController: Произошла ошибка во время обработки команды "${commandName}". Текст ошибки: "${err}"`,
                         {
@@ -1601,7 +1655,9 @@ export abstract class BotController<
     }
 
     #getStartMetric(): number {
-        return this.appContext.usedMetric ? performance.now() : 0;
+        return this.appContext.usedMetric || this.appContext.diagnostics?.searchEnabled
+            ? performance.now()
+            : 0;
     }
 
     #getExactCommand(start: number): void | null | Promise<void> {
@@ -1716,6 +1772,7 @@ export abstract class BotController<
                 status: false,
             });
         }
+        this.appContext.diagnostics?.search(this, 'command', start);
         return null;
     }
 
@@ -1994,6 +2051,12 @@ export abstract class BotController<
         isCommand: boolean = false,
         isStep: boolean = false,
     ): void | Promise<void> {
+        this.appContext?.diagnostics?.select(
+            this,
+            commandName,
+            isStep ? 'step' : 'action',
+            !isCommand && !isStep,
+        );
         const start = this.appContext?.usedMetric ? performance.now() : 0;
         let res: void | Promise<void>;
         try {
@@ -2023,10 +2086,21 @@ export abstract class BotController<
      * @param error Ошибка
      */
     #onActionError(commandName: string | null, error: unknown): void {
-        this.appContext?.logError(
-            `BotController: Произошла ошибка внутри action() для "${commandName}". Текст ошибки: "${error}"`,
-            { error },
+        const diagnostics = this.appContext?.diagnostics;
+        const host = diagnostics?.host(this);
+        diagnostics?.error(
+            host,
+            host?.stage === 'step' ? 'step' : 'action',
+            error,
+            undefined,
+            true,
         );
+        const text = `BotController: Произошла ошибка внутри action() для "${commandName}". Текст ошибки: "${error}"`;
+        if (diagnostics) {
+            diagnostics.legacyError(host, text, { error });
+        } else {
+            this.appContext?.logError(text, { error });
+        }
         if (!this.text) {
             this.text = 'Не удалось выполнить команду. Попробуйте ещё раз.';
         }
@@ -2048,6 +2122,19 @@ export abstract class BotController<
         }
     }
 
+    /** Сообщает об ошибке шага или формы до стандартного fallback. */
+    #reportStepError(error: unknown): void {
+        const diagnostics = this.appContext.diagnostics;
+        const host = diagnostics?.host(this);
+        diagnostics?.error(
+            host,
+            host?.handlerStage === 'form' ? 'form' : 'step',
+            error,
+            undefined,
+            true,
+        );
+    }
+
     /**
      * Обработка зарегистрированных шагов.
      * @private
@@ -2065,10 +2152,16 @@ export abstract class BotController<
                 }
             }
             if (step) {
+                this.appContext.diagnostics?.select(
+                    this,
+                    step.stepName,
+                    step.stepName.startsWith('__form_') ? 'form' : 'step',
+                );
                 let res: void | false | string | Promise<void | false | string>;
                 try {
                     res = step.cb(this);
                 } catch (error) {
+                    this.#reportStepError(error);
                     this.appContext.logError(
                         `BotController: Произошла ошибка во время обработки шага "${step.stepName}". Текст ошибки: "${error}"`,
                         {
@@ -2100,6 +2193,7 @@ export abstract class BotController<
                             return this._actionMetric(step.stepName, false, true);
                         },
                         (error) => {
+                            this.#reportStepError(error);
                             this.appContext.logError(
                                 `BotController: Произошла ошибка во время обработки шага "${step.stepName}". Текст ошибки: "${error}"`,
                                 {

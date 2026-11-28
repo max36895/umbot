@@ -43,6 +43,23 @@ export class OutboundSender {
         this.#hooks = hooks;
     }
 
+    /** Сообщает об отказе до вызова адаптера, сохраняя исходный return/throw. */
+    #reportFailure(
+        platform: string,
+        recipient: string | number | undefined,
+        error: unknown,
+        legacy = false,
+    ): void {
+        const diagnostics = this.#appContext.diagnostics;
+        if (diagnostics) {
+            const host = diagnostics.create(platform, 'outbound');
+            if (recipient !== undefined) {
+                host.recipient = recipient;
+            }
+            diagnostics.error(host, 'outbound', error, 'outbound.failed', legacy);
+        }
+    }
+
     /**
      * Отправляет сообщение пользователю через адаптер платформы — см. `Bot.send`.
      * Адресат — личный диалог: тема (`threadId`) контроллера текущего запроса не
@@ -59,6 +76,12 @@ export class OutboundSender {
     ): Promise<unknown | boolean> {
         const adapter = this.#appContext.platforms?.[platform];
         if (!adapter) {
+            this.#reportFailure(
+                platform,
+                userId,
+                new BotUnsupportedError('Адаптер не подключён'),
+                true,
+            );
             // Молчаливый false здесь превращал бы рассылки «в никуда»: опечатка
             // в имени платформы оставалась бы незамеченной ни в логе, ни в результате.
             this.#appContext.logWarn(
@@ -66,12 +89,20 @@ export class OutboundSender {
             );
             return false;
         }
-        return adapter.send(
-            userId,
+        const message =
             typeof controllerOrText === 'object' && !('platformOptions' in controllerOrText)
                 ? this.#buildMessage(controllerOrText)
-                : controllerOrText,
-        );
+                : controllerOrText;
+        const diagnostics = this.#appContext.diagnostics;
+        if (diagnostics) {
+            return diagnostics.operation(
+                platform,
+                userId,
+                () => adapter.send(userId, message),
+                typeof message === 'object' ? diagnostics.host(message) : undefined,
+            );
+        }
+        return adapter.send(userId, message);
     }
 
     /**
@@ -91,6 +122,8 @@ export class OutboundSender {
         platform: TAppType,
         options: IBroadcastOptions = {},
     ): Promise<IBroadcastResult> {
+        const diagnostics = this.#appContext.diagnostics;
+        const broadcastHost = diagnostics?.create(platform, 'outbound');
         const result: IBroadcastResult = { sent: [], failed: [] };
         // При отсутствии адаптера предупреждаем один раз за рассылку.
         const hasAdapter = !!this.#appContext.platforms?.[platform];
@@ -107,7 +140,12 @@ export class OutboundSender {
                 try {
                     const content = typeof message === 'function' ? message(userId) : message;
                     if (hasAdapter || this.#appContext.platforms?.[platform]) {
-                        ok = (await this.send(userId, content, platform)) !== false;
+                        ok =
+                            (await (diagnostics && broadcastHost
+                                ? diagnostics.run(broadcastHost, () =>
+                                      this.send(userId, content, platform),
+                                  )
+                                : this.send(userId, content, platform))) !== false;
                     }
                 } catch (e) {
                     this.#appContext.logError(
@@ -128,6 +166,12 @@ export class OutboundSender {
         };
         const workers = Math.min(BROADCAST_CONCURRENCY, userIds.length);
         await Promise.all(Array.from({ length: workers }, worker));
+        if (broadcastHost) {
+            diagnostics?.emit(broadcastHost, 'broadcast.end', {
+                sent: result.sent.length,
+                failed: result.failed.length,
+            });
+        }
         return result;
     }
 
@@ -195,6 +239,12 @@ export class OutboundSender {
         const destination = this.#destinationOf(destinationOrController);
         const adapter = this.#appContext.platforms?.[destination.platform];
         if (!adapter) {
+            this.#reportFailure(
+                destination.platform,
+                destination.userId ?? destination.chatId,
+                new BotUnsupportedError('Адаптер не подключён'),
+                true,
+            );
             this.#appContext.logError(
                 `Bot.sendTo(): адаптер платформы "${destination.platform}" не подключён — сообщение не отправлено.`,
             );
@@ -202,6 +252,12 @@ export class OutboundSender {
         }
         const recipient = destination.userId ?? destination.chatId;
         if (recipient === undefined) {
+            this.#reportFailure(
+                destination.platform,
+                undefined,
+                new BotBadRequestError('Не указан получатель'),
+                true,
+            );
             this.#appContext.logError(
                 `Bot.sendTo(): в адресе платформы "${destination.platform}" нет userId и chatId — отправить некому.`,
             );
@@ -235,26 +291,20 @@ export class OutboundSender {
         delete platformOptions.sentMessageId;
         delete platformOptions.sentMessageRef;
         try {
-            const result = await adapter.send(recipient, controller);
-            if (result === false) {
-                this.#appContext.logWarn(
-                    `Bot.sendTo(): платформа "${destination.platform}" отклонила отправку ` +
-                        `(адаптер выставил sendFailed).`,
-                );
-                return null;
-            }
-            const ref = this.#buildSentRef(destination, controller);
-            if (!ref) {
-                this.#appContext.logWarn(
-                    `Bot.sendTo(): адаптер "${destination.platform}" не вернул идентификатор ` +
-                        'сообщения (реализуйте getSentMessageId/getSentMessageRef) — ' +
-                        'ссылку вернуть нельзя.',
-                );
-                return null;
-            }
-            return ref;
+            const diagnostics = this.#appContext.diagnostics;
+            const result = await (diagnostics
+                ? diagnostics.operation(
+                      destination.platform,
+                      recipient,
+                      () => adapter.send(recipient, controller),
+                      'platformOptions' in destinationOrController
+                          ? diagnostics.host(destinationOrController)
+                          : diagnostics.addressHost(destinationOrController),
+                  )
+                : adapter.send(recipient, controller));
+            return this.#acceptSentReference(destination, controller, result);
         } finally {
-            controller.threadId = previousControllerThreadId;
+            Object.assign(controller, { threadId: previousControllerThreadId });
             delete platformOptions.sentMessageRef;
             if (previousChatId === undefined) {
                 delete platformOptions.chatId;
@@ -272,6 +322,31 @@ export class OutboundSender {
                 platformOptions.replyToMessageId = previousReplyTo;
             }
         }
+    }
+
+    /** Обрабатывает отказ отправки и проверяет наличие ссылки в ответе адаптера. */
+    #acceptSentReference(
+        destination: IMessageDestination,
+        controller: BotController,
+        result: unknown,
+    ): IMessageRef | null {
+        if (result === false) {
+            this.#appContext.logWarn(
+                `Bot.sendTo(): платформа "${destination.platform}" отклонила отправку ` +
+                    `(адаптер выставил sendFailed).`,
+            );
+            return null;
+        }
+        const ref = this.#buildSentRef(destination, controller);
+        if (!ref) {
+            this.#appContext.logWarn(
+                `Bot.sendTo(): адаптер "${destination.platform}" не вернул идентификатор ` +
+                    'сообщения (реализуйте getSentMessageId/getSentMessageRef) — ' +
+                    'ссылку вернуть нельзя.',
+            );
+            return null;
+        }
+        return ref;
     }
 
     /**
@@ -300,15 +375,19 @@ export class OutboundSender {
     ): Promise<IMessageRef | null> {
         const adapter = this.#appContext.platforms?.[ref.platform];
         if (!adapter || !adapter.editMessage) {
-            throw new BotUnsupportedError(
+            const error = new BotUnsupportedError(
                 `Bot.editMessage(): платформа "${ref.platform}" не поддерживает редактирование ` +
                     'сообщений (адаптер не реализовал editMessage).',
             );
+            this.#reportFailure(ref.platform, ref.chatId ?? ref.userId, error);
+            throw error;
         }
         if (ref.chatId === undefined && ref.userId === undefined) {
-            throw new BotBadRequestError(
+            const error = new BotBadRequestError(
                 'Bot.editMessage(): в IMessageRef нет chatId и userId — адрес сообщения неизвестен.',
             );
+            this.#reportFailure(ref.platform, ref.chatId ?? ref.userId, error);
+            throw error;
         }
         const controller = this.#buildMessage(controllerOrText);
         const previousUserId = controller.userId;
@@ -324,7 +403,15 @@ export class OutboundSender {
             if (ref.threadId !== undefined) {
                 controller.threadId = ref.threadId;
             }
-            const updated = await adapter.editMessage(ref, controller);
+            const diagnostics = this.#appContext.diagnostics;
+            const updated = await (diagnostics
+                ? diagnostics.operation(
+                      ref.platform,
+                      ref.chatId ?? ref.userId,
+                      () => adapter.editMessage!(ref, controller),
+                      diagnostics.host(controller),
+                  )
+                : adapter.editMessage(ref, controller));
             if (updated === null) {
                 this.#appContext.logWarn(
                     `Bot.editMessage(): платформа "${ref.platform}" не смогла изменить сообщение ` +
@@ -333,9 +420,11 @@ export class OutboundSender {
             }
             return updated;
         } finally {
-            controller.userId = previousUserId;
-            controller.chatId = previousChatId;
-            controller.threadId = previousThreadId;
+            Object.assign(controller, {
+                userId: previousUserId,
+                chatId: previousChatId,
+                threadId: previousThreadId,
+            });
         }
     }
 
@@ -348,12 +437,19 @@ export class OutboundSender {
     async deleteMessage(ref: IMessageRef): Promise<boolean> {
         const adapter = this.#appContext.platforms?.[ref.platform];
         if (!adapter || !adapter.deleteMessage) {
-            throw new BotUnsupportedError(
+            const error = new BotUnsupportedError(
                 `Bot.deleteMessage(): платформа "${ref.platform}" не поддерживает удаление ` +
                     'сообщений (адаптер не реализовал deleteMessage).',
             );
+            this.#reportFailure(ref.platform, ref.chatId ?? ref.userId, error);
+            throw error;
         }
-        return adapter.deleteMessage(ref);
+        const diagnostics = this.#appContext.diagnostics;
+        return diagnostics
+            ? diagnostics.operation(ref.platform, ref.chatId ?? ref.userId, () =>
+                  adapter.deleteMessage!(ref),
+              )
+            : adapter.deleteMessage(ref);
     }
 
     /**
@@ -373,18 +469,30 @@ export class OutboundSender {
         const adapter = this.#appContext.platforms?.[destination.platform];
         const sendEphemeral = adapter?.sendEphemeral;
         if (!adapter || typeof sendEphemeral !== 'function') {
-            throw new BotUnsupportedError(
+            const error = new BotUnsupportedError(
                 `Bot.ephemeral(): платформа "${destination.platform}" не поддерживает скрытые ` +
                     '(ephemeral) сообщения — адаптер не реализовал sendEphemeral. Скрытый ответ ' +
                     'сознательно не заменяется публичным: если публичная отправка допустима, ' +
                     'вызовите bot.sendTo() сами.',
             );
+            this.#reportFailure(
+                destination.platform,
+                destination.userId ?? destination.chatId,
+                error,
+            );
+            throw error;
         }
         const recipient = destination.userId ?? destination.chatId;
         if (recipient === undefined) {
-            throw new BotBadRequestError(
+            const error = new BotBadRequestError(
                 'Bot.ephemeral(): в адресе нет userId и chatId — получатель скрытого сообщения неизвестен.',
             );
+            this.#reportFailure(
+                destination.platform,
+                destination.userId ?? destination.chatId,
+                error,
+            );
+            throw error;
         }
         const controller = this.#buildMessage(controllerOrText);
         const platformOptions = controller.platformOptions;
@@ -403,10 +511,19 @@ export class OutboundSender {
         }
         controller.threadId = destination.threadId ?? null;
         try {
-            return await sendEphemeral.call(adapter, recipient, controller);
+            const diagnostics = this.#appContext.diagnostics;
+            return await (diagnostics
+                ? diagnostics.operation(
+                      destination.platform,
+                      recipient,
+                      () => sendEphemeral.call(adapter, recipient, controller),
+                      'platformOptions' in destinationOrController
+                          ? diagnostics.host(destinationOrController)
+                          : diagnostics.addressHost(destinationOrController),
+                  )
+                : sendEphemeral.call(adapter, recipient, controller));
         } finally {
-            controller.userId = previousUserId;
-            controller.threadId = previousThreadId;
+            Object.assign(controller, { userId: previousUserId, threadId: previousThreadId });
             if (previousChatId === undefined) {
                 delete platformOptions.chatId;
             } else {
@@ -446,7 +563,18 @@ export class OutboundSender {
             controller.threadId = destination.threadId;
         }
         try {
-            return (await adapter.sendTyping(controller)) === true;
+            const diagnostics = this.#appContext.diagnostics;
+            return (
+                (diagnostics
+                    ? await diagnostics.operation(
+                          destination.platform,
+                          recipient,
+                          () => adapter.sendTyping!(controller),
+                          undefined,
+                          false,
+                      )
+                    : await adapter.sendTyping(controller)) === true
+            );
         } catch (e) {
             // Индикатор — несущественный эффект: отказ не должен ломать ответ.
             this.#appContext.logWarn(
@@ -468,12 +596,15 @@ export class OutboundSender {
         destinationOrController: IMessageDestination | BotController,
         options: IStreamingReplyOptions = {},
     ): StreamingReply {
-        return new StreamingReply(
-            this,
-            this.#appContext,
-            this.#destinationOf(destinationOrController),
-            options,
+        const destination = this.#destinationOf(destinationOrController);
+        const diagnostics = this.#appContext.diagnostics;
+        diagnostics?.rememberAddress(
+            destination,
+            'platformOptions' in destinationOrController
+                ? diagnostics.host(destinationOrController)
+                : diagnostics.current,
         );
+        return new StreamingReply(this, this.#appContext, destination, options);
     }
 
     /**

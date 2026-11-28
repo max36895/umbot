@@ -11,6 +11,7 @@
         "src/docs/api-reference.md",
         "src/docs/configuration.md",
         "src/docs/deployment.md",
+        "src/docs/diagnostics.md",
         "src/docs/ecosystem.md",
         "src/docs/getting-started.md",
         "src/docs/http-client.md",

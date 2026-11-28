@@ -1,3 +1,4 @@
+import type { IDiagnosticsConfig } from '../utils/diagnostics/types';
 /**
  * Ядро конфигурации и типов для umbot.
  *
@@ -107,6 +108,20 @@ export type TAppType = string;
  * ```
  */
 export enum EMetric {
+    /** Полное время диагностируемого запроса, мс. */
+    REQUEST_TOTAL = 'umbot_diagnostic_request_end',
+    /** Счётчик медленных запросов. */
+    REQUEST_SLOW = 'umbot_diagnostic_request_slow',
+    /** Счётчик пустых ответов. */
+    RESPONSE_EMPTY = 'umbot_diagnostic_response_empty',
+    /** Счётчик отказов исходящих операций. */
+    OUTBOUND_FAILED = 'umbot_diagnostic_outbound_failed',
+    /** Счётчик диагностических ошибок. */
+    ERROR_TOTAL = 'umbot_diagnostic_error_total',
+    /** Счётчик отброшенных строк диагностики. */
+    EVENTS_DROPPED = 'umbot_diagnostic_events_dropped',
+    /** Счётчик отброшенных вызовов хуков. */
+    HOOK_DROPPED = 'umbot_diagnostic_hook_dropped',
     /** Исходящий HTTP-запрос к API платформы (внутри `Request`). */
     REQUEST = 'umbot_http_request_duration_ms',
     /** Поиск интента из `platformParams.intents`. */
@@ -284,6 +299,8 @@ export interface ITokenPlatform {
  * @group Основное
  */
 export interface IAppConfig {
+    /** Диагностика включается явно. @example `bot.setAppConfig({ diagnostics: { enabled: true } });` */
+    diagnostics?: IDiagnosticsConfig;
     /**
      * Путь к директории для логов ошибок и предупреждений
      */

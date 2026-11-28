@@ -1,3 +1,9 @@
+import {
+    MAX_REDIRECTS,
+    REDIRECT_STATUSES,
+    resolveRedirectUrl,
+    withoutSensitiveHeaders,
+} from '../../../api/request/redirects';
 import type { AppContext } from '../../../core/AppContext';
 import type {
     IAttachment,
@@ -10,13 +16,56 @@ const DEFAULT_MAX_BYTES = 20 * 1024 * 1024;
 /** Тайм-аут загрузки по умолчанию. */
 const DEFAULT_TIMEOUT_MS = 30_000;
 
+/** Загружает заголовки ответа, проверяя каждый переход до HTTP-запроса. */
+async function fetchAttachmentResponse(
+    appContext: AppContext,
+    url: string,
+    signal: AbortSignal,
+    options: IAttachmentDownloadOptions | undefined,
+    requestInit: Pick<RequestInit, 'headers' | 'redirect'> | undefined,
+): Promise<Response> {
+    const initial = new URL(url);
+    let currentUrl = url;
+    if (!['http:', 'https:'].includes(initial.protocol) || initial.username || initial.password) {
+        throw new Error('getAttachments(): недопустимый URL файла.');
+    }
+    const allowed = options?.allowRedirectHosts ?? [initial.host];
+    const follow = requestInit?.redirect !== 'manual' && requestInit?.redirect !== 'error';
+    let current: RequestInit = {
+        ...requestInit,
+        redirect: requestInit?.redirect === 'error' ? 'error' : 'manual',
+        signal,
+    };
+    for (let redirects = 0; ; redirects++) {
+        const response = await appContext.httpClient(currentUrl, current);
+        if (!follow || !REDIRECT_STATUSES.has(response.status)) {
+            return response;
+        }
+        const location = response.headers.get('location');
+        if (!location) {
+            return response;
+        }
+        await response.body?.cancel().catch(() => undefined);
+        if (redirects >= MAX_REDIRECTS) {
+            throw new Error('getAttachments(): превышен предел редиректов.');
+        }
+        const next = resolveRedirectUrl(currentUrl, location, allowed);
+        if (next.crossOrigin) {
+            current = withoutSensitiveHeaders(current);
+        }
+        currentUrl = next.url;
+    }
+}
+
 /**
  * Скачивает файл по ссылке с пределом размера и тайм-аутом.
  * Тело читается порциями: файл больше предела обрывается, а не буферизуется
  * целиком (сервер или CDN могут вернуть сколь угодно большой ответ).
+ * По умолчанию редиректы допустимы только на исходный host:port, максимум три;
+ * другой CDN требует allowRedirectHosts. Режимы manual/error запрещают переходы.
  * @param appContext HTTP-клиент и логгер приложения
  * @param url URL файла, проверенный адаптером
- * @param options Предел размера и тайм-аут
+ * @param options Предел размера, общий тайм-аут и разрешённые хосты редиректов
  * @param requestInit Заголовки и режим редиректов
  * @returns Содержимое файла или null при отказе
  *
@@ -46,10 +95,13 @@ export async function downloadAttachmentFile(
     }
     let response: Response;
     try {
-        response = await appContext.httpClient(url, {
-            ...requestInit,
-            signal: AbortSignal.timeout(timeoutMs),
-        });
+        response = await fetchAttachmentResponse(
+            appContext,
+            url,
+            AbortSignal.timeout(timeoutMs),
+            options,
+            requestInit,
+        );
     } catch {
         appContext.logWarn('getAttachments(): запрос файла не выполнен.');
         return null;
