@@ -11,6 +11,7 @@ import {
 } from '../../../index';
 import type { TEventType } from '../../../core/events';
 import { isPromise } from '../../../utils/isPromise';
+import { coarseTime } from '../../../core/utils/coarseTime';
 import { similarText } from '../../../utils/standard/util';
 import { verifyHmacSha256 } from './utils';
 
@@ -763,24 +764,32 @@ export abstract class BasePlatform<TQuery = unknown>
      * Вызывается из {@link updateTimeStart}.
      */
     #initProcessingTime(controller: BotController): void {
-        controller.platformOptions.timeStart = Date.now();
+        controller.platformOptions.timeStart = coarseTime();
     }
 
     /**
      * Публичная точка входа для сброса времени начала обработки запроса.
      * Вызывайте перед началом бизнес-логики, чтобы метрики
      * (см. {@link getProcessingTime}) считались отсюда.
+     *
+     * @remarks Метка берётся из общих грубых часов процесса (обновляются раз в
+     * 10 мс, не держат event loop): точность — около 10 мс. Для собственных
+     * микросекундных замеров берите `performance.now()` сами.
      */
     public updateTimeStart(controller: BotController): void {
         this.#initProcessingTime(controller);
     }
 
     /**
-     * Получает время выполнения запроса в миллисекундах
-     * @returns {number} Время выполнения запроса
+     * Получает время выполнения запроса в миллисекундах: от метки
+     * {@link updateTimeStart} до текущего момента.
+     *
+     * @remarks Считается по тем же грубым часам, что и метка: точность около
+     * 10 мс, длительность может быть завышена на величину отставания метки.
+     * @returns {number} Время выполнения запроса, мс
      */
     public getProcessingTime(controller: BotController): number {
-        return Date.now() - (controller.platformOptions.timeStart as number);
+        return coarseTime() - (controller.platformOptions.timeStart as number);
     }
 
     /**

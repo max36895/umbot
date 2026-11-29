@@ -2,6 +2,7 @@ import {
     Bot,
     BotController,
     Request,
+    type IRequestDiagnostics,
     type ISafeDiagnosticEvent,
     type IErrorReport,
 } from '../../src';
@@ -9,6 +10,7 @@ import { TelegramAdapter } from '../../src/plugins';
 import { BotTest } from '../../src/test';
 import { createMockReq, createMockRes } from '../helpers/transportAdapters';
 import { Redactor } from '../../src/core/utils/diagnostics/Redactor';
+import { STAGE_INDEX } from '../../src/core/utils/diagnostics/Diagnostics';
 import { requestId } from '../../src/middleware';
 import { performance } from 'node:perf_hooks';
 import { execFileSync } from 'node:child_process';
@@ -751,11 +753,11 @@ describe('диагностика конвейера', () => {
             commandName: 'first',
             intentName: 'intent',
         });
-        host.timings.action = 2;
+        host.timings[STAGE_INDEX.action] = 2;
         const snapshot = diagnostics.snapshot(host);
         const toLogMeta = snapshot.toLogMeta;
         host.commandName = 'second';
-        host.timings.action = 10;
+        host.timings[STAGE_INDEX.action] = 10;
         expect(toLogMeta()).toEqual({
             diagnostics: expect.objectContaining({ commandName: 'first' }),
         });
@@ -844,6 +846,62 @@ describe('диагностика конвейера', () => {
         } finally {
             clock.mockRestore();
         }
+    });
+
+    it('суммирует повторные этапы в таймингах', () => {
+        const bot = new Bot();
+        bot.setAppConfig({ diagnostics: { enabled: true } });
+        const diagnostics = bot.getAppContext().ensureDiagnostics();
+        let now = 10;
+        const clock = jest.spyOn(performance, 'now').mockImplementation(() => now);
+        try {
+            const host = diagnostics.create('telegram', 'action');
+            diagnostics.stage(host, 'command');
+            now = 15;
+            diagnostics.stage(host, 'action');
+            now = 25;
+            diagnostics.stage(host, 'command');
+            host.finished = 30;
+            diagnostics.stage(host, 'response');
+            const snapshot = diagnostics.snapshot(host);
+            expect(snapshot.timings).toEqual({ action: 10, command: 10 });
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
+    it('timings: off сохраняет durationMs и stage, но не собирает разбивку', async () => {
+        let actionSnapshot: IRequestDiagnostics | null = null;
+        class SnapshotController extends BotController {
+            action(): void {
+                actionSnapshot = this.diagnostics;
+                this.text = 'ok';
+                this.skipAutoReply = true;
+            }
+        }
+        const bot = new Bot().use(new TelegramAdapter());
+        bot.initBotController(SnapshotController);
+        bot.setLogger({ log: jest.fn(), warn: jest.fn(), error: jest.fn() });
+        bot.setAppConfig({
+            diagnostics: { enabled: true, slowRequestMs: 0, timings: 'off' },
+        });
+        const events: ISafeDiagnosticEvent[] = [];
+        bot.onDiagnostic((event) => events.push(event));
+        await bot.run('telegram', update());
+        await bot.close();
+
+        expect(actionSnapshot).not.toBeNull();
+        if (actionSnapshot === null) {
+            throw new Error('снимок контекста не создан');
+        }
+        expect(actionSnapshot.timings).toEqual({});
+        expect(actionSnapshot.stage).toBe('action');
+        expect(typeof actionSnapshot.durationMs).toBe('number');
+
+        const end = events.find((event) => event.name === 'request.end');
+        expect(end?.trace.timings).toEqual({});
+        expect(Object.isFrozen(end?.trace.timings)).toBe(true);
+        expect(typeof end?.trace.durationMs).toBe('number');
     });
 
     it('не отмечает сохранение после ответа, когда сохранять данные не требуется', async () => {

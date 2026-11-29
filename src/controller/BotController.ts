@@ -214,7 +214,11 @@ export interface IPlatformOptions {
      */
     ephemeral?: boolean;
     /**
-     * Время начала обработки запроса
+     * Время начала обработки запроса в шкале `Date.now()`.
+     *
+     * @remarks Ставится адаптером в `updateTimeStart` из общих грубых часов
+     * процесса (обновляются раз в 10 мс): точность — около 10 мс. Прошедшее
+     * время лучше читать через `getProcessingTime`.
      */
     timeStart?: number;
     /**

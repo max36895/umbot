@@ -1,5 +1,5 @@
 import type { IErrorReport, ISafeDiagnosticEvent, ISlowReport } from './utils/diagnostics/types';
-import type { TraceHost } from './utils/diagnostics/Diagnostics';
+import type { Diagnostics, TraceHost } from './utils/diagnostics/Diagnostics';
 import { WebhookClientSignal } from './utils/WebhookClientSignal';
 import { routeIngress } from './utils/IngressRouter';
 import { createAckContext, type IAckContext } from './utils/AckContext';
@@ -647,6 +647,12 @@ export class Bot<
     #closePromise: Promise<void> | null = null;
     #activeOperations = 0;
     #onOperationsDrained: (() => void) | null = null;
+
+    /**
+     * Готовый обработчик завершения операции: один на Bot, чтобы не создавать
+     * замыкание на каждый запрос.
+     */
+    readonly #finishOperationBound = (): void => this.#finishOperation();
 
     /**
      * Принятые доставки вебхуков и асинхронный разбор: close() дожидается
@@ -2128,18 +2134,29 @@ export class Bot<
             return null;
         }
         const chatId = botController.chatId;
-        const threadId = botController.threadId;
         if (chatId !== null && chatId !== undefined && chatId !== '') {
-            // Один и тот же разговор может прийти с разнотипными id (число и строка):
-            // строгое сравнение — быстрый путь личного чата, String() — общий случай.
-            const isSameChat = chatId === userId || String(chatId) === String(userId);
-            if (!isSameChat) {
-                const parts = [String(userId), String(chatId)];
-                if (threadId !== null && threadId !== undefined) {
-                    parts.push(String(threadId));
-                }
-                return parts.join('_');
+            // Личный чат с id одного типа — без преобразований.
+            if (chatId === userId) {
+                return typeof userId === 'string' ? userId : String(userId);
             }
+            // Разнотипные id (число и строка) в личном чате: сравниваем строки,
+            // а не повторяем String() в массиве и join.
+            const userKey = typeof userId === 'string' ? userId : String(userId);
+            const chatKey = typeof chatId === 'string' ? chatId : String(chatId);
+            if (chatKey !== userKey) {
+                const threadId = botController.threadId;
+                if (threadId === null || threadId === undefined) {
+                    return userKey + '_' + chatKey;
+                }
+                return (
+                    userKey +
+                    '_' +
+                    chatKey +
+                    '_' +
+                    (typeof threadId === 'string' ? threadId : String(threadId))
+                );
+            }
+            return userKey;
         }
         return typeof userId === 'string' ? userId : String(userId);
     }
@@ -2150,7 +2167,7 @@ export class Bot<
      * Включает диагностику конфигурации (isLocalStorage без поддержки
      * платформы) с дедуплицированным предупреждением (выводится один раз
      * на платформу) и начальную загрузку
-     * userData. Вынесено из `#runApp` для читаемости горячего метода.
+     * userData. Вынесено из `#runAppCore` для читаемости горячего метода.
      *
      * @param botController Контроллер запроса
      * @param platformClass Адаптер платформы
@@ -2171,7 +2188,8 @@ export class Bot<
         sessionKey: string | null,
         storageKey: string | null,
     ): IRequestState | Promise<IRequestState> {
-        this.#appContext.diagnostics?.loading(botController);
+        const diagnostics = this.#appContext.diagnostics;
+        diagnostics?.loading(botController);
         botController.platformOptions.usedLocalStorage =
             platformClass.isLocalStorage(botController);
         const isLocalStorage: boolean =
@@ -2200,7 +2218,6 @@ export class Bot<
         }
 
         if (isLocalStorage) {
-            const diagnostics = this.#appContext.diagnostics;
             const localStateData: unknown = diagnostics
                 ? diagnostics.run(diagnostics.host(botController), () =>
                       platformClass.getLocalStorage(botController),
@@ -2324,29 +2341,32 @@ export class Bot<
     }
 
     /**
-     * Запуск логики приложения.
+     * Запуск логики приложения без диагностики — горячий путь запроса.
      *
-     * Единственный async-уровень конвейера запроса: вложенные шаги отдают
-     * промис только там, где действительно есть что ждать (БД, асинхронный
-     * адаптер или обработчик), — каждый лишний async-кадр стоит аллокаций
-     * на каждом запросе.
-     * @param botController - Контроллер с бизнес-логикой приложения
-     * @param platformClass - Экземпляр адаптера платформы, который будет подготавливать корректный ответ в зависимости от платформы
-     * @param appType - Тип приложения
-     * @param release - Запись очереди пользователя: освобождается по завершении запроса
-     *   (быстрый путь) либо функция освобождения внешнего провайдера очереди
-     * @param sessionKey - Ключ разговорной сессии запроса (`#getSessionKey`): он же
-     *   ключ memory-сессии и записи БД
+     * Единственный async-уровень конвейера в обычной ветке: вложенные шаги
+     * отдают промис только там, где действительно есть что ждать (БД,
+     * асинхронный адаптер или обработчик). Диагностика вынесена в
+     * {@link #runAppDiag}: её вызовы и проверки не должны удлинять самую частую
+     * ветку запроса.
+     *
+     * @param botController Контроллер с бизнес-логикой приложения
+     * @param platformClass Адаптер платформы запроса
+     * @param appType Тип платформы
+     * @param release Запись встроенной очереди или функция внешнего провайдера
+     * @param sessionKey Ключ разговорной сессии (ключ memory-сессии и БД)
+     * @param onCompleted Хук диагностической обёртки: вызывается после ответа
+     *   адаптера, но до освобождения очереди и счётчика close()
+     * @returns Ответ платформы
      */
-    async #runApp(
+    async #runAppCore(
         botController: BotController<TUserData, TPlatformState>,
         platformClass: IPlatformAdapter,
         appType: TAppType,
         release: (() => void | Promise<void>) | IUserQueueEntry | null,
         sessionKey: string | null,
+        onCompleted?: (shouldProceed: boolean) => void,
     ): Promise<TRunResult> {
         this.#activeOperations++;
-        const diagnostics = this.#appContext.diagnostics;
         try {
             const userData = this.#appContext.database.adapter
                 ? await this.#prepareUserModel(platformClass)
@@ -2409,7 +2429,7 @@ export class Bot<
             if (botController.platformOptions.error) {
                 this.#appContext.logError(botController.platformOptions.error);
             }
-            diagnostics?.finish(botController, shouldProceed, platformClass);
+            onCompleted?.(shouldProceed);
             if (this.#$botController) {
                 this._clearState(botController);
             }
@@ -2417,31 +2437,53 @@ export class Bot<
         } finally {
             // Очередь освобождается до того, как вызывающий код получит ответ:
             // следующий запрос пользователя пойдёт без ожидания.
-            const released = this.#releaseQueueSlot(release);
-            if (isPromise(released)) {
-                await released;
+            if (typeof release === 'function') {
+                const released = this.#releaseTurn(release);
+                if (isPromise(released)) {
+                    await released;
+                }
+            } else if (release !== null) {
+                // Быстрый путь: владение снимается сбросом owner, без замыкания.
+                release.owner = null;
             }
-            diagnostics?.detach(botController);
             this.#finishOperation();
         }
     }
 
     /**
-     * Освобождает слот очереди запроса: быстрый путь снимает владение сбросом
-     * `owner`, внешний провайдер — вызовом release-функции.
-     * @param release Запись встроенной очереди, функция освобождения внешнего
-     *   провайдера или `null`, если очередь не использовалась
-     * @returns Промис, если провайдер освобождает слот асинхронно
+     * Запуск запроса с диагностикой: тонкая обёртка над {@link #runAppCore}.
+     *
+     * `finish` вызывается из ядра после ответа адаптера, но до освобождения
+     * очереди и счётчика close(), поэтому порядок завершения диагностики
+     * совпадает с прежним. `detach` выполняется после завершения ядра.
+     *
+     * @param diagnostics Включённая диагностика запроса
+     * @param botController Контроллер с бизнес-логикой приложения
+     * @param platformClass Адаптер платформы запроса
+     * @param appType Тип платформы
+     * @param release Запись встроенной очереди или функция внешнего провайдера
+     * @param sessionKey Ключ разговорной сессии (ключ memory-сессии и БД)
+     * @returns Ответ платформы
      */
-    #releaseQueueSlot(
+    async #runAppDiag(
+        diagnostics: Diagnostics,
+        botController: BotController<TUserData, TPlatformState>,
+        platformClass: IPlatformAdapter,
+        appType: TAppType,
         release: (() => void | Promise<void>) | IUserQueueEntry | null,
-    ): void | Promise<void> {
-        if (typeof release === 'function') {
-            return this.#releaseTurn(release);
-        }
-        if (release !== null) {
-            // Быстрый путь: владение снимается сбросом owner, замыкание не нужно.
-            release.owner = null;
+        sessionKey: string | null,
+    ): Promise<TRunResult> {
+        try {
+            return await this.#runAppCore(
+                botController,
+                platformClass,
+                appType,
+                release,
+                sessionKey,
+                (shouldProceed) => diagnostics.finish(botController, shouldProceed, platformClass),
+            );
+        } finally {
+            diagnostics.detach(botController);
         }
     }
 
@@ -2503,7 +2545,7 @@ export class Bot<
      * Вход опции `autoTyping`: «печатает» показывается, когда запрос принят в
      * обработку (слот очереди получен), — до middleware и логики. Запросы в
      * 'drop'/'latest' и shortcut-ответы сюда не доходят, и индикатор честно
-     * не показывается. Вынесено из `#runApp`: горячий метод держит под лимитом
+     * не показывается. Вынесено из `#runAppCore`: горячий метод держит под лимитом
      * сложности, а ветка включается один конфигом.
      * @param controller Контроллер запроса (адрес чата заполнен адаптером)
      * @param adapter Адаптер платформы запроса
@@ -3268,15 +3310,25 @@ export class Bot<
             onAckEarly(botController.platformOptions.ackEarly);
         }
         // Ключ вычисляется после setQueryData: адаптер уже заполнил chatId/threadId.
-        this.#appContext.diagnostics?.stage(
-            this.#appContext.diagnostics.sync(botController),
-            'queue',
-        );
+        const diagnostics = this.#appContext.diagnostics;
+        if (diagnostics) {
+            diagnostics.stage(diagnostics.sync(botController), 'queue');
+        }
         const sessionKey = this.#getSessionKey(botController);
         const appType = botController.appType as string;
         this.#coordinationUsed = true;
         if (sessionKey === null || sessionKey === '') {
-            return this.#runApp(botController, platformClass, appType, null, sessionKey);
+            if (diagnostics === null) {
+                return this.#runAppCore(botController, platformClass, appType, null, sessionKey);
+            }
+            return this.#runAppDiag(
+                diagnostics,
+                botController,
+                platformClass,
+                appType,
+                null,
+                sessionKey,
+            );
         }
         return this.#enqueueTurn(botController, platformClass, appType, sessionKey);
     }
@@ -3287,15 +3339,21 @@ export class Bot<
      * @returns In-memory очередь разговоров
      */
     #createDefaultQueue(): UserQueues {
-        return new UserQueues((controller, platformClass, appType, entry, sessionKey) =>
-            this.#runApp(
-                controller as BotController<TUserData, TPlatformState>,
+        return new UserQueues((controller, platformClass, appType, entry, sessionKey) => {
+            const botController = controller as BotController<TUserData, TPlatformState>;
+            const diagnostics = this.#appContext.diagnostics;
+            if (diagnostics === null) {
+                return this.#runAppCore(botController, platformClass, appType, entry, sessionKey);
+            }
+            return this.#runAppDiag(
+                diagnostics,
+                botController,
                 platformClass,
                 appType,
                 entry,
                 sessionKey,
-            ),
-        );
+            );
+        });
     }
 
     /**
@@ -3348,9 +3406,20 @@ export class Bot<
             platformClass,
             this.#appContext.diagnostics?.host(botController),
         );
-        return this.#turnQueue.run(context, (release) =>
-            this.#runApp(botController, platformClass, appType, release, sessionKey),
-        );
+        return this.#turnQueue.run(context, (release) => {
+            const diagnostics = this.#appContext.diagnostics;
+            if (diagnostics === null) {
+                return this.#runAppCore(botController, platformClass, appType, release, sessionKey);
+            }
+            return this.#runAppDiag(
+                diagnostics,
+                botController,
+                platformClass,
+                appType,
+                release,
+                sessionKey,
+            );
+        });
     }
 
     /**
@@ -4326,17 +4395,92 @@ export class Bot<
         if (this.#closing) {
             return Promise.resolve({ statusCode: 503, body: 'Service Unavailable' });
         }
+        // close() ждёт #activeOperations: отдельный реестр промисов и два
+        // обработчика на каждый запрос не нужны.
+        this.#activeOperations++;
+        let result: Promise<IWebhookEventResult>;
+        try {
+            // JSON-путь обходится без промежуточных обёрток тела и запроса.
+            result =
+                options === undefined
+                    ? this.#webhookEventJson(data, headers, clientIp)
+                    : this.#webhookEventImpl(data, headers, clientIp, options);
+        } catch (error) {
+            // Синхронное исключение JSON-пути обязано стать ответом 500,
+            // а не броском из cloud-функции.
+            result = Promise.reject(error);
+        }
         // Cloud-функция обязана вернуть HTTP-ответ: неожиданное исключение
         // (например, circular-объект в data) не должно стать unhandled rejection.
-        return this.#track(
-            this.#webhookEventImpl(data, headers, clientIp, options).catch((error: unknown) => {
+        const promise = result.catch((error: unknown) => {
+            this.#appContext.logError(
+                'Bot:webhookEvent(): необработанная ошибка подготовки ответа.',
+                { error },
+            );
+            return { statusCode: 500, body: 'Internal Server Error' };
+        });
+        void promise.then(this.#finishOperationBound, this.#finishOperationBound);
+        return promise;
+    }
+
+    /**
+     * JSON-путь serverless-события без ingress: разбирает тело и сразу отдаёт
+     * turn общему обработчику. Обёртки `{body, text, buffer}` и `{query}`
+     * нужны только ingress-пути, где байты проверяет подпись.
+     *
+     * @param data Тело события: строка, `Buffer` или готовый объект
+     * @param headers Заголовки запроса
+     * @param clientIp IP клиента
+     * @returns HTTP-результат для cloud-функции
+     */
+    #webhookEventJson(
+        data: string | Buffer | object | null,
+        headers: Record<string, unknown>,
+        clientIp: string | undefined,
+    ): Promise<IWebhookEventResult> {
+        if (data === null) {
+            return Promise.resolve({ statusCode: 400, body: 'Empty request' });
+        }
+        const normalizedHeaders = normalizeWebhookHeaders(headers);
+        let query: string | object | null;
+        let body: string | object;
+        if (typeof data === 'string' || Buffer.isBuffer(data)) {
+            body = typeof data === 'string' ? data : data.toString('utf8');
+            try {
+                query = JSON.parse(body) as string | object | null;
+            } catch (error) {
                 this.#appContext.logError(
-                    'Bot:webhookEvent(): необработанная ошибка подготовки ответа.',
-                    { error },
+                    `Bot:webhookEvent(): Невозможно распарсить тело запроса как JSON: ${
+                        error instanceof Error ? error.message : String(error)
+                    }`,
+                    { file: 'Bot:webhookEvent()' },
                 );
-                return { statusCode: 500, body: 'Internal Server Error' };
-            }),
-        );
+                // 400, как и webhookHandle: некорректный запрос — не ошибка сервера.
+                return Promise.resolve({ statusCode: 400, body: 'Invalid JSON' });
+            }
+            if (!query) {
+                return Promise.resolve({ statusCode: 400, body: 'Empty request' });
+            }
+        } else {
+            // JSON.stringify сохраняет контракт: circular-объект даёт 500,
+            // как и в общем ingress-пути.
+            JSON.stringify(data);
+            query = data;
+            body = data;
+        }
+        const auth = getBearerToken(normalizedHeaders.authorization);
+        const appType = this.#getAppType(query, normalizedHeaders);
+        const adapter = appType ? this.#appContext.platforms[appType] : undefined;
+        return this.#runWebhookEventTurn({
+            appType,
+            adapter,
+            query,
+            body,
+            auth,
+            clientIp,
+            verified: false,
+            headers: normalizedHeaders,
+        });
     }
 
     /**

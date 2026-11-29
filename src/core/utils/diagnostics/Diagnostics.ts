@@ -28,6 +28,31 @@ type DiagnosticApp = Pick<
 
 type MetricWriter = (name: string, value: unknown, labels: Record<string, unknown>) => void;
 const UUID_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/**
+ * Индекс этапа в массиве таймингов. `Record` заставляет добавить новый этап
+ * и здесь: иначе TypeScript не соберёт проект.
+ * @internal
+ */
+export const STAGE_INDEX: Readonly<Record<TDiagnosticStage, number>> = Object.freeze({
+    ingress: 0,
+    parse: 1,
+    queue: 2,
+    middleware: 3,
+    command: 4,
+    intent: 5,
+    action: 6,
+    step: 7,
+    form: 8,
+    response: 9,
+    outbound: 10,
+    persist: 11,
+    polling: 12,
+    shutdown: 13,
+});
+/** Имена этапов в порядке индексов — для сборки публичного объекта. */
+const STAGES = Object.keys(STAGE_INDEX) as TDiagnosticStage[];
+/** Пустые тайминги: общий замороженный объект, когда сбор отключён. */
+const EMPTY_TIMINGS: Readonly<Record<string, number>> = Object.freeze({});
 
 type Handler<T> = (event: T) => void | Promise<void>;
 type DiagnosticData = {
@@ -68,7 +93,10 @@ export interface TraceHost {
     recipient?: string | number;
     started: number;
     mark: number;
-    timings: Record<string, number>;
+    /** Накопленные длительности по индексам {@link STAGE_INDEX}. */
+    timings: number[];
+    /** Собирать per-stage тайминги (`diagnostics.timings !== 'off'`). */
+    collectTimings: boolean;
     outcome: TDiagnosticOutcome;
     ended: boolean;
     finished?: number;
@@ -128,7 +156,8 @@ export class Diagnostics {
             stage,
             started: now,
             mark: now,
-            timings: {},
+            timings: [],
+            collectTimings: (this.config.timings ?? 'always') !== 'off',
             outcome: 'ok',
             ended: false,
             effects: 0,
@@ -173,9 +202,12 @@ export class Diagnostics {
 
     stage(host: TraceHost | undefined, stage: TDiagnosticStage): void {
         if (host) {
-            const now = host.finished ?? performance.now();
-            host.timings[host.stage] = (host.timings[host.stage] ?? 0) + now - host.mark;
-            host.mark = now;
+            if (host.collectTimings) {
+                const index = STAGE_INDEX[host.stage];
+                const now = host.finished ?? performance.now();
+                host.timings[index] = (host.timings[index] ?? 0) + now - host.mark;
+                host.mark = now;
+            }
             host.stage = stage;
         }
     }
@@ -248,6 +280,24 @@ export class Diagnostics {
         }
     }
 
+    /**
+     * Собирает публичный объект таймингов из внутреннего массива. Вызывается
+     * только при снимке/событии, не на каждом этапе запроса.
+     * @param host Контекст операции
+     * @returns Тайминги по именам этапов
+     */
+    #publicTimings(host: TraceHost): Record<string, number> {
+        const result: Record<string, number> = {};
+        for (let i = 0; i < host.timings.length; i++) {
+            const value = host.timings[i];
+            const stage = STAGES[i];
+            if (value !== undefined && stage !== undefined) {
+                result[stage] = value;
+            }
+        }
+        return result;
+    }
+
     #id(host: TraceHost): string {
         if (host.id === null) {
             try {
@@ -296,7 +346,7 @@ export class Diagnostics {
             stage: host.stage,
             outcome: host.outcome,
             durationMs: Math.max(0, (host.finished ?? performance.now()) - host.started),
-            timings: Object.freeze({ ...host.timings }),
+            timings: host.collectTimings ? Object.freeze(this.#publicTimings(host)) : EMPTY_TIMINGS,
             toLogMeta: (): Record<string, unknown> => {
                 if (!logData) {
                     const { toLogMeta: _toLogMeta, reportError: _reportError, ...fields } = data;
@@ -431,11 +481,12 @@ export class Diagnostics {
     }
 
     finish(controller: BotController, shouldProceed: boolean, adapter: IPlatformAdapter): void {
-        const deadline = adapter.getResponseTimeout?.() ?? null;
         const host = this.sync(controller);
         if (!host || host.ended) {
             return;
         }
+        const config = this.config;
+        const deadline = adapter.getResponseTimeout?.() ?? null;
         // Конец обработки фиксируется до отправки итоговых событий.
         host.finished = performance.now();
         this.stage(host, host.stage);
@@ -443,7 +494,7 @@ export class Diagnostics {
             this.#empty(controller, shouldProceed) &&
             host.outcome === 'ok' &&
             host.effects === 0 &&
-            this.config.emptyResponse !== 'off'
+            config.emptyResponse !== 'off'
         ) {
             host.outcome = 'empty';
             host.stage = host.handlerStage ?? 'response';

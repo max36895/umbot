@@ -61,6 +61,13 @@ export interface IDiagnosticsConfig {
     slowStepMs?: number;
     /** Предупреждать о пустом ответе; по умолчанию warn. */
     emptyResponse?: 'off' | 'warn';
+    /**
+     * Собирать тайминги этапов для `ctx.diagnostics.timings`; `off` отключает
+     * только per-stage разбивку, `durationMs` и события остаются.
+     * По умолчанию `always`.
+     * @example `bot.setAppConfig({ diagnostics: { enabled: true, timings: 'off' } });`
+     */
+    timings?: 'always' | 'off';
     /** Текст ошибки доступен только при masked; kind-only исключает message/stack. */
     errorMessages?: 'masked' | 'kind-only';
     /** Лимит строк каждого вида событий в минуту и размер начального всплеска. */
@@ -90,6 +97,7 @@ export interface IRequestDiagnostics {
     readonly recipient?: string;
     readonly outcome?: TDiagnosticOutcome;
     readonly durationMs: number;
+    /** Длительности этапов, мс; пустой объект при `diagnostics.timings: 'off'`. */
     readonly timings: Readonly<Record<string, number>>;
     /** Возвращает метаданные для пользовательского логгера. @returns Безопасные поля. @example `app.logError('Ошибка', ctx.diagnostics?.toLogMeta());` */
     toLogMeta(): Record<string, unknown>;
