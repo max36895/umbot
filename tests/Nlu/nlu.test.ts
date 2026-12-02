@@ -84,6 +84,17 @@ describe('Nlu test', () => {
         expect(Nlu.getPhone('test').status).toBe(false);
     });
 
+    it('Find phone: поиск линеен на «телефонном» мусоре (нет квадратичного отката)', () => {
+        // Квантификатор без верхней границы на классе, пересекающемся со следующим
+        // атомом, откатывался квадратично: 40 тыс. символов — секунды.
+        const junk = '('.repeat(60_000);
+        const started = performance.now();
+        expect(Nlu.getPhone(junk).status).toBe(false);
+        expect(performance.now() - started).toBeLessThan(1000);
+        // Длинная цепочка цифр по-прежнему даёт совпадение (граница не ломает поиск).
+        expect(Nlu.getPhone('9'.repeat(100)).status).toBe(true);
+    });
+
     it('Find e-mail', () => {
         expect(Nlu.getEMail('test@test.ru').status).toBe(true);
         expect(Nlu.getEMail('test@test.test').status).toBe(true);

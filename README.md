@@ -18,6 +18,9 @@ For debugging and monitoring, we recommend explicitly enabling [request diagnost
 Diagnostics are disabled by default, including dev: `bot.setAppConfig({ diagnostics: { enabled: true, trace: false } })`.
 `onError`, `onSlowRequest`, and `onDiagnostic` provide request context; subscribing does not enable collection.
 
+Optional message history and an LLM connector live in a separate entry point, `umbot/extPlugins`:
+`createMessageHistory` and `createLlmConnector` are opt-in and add no dependencies.
+
 ## Quick start
 
 Use **Node.js 22 or later** for the examples below. The framework itself supports Node.js 20.20.2 or later.
@@ -180,7 +183,7 @@ operations are available through `controller.api` and platform API clients such 
 `MaxRequest`, and `ViberRequest` from `umbot/plugins`. Each client also provides a generic `call(method)` method.
 Some voice-platform directives require extending the relevant adapter.
 
-See [platform integration](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/platform-integration)
+See [platform integration](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/platform-integration)
 for supported events, configuration, and limitations.
 
 ## Ecosystem
@@ -213,8 +216,8 @@ const bot = new Bot()
 ```
 
 To build your own extension, see the
-[platform adapter contract](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/adapter/platformAdapter)
-and [database adapter contract](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/adapter/external-db-adapter-spec).
+[platform adapter contract](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/adapter/platformAdapter)
+and [database adapter contract](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/adapter/external-db-adapter-spec).
 
 ## Developer tools
 
@@ -227,8 +230,9 @@ npx umbot add middleware myMiddleware
 ```
 
 Generated platform adapters compile and include a test; implementing the actual platform API is left to you.
+Projects created by the CLI require Node.js 24 (`engines`); the framework itself supports Node.js 20.20.2 or later.
 The CLI also provides `doctor` for token and webhook diagnostics and `webhook` for Telegram and MAX setup.
-See the [CLI reference](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/cli/README).
+See the [CLI reference](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/cli/README).
 
 ### Visual editor
 
@@ -244,14 +248,16 @@ The filename comes from your project name; use the actual downloaded filename in
 
 Add `--usecloud` to generate a Yandex Cloud Functions project. Its `npm run deploy` builds
 the handler and umbot into one JavaScript file before uploading it.
+With file storage (the default), generation completes with a console warning and a comment in
+`src/index.ts`: use an external database to preserve user data and dialog steps across function instances.
 
-See the [flow format](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/json-format) for node types and generation rules.
+See the [flow format](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/json-format) for node types and generation rules.
 
 ## Performance
 
 Benchmarks and their methodology are documented in
-[BENCHMARKS](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/BENCHMARKS) and
-[performance and guarantees](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/performance-and-guarantees).
+[BENCHMARKS](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/BENCHMARKS) and
+[performance and guarantees](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/performance-and-guarantees).
 The core benchmarks exclude network calls and database operations. Real application throughput depends on those
 services and your own handlers; benchmark results are not a throughput guarantee for a deployed bot.
 
@@ -260,17 +266,17 @@ services and your own handlers; benchmark results are not a throughput guarantee
 The English guides are machine-translated from Russian. Generated API pages still contain Russian JSDoc comments.
 The English README is maintained separately.
 
-- [Getting started](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/getting-started)
-- [Guide](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/GUIDE)
-- [Recipes](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/recipes)
-- [API reference](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/api-reference)
-- [Configuration and security](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/configuration)
-- [HTTP client](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/http-client)
-- [Middleware](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/middleware)
-- [Testing](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/testing)
-- [Deployment](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/deployment)
-- [FAQ](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/FAQ)
-- [Migration from 2.x to 3.x](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/migration-2x-to-3x)
+- [Getting started](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/getting-started)
+- [Guide](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/GUIDE)
+- [Recipes](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/recipes)
+- [API reference](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/api-reference)
+- [Configuration and security](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/configuration)
+- [HTTP client](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/http-client)
+- [Middleware](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/middleware)
+- [Testing](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/testing)
+- [Deployment](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/deployment)
+- [FAQ](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/FAQ)
+- [Migration from 2.x to 3.x](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/migration-2x-to-3x)
 - [Changelog (Russian)](https://github.com/max36895/umbot/blob/main/CHANGELOG.md)
 
 The [Russian documentation](https://www.maxim-m.ru/docs/umbot/) is also available.

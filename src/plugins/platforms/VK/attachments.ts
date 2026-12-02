@@ -1,6 +1,6 @@
 import type { BotController } from '../../../controller/BotController';
 import type { IAttachment, IAttachmentDownloadOptions } from '../../../core/interfaces/IAttachment';
-import { asString, downloadAttachmentFile, makeAttachment } from '../Base/attachmentFile';
+import { asNumber, asString, downloadAttachmentFile, makeAttachment } from '../Base/attachmentFile';
 import { T_VK } from './constants';
 import type { IVkRequestContent } from './interfaces/IVkPlatform';
 
@@ -53,7 +53,11 @@ export function vkAttachments(controller: BotController): IAttachment[] {
                         kind: 'document',
                         native,
                         fileName: asString(document?.title),
-                        mimeType: asString(document?.ext),
+                        // payload VK отдаёт `ext` («pdf»), а не MIME: подставлять
+                        // расширение в mimeType нельзя — сравнение с
+                        // 'application/pdf' было бы всегда ложным.
+                        mimeType: null,
+                        fileSize: asNumber(document?.size),
                     },
                     null,
                 ),

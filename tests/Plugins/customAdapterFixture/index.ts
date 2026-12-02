@@ -17,6 +17,7 @@ import {
     TEventType,
 } from 'umbot';
 import { BasePlatformAdapter, pUtils } from 'umbot/plugins';
+import type { IMaxAttachment, TOutgoingDocument } from 'umbot/plugins';
 
 interface IMyQuery {
     type?: string;
@@ -30,6 +31,22 @@ interface IMySendResult {
     message_id?: number;
     channel?: string;
 }
+
+// Публичные типы описывают поля, которые читает адаптер: имя/размер файла MAX
+// лежат на уровне вложения, а исходящий URL может разрешить внутренний хост.
+const maxFile: IMaxAttachment = {
+    type: 'file',
+    filename: 'report.pdf',
+    size: 1024,
+    payload: { url: 'https://files.example/report.pdf' },
+};
+const outgoing: TOutgoingDocument = {
+    url: 'http://127.0.0.1/report.pdf',
+    size: 1,
+    allowPrivateHosts: true,
+};
+void maxFile;
+void outgoing;
 
 export class MyAdapter extends BasePlatformAdapter<IMyQuery> {
     platformName = 'my_platform';

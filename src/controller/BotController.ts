@@ -295,7 +295,9 @@ export interface IPlatformOptions {
      * ID отправленного платформой сообщения, извлечённый адаптером
      * (`getSentMessageId`) из ответа API последней отправки. Из него ядро
      * собирает {@link IMessageRef} для `bot.sendTo()`; значение перезаписывается
-     * каждой отправкой и не является частью ответа вебхука.
+     * каждой отправкой. `bot.send()`/`bot.sendTo()` на контроллере текущего
+     * запроса возвращают прежнее значение: ответ turn'а захватывает свой id,
+     * а не id проактивного сообщения.
      */
     sentMessageId?: string | number;
 
@@ -312,7 +314,7 @@ export interface IPlatformOptions {
 
     /**
      * ID сообщения, на которое нужно ответить (`bot.replyTo`): адаптеры платформ
-     * с поддержкой reply (Telegram `reply_to_message_id`)
+     * с поддержкой reply (Telegram `reply_parameters`)
      * используют его при отправке ответа.
      */
     replyToMessageId?: string | number;
@@ -1561,9 +1563,15 @@ export abstract class BotController<
                 const command = result ? this.appContext.commands.get(result) : null;
                 if (result && command) {
                     const res = this.#commandExecute(result, command);
+                    if (res === false) {
+                        return;
+                    }
                     if (res) {
                         return res
-                            .then(() => {
+                            .then((allowed) => {
+                                if (allowed === false) {
+                                    return;
+                                }
                                 if (this.appContext?.usedMetric) {
                                     this.appContext.logMetric(
                                         EMetric.GET_COMMAND,
@@ -1622,9 +1630,15 @@ export abstract class BotController<
             return;
         }
         const ex = this.#commandExecute(commandName, command);
+        if (ex === false) {
+            return;
+        }
         if (ex) {
             return ex
-                .then(() => {
+                .then((allowed) => {
+                    if (allowed === false) {
+                        return;
+                    }
                     if (this.appContext?.usedMetric) {
                         this.appContext.logMetric(EMetric.GET_COMMAND, performance.now() - start, {
                             commandName,
@@ -1999,8 +2013,26 @@ export abstract class BotController<
      * Выполнение команды.
      * @param commandName — Имя команды для выполнения
      * @param command — Параметры зарегистрированной команды
+     * @param authorized Проверки уже завершились в асинхронном продолжении
+     * @returns `false` при отказе; иначе результат выполнения callback
      */
-    #commandExecute(commandName: string, command?: ICommandParam): void | Promise<void> {
+    #commandExecute(
+        commandName: string,
+        command?: ICommandParam,
+        authorized = false,
+    ): void | false | Promise<void | false> {
+        const guards = this.appContext.commandGuards;
+        if (guards && !authorized) {
+            const allowed = guards.run(this, commandName);
+            if (isPromise(allowed)) {
+                return allowed.then((ok) =>
+                    ok ? this.#commandExecute(commandName, command, true) : false,
+                );
+            }
+            if (!allowed) {
+                return false;
+            }
+        }
         // Замыкание обработчика ошибок создаётся лениво — только когда ошибка
         // действительно произошла: в счастливом пути оно не аллоцируется вовсе.
         let errorCb: ((e: Error | Record<string, unknown>) => void) | undefined;
@@ -2236,8 +2268,15 @@ export abstract class BotController<
         const fallbackCommand = this.appContext?.commands.get(DEFAULT_FALLBACK_COMMAND);
         if (!intent && fallbackCommand) {
             const res = this.#commandExecute(DEFAULT_FALLBACK_COMMAND, fallbackCommand);
+            if (res === false) {
+                return;
+            }
             if (isPromise(res)) {
-                return res.then(() => this._actionMetric(DEFAULT_FALLBACK_COMMAND, true));
+                return res.then((allowed) => {
+                    if (allowed !== false) {
+                        return this._actionMetric(DEFAULT_FALLBACK_COMMAND, true);
+                    }
+                });
             }
             return this._actionMetric(DEFAULT_FALLBACK_COMMAND, true);
         }

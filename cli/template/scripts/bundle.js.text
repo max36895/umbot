@@ -23,7 +23,9 @@ buildSync({
     bundle: true,
     platform: 'node',
     format: 'cjs',
-    target: 'node22',
+    // Проект требует Node 24 (engines). Облачный бандл собирается отдельно
+    // под node22: Yandex Cloud Functions пока не предоставляет nodejs24.
+    target: 'node24',
     // Опциональные зависимости загружает Node.js. RE2 содержит нативный модуль.
     external: ['mongodb', 're2'],
 });

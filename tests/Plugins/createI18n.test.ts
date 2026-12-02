@@ -2,8 +2,30 @@
  * F08: плагин локализации createI18n — каталоги, формы множественного числа,
  * fallback локалей, подстановки и авто-перевод ответов через слот plugins.i18n.
  */
-import { Bot, BaseBotController } from '../../src';
-import { createI18n } from '../../src/plugins';
+import { Bot, BotController } from '../../src';
+import { AlisaAdapter, IAlisaWebhookResponse, T_ALISA, createI18n } from '../../src/plugins';
+
+/** Минимальный запрос Алисы: конвейер Bot.run должен дойти до контроллера. */
+function alisaQuery(text: string): string {
+    return JSON.stringify({
+        meta: { locale: 'ru-Ru', timezone: 'UTC', client_id: 'test', interfaces: { screen: true } },
+        session: {
+            message_id: 5,
+            session_id: 'local',
+            skill_id: 'local_test',
+            user_id: 'test',
+            new: false,
+        },
+        request: {
+            command: text.toLowerCase(),
+            original_utterance: text,
+            nlu: {},
+            type: 'SimpleUtterance',
+        },
+        state: { session: {} },
+        version: '1.0',
+    });
+}
 
 const catalog = {
     ru: {
@@ -53,6 +75,37 @@ describe('createI18n: перевод ключей', () => {
         expect(i18n.t('menu.profile', {}, 'en')).toBe('Profile');
     });
 
+    it('некорректная запись каталога не бросает — перевод возвращает ключ', () => {
+        // Плагин обещает «без исключений»: запись-объект без other раньше
+        // давала TypeError при подстановках, а беc count — undefined.
+        const { i18n } = makeI18n({
+            catalogs: {
+                ru: { broken: { one: 'одна' }, notEntry: 42 },
+            } as unknown as Parameters<typeof createI18n>[0]['catalogs'],
+            defaultLocale: 'ru',
+        });
+        expect(i18n.t('broken')).toBe('broken');
+        expect(i18n.t('broken', { count: 2 })).toBe('broken');
+        expect(i18n.t('notEntry', { count: 1 })).toBe('notEntry');
+    });
+
+    it('код локали с подчёркиванием нормализуется и не роняет Intl', () => {
+        const { i18n } = makeI18n({
+            catalogs: { ru_RU: { greeting: 'Привет' } },
+            defaultLocale: 'ru_RU',
+        });
+        expect(i18n.t('greeting')).toBe('Привет');
+        expect(i18n.t('greeting', {}, 'ru_RU')).toBe('Привет');
+    });
+
+    it('некорректный код локали в t() не бросает RangeError', () => {
+        const { i18n } = makeI18n({
+            catalogs: { ru: { count: { one: 'одно', other: 'много' } } },
+            defaultLocale: 'ru',
+        });
+        expect(i18n.t('count', { count: 5 }, 'not a locale')).toBe('много');
+    });
+
     it('ключа нет в каталоге — возвращается сам ключ без исключений', () => {
         const { i18n } = makeI18n();
         expect(i18n.t('menu.missing')).toBe('menu.missing');
@@ -63,6 +116,13 @@ describe('createI18n: перевод ключей', () => {
         const { i18n } = makeI18n();
         expect(i18n.t('menu.start', {}, 'ru-RU')).toBe('Начать (ru-RU)');
         expect(i18n.t('menu.start', {}, 'ru')).toBe('Начать игру');
+    });
+
+    it('код локали регистронезависим (BCP 47) и не требует Intl на каждом переводе', () => {
+        const { i18n } = makeI18n();
+        expect(i18n.t('menu.start', {}, 'RU-ru')).toBe('Начать (ru-RU)');
+        expect(i18n.t('menu.start', {}, 'ru_ru')).toBe('Начать (ru-RU)');
+        expect(i18n.t('menu.start', {}, 'Ru')).toBe('Начать игру');
     });
 
     it('ключа нет в полной локали — берётся из базовой', () => {
@@ -179,17 +239,24 @@ describe('createI18n: авто-перевод ответов', () => {
         expect(hook('Начать игру')).toBe('Начать игру');
     });
 
-    it('BaseBotController прогоняет текст ответа через хук', () => {
+    it('авто-перевод применяется в конвейере ответа, а не только в BaseBotController', async () => {
+        class ProfileController extends BotController {
+            public action(): void {
+                this.text = 'Профиль открыт';
+            }
+        }
         const { bot } = makeI18n({
             catalogs: { en: { 'Профиль открыт': 'Profile opened' } },
             defaultLocale: 'ru',
             fallbackLocale: 'en',
             translateResponses: true,
         });
-        const controller = new BaseBotController(bot.getAppContext());
-        controller.text = 'Профиль открыт';
-        controller.action(null, true);
-        expect(controller.text).toBe('Profile opened');
+        bot.use(new AlisaAdapter());
+        // Документированный сценарий: свой контроллер вместо BaseBotController.
+        bot.initBotController(ProfileController);
+        const response = (await bot.run(T_ALISA, alisaQuery('привет'))) as IAlisaWebhookResponse;
+        expect(response.response?.text).toBe('Profile opened');
+        bot.close();
     });
 
     it('занятый слот не перезаписывается — предупреждение', () => {

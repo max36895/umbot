@@ -494,4 +494,14 @@ describe('CLI umbot.js: разбор аргументов', () => {
         expect(result.stderr).toContain('Найдены ошибки');
         expect(result.stderr).toContain('Не удалось прочитать');
     });
+
+    it('create --minimal без имени проекта — ошибка использования, каталог не создаётся', () => {
+        const result = spawnSync(process.execPath, [cliPath, 'create', '--minimal'], {
+            cwd: tmpDir,
+            encoding: 'utf8',
+        });
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain('Не указано имя проекта');
+        expect(fs.existsSync(path.join(tmpDir, '__minimal'))).toBe(false);
+    });
 });

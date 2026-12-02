@@ -79,57 +79,96 @@ class Bot<
 
 #### Методы
 
-| Метод                    | Параметры                                                                                                                                                                | Возвращаемое значение          | Описание                                                                                                                                                                                                                                                |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| setAppConfig             | config: Partial\<IAppConfig\>                                                                                                                                            | Bot                            | Установка конфигурации приложения                                                                                                                                                                                                                       |
-| setCoordination          | providers: ICoordinationProviders (`{ deliveryDedup?, turnQueue? }`)                                                                                                     | Bot                            | Внешняя дедупликация доставок и очередь разговоров для нескольких реплик/serverless; `null` возвращает in-memory. Вызывать до первого запроса                                                                                                           |
-| setAppMode               | mode: TAppMode (`'dev' \| 'prod' \| 'strict_prod'`)                                                                                                                      | Bot                            | Установка режима работы                                                                                                                                                                                                                                 |
-| setPlatformParams        | params: IAppParam                                                                                                                                                        | Bot                            | Установка параметров платформы                                                                                                                                                                                                                          |
-| initBotController        | controller: TBotControllerClass                                                                                                                                          | Bot                            | Подключение класса контроллера                                                                                                                                                                                                                          |
-| addCommand               | commandName: string, slots: TSlots, cb: (userCommand: string, bc: BotController) => void \| string \| Promise\<void \| string\>, isPattern?: boolean                     | Bot                            | Регистрация команды                                                                                                                                                                                                                                     |
-| addAction                | actionName: string, cb: (userCommand: string, bc: BotController) => void \| string \| Promise\<void \| string\>                                                          | Bot                            | Обработчик нажатия кнопки с payload `name` (`'buy'`, `{"action":"buy"}`, `{"command":"buy"}`) и текста, равного имени. На подстроку не срабатывает                                                                                                      |
-| defineAction             | actionName: string                                                                                                                                                       | IButtonAction\<TData\>         | Действие кнопки с данными: `addBtn(buttons, title, data)` создаёт кнопку, `handle((data, ctx) => ...)` получает разобранные данные. Ключи `action`/`command` в данных зарезервированы и игнорируются                                                    |
-| defineMenu               | menuName: string, options: IMenuOptions                                                                                                                                  | IMenu                          | Меню из экранов: кнопки-переходы, «Назад», переход по нажатию и по названию кнопки; `menu.show(ctx, screen?)`                                                                                                                                           |
-| addEvent                 | eventType: TEventType, cb: (bc: BotController) => void \| string \| Promise\<void \| string\> \| false                                                                   | Bot                            | Обработчик события платформы (фото, голосовое, callback, start и др.). Вызывается до шагов и команд; `false` — передать запрос обычному конвейеру                                                                                                       |
-| removeEvent              | eventType: TEventType                                                                                                                                                    | Bot                            | Удаление всех обработчиков события                                                                                                                                                                                                                      |
-| clearEvents              | -                                                                                                                                                                        | Bot                            | Удаление всех событийных обработчиков                                                                                                                                                                                                                   |
-| removeCommand            | commandName: string                                                                                                                                                      | Bot                            | Удаление команды по имени                                                                                                                                                                                                                               |
-| clearCommands            | -                                                                                                                                                                        | Bot                            | Удаление всех команд                                                                                                                                                                                                                                    |
-| addStep                  | stepName: string, handler: IStepParam['cb']                                                                                                                              | Bot                            | Регистрация шага (цепочки диалога)                                                                                                                                                                                                                      |
-| removeStep               | stepName: string                                                                                                                                                         | Bot                            | Удаление шага по имени                                                                                                                                                                                                                                  |
-| clearSteps               | -                                                                                                                                                                        | Bot                            | Удаление всех шагов и реестра форм (`startForm` после этого вернёт `false`)                                                                                                                                                                             |
-| addForm                  | formName: string, options: IAddFormOptions                                                                                                                               | Bot                            | Регистрация многошаговой формы: варианты-кнопки, пропуск, проверка и преобразование ответа, выход по чужой кнопке, предел попыток ввода (`maxAttempts`) с веткой отказа (`onExhausted`)                                                                 |
-| startForm                | ctx: BotController, formName: string, context?: TFormContext                                                                                                             | boolean                        | Запуск формы: первый вопрос с кнопками; `context` доступен в `prompt` и `onComplete`                                                                                                                                                                    |
-| removeForm               | formName: string                                                                                                                                                         | Bot                            | Удаление формы и всех её шагов                                                                                                                                                                                                                          |
-| use                      | fn: MiddlewareFn \| platform: TAppType, fn: MiddlewareFn \| plugin: TPlugin                                                                                              | Bot                            | Подключение middleware или плагина                                                                                                                                                                                                                      |
-| clearUse                 | -                                                                                                                                                                        | Bot                            | Удаление всех платформ, плагинов и middleware                                                                                                                                                                                                           |
-| setCustomCommandResolver | resolver: TCommandResolver                                                                                                                                               | Bot                            | Установка кастомного резолвера команд                                                                                                                                                                                                                   |
-| setCommandGroupMode      | mode: TCommandGroupMode                                                                                                                                                  | Bot                            | Режим группировки RegExp                                                                                                                                                                                                                                |
-| setPlatformResolver      | resolver: TPlatformResolver                                                                                                                                              | Bot                            | Установка функции определения платформы                                                                                                                                                                                                                 |
-| setLogger                | logger: ILogger \| null                                                                                                                                                  | Bot                            | Установка кастомного логгера (null — отключить)                                                                                                                                                                                                         |
-| getAppContext            | -                                                                                                                                                                        | AppContext                     | Получение контекста приложения                                                                                                                                                                                                                          |
-| setContent               | content: TBotContent (`object \| string \| null`)                                                                                                                        | void                           | Установка содержимого запроса (для тестирования)                                                                                                                                                                                                        |
-| run                      | appType?: TAppType \| null, content?: string \| object \| null, auth?: TBotAuth, clientIp?: string                                                                       | Promise\<TRunResult\>          | Обработка входящего запроса. Все параметры имеют дефолты (`null`), т.е. вызов без аргументов валиден. `clientIp` доступен middleware через `controller.platformOptions.clientIp` (например, `ipFilter`)                                                 |
-| webhookHandle            | req: IncomingMessage, res: ServerResponse, responseCb?: TBotResponseCb                                                                                                   | Promise\<void\>                | Обработчик HTTP-запроса (для Express/Fastify интеграции)                                                                                                                                                                                                |
-| webhookEvent             | data: string \| Buffer \| object \| null, headers?: Record\<string, unknown\>, clientIp?: string, options?: IWebhookEventOptions (`{ method?, url? }`)                   | Promise\<IWebhookEventResult\> | Обработка события serverless-платформы (Yandex Cloud Functions, AWS Lambda) с проверкой подписи вебхука. С `options` включает ingress (`handleIngress`): form-urlencoded, GET-challenge, подпись по байтам. Возвращает `{ statusCode, body, headers? }` |
-| start                    | hostname?: string, port?: number, responseCb?: TBotResponseCb                                                                                                            | Server                         | Запуск HTTP-сервера (возвращает экземпляр Server)                                                                                                                                                                                                       |
-| startPolling             | options?: IPollingOptions (`{ platforms?: TAppType[] }`)                                                                                                                 | Promise\<void\>                | Запуск long polling (Telegram, VK, MAX) вместо вебхука. Промис выполняется после остановки; отклоняется, если ни один адаптер не поддерживает polling, начат close() или все платформы не смогли получать обновления (невалидный токен и т.п.)          |
-| stopPolling              | -                                                                                                                                                                        | Promise\<void\>                | Остановка long polling: обрывает текущие запросы обновлений и ждёт обработки уже полученных                                                                                                                                                             |
-| connect                  | -                                                                                                                                                                        | Promise\<boolean\>             | Подключение к БД и `ensureSchema()` без входящего запроса (cron, скрипты); после него `close()` закрывает БД                                                                                                                                            |
-| close                    | -                                                                                                                                                                        | Promise\<void\>                | Остановка приёма запросов и polling, drain принятых операций и async responseCb, ожидание destroy плагинов и закрытие БД; повторный запуск требует нового Bot                                                                                           |
-| send                     | userId: string \| number, controllerOrText: BotController \| string \| ISendMessage, platform: TAppType                                                                  | Promise\<unknown \| boolean\>  | Отправка сообщения пользователю первым (Telegram, VK, MAX, Viber). `false` — не доставлено (ошибка API, сеть, таймаут) или платформа без рассылок; иначе `'ok'`                                                                                         |
-| broadcast                | userIds: (string \| number)[], message: string \| ISendMessage \| ((userId) => BotController \| string \| ISendMessage), platform: TAppType, options?: IBroadcastOptions | Promise\<IBroadcastResult\>    | Рассылка многим получателям с лимитом платформы; `{ sent, failed }` и `onResult(userId, ok)` по каждому                                                                                                                                                 |
-| sendTo                   | destinationOrController: IMessageDestination \| BotController, controllerOrText: BotController \| string \| ISendMessage, options?: ISendToOptions                       | Promise\<IMessageRef \| null\> | Отправка по адресу (чат/группа/тред/личный диалог) с возвратом ссылки на сообщение; `null` — адаптер не подключён, отправка отклонена или адаптер не вернул идентификатор сообщения                                                                     |
-| replyTo                  | ref: IMessageRef, controllerOrText: BotController \| string \| ISendMessage                                                                                              | Promise\<IMessageRef \| null\> | Ответ по ссылке на сообщение; цитирование зависит от возможностей адаптера                                                                                                                                                                              |
-| editMessage              | ref: IMessageRef, controllerOrText: BotController \| string \| ISendMessage                                                                                              | Promise\<IMessageRef \| null\> | Редактирование доставленного сообщения; возможности определяет адаптер. Неподдерживающий адаптер бросает `BotUnsupportedError`                                                                                                                          |
-| deleteMessage            | ref: IMessageRef                                                                                                                                                         | Promise\<boolean\>             | Удаление доставленного сообщения. Неподдерживающий адаптер бросает `BotUnsupportedError`                                                                                                                                                                |
-| ephemeral                | destinationOrController: IMessageDestination \| BotController, controllerOrText: BotController \| string \| ISendMessage                                                 | Promise\<unknown \| boolean\>  | Скрытое (ephemeral) сообщение, видимое только получателю. Операция платформ с capability `sendEphemeral`; без неё бросает `BotUnsupportedError` — публичной замены нет                                                                                  |
-| typing                   | destinationOrController: IMessageDestination \| BotController                                                                                                            | Promise\<boolean\>             | Показ «печатает» в чате (Telegram `sendChatAction`, VK `messages.setActivity`, MAX `/chats/{id}/actions`). `false` — платформа не умеет или отказала; метод не бросает                                                                                  |
-| streaming                | destinationOrController: IMessageDestination \| BotController, options?: IStreamingReplyOptions                                                                          | StreamingReply                 | Обновляемый ответ: один пост + правки вместо потока сообщений, «печатает» до первого поста, отмена через AbortSignal/`stop()`, финализация `finish()`                                                                                                   |
+| Метод                    | Параметры                                                                                                                                                                | Возвращаемое значение          | Описание                                                                                                                                                                                                                                                                                          |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| setAppConfig             | config: Partial\<IAppConfig\>                                                                                                                                            | Bot                            | Установка конфигурации приложения                                                                                                                                                                                                                                                                 |
+| setCoordination          | providers: ICoordinationProviders (`{ deliveryDedup?, turnQueue? }`)                                                                                                     | Bot                            | Внешняя дедупликация доставок и очередь разговоров для нескольких реплик/serverless; `null` возвращает in-memory. Вызывать до первого запроса                                                                                                                                                     |
+| setAppMode               | mode: TAppMode (`'dev' \| 'prod' \| 'strict_prod'`)                                                                                                                      | Bot                            | Установка режима работы                                                                                                                                                                                                                                                                           |
+| setPlatformParams        | params: IAppParam                                                                                                                                                        | Bot                            | Установка параметров платформы                                                                                                                                                                                                                                                                    |
+| initBotController        | controller: TBotControllerClass                                                                                                                                          | Bot                            | Подключение класса контроллера                                                                                                                                                                                                                                                                    |
+| addCommand               | commandName: string, slots: TSlots, cb: (userCommand: string, bc: BotController) => void \| string \| Promise\<void \| string\>, isPattern?: boolean                     | Bot                            | Регистрация команды                                                                                                                                                                                                                                                                               |
+| addAction                | actionName: string, cb: (userCommand: string, bc: BotController) => void \| string \| Promise\<void \| string\>                                                          | Bot                            | Обработчик нажатия кнопки с payload `name` (`'buy'`, `{"action":"buy"}`, `{"command":"buy"}`) и текста, равного имени. На подстроку не срабатывает                                                                                                                                                |
+| defineAction             | actionName: string                                                                                                                                                       | IButtonAction\<TData\>         | Действие кнопки с данными: `addBtn(buttons, title, data)` создаёт кнопку, `handle((data, ctx) => ...)` получает разобранные данные. Ключи `action`/`command` в данных зарезервированы и игнорируются                                                                                              |
+| defineMenu               | menuName: string, options: IMenuOptions                                                                                                                                  | IMenu                          | Меню из экранов: кнопки-переходы, «Назад», переход по нажатию и по названию кнопки; `menu.show(ctx, screen?)`                                                                                                                                                                                     |
+| addEvent                 | eventType: TEventType, cb: (bc: BotController) => void \| string \| Promise\<void \| string\> \| false                                                                   | Bot                            | Обработчик события платформы (фото, голосовое, callback, start и др.). Вызывается до шагов и команд; `false` — передать запрос обычному конвейеру                                                                                                                                                 |
+| removeEvent              | eventType: TEventType                                                                                                                                                    | Bot                            | Удаление всех обработчиков события                                                                                                                                                                                                                                                                |
+| clearEvents              | -                                                                                                                                                                        | Bot                            | Удаление всех событийных обработчиков                                                                                                                                                                                                                                                             |
+| removeCommand            | commandName: string                                                                                                                                                      | Bot                            | Удаление команды по имени                                                                                                                                                                                                                                                                         |
+| clearCommands            | -                                                                                                                                                                        | Bot                            | Удаление всех команд                                                                                                                                                                                                                                                                              |
+| addStep                  | stepName: string, handler: IStepParam['cb']                                                                                                                              | Bot                            | Регистрация шага (цепочки диалога)                                                                                                                                                                                                                                                                |
+| removeStep               | stepName: string                                                                                                                                                         | Bot                            | Удаление шага по имени                                                                                                                                                                                                                                                                            |
+| clearSteps               | -                                                                                                                                                                        | Bot                            | Удаление всех шагов и реестра форм (`startForm` после этого вернёт `false`)                                                                                                                                                                                                                       |
+| addForm                  | formName: string, options: IAddFormOptions                                                                                                                               | Bot                            | Регистрация многошаговой формы: варианты-кнопки, пропуск, проверка и преобразование ответа, выход по чужой кнопке, возврат к предыдущему полю (опция `back`: реплика-триггер `back.command` или кнопка вопроса `back.text`), предел попыток ввода (`maxAttempts`) с веткой отказа (`onExhausted`) |
+| startForm                | ctx: BotController, formName: string, context?: TFormContext                                                                                                             | boolean                        | Запуск формы: первый вопрос с кнопками; `context` доступен в `prompt` и `onComplete`                                                                                                                                                                                                              |
+| removeForm               | formName: string                                                                                                                                                         | Bot                            | Удаление формы и всех её шагов                                                                                                                                                                                                                                                                    |
+| use                      | fn: MiddlewareFn \| platform: TAppType, fn: MiddlewareFn \| plugin: TPlugin                                                                                              | Bot                            | Подключение middleware или плагина                                                                                                                                                                                                                                                                |
+| clearUse                 | -                                                                                                                                                                        | Bot                            | Удаление всех платформ, плагинов и middleware                                                                                                                                                                                                                                                     |
+| setCustomCommandResolver | resolver: TCommandResolver                                                                                                                                               | Bot                            | Установка кастомного резолвера команд                                                                                                                                                                                                                                                             |
+| setCommandGroupMode      | mode: TCommandGroupMode                                                                                                                                                  | Bot                            | Режим группировки RegExp                                                                                                                                                                                                                                                                          |
+| setPlatformResolver      | resolver: TPlatformResolver                                                                                                                                              | Bot                            | Установка функции определения платформы                                                                                                                                                                                                                                                           |
+| setLogger                | logger: ILogger \| null                                                                                                                                                  | Bot                            | Установка кастомного логгера (null — отключить)                                                                                                                                                                                                                                                   |
+| onTurn                   | hooks: ITurnHooks (`{ beforeTurn?, afterHandler?, afterResponse?, afterSave? }`)                                                                                         | () => void                     | Хуки вокруг всего turn: до/после handler'а, формирования ответа и сохранения. Возвращает идемпотентную отписку; ошибка хука не влияет на ответ                                                                                                                                                    |
+| beforeCommand            | check: TBeforeCommandCb, platform?: string                                                                                                                               | () => void                     | Проверка после выбора команды, до callback и action; только true разрешает запуск. Отказ завершает обработку без fallback.                                                                                                                                                                        |
+| getAppContext            | -                                                                                                                                                                        | AppContext                     | Получение контекста приложения                                                                                                                                                                                                                                                                    |
+| setContent               | content: TBotContent (`object \| string \| null`)                                                                                                                        | void                           | Установка содержимого запроса (для тестирования)                                                                                                                                                                                                                                                  |
+| run                      | appType?: TAppType \| null, content?: string \| object \| null, auth?: TBotAuth, clientIp?: string                                                                       | Promise\<TRunResult\>          | Обработка входящего запроса. Все параметры имеют дефолты (`null`), т.е. вызов без аргументов валиден. `clientIp` доступен middleware через `controller.platformOptions.clientIp` (например, `ipFilter`)                                                                                           |
+| webhookHandle            | req: IncomingMessage, res: ServerResponse, responseCb?: TBotResponseCb                                                                                                   | Promise\<void\>                | Обработчик HTTP-запроса (для Express/Fastify интеграции)                                                                                                                                                                                                                                          |
+| webhookEvent             | data: string \| Buffer \| object \| null, headers?: Record\<string, unknown\>, clientIp?: string, options?: IWebhookEventOptions (`{ method?, url? }`)                   | Promise\<IWebhookEventResult\> | Обработка события serverless-платформы (Yandex Cloud Functions, AWS Lambda) с проверкой подписи вебхука. С `options` включает ingress (`handleIngress`): form-urlencoded, GET-challenge, подпись по байтам. Возвращает `{ statusCode, body, headers? }`                                           |
+| start                    | hostname?: string, port?: number, responseCb?: TBotResponseCb                                                                                                            | Server                         | Запуск HTTP-сервера (возвращает экземпляр Server)                                                                                                                                                                                                                                                 |
+| startPolling             | options?: IPollingOptions (`{ platforms?: TAppType[] }`)                                                                                                                 | Promise\<void\>                | Запуск long polling (Telegram, VK, MAX) вместо вебхука. Промис выполняется после остановки; отклоняется, если ни один адаптер не поддерживает polling, начат close() или все платформы не смогли получать обновления (невалидный токен и т.п.)                                                    |
+| stopPolling              | -                                                                                                                                                                        | Promise\<void\>                | Остановка long polling: обрывает текущие запросы обновлений и ждёт обработки уже полученных                                                                                                                                                                                                       |
+| connect                  | -                                                                                                                                                                        | Promise\<boolean\>             | Подключение к БД и `ensureSchema()` без входящего запроса (cron, скрипты); после него `close()` закрывает БД                                                                                                                                                                                      |
+| close                    | -                                                                                                                                                                        | Promise\<void\>                | Остановка приёма запросов и polling, drain принятых операций и async responseCb, ожидание destroy плагинов и закрытие БД; повторный запуск требует нового Bot                                                                                                                                     |
+| send                     | userId: string \| number, controllerOrText: BotController \| string \| ISendMessage, platform: TAppType                                                                  | Promise\<unknown \| boolean\>  | Отправка сообщения пользователю первым (Telegram, VK, MAX, Viber). `false` — не доставлено (ошибка API, сеть, таймаут) или платформа без рассылок; иначе `'ok'`                                                                                                                                   |
+| broadcast                | userIds: (string \| number)[], message: string \| ISendMessage \| ((userId) => BotController \| string \| ISendMessage), platform: TAppType, options?: IBroadcastOptions | Promise\<IBroadcastResult\>    | Рассылка многим получателям с лимитом платформы; `{ sent, failed }` и `onResult(userId, ok)` по каждому                                                                                                                                                                                           |
+| sendTo                   | destinationOrController: IMessageDestination \| BotController, controllerOrText: BotController \| string \| ISendMessage, options?: ISendToOptions                       | Promise\<IMessageRef \| null\> | Отправка по адресу (чат/группа/тред/личный диалог) с возвратом ссылки на сообщение; `null` — адаптер не подключён, отправка отклонена или адаптер не вернул идентификатор сообщения                                                                                                               |
+| replyTo                  | ref: IMessageRef, controllerOrText: BotController \| string \| ISendMessage                                                                                              | Promise\<IMessageRef \| null\> | Ответ по ссылке на сообщение; цитирование зависит от возможностей адаптера                                                                                                                                                                                                                        |
+| editMessage              | ref: IMessageRef, controllerOrText: BotController \| string \| ISendMessage                                                                                              | Promise\<IMessageRef \| null\> | Редактирование доставленного сообщения; возможности определяет адаптер. Неподдерживающий адаптер бросает `BotUnsupportedError`                                                                                                                                                                    |
+| deleteMessage            | ref: IMessageRef                                                                                                                                                         | Promise\<boolean\>             | Удаление доставленного сообщения. Неподдерживающий адаптер бросает `BotUnsupportedError`                                                                                                                                                                                                          |
+| ephemeral                | destinationOrController: IMessageDestination \| BotController, controllerOrText: BotController \| string \| ISendMessage                                                 | Promise\<unknown \| boolean\>  | Скрытое (ephemeral) сообщение, видимое только получателю. Операция платформ с capability `sendEphemeral`; без неё бросает `BotUnsupportedError` — публичной замены нет                                                                                                                            |
+| typing                   | destinationOrController: IMessageDestination \| BotController                                                                                                            | Promise\<boolean\>             | Показ «печатает» в чате (Telegram `sendChatAction`, VK `messages.setActivity`, MAX `/chats/{id}/actions`). `false` — платформа не умеет или отказала; метод не бросает                                                                                                                            |
+| streaming                | destinationOrController: IMessageDestination \| BotController, options?: IStreamingReplyOptions                                                                          | StreamingReply                 | Обновляемый ответ: один пост + правки вместо потока сообщений, «печатает» до первого поста, отмена через AbortSignal/`stop()`, финализация `finish()`                                                                                                                                             |
 
 `responseCb` в `webhookHandle` и `start` может быть асинхронным: фреймворк обрабатывает
 отказ возвращённого промиса, а `close()` дожидается завершения отправки.
 Синхронные возвращаемые значения колбэка не используются.
+
+Не-POST запросы на встроенный вебхук (`webhookHandle`/`start`) отвечают `404`:
+GET-пробы мониторинга и health-check сторонних систем получают честный «метод не
+поддерживается» вместо ошибки разбора тела. GET-challenge (подтверждение вебхука
+Slack и подобных) обрабатывается только ingress-путём — `handleIngress` адаптера
+или `webhookEvent` с опцией `{ method, url }`.
+
+#### Проверка выбранной команды: `beforeCommand`
+
+`bot.beforeCommand(check, platform?)` принимает `TBeforeCommandCb`:
+`(controller, commandName) => boolean | Promise<boolean>` и возвращает `() => void` для отписки.
+Команда определяется один раз; проверка предшествует callback и `action()`.
+Отказ или ошибка останавливают обработку без fallback. Синхронная проверка не создаёт промис.
+Полный контракт и готовая политика `commandPermissionGuard` — [middleware](middleware.md#проверки-перед-командами-beforecommand).
+
+#### Хуки вокруг turn: `onTurn`
+
+`bot.onTurn(hooks)` подписывает на стадии обработки запроса, которые недоступны обычному middleware. Хуки одной
+стадии выполняются в порядке регистрации; синхронный хук не создаёт промис, асинхронный дожидается завершения.
+Ошибка хука логируется и не влияет на ответ. Возвращается идемпотентная отписка.
+
+```ts
+const off = bot.onTurn({
+    beforeTurn: (ctx) => {}, // userData загружены, NLU/middleware ещё не выполнялись
+    afterHandler: (ctx) => {}, // handler завершён: ctx.outcome — ok/skipped/error, ctx.error
+    afterResponse: (ctx) => {}, // ответ адаптера сформирован: ctx.content
+    afterSave: (ctx) => {}, // состояние сохранено, очередь ещё не освобождена
+});
+```
+
+Состав подписок фиксируется на входе turn: `onTurn`/отписка во время обработки действуют со следующего
+запроса, начатый turn завершает стадии прежним набором. Для служебного события без `addEvent`
+(`eventHandlersOnly`) хуки получают сокращённый turn без middleware и userData:
+`beforeTurn → afterHandler(skipped) → afterResponse('ok') → afterSave(skipped)`.
+
+Контекст содержит `stage`, `controller`, `platform`, `conversationKey` и `durationMs`; поля `outcome`, `error`,
+`content` зависят от стадии. Подробное описание гарантий и порядка — в [middleware.md](middleware.md#хуки-вокруг-всего-turn).
 
 #### Сообщения вне ответа: `send`, `broadcast`, `connect`
 
@@ -246,11 +285,14 @@ await bot.deleteMessage(ref);
 
 #### Скрытые (ephemeral) ответы: `ephemeral`
 
-Slack-style ephemeral — сообщение, которое видит только его получатель, а не весь канал
-(Discord interaction followup с флагом `EPHEMERAL`). Операция существует только на платформах
-с нативной скрытостью: адаптер реализует capability `sendEphemeral`. Встроенные адаптеры её не
-реализуют — у Telegram, VK, MAX, Viber и голосовых платформ нет такого API; контракт предназначен
-для пользовательских адаптеров (см. [адаптер платформы](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter)).
+Сообщение, которое видит только его получатель, а не весь канал (Slack-style ephemeral,
+Discord interaction followup с флагом `EPHEMERAL`). Операция существует на платформах
+с нативной скрытостью: адаптер реализует capability `sendEphemeral`. Встроенный Telegram
+поддерживает её с Bot API 10.2 (поле параметров — с 10.3) — для текста и inline-клавиатуры (`sendMessage` с
+`ephemeral_message_parameters`); альбомы/карточки и звуки скрыто не отправляются, а не
+уходят публично. VK, MAX, Viber и голосовые платформы такого API не имеют; для них
+контракт предназначен пользовательским адаптерам (см.
+[адаптер платформы](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter)).
 
 ```ts
 // Проактивное скрытое сообщение автору запроса в общем канале.
@@ -267,10 +309,15 @@ bot.addCommand('secret', ['секрет'], (_, ctx) => {
 - Платформа без capability: `bot.ephemeral()` бросает `BotUnsupportedError` — скрытый ответ
   сознательно НЕ заменяется публичным, молчаливая деградация видимости была бы утечкой. Если
   публичная отправка допустима, вызовите `bot.sendTo()` сами.
-- Флаг `platformOptions.ephemeral` на пути синхронного ответа работает иначе: отказать платформе
-  нельзя (вебхук ждёт корректное тело), поэтому адаптер без capability отвечает публично, а ядро
-  пишет предупреждение в лог — один раз на платформу за жизнь процесса. Не передавайте через флаг
-  чувствительные данные на платформе без `sendEphemeral`.
+- Флаг `platformOptions.ephemeral` на пути синхронного ответа: адаптер с capability отправляет
+  ответ скрыто; без capability отказать платформе нельзя (вебхук ждёт корректное тело), поэтому
+  ответ уходит публично, а ядро пишет предупреждение в лог — один раз на платформу за жизнь
+  процесса. Не передавайте через флаг чувствительные данные на платформе без `sendEphemeral`.
+- Telegram при флаге и карточках/звуках не отправляет их публично: ответ помечается
+  недоставленным (`sendFailed`), а причина пишется в лог.
+- Поля `ephemeral_message_parameters` (`receiver_user_id`, `callback_query_id`,
+  `replace_callback_query_message`) описаны типом `ITelegramEphemeralMessageParameters`
+  из `umbot/plugins`; он же — в `ITelegramParams` для прямых вызовов `TelegramRequest`.
 
 #### Typing и обновляемый ответ: `typing`, `streaming`
 
@@ -518,12 +565,25 @@ run(
 платформы из запроса (например, Алиса присылает их в `request.nlu`); если платформа NLU не
 предоставляет, данные можно заполнить вручную через `setNlu()`.
 
-Все методы извлечения сущностей возвращают объект единой формы:
+Все методы извлечения сущностей возвращают дискриминируемый union: при `status: false`
+поля `result` не существует, поэтому код с проверкой `status` получает непустой результат.
 
 ```ts
-interface INluResult<T = object> {
-    status: boolean; // найдено ли хотя бы одно значение
-    result: T | null; // найденные значения (null, если ничего не найдено)
+interface INluResultFound<T = object> {
+    readonly status: true;
+    readonly result: T; // найденные значения
+}
+
+interface INluResultNotFound {
+    readonly status: false;
+}
+
+type INluResult<T = object> = INluResultFound<T> | INluResultNotFound;
+
+// Пример: до union приходилось писать res.result?.[0] даже после проверки статуса
+const res = Nlu.getLink(text);
+if (res.status) {
+    console.log(res.result[0]); // result есть только у найденного варианта
 }
 ```
 
@@ -562,22 +622,22 @@ interface INluResult<T = object> {
 
 Работают с произвольным текстом и не требуют данных от платформы:
 
-| Метод        | Параметры     | Возвращаемое значение          | Описание                      |
-| ------------ | ------------- | ------------------------------ | ----------------------------- |
-| Nlu.getLink  | query: string | INluResult\<string[] \| null\> | Извлечение ссылок из текста   |
-| Nlu.getPhone | query: string | INluResult\<string[] \| null\> | Извлечение телефонных номеров |
-| Nlu.getEMail | query: string | INluResult\<string[] \| null\> | Извлечение email-адресов      |
+| Метод        | Параметры     | Возвращаемое значение  | Описание                      |
+| ------------ | ------------- | ---------------------- | ----------------------------- |
+| Nlu.getLink  | query: string | INluResult\<string[]\> | Извлечение ссылок из текста   |
+| Nlu.getPhone | query: string | INluResult\<string[]\> | Извлечение телефонных номеров |
+| Nlu.getEMail | query: string | INluResult\<string[]\> | Извлечение email-адресов      |
 
 ```ts
 const fio = this.nlu.getFio();
 if (fio.status) {
-    this.text = `Приятно познакомиться, ${fio.result?.[0]?.first_name}!`;
+    this.text = `Приятно познакомиться, ${fio.result[0]?.first_name}!`;
 }
 
 // Статические методы — для текста без данных платформы
 const phones = Nlu.getPhone(this.userCommand || '');
 if (phones.status) {
-    this.userData.phone = phones.result?.[0];
+    this.userData.phone = phones.result[0];
 }
 ```
 
@@ -729,8 +789,11 @@ bot.addCommand('weather', [...weather.slots], (_, ctx) => {
 Декларативная обработка не-текстовых апдейтов — аналог `bot.on(':photo')` в Telegram-фреймворках, но для всех подключённых платформ сразу. Адаптер определяет тип события и записывает его в `controller.eventType`; обработчики `addEvent` вызываются **до** шагов и команд.
 
 ```ts
-// Универсальные события (TEventType):
-type TEventType =
+// Стандартный переносимый перечень (TStandardEventType). Полный TEventType открыт
+// для расширения: пакет адаптера добавляет свои события декларацией
+// `declare module 'umbot'` (реестр IEventTypeRegistry) — без правки ядра.
+// Разбор и примеры — в «Адаптере платформ», раздел «Расширяемые события».
+type TStandardEventType =
     | 'message' // текстовое сообщение (значение по умолчанию)
     | 'photo'
     | 'voice'
@@ -750,11 +813,11 @@ type TEventType =
     | 'rating'; // результат оценки (SmartApp)
 
 // Валидаторы событийного слоя (экспорт из 'umbot'):
-const ALL_EVENT_TYPES: readonly TEventType[]; // перечень всех 17 универсальных событий
-function isEventType(event: string): event is TEventType; // true, если имя события известно фреймворку
+const ALL_EVENT_TYPES: readonly TStandardEventType[]; // стандартный переносимый перечень
+function isEventType(event: string): event is TEventType; // true, если имя известно ядру или адаптерам
 ```
 
-Поддержка объявляется самим адаптером (поле `supportedEvents`): Telegram — медиа/callback/inline/edited/каналы/start; VK — message/callback/start; MAX — message/callback/start/edited; Viber — медиа-типы/start/subscribed/unsubscribed; Алиса — message/auth; SmartApp — message/start/rating; Маруся — message/auth. Обработчик просто не вызывается там, где событие физически невозможно — мультиплатформенный бот не ломается. Кастомная платформа (`BasePlatform`) объявляет собственный `supportedEvents` и автоматически участвует в валидации: `bot.addEvent` предупреждает, если событие не поддерживает ни один подключённый адаптер (обработчик при этом регистрируется и заработает после подключения нужной платформы).
+Поддержка объявляется самим адаптером (поле `supportedEvents`): Telegram — медиа/callback/inline/edited/каналы/start; VK — message/callback/start; MAX — message/callback/start/edited; Viber — медиа-типы/start/subscribed/unsubscribed; Алиса — message/auth; SmartApp — message/start/rating; Маруся — message/auth. Обработчик просто не вызывается там, где событие физически невозможно — мультиплатформенный бот не ломается. Кастомная платформа (`BasePlatform`) объявляет собственный `supportedEvents` и автоматически участвует в валидации: `bot.addEvent` предупреждает, если событие не поддерживает ни один подключённый адаптер (обработчик при этом регистрируется и заработает после подключения нужной платформы). Событие, объявленное пакетом адаптера через реестр `IEventTypeRegistry`, типизируется в `bot.addEvent` и `controller.eventType` наравне со стандартными.
 
 Служебные события `message_edited` MAX и `unsubscribed` Viber вызывают только
 обработчики `addEvent`. Если обработчиков нет, событие сразу подтверждается.
@@ -995,11 +1058,13 @@ bot.addAction('buy', async (_, ctx) => {
 sendDocument(ctx: BotController, file: TOutgoingDocument): Promise<boolean>
 ```
 
-`TOutgoingDocument` — один из источников `{ path }`, `{ url, size }` (обязателен фактический
-размер) или `{ buffer, filename }`, плюс необязательные `caption` и `cache: false`. Telegram,
+`TOutgoingDocument` — один из источников `{ path }`, `{ url, size, allowPrivateHosts? }`
+(обязателен фактический размер) или `{ buffer, filename }`, плюс необязательные `caption`
+и `cache: false`. Telegram,
 VK и MAX загружают файл и кэшируют выданный токен в таблице `DocumentTokens`, поэтому
 повторная отправка того же файла не грузит его заново (нужен DB-адаптер; без него отправка
-работает, кэша нет). Viber принимает только публичный URL с размером — `path`/`buffer`
+работает, кэша нет). Строка кэша живёт 30 суток и удаляется TTL-политикой адаптера; затем
+файл загружается заново. Viber принимает только публичный URL с размером — `path`/`buffer`
 дают `BotUnsupportedError`; голосовые платформы и фасады без этого метода — тоже
 `BotUnsupportedError`, а не молчаливый пропуск. Предел файла — 50 МБ. `url` скачивается на
 стороне бота: передавайте только доверенные адреса.
@@ -1690,7 +1755,7 @@ interface IPlugin {
 
 // Функция-плагин (рекомендуется)
 interface IPluginFn {
-    (appContext: AppContext, bot: Bot): void | ((bot: Bot) => void);
+    (appContext: AppContext, bot: Bot): void | ((bot: Bot) => void | Promise<void>);
     isPlugin: boolean; // ОБЯЗАТЕЛЬНО: myPlugin.isPlugin = true;
 }
 ```
@@ -1702,8 +1767,9 @@ interface IPluginFn {
 >
 > const myPlugin = createPlugin((appContext, bot) => {
 >     // логика инициализации
->     return () => {
->         // логика очистки при уничтожении
+>     return async () => {
+>         // логика очистки при уничтожении; может быть асинхронной —
+>         // bot.close() дожидается промиса, как и асинхронного destroy()
 >     };
 > });
 > bot.use(myPlugin);
@@ -1738,11 +1804,14 @@ interface IPluginFn {
 ### Загрузка вложений и редиректы
 
 `IAttachment.download(options?: IAttachmentDownloadOptions): Promise<Buffer | null>`
-принимает `maxBytes`, `timeoutMs` и `allowRedirectHosts?: readonly string[]`.
-Экспортируемый `downloadAttachmentFile(appContext, url, options?, requestInit?)`
-использует ту же политику: исходный host:port по умолчанию, явный список целей CDN,
-не более трёх переходов, общий тайм-аут, без понижения HTTPS. Telegram-файлы и
-URL исходящих документов не следуют редиректам. [Полный контракт](http-client.md#редиректы-при-загрузке-вложений).
+принимает `maxBytes`, `timeoutMs`, `allowRedirectHosts?: readonly string[]` и
+`allowPrivateHosts?: boolean`. По умолчанию загрузка с приватных и зарезервированных
+адресов запрещена (SSRF: ссылка приходит из payload вебхука); `allowPrivateHosts: true`
+разрешает внутренний файловый сервис. Экспортируемый
+`downloadAttachmentFile(appContext, url, options?, requestInit?)` использует ту же политику:
+исходный host:port по умолчанию, явный список целей CDN, не более трёх переходов, общий
+тайм-аут, без понижения HTTPS. Telegram-файлы и URL исходящих документов не следуют
+редиректам. [Полный контракт](http-client.md#редиректы-при-загрузке-вложений).
 
 ## Диагностика
 
@@ -1948,11 +2017,11 @@ protected getUniqueKeys(): string[] {
 (до 3.1.4 поиск шёл только по `userId`, и такие пользователи делили одну запись). `FileAdapter` хранит строки под
 ключом `<platform>:<userId>` и сам переносит строки прежнего формата при первом обращении.
 
-Создавать таблицы вручную не нужно. Описание всех встроенных таблиц (поля, ключи, индексы) экспортируется как
-`DB_TABLES_SCHEMA` и после подключения передаётся DB-адаптеру в `ensureSchema()`: `FileAdapter` создаёт файлы сам,
-`MongoAdapter` создаёт индексы (`{ userId, platform }`, `{ platform, path }`; коллекции MongoDB создаёт при первой
-записи), SQL-адаптер обязан создать таблицы (см.
-[спецификацию внешних адаптеров](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/external-db-adapter-spec)).
+Создавать таблицы вручную не нужно. Описание всех встроенных таблиц (поля, ключи, индексы, TTL) экспортируется как
+`DB_TABLES_SCHEMA` и после подключения передаётся DB-адаптеру в `ensureSchema()`: `FileAdapter` создаёт файлы сам
+и удаляет устаревшие строки TTL-таблиц, `MongoAdapter` создаёт индексы (`{ userId, platform }`, `{ platform, path }`)
+и TTL-индекс по `table.ttl` (коллекции MongoDB создаёт при первой записи), SQL-адаптер обязан создать таблицы
+(см. [спецификацию внешних адаптеров](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/external-db-adapter-spec)).
 
 ### Таблица: `ImageTokens`
 
@@ -1981,10 +2050,15 @@ protected getUniqueKeys(): string[] {
 Кэш исходящих документов (`sendDocument`): ключ — sha256 от платформы, получателя, имени и
 содержимого файла, поэтому повторная отправка того же файла не загружает его заново.
 
-| Поле    | Тип    | Описание                                            |
-| ------- | ------ | --------------------------------------------------- |
-| `id`    | string | Хэш содержимого файла (primary key)                 |
-| `token` | string | Токен вложения платформы (file_id/attachment/token) |
+| Поле        | Тип             | Описание                                            |
+| ----------- | --------------- | --------------------------------------------------- |
+| `id`        | string          | Хэш содержимого файла (primary key)                 |
+| `token`     | string          | Токен вложения платформы (file_id/attachment/token) |
+| `expiresAt` | Date/ISO-строка | Момент, после которого токен не используется        |
+
+Запись живёт 30 суток: после этого документ загружается заново.
+MongoDB удаляет устаревшие строки TTL-индексом, FileAdapter — при обращении к таблице;
+остальные адаптеры получают `ttl` в описании схемы и могут настроить очистку сами.
 
 Модель `DocumentTokens` не экспортируется: кэш ведётся фреймворком автоматически, а
 описание таблицы для DB-адаптеров есть в `DB_TABLES_SCHEMA`.
@@ -2129,6 +2203,16 @@ import {
     IMenuScreen,
     IMenuButton,
     IDbTableSchema,
+    ITurnHooks,
+    ITurnHookContextBase,
+    IBeforeTurnContext,
+    IAfterHandlerContext,
+    IAfterResponseContext,
+    IAfterSaveContext,
+    TTurnHookContext,
+    TTurnStage,
+    TTurnOutcome,
+    INluProviderContext,
     Request,
     IRequestSend,
 } from 'umbot';
@@ -2180,11 +2264,50 @@ import {
     RateLimitQueueOverflowError,
     authGuard,
     permissionGuard,
+    commandPermissionGuard,
     permissionMap,
     requestId,
     maintenance,
     ipFilter,
 } from 'umbot/middleware';
+
+// Дополнительные плагины — история сообщений и LLM-коннектор (opt-in)
+import {
+    createMessageHistory,
+    MemoryMessageHistoryStore,
+    DbMessageHistoryStore,
+    MESSAGE_HISTORY_TABLE,
+    createLlmConnector,
+    LlmError,
+} from 'umbot/extPlugins';
+import type {
+    IMessageHistory,
+    IMessageHistoryOptions,
+    IMessageHistoryStore,
+    IHistoryScope,
+    IHistoryMessage,
+    IHistoryPage,
+    IHistoryListOptions,
+    IHistoryAppend,
+    IHistoryPatch,
+    IHistoryTrimPolicy,
+    THistoryRole,
+    THistoryTarget,
+    IMemoryMessageHistoryStoreOptions,
+    IDbMessageHistoryStoreOptions,
+    ILlmConnector,
+    ILlmConnectorOptions,
+    ILlmProvider,
+    ILlmRequest,
+    ILlmResponse,
+    ILlmMessage,
+    ILlmTool,
+    ILlmToolDefinition,
+    ILlmCompleteOptions,
+    ILlmRetryOptions,
+    TLlmRole,
+    TLlmErrorKind,
+} from 'umbot/extPlugins';
 
 // Утилиты (Text доступен и из 'umbot')
 import { loadEnvFile } from 'umbot/utils';

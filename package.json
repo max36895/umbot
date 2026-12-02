@@ -63,6 +63,9 @@
             "plugins": [
                 "./dist/plugins.d.ts"
             ],
+            "extPlugins": [
+                "./dist/extPlugins.d.ts"
+            ],
             "middleware": [
                 "./dist/middleware.d.ts"
             ],
@@ -87,6 +90,10 @@
         "./plugins": {
             "types": "./dist/plugins.d.ts",
             "default": "./dist/plugins.js"
+        },
+        "./extPlugins": {
+            "types": "./dist/extPlugins.d.ts",
+            "default": "./dist/extPlugins.js"
         },
         "./middleware": {
             "types": "./dist/middleware.d.ts",

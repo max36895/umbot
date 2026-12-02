@@ -10,6 +10,7 @@ import type {
     ISendToOptions,
 } from '../interfaces/IBot';
 import { BotBadRequestError, BotUnsupportedError } from './errors';
+import { escapeLogText } from './logText';
 import { StreamingReply, IStreamingReplyOptions } from './StreamingReply';
 
 /**
@@ -17,6 +18,71 @@ import { StreamingReply, IStreamingReplyOptions } from './StreamingReply';
  * а параллельность нужна, чтобы задержка сети не снижала его.
  */
 const BROADCAST_CONCURRENCY = 10;
+
+/**
+ * Поля `platformOptions`, которые перезаписывает проактивная отправка. После
+ * `bot.send(userId, ctx)`/`bot.sendTo(..., ctx)` контроллер текущего запроса
+ * должен вернуться к прежнему состоянию: иначе ответ turn'а не захватывает свой
+ * `sentMessageId` (`checkSendResult` не перезаписывает занятое поле), а
+ * `sendFailed` проактивной отправки красит ответ пользователю как недоставленный.
+ */
+interface IOutboundStateSnapshot {
+    sentMessageId: string | number | undefined;
+    sentMessageRef: Partial<IMessageRef> | undefined;
+    sendFailed: boolean | undefined;
+    emptyResponse: boolean | undefined;
+    responseSent: boolean | undefined;
+}
+
+/**
+ * Запоминает состояние отправки контроллера перед проактивной отправкой.
+ * @param controller Контроллер сообщения
+ * @returns Снимок полей
+ */
+function snapshotOutboundState(controller: BotController): IOutboundStateSnapshot {
+    const options = controller.platformOptions;
+    return {
+        sentMessageId: options.sentMessageId,
+        sentMessageRef: options.sentMessageRef,
+        sendFailed: options.sendFailed,
+        emptyResponse: options.emptyResponse,
+        responseSent: options.responseSent,
+    };
+}
+
+/**
+ * Возвращает контроллеру состояние, бывшее до проактивной отправки.
+ * @param controller Контроллер сообщения
+ * @param snapshot Снимок из {@link snapshotOutboundState}
+ */
+function restoreOutboundState(controller: BotController, snapshot: IOutboundStateSnapshot): void {
+    const options = controller.platformOptions;
+    if (snapshot.sentMessageId === undefined) {
+        delete options.sentMessageId;
+    } else {
+        options.sentMessageId = snapshot.sentMessageId;
+    }
+    if (snapshot.sentMessageRef === undefined) {
+        delete options.sentMessageRef;
+    } else {
+        options.sentMessageRef = snapshot.sentMessageRef;
+    }
+    if (snapshot.sendFailed === undefined) {
+        delete options.sendFailed;
+    } else {
+        options.sendFailed = snapshot.sendFailed;
+    }
+    if (snapshot.emptyResponse === undefined) {
+        delete options.emptyResponse;
+    } else {
+        options.emptyResponse = snapshot.emptyResponse;
+    }
+    if (snapshot.responseSent === undefined) {
+        delete options.responseSent;
+    } else {
+        options.responseSent = snapshot.responseSent;
+    }
+}
 
 /**
  * Колбек создания контроллера: класс контроллера приложения (`Bot.#getBotController`,
@@ -31,8 +97,8 @@ export interface IOutboundSenderHooks {
  * Проактивные исходящие сообщения: отправка пользователю (`Bot.send`) и рассылка
  * (`Bot.broadcast`) через адаптер платформы с учётом её лимита отправок (sendLimit).
  *
- * Внутренний класс ядра: вызывается из `Bot.send`/`Bot.broadcast`.
- * @internal
+ * Внутренний класс ядра: создаётся только `Bot` и передаётся в `StreamingReply`,
+ * поэтому его тип виден в публичных декларациях.
  */
 export class OutboundSender {
     readonly #appContext: AppContext;
@@ -93,16 +159,30 @@ export class OutboundSender {
             typeof controllerOrText === 'object' && !('platformOptions' in controllerOrText)
                 ? this.#buildMessage(controllerOrText)
                 : controllerOrText;
+        // Контроллер текущего запроса после send() продолжает turn: его поля
+        // отправки (sentMessageId, sendFailed) не должны описывать проактивную
+        // отправку — их читает ответ turn'а и MessageHistory.
+        const controller =
+            typeof message === 'object' && message !== null && 'platformOptions' in message
+                ? (message as BotController)
+                : null;
+        const snapshot = controller ? snapshotOutboundState(controller) : null;
         const diagnostics = this.#appContext.diagnostics;
-        if (diagnostics) {
-            return diagnostics.operation(
-                platform,
-                userId,
-                () => adapter.send(userId, message),
-                typeof message === 'object' ? diagnostics.host(message) : undefined,
-            );
+        try {
+            if (diagnostics) {
+                return await diagnostics.operation(
+                    platform,
+                    userId,
+                    () => adapter.send(userId, message),
+                    typeof message === 'object' ? diagnostics.host(message) : undefined,
+                );
+            }
+            return await adapter.send(userId, message);
+        } finally {
+            if (controller && snapshot) {
+                restoreOutboundState(controller, snapshot);
+            }
         }
-        return adapter.send(userId, message);
     }
 
     /**
@@ -149,7 +229,8 @@ export class OutboundSender {
                     }
                 } catch (e) {
                     this.#appContext.logError(
-                        `Bot.broadcast(): не удалось отправить сообщение пользователю "${userId}": ${(e as Error).message}`,
+                        // Идентификатор из payload: перенос строки не должен подменять строки лога.
+                        `Bot.broadcast(): не удалось отправить сообщение пользователю "${escapeLogText(userId)}": ${(e as Error).message}`,
                         { error: e },
                     );
                 }
@@ -158,7 +239,8 @@ export class OutboundSender {
                     await options.onResult?.(userId, ok);
                 } catch (e) {
                     this.#appContext.logError(
-                        `Bot.broadcast(): ошибка в onResult для пользователя "${userId}": ${(e as Error).message}`,
+                        // Идентификатор из внешнего списка: перенос строки не должен подменять строки лога.
+                        `Bot.broadcast(): ошибка в onResult для пользователя "${escapeLogText(userId)}": ${(e as Error).message}`,
                         { error: e },
                     );
                 }
@@ -265,6 +347,9 @@ export class OutboundSender {
         }
         const controller = this.#buildMessage(controllerOrText);
         const platformOptions = controller.platformOptions;
+        // sendTo — проактивная отправка на чужом/текущем контроллере: после неё
+        // ответ исходного turn'а не должен видеть чужой sentMessageId/sendFailed.
+        const snapshot = snapshotOutboundState(controller);
         const previousChatId = platformOptions.chatId;
         const previousThreadId = platformOptions.threadId;
         const previousReplyTo = platformOptions.replyToMessageId;
@@ -305,7 +390,7 @@ export class OutboundSender {
             return this.#acceptSentReference(destination, controller, result);
         } finally {
             Object.assign(controller, { threadId: previousControllerThreadId });
-            delete platformOptions.sentMessageRef;
+            restoreOutboundState(controller, snapshot);
             if (previousChatId === undefined) {
                 delete platformOptions.chatId;
             } else {

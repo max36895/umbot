@@ -371,6 +371,25 @@ describe('Лимит рассылки и bot.broadcast', () => {
         expect(result).toEqual({ sent: ['2'], failed: ['1'] });
     });
 
+    it('broadcast: перевод строки в userId экранируется в логе onResult', async () => {
+        const { bot } = makeBot(okTelegram);
+        bot.use(new TelegramAdapter('1:t', { send_rate_limit: 1000 }));
+        const logError = jest.fn();
+        bot.setLogger({ log: () => {}, warn: () => {}, error: logError });
+
+        await bot.broadcast(['bad\nid'], 'Привет', T_TELEGRAM, {
+            onResult: () => {
+                throw new Error('сбой отметки');
+            },
+        });
+
+        const line = logError.mock.calls
+            .map((call) => String(call[0]))
+            .find((text) => text.includes('onResult'));
+        expect(line).toContain('bad\\u000aid');
+        expect(line).not.toContain('bad\nid');
+    });
+
     it('broadcast на неподключённую платформу — все в failed', async () => {
         const { bot } = makeBot(okTelegram);
         const warn = jest.fn();

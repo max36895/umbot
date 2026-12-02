@@ -3,11 +3,20 @@ import { IModelState, Model } from './db/Model';
 import type { IModelRules } from './interface';
 
 const RULES: IModelRules[] = [{ name: ['id', 'token'], type: 'string', max: 150 }];
-const LABELS = { id: 'ID hash', token: 'Platform token' };
+const LABELS = { id: 'ID hash', token: 'Platform token', expiresAt: 'Expires at' };
+
+/**
+ * Сколько живёт строка кэша. Через 30 суток документ загружается заново:
+ * платформа могла удалить вложение, а строка на каждый уникальный файл иначе
+ * копится в таблице бесконечно.
+ */
+export const DOCUMENT_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 export interface IDocumentModelState extends IModelState {
     id: string;
     token: string | null;
+    /** `string` — ISO-строка или метка поля в attributeLabels, `Date` — значение из Mongo. */
+    expiresAt: Date | string | null;
 }
 /**
  * Хранилище токенов исходящих документов.
@@ -20,6 +29,7 @@ export class DocumentTokens extends Model<IDocumentModelState> {
         super(appContext);
         this.state.id = id;
         this.state.token = null;
+        this.state.expiresAt = null;
     }
 
     get id(): string {
@@ -34,6 +44,24 @@ export class DocumentTokens extends Model<IDocumentModelState> {
     }
     set token(token: string) {
         this.state.token = token;
+    }
+
+    /**
+     * Момент, после которого токен не используется. Для MongoDB поле служит
+     * TTL-индексом, FileAdapter удаляет просроченные строки при обращении к
+     * таблице; остальные адаптеры хранят значение как есть.
+     */
+    get expiresAt(): Date | null {
+        const value = this.state.expiresAt;
+        if (value instanceof Date) {
+            return value;
+        }
+        const time = typeof value === 'string' || typeof value === 'number' ? value : null;
+        const date = time === null ? null : new Date(time);
+        return date && Number.isFinite(date.getTime()) ? date : null;
+    }
+    set expiresAt(expiresAt: Date | string | null) {
+        this.state.expiresAt = expiresAt;
     }
 
     protected getId(): 'id' {

@@ -4,6 +4,10 @@
  * Загрузка незакэшированной картинки или аудио — лишний вызов Bot API (POST /uploads):
  * он резервируется слотом лимита (consumeUploadRate), иначе рассылка медиа с лимитом
  * 30 сообщений/с удваивает число вызовов API и ловит 429.
+ *
+ * Fake timers: пауза лимита проверяется на управляемых часах. Реальные таймеры
+ * под нагрузкой машины смещали первый POST, и дельта между отправками падала
+ * ниже ожидаемой (известный класс машинозависимых падений, см. ackEarly).
  */
 import { Bot, BaseBotController, ISoundInfo } from '../../../src';
 import { MaxAdapter, MaxRequest, MaxSound, T_MAX_APP } from '../../../src/plugins';
@@ -35,8 +39,24 @@ function makeBot(): { bot: Bot; messageTimes: number[] } {
     return { bot, messageTimes };
 }
 
+/** Запускает send и прокручивает часы до его завершения (fake timers активны). */
+async function sendWithTime(
+    bot: Bot,
+    userId: number,
+    content: Parameters<Bot['send']>[1],
+): Promise<void> {
+    const pending = bot.send(userId, content, T_MAX_APP);
+    await jest.advanceTimersByTimeAsync(1000);
+    await pending;
+}
+
 describe('Лимит отправки MAX учитывает загрузку медиа', () => {
+    beforeEach(() => {
+        jest.useFakeTimers();
+    });
+
     afterEach(() => {
+        jest.useRealTimers();
         jest.restoreAllMocks();
     });
 
@@ -50,11 +70,11 @@ describe('Лимит отправки MAX учитывает загрузку м
         const plain = new BaseBotController(bot.getAppContext());
         plain.text = 'Просто текст';
 
-        await bot.send(1, withCard, T_MAX_APP);
-        await bot.send(3, plain, T_MAX_APP);
+        await sendWithTime(bot, 1, withCard);
+        await sendWithTime(bot, 3, plain);
 
         expect(messageTimes).toHaveLength(2);
-        // Слоты: сама отправка (100 мс) + 1 слот загрузки = не меньше ~200 мс
+        // Слоты: сама отправка (100 мс) + 1 слот загрузки = 200 мс на управляемых часах.
         expect((messageTimes[1] as number) - (messageTimes[0] as number)).toBeGreaterThanOrEqual(
             180,
         );
@@ -64,7 +84,7 @@ describe('Лимит отправки MAX учитывает загрузку м
         const { bot, messageTimes } = makeBot();
         jest.spyOn(MaxRequest.prototype, 'upload').mockResolvedValue({ token: 'audio-token' });
 
-        await bot.send(1, 'первая', T_MAX_APP);
+        await sendWithTime(bot, 1, 'первая');
         const ctx = new BaseBotController(bot.getAppContext());
         ctx.userId = 2;
         const soundInfo: ISoundInfo = {
@@ -73,7 +93,7 @@ describe('Лимит отправки MAX учитывает загрузку м
             sounds: [{ key: '#sound1#', path: '', sounds: ['/a.mp3'] }],
         };
         await MaxSound.soundProcessing(soundInfo, ctx);
-        await bot.send(3, 'вторая', T_MAX_APP);
+        await sendWithTime(bot, 3, 'вторая');
 
         expect(messageTimes).toHaveLength(2);
         expect((messageTimes[1] as number) - (messageTimes[0] as number)).toBeGreaterThanOrEqual(

@@ -81,6 +81,9 @@ import * as process from 'node:process';
 import { join } from 'node:path';
 import { rename, stat } from 'node:fs/promises';
 import { Diagnostics } from './utils/diagnostics/Diagnostics';
+import { CommandGuards } from './utils/CommandGuards';
+import type { TBeforeCommandCb } from './interfaces/ICommandGuard';
+import type { BotController } from '../controller/BotController';
 
 /**
  * Тип платформы: Автоопределение
@@ -229,6 +232,46 @@ function getDefaultAppMode(): TAppMode {
  * ```
  */
 export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
+    #commandGuards: CommandGuards | null = null;
+    #blockedCommands: WeakSet<BotController> | null = null;
+
+    /** Отмечает отказ, не удерживая завершённый запрос в памяти. @internal */
+    markCommandBlocked(controller: BotController): void {
+        (this.#blockedCommands ??= new WeakSet()).add(controller);
+    }
+
+    /** Итог проверки для хуков turn. @internal */
+    wasCommandBlocked(controller: BotController): boolean {
+        return this.#blockedCommands?.has(controller) ?? false;
+    }
+
+    /** Позволяет повторную проверку того же контроллера. @internal */
+    resetCommandBlocked(controller: BotController): void {
+        this.#blockedCommands?.delete(controller);
+    }
+
+    /** Реестр проверок выбранной команды; без подписчиков отсутствует. @internal */
+    get commandGuards(): CommandGuards | null {
+        return this.#commandGuards;
+    }
+
+    /** Подключает проверку команды и возвращает отписку. @internal */
+    addCommandGuard(handler: TBeforeCommandCb, platform?: string): () => void {
+        const registry = (this.#commandGuards ??= new CommandGuards());
+        const remove = registry.add(handler, platform);
+        return () => {
+            remove();
+            if (registry.size === 0 && this.#commandGuards === registry) {
+                this.#commandGuards = null;
+            }
+        };
+    }
+
+    /** Удаляет проверки вместе с остальными расширениями Bot. @internal */
+    clearCommandGuards(): void {
+        this.#commandGuards = null;
+    }
+
     /**
      * Список подключенных платформ
      */
@@ -378,6 +421,8 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
             deliveryDedupSize: DELIVERY_CACHE_SIZE,
             // 'text' — человекочитаемый вывод прежних версий; 'json' — для агрегаторов
             logFormat: 'text',
+            // 5000 — асинхронный NLU не должен держать turn дольше; 0 отключает таймаут
+            nluTimeoutMs: 5000,
             // «Печатает» показывает только разработчик (bot.typing/bot.streaming)
             autoTyping: false,
             error_log: join(process.cwd(), 'logs'),

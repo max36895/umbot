@@ -24,7 +24,8 @@
         "form-attempts": "node dist/skills/form-attempts/index.js",
         "typed-errors": "node dist/skills/typed-errors/index.js",
         "json-logs": "node dist/skills/json-logs/index.js",
-        "user-db": "node dist/skills/userDbConnect/index.js"
+        "user-db": "node dist/skills/userDbConnect/index.js",
+        "llm-agent": "node dist/skills/llmAgent/index.js"
     },
     "repository": {
         "type": "git",

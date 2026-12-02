@@ -83,6 +83,22 @@ describe('Ключ разговорной сессии: пользователь
         await removeTestDir(dir);
     });
 
+    it('читает старую строковую запись при числовом ID платформы', async () => {
+        const adapter = bot.getAppContext().database.adapter!;
+        const select = jest.spyOn(adapter, 'select').mockResolvedValueOnce({
+            status: true,
+            data: { userId: '42', platform: 'telegram', meta: '{}', data: '{"saved":17}' },
+        });
+        let saved: unknown;
+        bot.addCommand('read', ['read'], (_, ctx) => {
+            saved = ctx.userData.saved;
+            ctx.text = 'ok';
+        });
+        await bot.run('telegram', tgUpdate({ chatId: 42, text: 'read' }));
+        expect(select.mock.calls[0]?.[1]).toEqual({ userId: '42', platform: 'telegram' });
+        expect(saved).toBe(17);
+    });
+
     it('шаг в группе A не съедает сообщение из группы B', async () => {
         await bot.webhookEvent(
             JSON.stringify(tgUpdate({ chatId: -1001, text: 'старт', updateId: 1 })),

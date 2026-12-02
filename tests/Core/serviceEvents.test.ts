@@ -4,7 +4,8 @@
  * доходит только до `addEvent` и не запускает команды/fallback.
  */
 import { Bot, BotController } from '../../src';
-import { BasePlatformAdapter, TEventType } from '../../src/plugins';
+import { BasePlatformAdapter, FileAdapter, TEventType } from '../../src/plugins';
+import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
 interface IServiceQuery {
     kind: 'message' | 'edited';
@@ -101,6 +102,47 @@ describe('eventHandlersOnly: служебные события', () => {
             expect(command).toHaveBeenCalledTimes(1);
         } finally {
             await bot.close();
+        }
+    });
+
+    it('хук получает сокращённый turn без middleware и обращений к БД', async () => {
+        const tempDir = createTestDir('serviceEvents');
+        const bot = new Bot();
+        bot.setAppConfig({ isLocalStorage: false, json: tempDir });
+        bot.setLogger({ log: () => {}, warn: () => {}, error: () => {} });
+        const adapter = new FileAdapter();
+        bot.use(adapter);
+        bot.use(new ServiceAdapter());
+        const select = jest.spyOn(adapter, '_select');
+        const insert = jest.spyOn(adapter, '_insert');
+        const update = jest.spyOn(adapter, '_update');
+        const middleware = jest.fn();
+        bot.use(async (_ctx, next) => {
+            middleware();
+            await next();
+        });
+        const command = jest.fn();
+        bot.addCommand('edited_command', ['edited text'], command);
+        const stages: string[] = [];
+        bot.onTurn({
+            beforeTurn: () => stages.push('before'),
+            afterHandler: (ctx) => stages.push(`handler:${ctx.outcome}`),
+            afterResponse: (ctx) => stages.push(`response:${ctx.outcome}`),
+            afterSave: (ctx) => stages.push(`save:${ctx.outcome}`),
+        });
+        try {
+            await bot.connect();
+            await expect(bot.run('service', editedQuery)).resolves.toBe('ok');
+
+            expect(stages).toEqual(['before', 'handler:skipped', 'response:ok', 'save:skipped']);
+            expect(middleware).not.toHaveBeenCalled();
+            expect(command).not.toHaveBeenCalled();
+            expect(select).not.toHaveBeenCalled();
+            expect(insert).not.toHaveBeenCalled();
+            expect(update).not.toHaveBeenCalled();
+        } finally {
+            await bot.close();
+            await removeTestDir(tempDir);
         }
     });
 });

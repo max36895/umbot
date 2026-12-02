@@ -118,7 +118,7 @@ function _initParam(bot: Bot | IBotTest, config: IConfig): void {
 
 /**
  * Запуск сервера в тестовом окружении
- * @param config
+ * @param {IConfig} config Конфигурация приложения (режим dev: консольный диалог через BotTest)
  */
 function runDev(config: IConfig): Promise<void> {
     const BotTest = require('./test').BotTest as typeof IBotTest;
@@ -130,10 +130,10 @@ function runDev(config: IConfig): Promise<void> {
 
 /**
  * Запуск сервера
- * @param config
- * @param mode
- * @param hostname
- * @param port
+ * @param {IConfig} config Конфигурация приложения (режим, контроллер, плагины, тестовые параметры)
+ * @param {'dev-online'|'prod'} mode Режим запуска: dev-online (сервер с подробными логами) или prod (strict_prod)
+ * @param {string} hostname Адрес, на котором слушает HTTP-сервер (по умолчанию 0.0.0.0 в CLI-режиме build)
+ * @param {number} port Порт HTTP-сервера (по умолчанию 3000)
  */
 function runServer(
     config: IConfig,

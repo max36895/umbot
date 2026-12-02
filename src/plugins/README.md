@@ -52,6 +52,17 @@ const bot = new Bot().use(new TelegramAdapter(process.env.TELEGRAM_TOKEN)).use(n
 | `getAttachments(ctx)`                               | Нормализованные входящие вложения с ленивой загрузкой                    | [GUIDE](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE)                                                 |
 | `downloadAttachmentFile(appContext, url, options?)` | Общая загрузка файла вложения, в том числе для своего адаптера           | [Контракт адаптера](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter#входящие-вложения) |
 
+### Дополнительные плагины (`umbot/extPlugins`)
+
+Необязательные возможности вынесены в отдельную точку входа: импорт не меняет поведение `Bot`, плагины включаются
+через `bot.use(...)`. Ядро от них не зависит.
+
+| Экспорт                                              | Что делает                                                            | Документация                                                                        |
+| ---------------------------------------------------- | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `createMessageHistory(options)`                      | История сообщений: запись, пагинация, retention, память/БД/свой store | [История сообщений](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/message-history) |
+| `createLlmConnector(options)`                        | LLM-агент: история, tools, бюджет, отмена, повторы, `LlmError`        | [LLM-коннектор](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/llm)                 |
+| `MemoryMessageHistoryStore`, `DbMessageHistoryStore` | Встроенные хранилища истории                                          | [История сообщений](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/message-history) |
+
 ## API-клиенты и хелперы адаптеров
 
 | Экспорт                                                                         | Назначение                                                                                |
@@ -75,9 +86,9 @@ npx umbot add middleware myMiddleware
 
 | Что пишете            | Контракт                                                                                                   | Дополнительно                                                                                                     |
 | --------------------- | ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Адаптер платформы     | [Контракт платформенного адаптера](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter) | [Скилл для ИИ-агента](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/.agents/skills/umbot-platform-add/SKILL)     |
+| Адаптер платформы     | [Контракт платформенного адаптера](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter) | скилл `umbot-platform-add` в `.agents/skills/` репозитория — для ИИ-агента                                        |
 | Адаптер БД            | [Контракт адаптера БД](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter)                   | [Спецификация внешнего адаптера](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/external-db-adapter-spec) |
-| Middleware            | [Middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware)                                    | [Скилл для ИИ-агента](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/.agents/skills/umbot-add-middleware/SKILL)   |
+| Middleware            | [Middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware)                                    | скилл `umbot-add-middleware` в `.agents/skills/` репозитория — для ИИ-агента                                      |
 | Функциональный плагин | [Архитектура расширений](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/readme)                    | `createPlugin()` из `umbot`                                                                                       |
 
 Платформенный адаптер проверяется [conformance kit](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing#conformance-kit-внешнего-адаптера-32)

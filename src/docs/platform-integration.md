@@ -395,6 +395,8 @@ class VKController extends BotController {
 4. Зарегистрируйте вебхук с секретом: `npx umbot webhook max https://ваш-домен/webhook` (MAX принимает только
    HTTPS на порту 443). Команда берёт `MAX_TOKEN` из `.env`, вызывает `POST /subscriptions` с сгенерированным
    секретом и сохраняет его в `.env` как `MAX_WEBHOOK_SECRET` — фреймворк подхватит его сам.
+   Проверка действует и при загрузке `.env` через `setAppConfig()` после `use(fullPlatforms)`
+   или `use(new MaxAdapter())`; переставлять регистрацию платформ не требуется.
 
 ```ts
 bot.use(new MaxAdapter('YOUR_BOT_TOKEN', { secret: 'YOUR_WEBHOOK_SECRET' })); // Способ 1: токен + секрет вебхука
@@ -411,8 +413,7 @@ bot.use(new MaxAdapter('YOUR_BOT_TOKEN', { secret: 'YOUR_WEBHOOK_SECRET' })); //
 > **Проверка подлинности запросов.** MAX передаёт секрет заголовком `x-max-bot-api-secret`.
 > Задайте его вторым аргументом конструктора (`{ secret: ... }`) или в
 > `appConfig.tokens.max_app.webhookSecret` — адаптер начнёт отклонять запросы с неверным
-> заголовком (401). **Без секрета адаптер принимает любой запрос с полями `update_type` +
-> `timestamp`** — любой, кто узнает URL вебхука, сможет слать сообщения от имени любого
+> заголовком (401). **Без секрета адаптер принимает любой запрос с полями `update_type` + `timestamp`** — любой, кто узнает URL вебхука, сможет слать сообщения от имени любого
 > пользователя; допустимо только для локальной отладки. Подробнее — в
 > [configuration.md → Проверка подписи вебхука](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/configuration#проверка-подписи-вебхука-обязательно-для-production).
 
@@ -989,7 +990,7 @@ botMd.addCommand('whoami', ['кто я'], (_, ctx) => {
 — имя типизируется в `bot.addEvent`, `controller.eventType` и `supportedEvents` без `any`, а
 предупреждение при регистрации не печатается, если подключённый адаптер объявил событие.
 Стандартный переносимый перечень (`TStandardEventType`) от этого не меняется. Подробности — в
-[описании контракта адаптера](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformadapter#объявление-supportedevents).
+[описании контракта адаптера](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter#объявление-supportedevents).
 
 Ссылка-приглашение с параметром (`t.me/<бот>?start=`, `vk.me/<сообщество>?ref=`, `max.ru/<бот>?start=`,
 `viber://pa?chatURI=<бот>&context=`) на всех четырёх платформах приходит событием `start` с параметром в
@@ -1007,7 +1008,9 @@ import { getAttachments } from 'umbot/plugins';
 
 bot.addEvent('document', async (ctx) => {
     const [document] = getAttachments(ctx);
-    if (document?.mimeType !== 'application/pdf') {
+    // MIME передают Telegram/Viber; VK/MAX отдают только имя/расширение,
+    // поэтому проверяем расширение, а не mimeType.
+    if (!document?.fileName?.toLowerCase().endsWith('.pdf')) {
         ctx.text = 'Жду PDF-файл';
         return;
     }
@@ -1030,9 +1033,26 @@ bot.addEvent('document', async (ctx) => {
 | Viber     | photo, video, document                        | да (`media`)            | по прямой ссылке                                                                    |
 | MAX       | photo, voice, video, document                 | да, если есть в payload | по прямой ссылке; по `token` из payload загрузки нет                                |
 
+- **Поля дескриптора по платформам:** Telegram передаёт `mimeType`/`fileName`/`fileSize`
+  (у фото — `image/jpeg`, у остальных из payload); VK — `fileName` (title) и `fileSize` (size)
+  документа, но не MIME (`ext` — расширение, а не MIME, поэтому `mimeType: null`); Viber —
+  `fileName`/`fileSize` для `file`/`video`; MAX — `fileName`/`size` вложения `file`.
+  Раскладка вложений берётся из любого поля update: `message`, `channel_post`,
+  `edited_message`, `edited_channel_post`.
+
 - `download()` возвращает `null`, а не бросает: нет токена, файл больше `maxBytes`, сервер
   отказал — причина печатается предупреждением. Голосовые платформы (Алиса, Маруся, SmartApp)
   входящих файлов не присылают — список пуст.
+- **Защита от SSRF.** Ссылка на файл приходит из payload вебхука, а на платформах без
+  подписи вебхука (VK/MAX/Telegram без `webhookSecret`, Viber без проверки) payload
+  контролирует отправитель. Загрузка на приватные и зарезервированные адреса
+  (loopback, `10/8`, `172.16/12`, `192.168/16`, link-local включая метаданные облака
+  `169.254.169.254`, зарезервированные имена вида `.internal`) запрещена: `download()`
+  возвращает `null` с предупреждением, HTTP-запрос не выполняется. IPv6 разбирается целиком:
+  IPv4-в-IPv6 (mapped/compatible/translated), NAT64 (`64:ff9b::/96`), 6to4 (`2002::/16`),
+  multicast и всё вне публичного `2000::/3` тоже запрещены. Если бот действительно
+  скачивает файлы со своего внутреннего сервиса, разрешите это явно:
+  `download({ allowPrivateHosts: true })`.
 - Переходы CDN ограничены исходным хостом и портом. Для другого доверенного
   хоста задайте `download({ allowRedirectHosts: ['files.example'] })`.
   Telegram не следует редиректам файла даже с allowlist. Подробности и ограничения —
@@ -1114,7 +1134,9 @@ bot.addCommand('отчёт', ['отчёт'], async (_, ctx) => {
   параллельных `url`-загрузках память складывается — для больших файлов используйте `path`.
 - **Кэш работает при подключённом DB-адаптере.** Ключ — хэш платформы, получателя и
   содержимого файла, поэтому повторная отправка того же файла не загружает его снова.
-  Без БД отправка работает, но каждый раз грузит файл заново.
+  Строка живёт 30 суток: MongoDB удаляет её TTL-индексом, FileAdapter — при обращении к
+  таблице; после этого файл загружается заново. Без БД отправка работает, но каждый раз
+  грузит файл заново.
 - **Viber принимает только публичный URL** с обязательным фактическим `size` (1 байт – 50 МБ):
   `path` и `buffer` дают `BotUnsupportedError`. Подпись передаётся полем `text`.
 - **Голосовые платформы (Алиса, Маруся, SmartApp) файлов не отправляют** — `sendDocument`
@@ -1248,26 +1270,33 @@ await bot.deleteMessage(ref);
 
 Поддержка операций по платформам:
 
-| Платформа               | `sendTo`                              | `replyTo` (цитирование)    | `editMessage`                                     | `deleteMessage`                             | `sendTyping` («печатает»)                        |
-| ----------------------- | ------------------------------------- | -------------------------- | ------------------------------------------------- | ------------------------------------------- | ------------------------------------------------ |
-| Telegram                | да                                    | да (`reply_to_message_id`) | да (`editMessageText`: текст и inline-клавиатура) | да                                          | да (`sendChatAction`, действие ~5 с)             |
-| VK                      | да                                    | без цитирования            | да (`messages.edit`: только текст)                | да (`messages.delete`, для всех участников) | да (`messages.setActivity`)                      |
-| MAX                     | да                                    | без цитирования            | да (`PUT /messages`: текст и клавиатура)          | да (`DELETE /messages`)                     | да (`POST /chats/{chatId}/actions`, `typing_on`) |
-| Viber                   | да                                    | без цитирования            | нет — `BotUnsupportedError`                       | нет — `BotUnsupportedError`                 | нет                                              |
-| Алиса, Маруся, SmartApp | нет (рассылки платформа не принимает) | —                          | —                                                 | —                                           | —                                                |
+| Платформа               | `sendTo`                              | `replyTo` (цитирование) | `editMessage`                                                                                   | `deleteMessage`                             | `sendTyping` («печатает»)                        |
+| ----------------------- | ------------------------------------- | ----------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------- | ------------------------------------------------ |
+| Telegram                | да                                    | да (`reply_parameters`) | да (`editMessageText`: текст и inline-клавиатура; только клавиатура — `editMessageReplyMarkup`) | да                                          | да (`sendChatAction`, действие ~5 с)             |
+| VK                      | да                                    | без цитирования         | да (`messages.edit`: только текст)                                                              | да (`messages.delete`, для всех участников) | да (`messages.setActivity`)                      |
+| MAX                     | да                                    | без цитирования         | да (`PUT /messages`: текст и клавиатура)                                                        | да (`DELETE /messages`)                     | да (`POST /chats/{chatId}/actions`, `typing_on`) |
+| Viber                   | да                                    | без цитирования         | нет — `BotUnsupportedError`                                                                     | нет — `BotUnsupportedError`                 | нет                                              |
+| Алиса, Маруся, SmartApp | нет (рассылки платформа не принимает) | —                       | —                                                                                               | —                                           | —                                                |
 
 - Неподдерживаемая операция бросает `BotUnsupportedError`; `null`/`false` — платформа попыталась,
   но не смогла (сеть, отказ API). Молчаливого успеха нет.
-- Telegram сохраняет тему и цитирование в текстовых ответах, фото, альбомах, аудио и голосе.
+- Telegram сохраняет тему и цитирование в текстовых ответах, фото, альбомах, аудио, голосе,
+  документах (`sendDocument`), медиа через `controller.api` и в `sendTyping`.
 - Редактирование VK ограничено окном 24 часа и только своими сообщениями; MAX идентификатор
   сообщения — строка `mid` (в `ctx.messageId` он и возвращается).
+- Viber `send_message` возвращает `message_token`; адаптер отдаёт его через `getSentMessageId`,
+  поэтому `bot.sendTo()` возвращает ссылку на сообщение (edit/delete у Viber по-прежнему нет).
 - Своему адаптеру — те же операции: опциональные методы контракта `getSentMessageId`,
   `editMessage`, `deleteMessage`, `sendTyping` описаны в
   [Адаптере платформ](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter).
-- Скрытые (ephemeral) сообщения (`bot.ephemeral()`, флаг `platformOptions.ephemeral`) не вошли
-  в таблицу сознательно: нативного API «видно только одному участнику» нет ни у одной встроенной
-  платформы — capability `sendEphemeral` реализуют пользовательские адаптеры. Без неё
-  `bot.ephemeral()` бросает `BotUnsupportedError`, публичной замены нет. Подробности — в
+- Скрытые (ephemeral) сообщения (`bot.ephemeral()`, флаг `platformOptions.ephemeral`).
+  Telegram поддерживает их с Bot API 10.2 (поле `ephemeral_message_parameters` — с 10.3): адаптер реализует capability `sendEphemeral`
+  для текста (и inline-клавиатуры) через `sendMessage` с `ephemeral_message_parameters`.
+  Альбомы/карточки и звуки скрыто не отправляются: при `platformOptions.ephemeral` они
+  не уходят публично, а ответ помечается недоставленным (`sendFailed`). У VK, MAX, Viber
+  и голосовых платформ нативного API «видно только одному участнику» нет — без capability
+  `bot.ephemeral()` бросает `BotUnsupportedError`, публичной замены нет; свой адаптер
+  реализует `sendEphemeral` и читает флаг в `getContent`. Подробности — в
   [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#скрытые-ephemeral-ответы-ephemeral).
 
 ### Typing и обновляемый ответ (`bot.typing`, `bot.streaming`)
@@ -1367,3 +1396,9 @@ Legacy JSON-адаптеры работают по прежнему контра
 
 Для ошибок адаптеров и исходящих отправок доступна явно включаемая
 [диагностика](diagnostics.md). Контракты HTTP-ответов и форматы API сохраняются.
+
+### Идентификаторы сообщений MAX
+
+В MAX событие `message_edited` передаёт автора, чат, текст и `messageRef` из `message`.
+Callback сохраняет ссылку на сообщение с кнопкой. Только `body.mid` служит ID для edit/delete;
+без него `messageId` и `messageRef` равны `null`.

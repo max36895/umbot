@@ -1,0 +1,968 @@
+import { Bot, BotController } from '../../src';
+import {
+    AlisaAdapter,
+    MarusiaAdapter,
+    MaxAdapter,
+    FileAdapter,
+    T_ALISA,
+    T_MARUSIA,
+    T_MAX_APP,
+    T_TELEGRAM,
+    TelegramAdapter,
+} from '../../src/plugins';
+import {
+    createMessageHistory,
+    DbMessageHistoryStore,
+    MemoryMessageHistoryStore,
+} from '../../src/extPlugins';
+import type { IHistoryMessage, IHistoryScope, IMessageHistoryStore } from '../../src/extPlugins';
+import { createTestDir, removeTestDir } from '../helpers/tmpDir';
+
+/**
+ * F14: история сообщений. Проверяем контракт store, автоматическую запись
+ * turn'ов, пагинацию, retention, правку и сохранение в FileAdapter.
+ */
+const SCOPE: IHistoryScope = {
+    platform: 'alisa',
+    conversationKey: 'test',
+    userId: 'test',
+};
+
+function getContent(query: string, count = 1): string {
+    return JSON.stringify({
+        meta: {
+            locale: 'ru-Ru',
+            timezone: 'UTC',
+            client_id: 'yandex.searchplugin_local',
+            interfaces: { payments: null, account_linking: null, screen: true },
+        },
+        session: {
+            message_id: count,
+            session_id: 'local',
+            skill_id: 'local_test',
+            user_id: 'test',
+            new: count === 1,
+        },
+        request: {
+            command: query.toLowerCase(),
+            original_utterance: query,
+            nlu: {},
+            type: 'SimpleUtterance',
+        },
+        state: { session: {} },
+        version: '1.0',
+    });
+}
+
+/** Адаптер правки: проверяет обработку `message_edited` без сети. */
+class EditAdapter extends AlisaAdapter {
+    public isVoice = false;
+    public setQueryData(query: unknown, controller: BotController): boolean {
+        const data = query as { event?: string; text?: string; messageId?: number };
+        controller.userId = 'test';
+        controller.chatId = null;
+        controller.threadId = null;
+        controller.messageId = data.messageId ?? 1;
+        controller.userCommand = data.text ?? '';
+        controller.originalUserCommand = data.text ?? '';
+        controller.eventType = data.event === 'edited' ? 'message_edited' : 'message';
+        return true;
+    }
+
+    public getContent(): string {
+        return 'ok';
+    }
+}
+
+function message(id: string, at: number, text = id): IHistoryMessage {
+    return { id, role: 'user', text, at };
+}
+
+describe('MemoryMessageHistoryStore', () => {
+    it('сортирует, пагинирует и отдаёт hasMore/nextBefore', async () => {
+        const store = new MemoryMessageHistoryStore();
+        store.append(SCOPE, [message('a', 1), message('c', 3), message('b', 2)]);
+
+        const page = await store.list(SCOPE, { limit: 2 });
+        expect(page.messages.map((item) => item.id)).toEqual(['b', 'c']);
+        expect(page.hasMore).toBe(true);
+        expect(page.nextBefore).toBe('b');
+
+        const older = await store.list(SCOPE, {
+            limit: 2,
+            ...(page.nextBefore ? { before: page.nextBefore } : {}),
+        });
+        expect(older.messages.map((item) => item.id)).toEqual(['a']);
+        expect(older.hasMore).toBe(false);
+        expect(older.nextBefore).toBeNull();
+    });
+
+    it('курсор с дублирующимся id продолжает пагинацию, а не отдаёт пустую страницу', async () => {
+        // Дубликаты реальны: несколько callback-нажатий на одном сообщении бота
+        // дают одинаковый детерминированный id.
+        const store = new MemoryMessageHistoryStore();
+        store.append(SCOPE, [
+            message('a', 1),
+            message('dup', 2),
+            message('dup', 2),
+            message('c', 3),
+        ]);
+
+        const page = await store.list(SCOPE, { limit: 2 });
+        expect(page.messages.map((item) => item.id)).toEqual(['dup', 'c']);
+        expect(page.nextBefore).toBe('dup');
+
+        const older = await store.list(SCOPE, {
+            limit: 2,
+            ...(page.nextBefore ? { before: page.nextBefore } : {}),
+        });
+        // Страница за курсором содержит сообщения до последнего вхождения «dup».
+        expect(older.messages.map((item) => item.id)).toEqual(['a', 'dup']);
+        expect(older.hasMore).toBe(false);
+    });
+
+    it('применяет retention по количеству и возрасту', async () => {
+        const store = new MemoryMessageHistoryStore();
+        store.append(SCOPE, [message('a', 1), message('b', 2), message('c', 3)]);
+        store.trim(SCOPE, { maxMessages: 2, maxAgeMs: 0 });
+        expect((await store.list(SCOPE)).messages.map((item) => item.id)).toEqual(['b', 'c']);
+
+        const now = Date.now();
+        store.append(SCOPE, [message('old', now - 100_000), message('new', now)]);
+        store.trim(SCOPE, { maxMessages: 0, maxAgeMs: 10_000 });
+        expect((await store.list(SCOPE)).messages.map((item) => item.id)).toEqual(['new']);
+    });
+
+    it('обновляет, удаляет и очищает записи', async () => {
+        const store = new MemoryMessageHistoryStore();
+        store.append(SCOPE, [message('a', 1), message('b', 2)]);
+
+        expect(store.update(SCOPE, 'a', { text: 'new' })).toBe(true);
+        expect(store.update(SCOPE, 'missing', { text: 'x' })).toBe(false);
+        expect((await store.list(SCOPE)).messages[0]?.text).toBe('new');
+
+        expect(store.delete(SCOPE, 'a')).toBe(true);
+        expect(store.delete(SCOPE, 'a')).toBe(false);
+        expect((await store.list(SCOPE)).messages.map((item) => item.id)).toEqual(['b']);
+
+        store.clear(SCOPE);
+        expect((await store.list(SCOPE)).messages).toEqual([]);
+    });
+
+    it('ограничивает число разговоров через LRU', async () => {
+        const store = new MemoryMessageHistoryStore({ maxConversations: 1 });
+        store.append(SCOPE, [message('a', 1)]);
+        store.append({ ...SCOPE, conversationKey: 'other' }, [message('b', 1)]);
+
+        expect((await store.list(SCOPE)).messages).toEqual([]);
+        expect((await store.list({ ...SCOPE, conversationKey: 'other' })).messages).toHaveLength(1);
+    });
+
+    it('чтение обновляет LRU: прочитанный разговор не вытесняется', async () => {
+        const store = new MemoryMessageHistoryStore({ maxConversations: 2 });
+        store.append(SCOPE, [message('a', 1)]);
+        store.append({ ...SCOPE, conversationKey: 'other' }, [message('b', 1)]);
+        await store.list(SCOPE);
+        store.append({ ...SCOPE, conversationKey: 'third' }, [message('c', 1)]);
+
+        expect((await store.list(SCOPE)).messages).toHaveLength(1);
+        expect((await store.list({ ...SCOPE, conversationKey: 'other' })).messages).toEqual([]);
+    });
+
+    it('не смешивает платформы с одинаковым ключом', async () => {
+        const store = new MemoryMessageHistoryStore();
+        store.append(SCOPE, [message('a', 1)]);
+        store.append({ ...SCOPE, platform: 'telegram' }, [message('b', 1)]);
+
+        expect((await store.list(SCOPE)).messages.map((item) => item.id)).toEqual(['a']);
+        expect(
+            (await store.list({ ...SCOPE, platform: 'telegram' })).messages.map((item) => item.id),
+        ).toEqual(['b']);
+    });
+});
+
+describe('createMessageHistory: автоматическая запись turn', () => {
+    let bot: Bot;
+    let tempDir: string;
+
+    beforeEach(() => {
+        tempDir = createTestDir('messageHistory');
+        bot = new Bot();
+        bot.setAppConfig({ isLocalStorage: true, json: tempDir });
+        bot.setLogger({ error: () => {}, warn: () => {}, log: () => {} });
+        bot.use(new AlisaAdapter());
+    });
+
+    afterEach(async () => {
+        await bot.close();
+        await removeTestDir(tempDir);
+    });
+
+    it.each([
+        ['memory', T_ALISA],
+        ['file', T_ALISA],
+        ['memory', T_MARUSIA],
+        ['file', T_MARUSIA],
+    ])(
+        'разные голосовые сессии не теряют записи и страницы: %s / %s',
+        async (backend, platform) => {
+            bot.use(new MarusiaAdapter());
+            const scope = { ...SCOPE, platform };
+            bot.use(new FileAdapter());
+            await bot.connect();
+            const history = createMessageHistory({
+                store:
+                    backend === 'memory'
+                        ? new MemoryMessageHistoryStore()
+                        : new DbMessageHistoryStore(bot.getAppContext()),
+            });
+            bot.use(history.plugin);
+            bot.use((ctx) => {
+                ctx.text = 'ответ';
+                ctx.isEnd = true;
+            });
+            await bot.run(
+                platform,
+                getContent('первое').replace('"session_id":"local"', '"session_id":"one"'),
+            );
+            await bot.run(
+                platform,
+                getContent('второе').replace('"session_id":"local"', '"session_id":"two"'),
+            );
+            const messages = await history.latest(scope, 10);
+            expect(messages).toHaveLength(4);
+            expect(new Set(messages.map((item) => item.id)).size).toBe(4);
+            const page = await history.list(scope, { limit: 2 });
+            const older = await history.list(scope, { limit: 2, before: page.nextBefore! });
+            expect(older.messages.map((item) => item.text)).toEqual(['первое', 'ответ']);
+        },
+    );
+
+    it('MAX обновляет историю правкой без отдельного addEvent', async () => {
+        bot.use(new MaxAdapter());
+        const history = createMessageHistory({ store: new MemoryMessageHistoryStore() });
+        bot.use(history.plugin);
+        bot.use((ctx) => {
+            ctx.skipAutoReply = true;
+            ctx.isEnd = true;
+        });
+        const message = {
+            sender: { user_id: 9 },
+            recipient: { chat_id: 42 },
+            body: { mid: 'mid', text: 'старое' },
+        };
+        await bot.run(T_MAX_APP, { update_type: 'message_created', timestamp: 1, message });
+        await bot.run(T_MAX_APP, {
+            update_type: 'message_edited',
+            timestamp: 2,
+            message: { ...message, body: { mid: 'mid', text: 'новое' } },
+        });
+        const messages = await history.latest({ platform: T_MAX_APP, conversationKey: '9_42' }, 10);
+        expect(messages).toHaveLength(1);
+        expect(messages[0]?.text).toBe('новое');
+    });
+
+    it('записывает входящее и ответ, handler видит текущее сообщение', async () => {
+        const history = createMessageHistory({
+            store: new MemoryMessageHistoryStore(),
+            trimEvery: 1,
+        });
+        bot.use(history.plugin);
+        let seenInHandler: readonly IHistoryMessage[] = [];
+        let currentRecorded: boolean | null = null;
+        bot.addCommand('hello', ['привет'], async (_, ctx) => {
+            seenInHandler = await history.latest(ctx, 10);
+            currentRecorded = history.hasCurrentIncoming?.(ctx) ?? null;
+            ctx.text = 'Ответ';
+        });
+
+        await bot.run(T_ALISA, getContent('привет'));
+
+        expect(seenInHandler.map((item) => item.text)).toEqual(['привет']);
+        // latest() дождался очереди записи — признак текущего входящего уже стоит.
+        expect(currentRecorded).toBe(true);
+        const messages = await history.latest(SCOPE, 10);
+        expect(messages.map((item) => [item.role, item.text])).toEqual([
+            ['user', 'привет'],
+            ['assistant', 'Ответ'],
+        ]);
+    });
+
+    it('записывает медиа с подписью и /start по умолчанию', async () => {
+        bot.use(new TelegramAdapter('1:t', { telegram_webhook_reply: true }));
+        const history = createMessageHistory({
+            store: new MemoryMessageHistoryStore(),
+            trimEvery: 1,
+        });
+        bot.use(history.plugin);
+        bot.use((ctx) => {
+            ctx.text = 'Ответ';
+        });
+        const user = { id: 7, is_bot: false, first_name: 'U' };
+        const chat = { id: 7, type: 'private' };
+        await bot.run(T_TELEGRAM, {
+            update_id: 1,
+            message: {
+                message_id: 10,
+                from: user,
+                chat,
+                photo: [{ file_id: 'photo', width: 1, height: 1 }],
+                caption: 'фото',
+            },
+        });
+        await bot.run(T_TELEGRAM, {
+            update_id: 2,
+            message: { message_id: 11, from: user, chat, text: '/start promo' },
+        });
+
+        const messages = await history.latest({ platform: T_TELEGRAM, conversationKey: '7' }, 10);
+        expect(messages.map((item) => [item.role, item.text, item.eventType])).toEqual([
+            ['user', 'фото', 'photo'],
+            ['assistant', 'Ответ', 'photo'],
+            ['user', '/start promo', 'start'],
+            ['assistant', 'Ответ', 'start'],
+        ]);
+    });
+
+    it('hasCurrentIncoming подтверждает входящее в handler и выключенную запись', async () => {
+        const history = createMessageHistory({
+            store: new MemoryMessageHistoryStore(),
+            trimEvery: 1,
+            record: { incoming: false },
+        });
+        bot.use(history.plugin);
+        let hasIncoming: boolean | null = null;
+        bot.addCommand('hello', ['привет'], (_, ctx) => {
+            hasIncoming = history.hasCurrentIncoming?.(ctx) ?? null;
+            ctx.text = 'Ответ';
+        });
+        await bot.run(T_ALISA, getContent('привет'));
+        expect(hasIncoming).toBe(false);
+    });
+
+    it('записывает ответ middleware (turn skipped, но текст доставлен)', async () => {
+        const history = createMessageHistory({
+            store: new MemoryMessageHistoryStore(),
+            trimEvery: 1,
+        });
+        bot.use(history.plugin);
+        bot.use((ctx) => {
+            ctx.text = 'Ответ middleware';
+            ctx.isEnd = true;
+        });
+        await bot.run(T_ALISA, getContent('привет'));
+
+        const messages = await history.latest(SCOPE, 10);
+        expect(messages.map((item) => [item.role, item.text])).toEqual([
+            ['user', 'привет'],
+            ['assistant', 'Ответ middleware'],
+        ]);
+    });
+
+    it('не записывает ответ при skipAutoReply', async () => {
+        const history = createMessageHistory({
+            store: new MemoryMessageHistoryStore(),
+            trimEvery: 1,
+        });
+        bot.use(history.plugin);
+        bot.addCommand('hello', ['привет'], (_, ctx) => {
+            ctx.text = 'Не доставлено';
+            ctx.skipAutoReply = true;
+        });
+        await bot.run(T_ALISA, getContent('привет'));
+
+        const messages = await history.latest(SCOPE, 10);
+        expect(messages.map((item) => [item.role, item.text])).toEqual([['user', 'привет']]);
+    });
+
+    it('не записывает ответ, который адаптер пометил недоставленным', async () => {
+        class ReplyFailedAdapter extends AlisaAdapter {
+            public setQueryData(_query: unknown, controller: BotController): boolean {
+                controller.userId = 'test';
+                controller.chatId = null;
+                controller.threadId = null;
+                controller.messageId = 1;
+                controller.userCommand = 'привет';
+                controller.originalUserCommand = 'привет';
+                controller.eventType = 'message';
+                return true;
+            }
+
+            public getContent(controller: BotController): string {
+                controller.platformOptions.sendFailed = true;
+                return 'ok';
+            }
+        }
+        bot.use(new ReplyFailedAdapter());
+        const history = createMessageHistory({
+            store: new MemoryMessageHistoryStore(),
+            trimEvery: 1,
+        });
+        bot.use(history.plugin);
+        bot.addCommand('hello', ['привет'], (_, ctx) => {
+            ctx.text = 'Ответ';
+        });
+        await bot.run(T_ALISA, getContent('привет'));
+
+        const messages = await history.latest(SCOPE, 10);
+        expect(messages.map((item) => [item.role, item.text])).toEqual([['user', 'привет']]);
+    });
+
+    it('не записывает ответ при ошибке turn', async () => {
+        class ContentFailedAdapter extends AlisaAdapter {
+            public setQueryData(_query: unknown, controller: BotController): boolean {
+                controller.userId = 'test';
+                controller.chatId = null;
+                controller.threadId = null;
+                controller.messageId = 1;
+                controller.userCommand = 'привет';
+                controller.originalUserCommand = 'привет';
+                controller.eventType = 'message';
+                return true;
+            }
+
+            public getContent(): string {
+                throw new Error('content boom');
+            }
+        }
+        bot.use(new ContentFailedAdapter());
+        const history = createMessageHistory({
+            store: new MemoryMessageHistoryStore(),
+            trimEvery: 1,
+        });
+        bot.use(history.plugin);
+        bot.addCommand('hello', ['привет'], (_, ctx) => {
+            ctx.text = 'Ответ';
+        });
+        // Адаптер не сформировал ответ: «Ответ» пользователю не доставлен.
+        await expect(bot.run(T_ALISA, getContent('привет'))).rejects.toThrow('content boom');
+
+        const messages = await history.latest(SCOPE, 10);
+        expect(messages.map((item) => [item.role, item.text])).toEqual([['user', 'привет']]);
+    });
+
+    it('пагинирует историю и сохраняет порядок', async () => {
+        const history = createMessageHistory({
+            store: new MemoryMessageHistoryStore(),
+            trimEvery: 1,
+        });
+        bot.use(history.plugin);
+        bot.addCommand('hello', ['привет'], (_, ctx) => {
+            ctx.text = `Ответ ${ctx.userCommand}`;
+        });
+
+        for (let index = 1; index <= 3; index += 1) {
+            await bot.run(T_ALISA, getContent('привет', index));
+        }
+
+        const all = await history.list(SCOPE, { limit: 10 });
+        expect(all.messages.map((item) => item.text)).toEqual([
+            'привет',
+            'Ответ привет',
+            'привет',
+            'Ответ привет',
+            'привет',
+            'Ответ привет',
+        ]);
+        const newest = await history.list(SCOPE, { limit: 2 });
+        expect(newest.messages.map((item) => item.text)).toEqual(['привет', 'Ответ привет']);
+        expect(newest.hasMore).toBe(true);
+
+        const older = await history.list(SCOPE, {
+            limit: 2,
+            ...(newest.nextBefore ? { before: newest.nextBefore } : {}),
+        });
+        expect(older.messages.map((item) => item.text)).toEqual(['привет', 'Ответ привет']);
+    });
+
+    it('ограничивает счётчики при потоке коротких разговоров на разных платформах', async () => {
+        const history = createMessageHistory({
+            store: {
+                append: () => {},
+                trim: () => {},
+                list: async () => ({ messages: [], hasMore: false, nextBefore: null }),
+            },
+            maxConversations: 4,
+        });
+        bot.use(history.plugin);
+        const counters = new Set<Map<unknown, unknown>>();
+        const platforms = new Set<Map<unknown, unknown>>();
+        const originalSet = Map.prototype.set;
+        const spy = jest.spyOn(Map.prototype, 'set').mockImplementation(function (
+            this: Map<unknown, unknown>,
+            key: unknown,
+            value: unknown,
+        ) {
+            if (typeof key === 'string' && key.startsWith('short-') && typeof value === 'number') {
+                counters.add(this);
+            }
+            if (typeof key === 'string' && key.startsWith('platform-') && value instanceof Map) {
+                platforms.add(this);
+            }
+            return originalSet.call(this, key, value);
+        });
+        try {
+            for (let i = 0; i < 100; i++) {
+                await history.append(
+                    { ...SCOPE, platform: `platform-${i}`, conversationKey: `short-${i}` },
+                    { role: 'user', text: 'hello' },
+                );
+            }
+            expect([...counters].reduce((sum, map) => sum + map.size, 0)).toBeLessThanOrEqual(4);
+            expect([...platforms].every((map) => map.size <= 4)).toBe(true);
+            await history.close();
+            expect([...platforms].every((map) => map.size === 0)).toBe(true);
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
+    it('flush ждёт снимок очереди и не зависает при новых записях', async () => {
+        const gates: Array<() => void> = [];
+        const store: IMessageHistoryStore = {
+            append: () =>
+                new Promise<void>((resolve) => {
+                    gates.push(resolve);
+                }),
+            trim: () => {},
+            list: async () => ({ messages: [], hasMore: false, nextBefore: null }),
+        };
+        const history = createMessageHistory({ store });
+        bot.use(history.plugin);
+
+        const first = history.append(SCOPE, { role: 'user', text: 'first' });
+        const flushing = history.flush();
+        const second = history.append(
+            { ...SCOPE, conversationKey: 'second' },
+            { role: 'user', text: 'second' },
+        );
+
+        // Обе записи уже в очереди; flush снял только первую.
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(gates).toHaveLength(2);
+
+        gates[0]?.();
+        await expect(flushing).resolves.toBeUndefined();
+
+        gates[1]?.();
+        await Promise.all([first, second]);
+    });
+
+    it.each([0.5, Number.POSITIVE_INFINITY])(
+        'использует конечный ненулевой лимит счётчиков при maxConversations=%s',
+        async (maxConversations) => {
+            const error = jest.fn();
+            bot.setLogger({ log: () => {}, warn: () => {}, error });
+            const store = new MemoryMessageHistoryStore();
+            const history = createMessageHistory({ store, maxConversations });
+            bot.use(history.plugin);
+            await history.append(SCOPE, { role: 'user', text: 'hello' });
+            expect((await history.latest(SCOPE, 1))[0]?.text).toBe('hello');
+            expect(error).not.toHaveBeenCalled();
+        },
+    );
+
+    it('не удерживает изменяемый адрес вызывающего кода в кольце счётчиков', async () => {
+        const error = jest.fn();
+        bot.setLogger({ log: () => {}, warn: () => {}, error });
+        const history = createMessageHistory({
+            store: new MemoryMessageHistoryStore(),
+            maxConversations: 1,
+        });
+        bot.use(history.plugin);
+        const target = { ...SCOPE };
+        await history.append(target, { role: 'user', text: 'hello' });
+        target.platform = 'telegram';
+        target.conversationKey = 'other';
+        await history.append(target, { role: 'user', text: 'next' });
+        expect(error).not.toHaveBeenCalled();
+        expect((await history.latest(target, 1))[0]?.text).toBe('next');
+    });
+
+    it('очищает новый и вытесненный разговор сразу, а активный — с заданным интервалом', async () => {
+        const store = new MemoryMessageHistoryStore({ maxConversations: 10 });
+        const trim = jest.spyOn(store, 'trim');
+        const history = createMessageHistory({
+            store,
+            maxConversations: 1,
+            trimEvery: 3,
+            maxMessages: 1,
+        });
+        bot.use(history.plugin);
+        const append = (scope: IHistoryScope): Promise<void> =>
+            history.append(scope, { role: 'user', text: 'hello' });
+        await append(SCOPE);
+        expect(trim).toHaveBeenCalledTimes(1);
+        await append(SCOPE);
+        await append(SCOPE);
+        expect(trim).toHaveBeenCalledTimes(1);
+        await append(SCOPE);
+        expect(trim).toHaveBeenCalledTimes(2);
+        const other = { ...SCOPE, conversationKey: 'other' };
+        for (let i = 0; i < 10; i++) {
+            await append(other);
+            await append(SCOPE);
+        }
+        expect((await store.list(SCOPE)).messages).toHaveLength(1);
+        expect((await store.list(other)).messages).toHaveLength(1);
+    });
+
+    it('применяет retention после trimEvery turn', async () => {
+        const history = createMessageHistory({
+            store: new MemoryMessageHistoryStore(),
+            maxMessages: 2,
+            trimEvery: 1,
+        });
+        bot.use(history.plugin);
+        bot.addCommand('hello', ['привет'], (_, ctx) => {
+            ctx.text = 'Ответ';
+        });
+
+        await bot.run(T_ALISA, getContent('привет'));
+        await bot.run(T_ALISA, getContent('привет'));
+
+        const messages = await history.latest(SCOPE, 10);
+        expect(messages).toHaveLength(2);
+        expect(messages.map((item) => item.role)).toEqual(['user', 'assistant']);
+    });
+
+    it('правка обновляет запись, а не добавляет дубль', async () => {
+        bot.use(new EditAdapter());
+        const history = createMessageHistory({
+            store: new MemoryMessageHistoryStore(),
+            trimEvery: 1,
+        });
+        bot.use(history.plugin);
+        bot.addCommand('hello', ['старое'], (_, ctx) => {
+            ctx.text = 'Ответ';
+        });
+
+        await bot.run(T_ALISA, JSON.stringify({ event: 'message', text: 'старое', messageId: 7 }));
+        bot.addCommand('hello', ['новое'], (_, ctx) => {
+            ctx.text = '';
+        });
+        await bot.run(T_ALISA, JSON.stringify({ event: 'edited', text: 'новое', messageId: 7 }));
+
+        const messages = await history.latest(SCOPE, 10);
+        const userMessages = messages.filter((item) => item.role === 'user');
+        expect(userMessages).toHaveLength(1);
+        expect(userMessages[0]?.text).toBe('новое');
+    });
+
+    it('ошибка store логируется и не ломает ответ', async () => {
+        const logError = jest.fn();
+        bot.setLogger({ error: logError, warn: () => {}, log: () => {} });
+        const store: IMessageHistoryStore = {
+            append: () => {
+                throw new Error('store down');
+            },
+            list: async () => ({ messages: [], hasMore: false, nextBefore: null }),
+            trim: () => {},
+        };
+        const history = createMessageHistory({ store, awaitWrites: true });
+        bot.use(history.plugin);
+        bot.addCommand('hello', ['привет'], (_, ctx) => {
+            ctx.text = 'Ответ';
+        });
+
+        await expect(bot.run(T_ALISA, getContent('привет'))).resolves.toBeTruthy();
+
+        expect(logError).toHaveBeenCalled();
+        expect((await history.latest(SCOPE)).length).toBe(0);
+    });
+
+    it('переполнение maxPendingWrites отбрасывает запись и не ломает ответ', async () => {
+        const logError = jest.fn();
+        bot.setLogger({ error: logError, warn: () => {}, log: () => {} });
+        // Первая запись (входящее) держится открытой: вторая при этом обязана упасть в отказ.
+        let releaseAppend!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            releaseAppend = resolve;
+        });
+        const collected: IHistoryMessage[] = [];
+        const store: IMessageHistoryStore = {
+            append: (_scope, messages) => {
+                collected.push(...messages);
+                return gate;
+            },
+            list: async () => ({
+                messages: [...collected].sort((a, b) => a.at - b.at),
+                hasMore: false,
+                nextBefore: null,
+            }),
+            trim: () => {},
+        };
+        const history = createMessageHistory({ store, maxPendingWrites: 1, awaitWrites: true });
+        bot.use(history.plugin);
+        bot.addCommand('hello', ['привет'], (_, ctx) => {
+            ctx.text = 'Ответ';
+        });
+
+        const running = bot.run(T_ALISA, getContent('привет'));
+        // Ждём, пока afterSave упрётся в полный лимит очереди (отброшенный исходящий).
+        for (let i = 0; i < 50 && logError.mock.calls.length === 0; i += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        releaseAppend();
+        expect(await running).toBeTruthy();
+
+        expect(logError.mock.calls.some((call) => String(call[0]).includes('переполнена'))).toBe(
+            true,
+        );
+        // Исходящий ответ отброшен — в истории только входящее сообщение.
+        const messages = await history.latest(SCOPE, 10);
+        expect(messages.map((item) => item.role)).toEqual(['user']);
+    });
+
+    it('зависший store не удерживает turn дольше storeTimeoutMs', async () => {
+        const logError = jest.fn();
+        bot.setLogger({ error: logError, warn: () => {}, log: () => {} });
+        const store: IMessageHistoryStore = {
+            // Провайдер никогда не отвечает: turn обязан завершиться по таймауту.
+            append: () => new Promise<void>(() => {}),
+            list: async () => ({ messages: [], hasMore: false, nextBefore: null }),
+            trim: () => {},
+        };
+        const history = createMessageHistory({ store, storeTimeoutMs: 20, awaitWrites: true });
+        bot.use(history.plugin);
+        bot.addCommand('hello', ['привет'], (_, ctx) => {
+            ctx.text = 'Ответ';
+        });
+
+        expect(await bot.run(T_ALISA, getContent('привет'))).toBeTruthy();
+
+        expect(
+            logError.mock.calls.some((call) => String(call[0]).includes('не ответил за 20 мс')),
+        ).toBe(true);
+    });
+
+    it('без sessionKey ничего не пишет', async () => {
+        const store = new MemoryMessageHistoryStore();
+        const history = createMessageHistory({ store });
+        bot.use(history.plugin);
+        bot.addCommand('hello', ['привет'], (_, ctx) => {
+            ctx.text = 'Ответ';
+        });
+        // Пустой userId → conversationKey = null.
+        const adapter = new AlisaAdapter();
+        jest.spyOn(adapter, 'setQueryData').mockImplementation((_query, controller) => {
+            controller.userId = null;
+            controller.userCommand = 'привет';
+            controller.originalUserCommand = 'привет';
+            return true;
+        });
+        bot.use(adapter);
+
+        await bot.run(T_ALISA, getContent('привет'));
+
+        expect((await store.list({ platform: 'alisa', conversationKey: '' })).messages).toEqual([]);
+        expect((await store.list(SCOPE)).messages).toEqual([]);
+    });
+});
+
+describe('createMessageHistory: правила хранения на ручном API', () => {
+    let bot: Bot;
+    let tempDir: string;
+
+    beforeEach(() => {
+        tempDir = createTestDir('messageHistoryRules');
+        bot = new Bot();
+        bot.setAppConfig({ isLocalStorage: true, json: tempDir });
+        bot.setLogger({ error: () => {}, warn: () => {} });
+    });
+
+    afterEach(async () => {
+        await bot.close();
+        await removeTestDir(tempDir);
+    });
+
+    it('update обрезает текст по maxTextChars', async () => {
+        const history = createMessageHistory({
+            store: new MemoryMessageHistoryStore(),
+            maxTextChars: 5,
+        });
+        bot.use(history.plugin);
+        await history.append(SCOPE, { role: 'user', text: 'старое' });
+        const [stored] = await history.latest(SCOPE, 1);
+        await history.update(SCOPE, stored!.id, { text: 'очень длинный текст' });
+
+        const [updated] = await history.latest(SCOPE, 1);
+        expect(updated?.text).toBe('очень');
+    });
+
+    it('list не отдаёт сообщения старше maxAgeMs без ожидания trim', async () => {
+        const history = createMessageHistory({
+            store: new MemoryMessageHistoryStore(),
+            maxAgeMs: 1_000,
+        });
+        bot.use(history.plugin);
+        await history.append(SCOPE, { role: 'user', text: 'просрочено', at: Date.now() - 5_000 });
+        await history.append(SCOPE, { role: 'user', text: 'свежее' });
+
+        const messages = await history.latest(SCOPE, 10);
+        expect(messages.map((item) => item.text)).toEqual(['свежее']);
+    });
+
+    it('list при maxAgeMs не отдаёт hasMore и nextBefore, если живых сообщений нет', async () => {
+        const history = createMessageHistory({
+            store: new MemoryMessageHistoryStore(),
+            maxAgeMs: 1_000,
+        });
+        bot.use(history.plugin);
+        for (let i = 0; i < 5; i++) {
+            await history.append(SCOPE, {
+                role: 'user',
+                text: `старое ${i}`,
+                at: Date.now() - 5_000 - i,
+            });
+        }
+
+        // Возрастной фильтр применяется до пагинации: страница пустая и страниц больше нет.
+        const page = await history.list(SCOPE, { limit: 2 });
+        expect(page).toEqual({ messages: [], hasMore: false, nextBefore: null });
+    });
+
+    it('list при maxAgeMs пагинирует только живые сообщения', async () => {
+        const history = createMessageHistory({
+            store: new MemoryMessageHistoryStore(),
+            maxAgeMs: 1_000,
+        });
+        bot.use(history.plugin);
+        await history.append(SCOPE, { role: 'user', text: 'старое', at: Date.now() - 5_000 });
+        await history.append(SCOPE, { role: 'user', text: 'свежее 1' });
+        await history.append(SCOPE, { role: 'user', text: 'свежее 2' });
+
+        const page = await history.list(SCOPE, { limit: 2 });
+        expect(page.messages.map((item) => item.text)).toEqual(['свежее 1', 'свежее 2']);
+        expect(page.hasMore).toBe(false);
+        expect(page.nextBefore).toBeNull();
+    });
+
+    it('явный minAt фильтрует и без maxAgeMs', async () => {
+        const history = createMessageHistory({ store: new MemoryMessageHistoryStore() });
+        bot.use(history.plugin);
+        await history.append(SCOPE, { role: 'user', text: 'старое', at: 1 });
+        await history.append(SCOPE, { role: 'user', text: 'новое' });
+
+        const page = await history.list(SCOPE, { limit: 10, minAt: Date.now() - 1_000 });
+        expect(page.messages.map((item) => item.text)).toEqual(['новое']);
+    });
+
+    it('сторонний store без поддержки minAt: плагин сам отсекает старые сообщения', async () => {
+        const fresh: IHistoryMessage = { id: 'new', role: 'user', text: 'новое', at: Date.now() };
+        const old: IHistoryMessage = { id: 'old', role: 'user', text: 'старое', at: 1 };
+        const store: IMessageHistoryStore = {
+            append: () => {},
+            list: async () => ({ messages: [old, fresh], hasMore: false, nextBefore: null }),
+            trim: () => {},
+        };
+        const history = createMessageHistory({ store, maxAgeMs: 1_000 });
+        bot.use(history.plugin);
+
+        const page = await history.list(SCOPE, { limit: 10 });
+        expect(page.messages.map((item) => item.id)).toEqual(['new']);
+    });
+});
+
+describe('DbMessageHistoryStore', () => {
+    let tempDir: string;
+    let bot: Bot;
+
+    beforeEach(async () => {
+        tempDir = createTestDir('messageHistoryDb');
+        bot = new Bot();
+        bot.setAppConfig({ json: tempDir, isLocalStorage: false });
+        bot.setLogger({ error: () => {}, warn: () => {}, log: () => {} });
+        bot.use(new FileAdapter());
+        await bot.connect();
+    });
+
+    afterEach(async () => {
+        await bot.close();
+        await removeTestDir(tempDir);
+    });
+
+    it('вызывает ensureSchema с адаптером в this и разделяет подготовку между запросами', async () => {
+        const adapter = bot.getAppContext().database.adapter!;
+        const ensure = jest.spyOn(adapter, 'ensureSchema').mockImplementation(function (
+            this: typeof adapter,
+        ) {
+            expect(this).toBe(adapter);
+            return true;
+        });
+        const store = new DbMessageHistoryStore(bot.getAppContext());
+        await Promise.all([store.list(SCOPE), store.list(SCOPE)]);
+        expect(ensure).toHaveBeenCalledTimes(1);
+        expect(ensure.mock.contexts[0]).toBe(adapter);
+    });
+
+    it('update/delete не задевают запись другой области на FileAdapter', async () => {
+        const store = new DbMessageHistoryStore(bot.getAppContext());
+        const other: IHistoryScope = { ...SCOPE, conversationKey: 'other' };
+        await store.append(SCOPE, [message('a', 1, 'A')]);
+
+        await store.update(other, 'a', { text: 'hacked' });
+        expect((await store.list(SCOPE)).messages[0]?.text).toBe('A');
+
+        await store.delete(other, 'a');
+        expect((await store.list(SCOPE)).messages.map((item) => item.id)).toEqual(['a']);
+    });
+
+    it('сохраняет и читает историю после перезапуска', async () => {
+        const store = new DbMessageHistoryStore(bot.getAppContext());
+        await store.append(SCOPE, [message('a', 1, 'первое'), message('b', 2, 'второе')]);
+        expect((await store.list(SCOPE)).messages.map((item) => item.text)).toEqual([
+            'первое',
+            'второе',
+        ]);
+
+        await store.update(SCOPE, 'a', { text: 'изменено' });
+        expect((await store.list(SCOPE)).messages[0]?.text).toBe('изменено');
+        await store.delete(SCOPE, 'b');
+        expect((await store.list(SCOPE)).messages.map((item) => item.id)).toEqual(['a']);
+
+        await bot.close();
+        const nextBot = new Bot();
+        nextBot.setAppConfig({ json: tempDir, isLocalStorage: false });
+        nextBot.setLogger({ error: () => {}, warn: () => {}, log: () => {} });
+        nextBot.use(new FileAdapter());
+        await nextBot.connect();
+        const nextStore = new DbMessageHistoryStore(nextBot.getAppContext());
+        expect((await nextStore.list(SCOPE)).messages.map((item) => item.text)).toEqual([
+            'изменено',
+        ]);
+        await nextBot.close();
+        bot = nextBot;
+    });
+
+    it('trim соблюдает количество и не задевает другие области', async () => {
+        const store = new DbMessageHistoryStore(bot.getAppContext());
+        const other: IHistoryScope = { platform: 'telegram', conversationKey: 'test' };
+        await store.append(SCOPE, [message('a', 1), message('b', 2), message('c', 3)]);
+        await store.append(other, [message('x', 1)]);
+
+        await store.trim(SCOPE, { maxMessages: 2, maxAgeMs: 0 });
+
+        expect((await store.list(SCOPE)).messages.map((item) => item.id)).toEqual(['b', 'c']);
+        expect((await store.list(other)).messages.map((item) => item.id)).toEqual(['x']);
+    });
+
+    it('list с maxAgeMs не отдаёт hasMore, когда вся история просрочена', async () => {
+        const history = createMessageHistory({
+            store: new DbMessageHistoryStore(bot.getAppContext()),
+            maxAgeMs: 1_000,
+        });
+        bot.use(history.plugin);
+        for (let i = 0; i < 4; i++) {
+            await history.append(SCOPE, {
+                role: 'user',
+                text: `старое ${i}`,
+                at: Date.now() - 5_000 - i,
+            });
+        }
+
+        // Фильтр возраста в store применяется до пагинации (а не после неё).
+        const page = await history.list(SCOPE, { limit: 2 });
+        expect(page).toEqual({ messages: [], hasMore: false, nextBefore: null });
+    });
+});

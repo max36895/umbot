@@ -11,6 +11,12 @@
 
 ## Сверено с официальной документацией (2026-11)
 
+- **MAX webhook-secret** — имя заголовка `x-max-bot-api-secret` задаётся независимо от
+  конфигурации. Проверка использует текущий `tokens.max_app.webhookSecret` на каждом запросе:
+  загрузка `.env` или настройка секрета после `bot.use()` не требует повторного `init()`.
+  При заданном секрете отсутствующий, пустой или неверный заголовок даёт 401 до обработчиков.
+  Без секрета проверка выключена. Источник: [MAX POST /subscriptions](https://dev.max.ru/docs-api/methods/POST/subscriptions/).
+
 - **Incoming attachments (platform adapters)** — Telegram: every incoming file
   carries a `file_id`; there is no direct URL in the payload. Download flow is
   `POST /bot<token>/getFile` with `{file_id}` → `result.file_path` →
@@ -27,8 +33,12 @@
   and `size` (bytes) on `file`/`video`. Source: Viber Bot API message types.
   MAX: webhook `message.body.attachments[]` with `{type, payload}`; the payload holds an upload
   `token` and sometimes a direct `url` — download works only via that `url`; token-based
-  download needs the attachments API (not implemented).
-- **Typing indicators** — Telegram `sendChatAction` takes `chat_id` + `action: 'typing'`;
+  download needs the attachments API (not implemented). `file` attachments carry `filename`
+  and `size` on the attachment level (not in `payload`); `message.body.attachments` may be a
+  single object instead of an array. VK `doc` carries `title`/`size`/`ext` — `ext` is an
+  extension, not a MIME type, so `mimeType` stays `null`.
+- **Typing indicators** — Telegram `sendChatAction` takes `chat_id` + `action: 'typing'`
+  and accepts `message_thread_id` (typing must appear in the same forum topic as the reply);
   the action lasts ~5 s or until the bot sends a message, so refreshes are the engine's job
   (`Bot.streaming` re-sends every 4 s), not the adapter's. VK `messages.setActivity` takes
   `peer_id` + `type: 'typing'` (same short lifetime). MAX shows typing via
@@ -38,14 +48,31 @@
   typing endpoint — adapters answer `false`, `Bot.typing()` returns `false` without throwing.
   Source: Telegram Bot API `sendChatAction`, VK API `messages.setActivity` (vk-api-schema),
   TamTam/MAX bot-api schema.yaml (`/chats/{chatId}/actions`, `SenderAction`, `SimpleQueryResult`).
-- **Ephemeral (hidden) messages** — none of the built-in platforms has a native
-  "visible to one user only" API (Slack `chat.postEphemeral`, Discord interaction
-  `EPHEMERAL` flag are the canonical examples). `IPlatformAdapter.sendEphemeral` is a
-  capability contract for custom adapters only: `Bot.ephemeral()` throws
-  `BotUnsupportedError` without it — the hidden reply is never silently downgraded
-  to a public message. On the synchronous reply path a controller-set
+- **Ephemeral (hidden) messages** — Telegram Bot API 10.2 (14.07.2026) added them with
+  top-level `receiver_user_id` / `callback_query_id` parameters on send methods. 10.3 moved
+  them into `EphemeralMessageParameters` (`ephemeral_message_parameters`, also
+  `replace_callback_query_message`); 10.4 allowed `callback_query_id` without
+  `receiver_user_id` for callback replies and made `receiver_user_id` optional. 10.5 has no
+  ephemeral-message changes. The returned `Message` has `message_id = 0` and
+  `ephemeral_message_id`; edit/delete use `editEphemeralMessageText` /
+  `deleteEphemeralMessage`. umbot implements `sendEphemeral` for text and inline keyboards
+  only: media groups and sounds cannot be sent ephemeral by that API, so with the
+  synchronous `platformOptions.ephemeral` flag they are refused (`sendFailed`) instead of
+  going public. VK/MAX/Viber have no native hidden-message API. `Bot.ephemeral()` throws
+  `BotUnsupportedError` without the capability — the hidden reply is never silently
+  downgraded to a public message. On the synchronous reply path a controller-set
   `platformOptions.ephemeral` flag with no adapter capability logs a warning once per
   platform and answers publicly, because the webhook must return a valid body.
+  Source: Telegram Bot API 10.2–10.5 changelog, `EphemeralMessageParameters`.
+- **Telegram message addressing** — `message_thread_id` and `reply_parameters` (JSON ReplyParameters) are valid
+  on `sendMessage`, `sendPhoto`, `sendDocument` (multipart fields too), `sendAudio`,
+  `sendVideo`, `sendMediaGroup` and `sendChatAction` (`message_thread_id` only). The API
+  facade (`controller.api.*`) and `sendDocument(ctx, file)` inherit the current request's
+  topic and quote; `editMessage` without text uses `editMessageReplyMarkup` because
+  `editMessageText` requires `text`/`rich_message`.
+- **Viber message token** — `send_message` returns `message_token` (number); the adapter
+  exposes it via `getSentMessageId`, so `bot.sendTo()` yields a message ref. Viber has no
+  edit/delete message API.
 - **MAX message lifecycle** — edit is `PUT /messages?message_id=<mid>` (body: `NewMessageBody`),
   delete is `DELETE /messages?message_id=<mid>`; both are addressed by the string `mid`
   (`body.mid`), NOT by the numeric `seq` — `Max/Adapter.ts` puts `mid` into `controller.messageId`
@@ -62,7 +89,7 @@
   (`chat.is_forum`, including the General topic with id 1) and absent in regular chats; sending
   to a topic requires `message_thread_id` in the params. The adapter forwards `controller.threadId`
   for text, webhook-reply, photo/media groups, audio and voice messages; edit/delete use message ID.
-- **Telegram reply** — `reply_to_message_id` is a plain param of `sendMessage`/`editMessageText`;
+- **Telegram reply** — `reply_parameters` is a JSON-serialized ReplyParameters object for send methods; edit methods cannot change the reply target;
   used by `bot.replyTo` via `platformOptions.replyToMessageId`.
 
 ## Сверено с официальной документацией (2026-08)
@@ -197,3 +224,5 @@ checkSendResult отмечает responseSent; ветка без содержи�
 ## Редиректы загрузки вложений
 
 downloadAttachmentFile проверяет каждый Location общей политикой Request: host:port, без userinfo и понижения HTTPS, максимум три перехода с одним сигналом тайм-аута. По умолчанию допустим исходный хост; дополнительные цели задаёт IAttachmentDownloadOptions.allowRedirectHosts. На другой origin снимаются Authorization, Cookie, Proxy-Authorization и Referer. Telegram-файлы и URL исходящих документов используют redirect:error и не переходят даже на allowlist-хост. Это политика umbot; CDN других платформ не получают неограниченный follow.
+
+- **MAX message identity** — `message_edited` reads sender, recipient and body from `message`, as `message_created` does. Callbacks retain `message.body.mid`; missing mid means null, never seq or zero.

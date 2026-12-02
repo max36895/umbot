@@ -157,11 +157,11 @@ describe('permissionGuard middleware', () => {
             appContext.command.addCommand('buy', ['buy'], () => {}, false, true);
         }
 
-        it('текст команды резолвится в имя и берёт разрешение из карты', async () => {
+        it('выбранное имя берёт разрешение из карты', () => {
             const ctx = makeCtx();
             addCommands(ctx.appContext);
             ctx.userCommand = 'статистика';
-            expect(permissionMap({ stats: 'stats:read' })(ctx)).toBe('stats:read');
+            expect(permissionMap({ stats: 'stats:read' })(ctx, 'stats')).toBe('stats:read');
         });
 
         it('callback-payload приводится ядром к userCommand — то же правило работает', () => {
@@ -169,22 +169,22 @@ describe('permissionGuard middleware', () => {
             addCommands(ctx.appContext);
             // Ядро нормализует payload кнопки ('buy') в userCommand до middleware.
             ctx.userCommand = 'buy';
-            expect(permissionMap({ buy: 'billing:write' })(ctx)).toBe('billing:write');
+            expect(permissionMap({ buy: 'billing:write' })(ctx, 'buy')).toBe('billing:write');
         });
 
-        it('свободный текст не совпал с командой — запрос не ограничен', () => {
+        it('ранняя проверка без выбранной команды запрещена', () => {
             const ctx = makeCtx();
             addCommands(ctx.appContext);
             ctx.userCommand = 'привет как дела';
-            expect(permissionMap({ stats: 'stats:read' })(ctx)).toBeNull();
+            expect(() => permissionMap({ stats: 'stats:read' })(ctx)).toThrow('beforeCommand');
         });
 
         it('команда без записи в карте — не ограничена', () => {
             const ctx = makeCtx();
             addCommands(ctx.appContext);
             ctx.userCommand = 'статистика';
-            expect(permissionMap({ stats: 'stats:read' })(ctx)).toBe('stats:read');
-            expect(permissionMap({ buy: 'billing:write' })(ctx)).toBeNull();
+            expect(permissionMap({ stats: 'stats:read' })(ctx, 'stats')).toBe('stats:read');
+            expect(permissionMap({ buy: 'billing:write' })(ctx, 'stats')).toBeNull();
         });
 
         /** Контекст с перехватом предупреждений: проверяется диагностика карты. */
@@ -205,30 +205,24 @@ describe('permissionGuard middleware', () => {
             const { ctx, warnings } = ctxWithWarnings();
             ctx.userCommand = 'статистика';
 
-            expect(permissionMap({ statz: 'stats:read' })(ctx)).toBeNull();
+            expect(permissionMap({ statz: 'stats:read' })(ctx, 'stats')).toBeNull();
             expect(
                 warnings.some((line) => line.includes('permissionMap') && line.includes('statz')),
             ).toBe(true);
         });
 
-        it('команда только по регулярке: предупреждение, что правило не сработает', () => {
+        it('команда по регулярке получает права по выбранному имени без предупреждений', () => {
             const { ctx, warnings } = ctxWithWarnings();
             ctx.appContext.command.addCommand('digits', [/^\d+$/], () => {});
-            ctx.userCommand = '42';
-
-            expect(permissionMap({ digits: 'digits:read' })(ctx)).toBeNull();
-            expect(
-                warnings.some(
-                    (line) => line.includes('permissionMap') && line.includes('"digits"'),
-                ),
-            ).toBe(true);
+            expect(permissionMap({ digits: 'digits:read' })(ctx, 'digits')).toBe('digits:read');
+            expect(warnings).toEqual([]);
         });
 
         it('корректные ключи не дают предупреждений', () => {
             const { ctx, warnings } = ctxWithWarnings();
             ctx.userCommand = 'статистика';
 
-            expect(permissionMap({ stats: 'stats:read', buy: 'billing:write' })(ctx)).toBe(
+            expect(permissionMap({ stats: 'stats:read', buy: 'billing:write' })(ctx, 'stats')).toBe(
                 'stats:read',
             );
             expect(warnings).toEqual([]);
@@ -239,9 +233,9 @@ describe('permissionGuard middleware', () => {
             const required = permissionMap({ statz: 'stats:read' });
             ctx.userCommand = 'статистика';
 
-            required(ctx);
-            required(ctx);
-            required(ctx);
+            required(ctx, 'stats');
+            required(ctx, 'stats');
+            required(ctx, 'stats');
 
             const mapWarnings = warnings.filter((line) => line.includes('permissionMap'));
             expect(mapWarnings).toHaveLength(1);
@@ -266,7 +260,7 @@ describe('permissionGuard middleware', () => {
         expect(warnings.some((line) => line.includes('permissionGuard'))).toBe(true);
     });
 
-    it('denied-команда в конвейере: текст и callback-кнопка закрыты одним правилом', async () => {
+    it('ранняя карта командных прав запрещает запрос с диагностикой вместо обхода', async () => {
         const echo: IPlatformAdapter = {
             platformName: 'guard-flow',
             isVoice: false,
@@ -309,7 +303,7 @@ describe('permissionGuard middleware', () => {
                     deniedText: 'Недостаточно прав.',
                 }),
             )
-            .addCommand('buy', ['buy'], () => {}, false, true);
+            .addCommand('buy', ['buy'], () => {});
 
         // Текст команды
         const byText = await bot.run('guard-flow', '{"text":"buy","event":"message"}');
@@ -318,6 +312,9 @@ describe('permissionGuard middleware', () => {
 
         expect(byText).toBe('Недостаточно прав.');
         expect(byCallback).toBe('Недостаточно прав.');
+        expect(await bot.run('guard-flow', '{"text":"buy 5"}')).toBe('Недостаточно прав.');
+        expect(await bot.run('guard-flow', '{"text":"пожалуйста buy"}')).toBe('Недостаточно прав.');
+        await bot.close();
     });
 
     it('ctx не портится при пропуске: text остаётся пустым', async () => {

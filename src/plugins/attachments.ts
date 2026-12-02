@@ -28,7 +28,9 @@ export {
  *
  * bot.addEvent('document', async (ctx) => {
  *     const [document] = getAttachments(ctx);
- *     if (document?.mimeType !== 'application/pdf') {
+ *     // MIME передают не все платформы (VK/MAX отдают только имя): проверяйте
+ *     // расширение или mimeType, если он есть.
+ *     if (!document?.fileName?.toLowerCase().endsWith('.pdf')) {
  *         ctx.text = 'Жду PDF-файл';
  *         return;
  *     }

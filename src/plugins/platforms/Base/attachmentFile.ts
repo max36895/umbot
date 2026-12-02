@@ -4,6 +4,7 @@ import {
     resolveRedirectUrl,
     withoutSensitiveHeaders,
 } from '../../../api/request/redirects';
+import { isPrivateOrReservedHost } from '../../../api/request/hosts';
 import type { AppContext } from '../../../core/AppContext';
 import type {
     IAttachment,
@@ -16,19 +17,49 @@ const DEFAULT_MAX_BYTES = 20 * 1024 * 1024;
 /** Тайм-аут загрузки по умолчанию. */
 const DEFAULT_TIMEOUT_MS = 30_000;
 
+/**
+ * Проверяет URL файла до HTTP-запроса. Ссылка приходит из payload вебхука и на
+ * платформах без подписи контролируется отправителем: приватные адреса запрещены
+ * по умолчанию, иначе бот выполняет GET во внутреннюю сеть по команде
+ * атакующего (SSRF). Причина отказа печатается отдельным предупреждением —
+ * в сообщении об ошибке HTTP-клиента может быть URL с секретом.
+ * @returns Разобранный URL или `null` (причина — в логе)
+ */
+function validateFileUrl(
+    appContext: AppContext,
+    url: string,
+    options: IAttachmentDownloadOptions | undefined,
+): URL | null {
+    let initial: URL;
+    try {
+        initial = new URL(url);
+    } catch {
+        appContext.logWarn('getAttachments(): недопустимый URL файла.');
+        return null;
+    }
+    if (!['http:', 'https:'].includes(initial.protocol) || initial.username || initial.password) {
+        appContext.logWarn('getAttachments(): недопустимый URL файла.');
+        return null;
+    }
+    if (!options?.allowPrivateHosts && isPrivateOrReservedHost(initial.hostname)) {
+        appContext.logWarn(
+            'getAttachments(): URL файла указывает на приватный или зарезервированный хост — ' +
+                'загрузка запрещена (защита от SSRF). Разрешите его опцией allowPrivateHosts.',
+        );
+        return null;
+    }
+    return initial;
+}
+
 /** Загружает заголовки ответа, проверяя каждый переход до HTTP-запроса. */
 async function fetchAttachmentResponse(
     appContext: AppContext,
-    url: string,
+    initial: URL,
     signal: AbortSignal,
     options: IAttachmentDownloadOptions | undefined,
     requestInit: Pick<RequestInit, 'headers' | 'redirect'> | undefined,
 ): Promise<Response> {
-    const initial = new URL(url);
-    let currentUrl = url;
-    if (!['http:', 'https:'].includes(initial.protocol) || initial.username || initial.password) {
-        throw new Error('getAttachments(): недопустимый URL файла.');
-    }
+    let currentUrl = initial.href;
     const allowed = options?.allowRedirectHosts ?? [initial.host];
     const follow = requestInit?.redirect !== 'manual' && requestInit?.redirect !== 'error';
     let current: RequestInit = {
@@ -47,7 +78,7 @@ async function fetchAttachmentResponse(
         }
         await response.body?.cancel().catch(() => undefined);
         if (redirects >= MAX_REDIRECTS) {
-            throw new Error('getAttachments(): превышен предел редиректов.');
+            throw new Error('превышен предел редиректов');
         }
         const next = resolveRedirectUrl(currentUrl, location, allowed);
         if (next.crossOrigin) {
@@ -93,16 +124,22 @@ export async function downloadAttachmentFile(
         );
         return null;
     }
+    const initial = validateFileUrl(appContext, url, options);
+    if (!initial) {
+        return null;
+    }
     let response: Response;
     try {
         response = await fetchAttachmentResponse(
             appContext,
-            url,
+            initial,
             AbortSignal.timeout(timeoutMs),
             options,
             requestInit,
         );
     } catch {
+        // Причина не интерполируется: текст ошибки HTTP-клиента может содержать
+        // URL с секретом, который нельзя печатать.
         appContext.logWarn('getAttachments(): запрос файла не выполнен.');
         return null;
     }

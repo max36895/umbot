@@ -82,6 +82,7 @@ export type {
     ITelegramChat,
     ITelegramContent,
     ITelegramDocument,
+    ITelegramEphemeralMessageParameters,
     ITelegramFrom,
     ITelegramInlineKeyboard,
     ITelegramKeyboard,

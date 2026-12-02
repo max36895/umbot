@@ -68,6 +68,40 @@ describe('getAttachments: Telegram', () => {
         expect(Array.isArray(photo?.native)).toBe(true);
     });
 
+    it('channel_post — документ поста виден как вложение', () => {
+        const { controller } = makeController('telegram', {
+            channel_post: {
+                message_id: 5,
+                chat: { id: -1001, type: 'channel' },
+                document: {
+                    file_id: 'doc-1',
+                    file_name: 'report.pdf',
+                    mime_type: 'application/pdf',
+                    file_size: 10,
+                },
+            },
+        });
+        const [document] = getAttachments(controller);
+        expect(document).toMatchObject({
+            kind: 'document',
+            fileName: 'report.pdf',
+            mimeType: 'application/pdf',
+            fileSize: 10,
+        });
+    });
+
+    it('edited_message — вложение отредактированного сообщения видно', () => {
+        const { controller } = makeController('telegram', {
+            edited_message: {
+                message_id: 6,
+                chat: { id: 42, type: 'private' },
+                photo: [{ file_id: 'edited-photo', width: 20, height: 20 }],
+            },
+        });
+        const [photo] = getAttachments(controller);
+        expect(photo).toMatchObject({ kind: 'photo', platform: 'telegram' });
+    });
+
     it('документ — имя, MIME и размер из payload', () => {
         const { controller } = makeController('telegram', {
             message: {
@@ -306,18 +340,23 @@ describe('getAttachments: VK', () => {
         expect(file).toBeNull();
     });
 
-    it('документ VK — имя и расширение, загрузка null', async () => {
+    it('документ VK — имя и размер, ext не выдаётся за MIME, загрузка null', async () => {
         const { controller } = makeController('vk', {
             object: {
                 message: {
-                    attachments: [{ type: 'doc', doc: { title: 'file.zip', ext: 'zip' } }],
+                    attachments: [
+                        { type: 'doc', doc: { title: 'file.zip', ext: 'zip', size: 2048 } },
+                    ],
                 },
             },
         });
         const [document] = getAttachments(controller);
         expect(document?.kind).toBe('document');
         expect(document?.fileName).toBe('file.zip');
-        expect(document?.mimeType).toBe('zip');
+        // VK передаёт расширение, а не MIME: 'zip' в mimeType ломало бы
+        // сравнения вида mimeType === 'application/pdf'.
+        expect(document?.mimeType).toBeNull();
+        expect(document?.fileSize).toBe(2048);
         const file = await (document as NonNullable<typeof document>).download();
         expect(file).toBeNull();
     });
@@ -416,6 +455,45 @@ describe('getAttachments: MAX и остальные', () => {
         expect(await (photo as NonNullable<typeof photo>).download()).toBeNull();
     });
 
+    it('файл MAX — имя и размер переносятся из вложения', () => {
+        const { controller } = makeController('max_app', {
+            message: {
+                body: {
+                    attachments: [
+                        {
+                            type: 'file',
+                            filename: 'report.pdf',
+                            size: 4096,
+                            payload: { url: 'https://max-cdn.example/r.pdf', token: 'tok' },
+                        },
+                    ],
+                },
+            },
+        });
+        const [document] = getAttachments(controller);
+        expect(document).toMatchObject({
+            kind: 'document',
+            fileName: 'report.pdf',
+            fileSize: 4096,
+            url: 'https://max-cdn.example/r.pdf',
+        });
+    });
+
+    it('одиночное вложение MAX (не массив) не теряется', () => {
+        const { controller } = makeController('max_app', {
+            message: {
+                body: {
+                    attachments: {
+                        type: 'image',
+                        payload: { url: 'https://max-cdn.example/i.jpg' },
+                    },
+                },
+            },
+        });
+        const [photo] = getAttachments(controller);
+        expect(photo).toMatchObject({ kind: 'photo', url: 'https://max-cdn.example/i.jpg' });
+    });
+
     it('голосовые платформы и неизвестные платформы — пустой список', () => {
         const alisa = makeController('alisa', { request: { type: 'SimpleUtterance' } }).controller;
         expect(getAttachments(alisa)).toEqual([]);
@@ -498,6 +576,68 @@ describe('downloadAttachmentFile', () => {
         await expect(downloadAttachmentFile(ctx, url)).resolves.toBeNull();
         expect(warn).toHaveBeenCalled();
         expect(JSON.stringify(warn.mock.calls)).not.toContain('private-value');
+    });
+});
+
+describe('downloadAttachmentFile: приватные хосты (SSRF)', () => {
+    it.each([
+        'http://169.254.169.254/latest/meta-data/',
+        'http://10.1.2.3/file',
+        'http://127.0.0.1/file',
+        'http://192.168.1.1/file',
+        'http://172.16.0.9/file',
+        'http://100.64.0.1/file',
+        'http://0177.0.0.1/file',
+        'http://localhost/file',
+        'http://service.internal/file',
+        'http://[::1]/file',
+        'http://[fd00::1]/file',
+        'http://[::ffff:169.254.169.254]/file',
+        'http://[64:ff9b::a9fe:a9fe]/file',
+        'http://[64:ff9b::7f00:1]/file',
+        'http://[::7f00:1]/file',
+        'http://[::ffff:0:7f00:1]/file',
+        'http://[ff02::1]/file',
+        'http://[2001:db8::1]/file',
+        'http://[2002:a9fe:a9fe::1]/file',
+        'http://[64:ff9b:1::1]/file',
+    ])('запрещает загрузку с приватного адреса %s без HTTP-запроса', async (url) => {
+        const { ctx } = makeController('custom', {});
+        const warn = jest.fn();
+        ctx.setLogger({ warn });
+        const httpClient = jest.fn();
+        ctx.httpClient = httpClient;
+
+        await expect(downloadAttachmentFile(ctx, url)).resolves.toBeNull();
+        expect(httpClient).not.toHaveBeenCalled();
+        expect(JSON.stringify(warn.mock.calls)).toContain('allowPrivateHosts');
+    });
+
+    it.each([
+        'http://8.8.8.8/file',
+        'https://cdn.example/file',
+        'http://[2606:4700::1111]/file',
+        'http://[64:ff9b::808:808]/file',
+    ])('публичный хост %s загружается как раньше', async (url) => {
+        const { ctx } = makeController('custom', {});
+        const httpClient = jest.fn().mockResolvedValue(binaryResponse(4));
+        ctx.httpClient = httpClient;
+
+        await expect(downloadAttachmentFile(ctx, url)).resolves.toBeTruthy();
+        expect(httpClient).toHaveBeenCalledTimes(1);
+    });
+
+    it('allowPrivateHosts: true разрешает внутренний сервис', async () => {
+        const { ctx } = makeController('custom', {});
+        const httpClient = jest.fn().mockResolvedValue(binaryResponse(4));
+        ctx.httpClient = httpClient;
+
+        await expect(
+            downloadAttachmentFile(ctx, 'http://127.0.0.1:9300/file', {
+                allowPrivateHosts: true,
+            }),
+        ).resolves.toBeTruthy();
+        expect(httpClient).toHaveBeenCalledTimes(1);
     });
 });
 

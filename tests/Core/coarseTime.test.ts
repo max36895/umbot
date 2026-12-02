@@ -38,4 +38,18 @@ describe('coarseTime: грубые часы процесса', () => {
             expect(fresh() - first).toBeGreaterThanOrEqual(5000);
         });
     });
+
+    it('первый вызов после простоя не отдаёт метку загрузки модуля', () => {
+        jest.useFakeTimers();
+        jest.setSystemTime(new Date('2030-01-01T00:00:00.000Z'));
+        jest.isolateModules(() => {
+            const fresh = (
+                require('../../src/core/utils/coarseTime') as typeof import('../../src/core/utils/coarseTime')
+            ).coarseTime;
+            // Модуль загружен, но вызовов не было (простой процесса/serverless):
+            // таймер ещё не стартовал, метка должна быть актуальной.
+            jest.setSystemTime(new Date('2030-01-01T00:01:00.000Z'));
+            expect(fresh()).toBe(Date.now());
+        });
+    });
 });

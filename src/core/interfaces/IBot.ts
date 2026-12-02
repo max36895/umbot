@@ -855,7 +855,8 @@ export interface IPlatformAdapter<TQuery = unknown> extends IPlugin {
     /**
      * Отправляет сообщение, видимое только получателю, — операция
      * {@link Bot.ephemeral} (Slack `chat.postMessage`-эффект «ephemeral»,
-     * Discord interaction followup с флагом `EPHEMERAL`).
+     * Discord interaction followup с флагом `EPHEMERAL`; Telegram — `sendMessage`
+     * с `ephemeral_message_parameters`, Bot API 10.2+, поле — с 10.3).
      *
      * Реализуйте, только если платформа умеет скрывать сообщение от остальных
      * участников канала. Опционален: без метода `Bot.ephemeral()` бросит
@@ -1070,6 +1071,10 @@ export interface IDatabaseAdapter extends IPlugin {
      * таблицы, колонки или индексы. Фреймворк вызывает метод один раз после каждого
      * успешного подключения (connect), до первого запроса к базе. Метод обязан быть
      * идемпотентным: таблицы и индексы, которые уже есть, не пересоздаются.
+     *
+     * Повторный вызов с подмножеством таблиц не сбрасывает подготовленное для
+     * остальных: TTL-политики и индексы таблиц вне аргумента сохраняются. Так
+     * `DbMessageHistoryStore` добавляет свою таблицу, не ломая TTL `DocumentTokens`.
      *
      * Необязательный: адаптер без метода (или базовый адаптер) ничего не готовит —
      * так работают хранилища без схемы (FileAdapter). SQL-адаптер должен создать

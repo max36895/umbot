@@ -10,9 +10,9 @@ import {{name}}Params from './config/{{name}}Params';
 
 const bot = new Bot();
 bot.setAppMode('strict_prod');
-bot.use(fullPlatforms);
 bot.setAppConfig({{name}}Config());
 bot.setPlatformParams({{name}}Params());
+bot.use(fullPlatforms);
 
 bot.addCommand('my_command',['my slots'], (_, botController) => {
     // todo Ваша логика для обработки команды

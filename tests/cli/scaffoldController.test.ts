@@ -165,6 +165,19 @@ describe('umbot add: файлы проекта', () => {
         expect(adapter).not.toMatch(/\{\{\w+\}\}/);
     });
 
+    it('примеры адресации компилируются после раскомментирования', () => {
+        addScaffold('platform', 'discord', { cwd: dir });
+        const file = join(dir, 'src/platforms/DiscordAdapter.ts');
+        let source = readFileSync(file, 'utf8');
+        source = source.replace(
+            / {4}\/\/ (getSentMessageId\([^]*?)(?= {4}\/\*\*)/,
+            (_, block: string) => '    ' + block.replace(/^ {4}\/\/ ?/gm, '    '),
+        );
+        source = "import type { IMessageRef } from 'umbot';\n" + source;
+        writeFileSync(file, source);
+        expectProjectToTypeCheck(dir);
+    });
+
     it('создаёт адаптер БД и middleware', () => {
         expect(addScaffold('db', 'Postgres', { cwd: dir }).files).toEqual([
             'src/db/PostgresDbAdapter.ts',

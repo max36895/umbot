@@ -38,6 +38,11 @@ describe('CreateController', () => {
                 fs.existsSync(path.join(projectDir, 'src', 'controller', 'Test_botController.ts')),
             ).toBe(true);
             expect(fs.existsSync(path.join(projectDir, 'package.json'))).toBe(true);
+            // Единое требование create/from-flow: сгенерированный проект на Node 24.
+            expect(
+                JSON.parse(fs.readFileSync(path.join(projectDir, 'package.json'), 'utf8')).engines
+                    .node,
+            ).toBe('>=24.0.0');
             expect(fs.existsSync(path.join(projectDir, 'tsconfig.json'))).toBe(true);
             expect(fs.existsSync(path.join(projectDir, '.gitignore'))).toBe(true);
             // Пустой .gitignore отправил бы .env с токенами и json/ с данными в git.
@@ -98,6 +103,23 @@ describe('CreateController', () => {
             expect(indexContent).toContain('_2025botConfig');
             // Идентификатор начинается с '_': голого '2025bot' в коде быть не должно
             expect(indexContent).not.toMatch(/[^_\d\w]2025bot/);
+        });
+
+        it('шаблон загружает конфигурацию (env) до подключения платформ', async () => {
+            const ctrl = new CreateController();
+            ctrl.params = { path: path.join(TEST_DIR, 'env-first') };
+            await ctrl.init('env-first', CreateController.T_DEFAULT);
+
+            const index = fs.readFileSync(
+                path.join(TEST_DIR, 'env-first', 'src', 'index.ts'),
+                'utf8',
+            );
+            // init адаптера (webhook secret MAX, токены) читает appConfig в
+            // момент bot.use(); конфигурация обязана быть уже загружена.
+            expect(index.indexOf('bot.setAppConfig(')).toBeGreaterThanOrEqual(0);
+            expect(index.indexOf('bot.setAppConfig(')).toBeLessThan(
+                index.indexOf('bot.use(fullPlatforms)'),
+            );
         });
 
         it('выводит ошибку при пустом имени проекта', () => {

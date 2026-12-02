@@ -25,7 +25,7 @@ export function getMessageAddressParams(controller: BotController): ITelegramPar
         params.message_thread_id = thread;
     }
     if (!Number.isNaN(reply)) {
-        params.reply_to_message_id = reply;
+        params.reply_parameters = JSON.stringify({ message_id: reply });
     }
     return params;
 }

@@ -49,6 +49,14 @@ if (argv[2]) {
                 console.error(`Не удалось найти файл / File not found: "${argv[3]}"`);
                 process.exit(1);
             }
+        } else if (param.command === 'create' && argv[3].startsWith('--')) {
+            // Флаг на месте имени проекта: create --minimal создавал каталог
+            // «__minimal» (непечатные символы заменялись на _) с кодом 0.
+            console.error(
+                `Не указано имя проекта: "${argv[3]}" — это флаг. / Project name is missing: "${argv[3]}" is a flag.\n` +
+                    'Использование / Usage: npx umbot create <project-name> [--minimal] [--prod]',
+            );
+            process.exit(1);
         } else {
             param.appName = argv[3];
         }

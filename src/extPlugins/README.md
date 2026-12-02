@@ -1,0 +1,43 @@
+# Дополнительные плагины `umbot/extPlugins`
+
+`umbot/extPlugins` — отдельная точка входа для необязательных возможностей поверх публичного API. Импорт ничего не
+включает: каждый плагин подключается явно через `bot.use(...)`, а ядро от этого модуля не зависит.
+
+| Экспорт                         | Что делает                                                                  | Документация                                     |
+| ------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------ |
+| `createMessageHistory(options)` | История входящих/исходящих: пагинация, retention, правки, сменное хранилище | [message-history.md](../docs/message-history.md) |
+| `MemoryMessageHistoryStore`     | История в памяти с LRU по разговорам                                        | [message-history.md](../docs/message-history.md) |
+| `DbMessageHistoryStore`         | История в подключённой БД; таблица `MessageHistory` создаётся лениво        | [message-history.md](../docs/message-history.md) |
+| `MESSAGE_HISTORY_TABLE`         | Схема таблицы истории для миграций приложения (`ensureSchema`)              | [message-history.md](../docs/message-history.md) |
+| `createLlmConnector(options)`   | LLM-агент: история, tools, бюджет, отмена, повторы                          | [llm.md](../docs/llm.md)                         |
+| `LlmError`                      | Категории ошибок коннектора с нативной причиной                             | [llm.md](../docs/llm.md)                         |
+
+## Почему отдельная точка входа
+
+Основной `umbot/plugins` — адаптеры платформ и БД плюс небольшие готовые плагины. История и LLM не нужны большинству
+ботов и не должны попадать в бандл или в API по умолчанию. `umbot/extPlugins`:
+
+- не меняет поведение `Bot` без `bot.use`;
+- не добавляет зависимостей (провайдер LLM и store истории — ваши адаптеры);
+- не требует правок ядра: оба плагина работают на `bot.onTurn`, моделях БД и публичных типах.
+
+## Пример
+
+```ts
+import { Bot } from 'umbot';
+import { TelegramAdapter } from 'umbot/plugins';
+import { createLlmConnector, createMessageHistory } from 'umbot/extPlugins';
+
+const history = createMessageHistory({ maxMessages: 50 });
+const llm = createLlmConnector({ provider, history, system: 'Ты — ассистент.' });
+
+const bot = new Bot().use(new TelegramAdapter(token));
+bot.use(history.plugin).use(llm.plugin);
+
+bot.addCommand('ask', ['спроси'], async (_, ctx) => {
+    ctx.text = await llm.reply(ctx);
+});
+```
+
+Хранилище истории выбирается при подключении: DB-адаптер → `DbMessageHistoryStore`, иначе память процесса. Для
+serverless оставьте `awaitWrites: true` (по умолчанию), чтобы запись успела до заморозки функции.

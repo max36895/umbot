@@ -328,7 +328,9 @@ export class Request {
                 const response = await this.#sendWithRedirects(this._getUrl(), options);
                 if (this.#appContext?.usedMetric) {
                     this.#appContext?.logMetric(EMetric.REQUEST, performance.now() - start, {
-                        url: this.url,
+                        // Токен бота из URL в метрики не уходит: кастомный sink
+                        // метрик не применяет маскирование текстовых логов.
+                        url: this.#redactToken(this.url, this.#telegramTokenInUrl(this.url)),
                         method: this.customRequest || 'POST',
                         status: response.status || 0,
                     });

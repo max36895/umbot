@@ -41,7 +41,8 @@ my-bot/
 `template/scaffold/platform.ts.text` — рабочий каркас с TODO и закомментированными примерами
 опциональных возможностей: вложения через `makeAttachment`, `sendEphemeral`, `handleIngress`
 (form-urlencoded/challenge) и адресация сообщений. Примеры не компилируются, пока их не
-раскомментировали; тест `scaffoldController` проверяет их наличие в сгенерированном файле.
+раскомментировали; тест `scaffoldController` проверяет их наличие, а примеры адресации
+также компилирует после раскомментирования.
 
 Тесты: каталог `tests/cli/` (Jest) — `flowGenerator`, `flowGeneratorUserScenario`, `flowUtilsIsEqual`,
 `createController`, `consoleController`, `deploySanitize`, `webhookController`, `doctorController`, `scaffoldController`. При изменении генератора или шаблонов добавляй проверку
@@ -73,6 +74,7 @@ my-bot/
 | `generateCardCode(card, indent)`               | Генерирует `card.addImage()`.                                                                                                                                      |
 | `generateBlockFunc(block, ...)`                | Генерирует функцию `__name(ctrl)` из блока (5 параметров).                                                                                                         |
 | `findNextNonBlockNode(doc, fromId)`            | Ищет следующий command/step в цепочке (лимит 20).                                                                                                                  |
+| `platformAdapterNames(platforms)`              | Имена адаптеров только по собственным ключам `PLATFORM_ADAPTERS` (без `__proto__`), без повторов.                                                                  |
 | `generateIndexTs(doc)`                         | Главная функция. Генерирует полный `src/index.ts`.                                                                                                                 |
 | `generateUtils(options?)`                      | Генерирует `src/utils.ts` с setText/setTTS/fetchWithTimeout; `needsEnv` — хелпер `env()` поверх `loadEnvFile`.                                                     |
 | `generatePackageJson(doc, useCloud)`           | Генерирует `package.json`. В cloud-режиме добавляет esbuild, `build:cloud` и `deploy`.                                                                             |
@@ -88,9 +90,9 @@ generateFromFlow(jsonPath, outputPath)
 ├── connectedBlocks                → найти связанные блоки
 ├── generateIndexTs(doc)           → src/index.ts
 │   ├── Импорты                   → Bot, platforms, adapter, rand, Text, setText/setTTS
-│   ├── bot.use(fullPlatforms)    → платформы
+│   ├── bot.setAppConfig()        → env, isLocalStorage, db (Mongo) — обязательно до bot.use()
+│   ├── bot.use(fullPlatforms)    → платформы (init видит готовый appConfig)
 │   ├── bot.use(Adapter())        → адаптер БД
-│   ├── bot.setAppConfig()        → isLocalStorage
 │   ├── bot.setPlatformParams()   → welcome, help, fallback
 │   ├── generateBlockFunc()       → функции __name(ctrl) для standalone блоков
 │   ├── Commands                  → bot.addCommand()
@@ -121,20 +123,6 @@ Cloud-режим `from-flow --usecloud` оставляет обычную сбо
 (`generateBundleScript`), и шаблонный `create`. Раннтайм-ссылки (`pm2`, Dockerfile `CMD`,
 `main`) остаются на `dist/index.js` — бандл подменяет tsc-выход через rename, поэтому
 старые проекты без скрипта бандла продолжают собираться как раньше.
-
-20. **Бандл-скрипты без `keepNames`.** esbuild с `keepNames` превращает восстановление имён в
-    per-instance `__name(this, ...)` и `__name(стрелки)` в конструкторах и class-field'ах —
-    `Object.defineProperty` на каждый создаваемый объект в пути запроса: замер на обработке
-    VK-запроса дал −40…−60%. Без keepNames esbuild переименовывает коллизирующие символы
-    scope-hoisting'а (`.name` → `_Text`, `mkdir2`…) — это косметика в стектрейсах и
-    диагностике адаптеров (`constructor.name`), менять её пер-instance ценой дорог не стоит.
-    Тесты ассертят отсутствие `keepNames` в сгенерированных бандл-скриптах.
-
-21. **Стартовые адреса в index-шаблонах.** Каждый шаблон `index*.ts.text` передаёт host и port из
-    параметров `create` (`{{hostname}}`/`{{port}}`, по умолчанию `0.0.0.0`/`3000`) — и в
-    `bot.start(...)`, и в `run(config, mode, host, port)` для `mode: 'build'`. Иначе контейнер
-    слушал бы `localhost:3000` в обход `--port`/`EXPOSE`, и опубликованный порт был бы недоступен.
-    Тест — `tests/cli/createController.test.ts`, «режим build передаёт hostname и порт в run()».
 
 1. **Блоки** (action/condition/response) → переиспользуемые функции `__name(ctrl)`.
 2. **Команды** вызывают функции блоков, затем навигируют.
@@ -170,8 +158,47 @@ Cloud-режим `from-flow --usecloud` оставляет обычную сбо
     В тестах каркаса нельзя использовать `@internal`-API (`getBotController()`): его нет в `.d.ts` пакета.
     Каркас платформы показывает служебное событие (`message_edited`) через
     `platformOptions.eventHandlersOnly` и проверяет, что без обработчика команды не запускаются.
+20. **Бандл-скрипты без `keepNames`.** esbuild с `keepNames` превращает восстановление имён в
+    per-instance `__name(this, ...)` и `__name(стрелки)` в конструкторах и class-field'ах —
+    `Object.defineProperty` на каждый создаваемый объект в пути запроса: замер на обработке
+    VK-запроса дал −40…−60%. Без keepNames esbuild переименовывает коллизирующие символы
+    scope-hoisting'а (`.name` → `_Text`, `mkdir2`…) — это косметика в стектрейсах и
+    диагностике адаптеров (`constructor.name`), менять её пер-instance ценой дорог не стоит.
+    Тесты ассертят отсутствие `keepNames` в сгенерированных бандл-скриптах.
+21. **Стартовые адреса в index-шаблонах.** Каждый шаблон `index*.ts.text` передаёт host и port из
+    параметров `create` (`{{hostname}}`/`{{port}}`, по умолчанию `0.0.0.0`/`3000`) — и в
+    `bot.start(...)`, и в `run(config, mode, host, port)` для `mode: 'build'`. Иначе контейнер
+    слушал бы `localhost:3000` в обход `--port`/`EXPOSE`, и опубликованный порт был бы недоступен.
+    Тест — `tests/cli/createController.test.ts`, «режим build передаёт hostname и порт в run()».
 
 ### Исправленные баги
+
+- **FileAdapter в `from-flow --usecloud`** — при явном `file` и при отсутствии `database`
+  генерация завершается с предупреждением после записи файлов, комментарием перед адаптером
+  в `src/index.ts` и пояснением в README проекта. Для сохранения состояния между экземплярами
+  функции нужна внешняя БД; автоматической замены адаптера нет.
+
+- **`platforms` из flow.json без валидации** — `["__proto__"]` давал
+  `import { [object Object] }`, `["telegram","telegram"]` повторный `bot.use`, строка
+  `"max_app"` молча превращалась в `['telegram']`. `validateFlowSchema` проверяет
+  массив/известные имена (`FLOW_PLATFORMS`)/дубликаты, генерация использует
+  `platformAdapterNames` с `Object.hasOwn`. Тесты — `flowGenerator.test.ts`, «platforms: …».
+- **`welcome.buttons` не массив** — `validate` отвечал «валиден», генерация падала
+  `.filter is not a function`. Валидатор проверяет типы `welcome`/`welcome.text`/
+  `welcome.buttons`/`helpText`, генератор — повторно `Array.isArray`.
+- **`create` без имени проекта** — `create --minimal` создавал каталог `__minimal`
+  с кодом 0: флаг на месте имени. `arg` начинающийся с `--` даёт usage error (код 1).
+  Тест — `consoleController.test.ts`, дочерний процесс `umbot.js`.
+- **Шаблоны `create`: env после платформ** — `bot.use()` вызывал init адаптеров до
+  `setAppConfig`, и MAX webhook secret/токены из конфига не попадали в init. Во всех
+  `index*.ts.text` конфигурация и параметры загружаются до `bot.use()`. Тест —
+  `createController.test.ts`, «шаблон загружает конфигурацию (env) до подключения платформ».
+
+- **`from-flow`: конфигурация после `bot.use()`** — та же ошибка, что в шаблонах `create`: init адаптера
+  (токены, webhook-секрет MAX/Маруси) видел пустой `appConfig`, а `.env` подхватывался позже. Теперь
+  `setAppConfig` генерируется до `bot.use()`; для Mongo в нём же задаётся `db` — иначе
+  `DB_USER`/`DB_PASSWORD` из `.env` не мержатся в `appConfig.db` (`#applyEnvDbConfig` требует готовый
+  `db`). Тест — `flowGenerator.test.ts`, «загружает конфигурацию до bot.use()».
 
 - **Скрытая видимость в каркасе платформы** — `sendEphemeral` нельзя реализовывать через обычный `send`:
   при групповом адресе он отправит публичное сообщение. Каркас описывает требование native API, но
@@ -325,3 +352,15 @@ npx jest tests/cli
 | edge    | Пустые {{}}             | Не ломает шаблонный литерал                     |
 | edge    | Переменная с точкой     | Скобочный синтаксис `['user.name']`             |
 | edge    | Backticks + {{var}}     | Смешанное экранирование                         |
+
+## Проверки зависимостей и адресации
+
+- Генератор Mongo использует peer-диапазон umbot, а не отдельный пин драйвера.
+- Требование Node.js одинаково для `create` (шаблон `package.json.text`) и `from-flow`
+  (`generatePackageJson`): `engines.node >= 24.0.0`, devDeps `@types/node 24`; обычный
+  бандл (`template/scripts/bundle.js.text`) собирается с `target: 'node24'`. Dockerfile и
+  `deploy.yml` уже на Node 24. Исключение — Yandex Cloud Functions: поддерживается только
+  runtime `nodejs22`, поэтому `serverless.yml`/`scripts/deploy.js` остаются на 22, а облачный
+  бандл собирается с `target: 'node22'` (см. `deployment.md`). При появлении `nodejs24`
+  меняются только runtime и облачный target.
+- Примеры адресации в platform scaffold включают реализацию `#callApi` через Request; тест компилирует их после раскомментирования.

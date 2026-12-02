@@ -112,6 +112,16 @@ describe('dateParse: parseTime', () => {
     it('часы без минут дополняются нулём', () => {
         expect(parseTime('завтра в 9')).toBe('09:00');
     });
+
+    it('невозможное время отклоняется: часы ≤ 23, минуты ≤ 59', () => {
+        // Форма «время» принимала эти значения как валидные и пропускала мусор.
+        expect(parseTime('99:99')).toBeNull();
+        expect(parseTime('25:00')).toBeNull();
+        expect(parseTime('19:75')).toBeNull();
+        expect(parseTime('24:00')).toBeNull();
+        expect(parseTime('23:59')).toBe('23:59');
+        expect(parseTime('00:00')).toBe('00:00');
+    });
 });
 
 describe('dateParse: addDays', () => {

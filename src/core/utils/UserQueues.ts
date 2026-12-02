@@ -3,6 +3,7 @@ import type { BotController } from '../../controller';
 import type { IPlatformAdapter, TRunResult } from '../interfaces/IBot';
 import type { ITurnQueue, ITurnQueueContext, TTurnTask } from '../interfaces/ICoordination';
 import { EMetric } from '../interfaces/IAppContext';
+import { escapeLogText } from './logText';
 import { waitWithLimit } from './promise';
 
 /**
@@ -454,7 +455,7 @@ export class UserQueues implements ITurnQueue {
             diagnostics.emit(host, 'queue.dropped', { reason }, true);
         }
         context.appContext.logWarn(
-            `Bot: запрос разговора "${context.sessionKey || 'отменён'}" не обработан: разговор занят ` +
+            `Bot: запрос разговора "${escapeLogText(context.sessionKey) || 'отменён'}" не обработан: разговор занят ` +
                 `(turnConcurrency: ${reason}). Ответ платформе — пустое подтверждение.`,
             { platform: context.platform, sessionKey: context.sessionKey },
         );

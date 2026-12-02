@@ -9,6 +9,7 @@ import { soundProcessing } from './Sound';
 import { T_TELEGRAM } from './constants';
 import {
     ITelegramContent,
+    ITelegramEphemeralMessageParameters,
     ITelegramParams,
     ITelegramMedia,
     TTelegramChatId,
@@ -221,7 +222,10 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         const payload = (result as { result?: unknown } | null)?.result;
         const first = Array.isArray(payload) ? payload[0] : payload;
         const id = (first as { message_id?: unknown } | null | undefined)?.message_id;
-        return typeof id === 'number' ? id : null;
+        // У скрытого (ephemeral) сообщения message_id = 0: обычная ссылка на
+        // него не работает (`editEphemeralMessage*`/`deleteEphemeralMessage`),
+        // поэтому честный null, а не «валидный» id 0 в MessageHistory.
+        return typeof id === 'number' && id > 0 ? id : null;
     }
 
     /**
@@ -234,29 +238,41 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
      */
     async editMessage(ref: IMessageRef, controller: BotController): Promise<IMessageRef | null> {
         const telegramApi = new TelegramRequest(controller.appContext);
+        const chatId = (ref.chatId ?? ref.userId ?? null) as TTelegramChatId;
         const params: Record<string, unknown> = { message_id: ref.messageId };
         const text = getChatText(controller.text, controller.tts);
-        if (text) {
-            const { text: safeText, parseMode } = prepareTelegramMessageText(
-                text,
-                this._platformOptions?.telegram_parse_mode as string | undefined,
-                this.appContext ?? null,
-            );
-            params.text = safeText;
-            if (parseMode !== undefined) {
-                params.parse_mode = parseMode;
+        const hasButtons = controller.isButtonsInit() && controller.buttons.buttons.length > 0;
+        if (!text) {
+            // editMessageText требует text: без него API отклоняет запрос, и
+            // перерисовать одну inline-клавиатуру было нельзя. Для смены только
+            // разметки у Bot API есть отдельный метод.
+            if (!hasButtons) {
+                controller.appContext.logWarn(
+                    'TelegramAdapter.editMessage(): не заданы ни текст, ни кнопки — менять нечего.',
+                );
+                return null;
             }
+            params.reply_markup = JSON.stringify(
+                buttonProcessing(controller.buttons.buttons, this.appContext),
+            );
+            const markup = await telegramApi.call('editMessageReplyMarkup', chatId, params);
+            return markup ? ref : null;
         }
-        if (controller.isButtonsInit() && controller.buttons.buttons.length > 0) {
+        const { text: safeText, parseMode } = prepareTelegramMessageText(
+            text,
+            this._platformOptions?.telegram_parse_mode as string | undefined,
+            this.appContext ?? null,
+        );
+        params.text = safeText;
+        if (parseMode !== undefined) {
+            params.parse_mode = parseMode;
+        }
+        if (hasButtons) {
             params.reply_markup = JSON.stringify(
                 buttonProcessing(controller.buttons.buttons, this.appContext),
             );
         }
-        const res = await telegramApi.call(
-            'editMessageText',
-            (ref.chatId ?? ref.userId ?? null) as TTelegramChatId,
-            params,
-        );
+        const res = await telegramApi.call('editMessageText', chatId, params);
         return res ? ref : null;
     }
 
@@ -294,10 +310,101 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
             return false;
         }
         const telegramApi = new TelegramRequest(this.appContext);
+        // «Печатает» должен появляться в той же теме форума, что и ответ:
+        // без message_thread_id индикатор показывался в General.
+        const threadId = getMessageAddressParams(controller)?.message_thread_id;
         const res = await telegramApi.call('sendChatAction', chatId as TTelegramChatId, {
             action: 'typing',
+            ...(threadId !== undefined ? { message_thread_id: threadId } : {}),
         });
         return res !== null;
+    }
+
+    /**
+     * Отправляет скрытое (ephemeral) сообщение: его видит только получатель
+     * (Bot API 10.2+, поле `ephemeral_message_parameters` — с 10.3). В отличие от карточек и альбомов, `sendMessage` с
+     * `ephemeral_message_parameters` доступен и в группах.
+     * @param userId Получатель (числовой id пользователя)
+     * @param controllerOrText Контроллер с текстом/кнопками или готовая строка
+     * @returns `true`, если Telegram принял сообщение
+     */
+    async sendEphemeral(
+        userId: string | number,
+        controllerOrText: BotController | string,
+    ): Promise<boolean> {
+        if (!this.appContext) {
+            return false;
+        }
+        const receiver = Number(userId);
+        if (!Number.isSafeInteger(receiver) || receiver <= 0) {
+            this.appContext.logWarn(
+                'TelegramAdapter.sendEphemeral(): получатель должен быть числовым id пользователя — скрытое сообщение не отправлено.',
+            );
+            return false;
+        }
+        const controller = typeof controllerOrText === 'string' ? null : controllerOrText;
+        this.#warnEphemeralMedia(controller);
+        const text = getChatText(
+            typeof controllerOrText === 'string' ? controllerOrText : controllerOrText.text,
+            controller?.tts ?? null,
+        );
+        if (!text) {
+            this.appContext.logWarn(
+                'TelegramAdapter.sendEphemeral(): пустой текст — скрытое сообщение не отправлено.',
+            );
+            return false;
+        }
+        const chatId = controller?.chatId ?? controller?.platformOptions.chatId ?? userId;
+        const params: ITelegramParams = {
+            ...(controller ? (getMessageAddressParams(controller) ?? {}) : {}),
+            ephemeral_message_parameters: { receiver_user_id: receiver },
+        };
+        if (controller && controller.isButtonsInit() && controller.buttons.buttons.length > 0) {
+            params.reply_markup = JSON.stringify(
+                buttonProcessing(controller.buttons.buttons, this.appContext),
+            );
+        }
+        const res = await new TelegramRequest(this.appContext).sendMessage(
+            chatId as TTelegramChatId,
+            text,
+            params,
+        );
+        return res !== null;
+    }
+
+    /**
+     * Предупреждает, что скрытое сообщение не умеет карточки и звуки: в этом
+     * вызове они не отправляются (и не уходят публично).
+     * @param controller Контроллер скрытого сообщения
+     */
+    #warnEphemeralMedia(controller: BotController | null): void {
+        if (!controller || !this.appContext) {
+            return;
+        }
+        const hasCards = controller.isCardInit() && controller.card.images.length > 0;
+        if (!hasCards && !shouldProcessChatSound(controller, this.platformName)) {
+            return;
+        }
+        this.appContext.logWarn(
+            'TelegramAdapter.sendEphemeral(): карточки и звуки скрыто не отправляются — уходит только текст с кнопками.',
+        );
+    }
+
+    /**
+     * Параметры скрытого ответа `sendMessage` для флага
+     * `platformOptions.ephemeral`. `null` — получатель неизвестен или не
+     * пользователь (канал): скрыто отправить нельзя.
+     * @param controller Контроллер запроса
+     * @returns Параметры получателя или `null`
+     */
+    #ephemeralMessageParams(controller: BotController): ITelegramEphemeralMessageParameters | null {
+        if (controller.platformOptions.ephemeral !== true) {
+            return null;
+        }
+        const receiver = Number(controller.userId);
+        return Number.isSafeInteger(receiver) && receiver > 0
+            ? { receiver_user_id: receiver }
+            : null;
     }
 
     /**
@@ -667,13 +774,16 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         // форума независимыми разговорами.
         controller.chatId = message.chat.id;
         controller.threadId = message.message_thread_id ?? null;
-        controller.userCommand = message.text?.toLowerCase()?.trim() || '';
+        // Для медиа текст приходит в caption: команда в подписи к фото должна
+        // находиться так же, как обычный текст.
+        const messageText = message.text ?? message.caption ?? '';
+        controller.userCommand = messageText.toLowerCase().trim();
         // || '' — для сообщений без текста (стикер, фото), чтобы поле всегда было строкой.
-        controller.originalUserCommand = message.text || '';
+        controller.originalUserCommand = messageText;
         controller.messageId = message.message_id;
         controller.eventType = telegramMessageEvent(message);
         // Как у MAX: переход по ссылке с параметром — событие start, параметр в payload.
-        const startParam = getStartParam(message.text, this.#getBotUsername());
+        const startParam = getStartParam(messageText, this.#getBotUsername());
         if (startParam) {
             controller.eventType = 'start';
             controller.payload = startParam;
@@ -702,8 +812,11 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
     ): boolean {
         controller.userId = post.chat?.id;
         controller.chatId = post.chat?.id ?? null;
-        controller.userCommand = post.text?.toLowerCase().trim() || '';
-        controller.originalUserCommand = post.text || '';
+        controller.threadId = post.message_thread_id ?? null;
+        // В канале текст поста с медиа тоже приходит в caption.
+        const postText = post.text ?? post.caption ?? '';
+        controller.userCommand = postText.toLowerCase().trim();
+        controller.originalUserCommand = postText;
         controller.messageId = post.message_id;
         controller.eventType = 'channel_post';
         return true;
@@ -880,8 +993,24 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         // Если заполнен только tts (общая логика писалась под голосовую платформу),
         // используем его как текст: иначе Telegram не получал вообще ничего.
         const text = getChatText(controller.text, controller.tts);
+        const ephemeral = this.#ephemeralMessageParams(controller);
+        // Флаг скрытости без числового получателя (канал, битый id) — отправлять
+        // публично нельзя: деградация видимости была бы утечкой, поэтому отказ.
+        if (controller.platformOptions.ephemeral === true && !ephemeral) {
+            this.appContext?.logError(
+                'TelegramAdapter.getContent(): запрошен скрытый ответ, но получатель неизвестен или не является пользователем — сообщение не отправлено (публично не отправляется).',
+            );
+            controller.platformOptions.sendFailed = true;
+            return;
+        }
         if (text) {
-            this.checkSendResult(controller, await telegramApi.sendMessage(chatId, text, params));
+            this.checkSendResult(
+                controller,
+                await telegramApi.sendMessage(chatId, text, {
+                    ...params,
+                    ...(ephemeral ? { ephemeral_message_parameters: ephemeral } : {}),
+                }),
+            );
             return;
         }
         const hasKeyboard = hasOtherContent.buttons || params.reply_markup;
@@ -991,6 +1120,18 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
             cards: hasCards,
             sounds: hasSounds,
         });
+        // Скрытый ответ поддержан только для текста (sendMessage с
+        // ephemeral_message_parameters): альбомы и звуки Bot API так отправить
+        // нельзя, а публичная отправка скрытого ответа была бы утечкой.
+        if (controller.platformOptions.ephemeral === true) {
+            if (hasCards || hasSounds) {
+                this.appContext?.logError(
+                    'TelegramAdapter.getContent(): скрытый (ephemeral) ответ не поддерживает карточки и звуки — они не отправлены (публично не отправляются).',
+                );
+                controller.platformOptions.sendFailed = true;
+            }
+            return;
+        }
         await this.#sendCards(controller, telegramApi, chatId, hasCards);
         await this.#sendSounds(controller, hasSounds);
     }
@@ -1059,7 +1200,10 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         if (
             this._platformOptions?.telegram_webhook_reply !== true ||
             this.#isPolling ||
-            controller.platformOptions.isProactive
+            controller.platformOptions.isProactive ||
+            // Скрытый ответ собирается только обычным POST: конверт webhook-reply
+            // не несёт ephemeral_message_parameters — ответ ушёл бы публично.
+            controller.platformOptions.ephemeral === true
         ) {
             return null;
         }

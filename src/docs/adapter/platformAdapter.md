@@ -165,6 +165,10 @@ isCorrectQuery(query: string | IMyQuery, headers?: Record<string, unknown>, pars
 1. Поле `signatureName` установлено в классе адаптера
 2. Токен зарегистрирован в `appContext.appConfig.tokens[this.platformName].token`
 
+Имя заголовка задавайте независимо от наличия секрета в `init()`: приложение может вызвать
+`setAppConfig({ env: './.env' })` после `use()`. Решение о проверке принимайте по текущей
+конфигурации в `isCorrectQuery()` и `isSignatureCheckEnabled()`, как в адаптерах Telegram и MAX.
+
 ### Отчёт о защищённости вебхука (`isSignatureCheckEnabled`)
 
 При `bot.start()` ядро обходит подключённые адаптеры и предупреждает в лог, если вебхук принимает
@@ -1080,6 +1084,10 @@ getQueryExample(
             body: {
                 text: query,
                 seq: count,
+                // Пример MAX: идентификатор сообщения для controller.messageId —
+                // строковый body.mid (числовой seq остался фолбэком на старые тела);
+                // по mid работают editMessage/deleteMessage
+                mid: `m${count}`,
             },
         },
         state: state,
@@ -1151,8 +1159,10 @@ setQueryData(query, controller) {
 
 - обработчики `addEvent` для этого `eventType` получают событие первыми и, если не вернули `false`,
   обработка на них заканчивается;
-- если обработчиков нет, `bot.run()` сразу отвечает `'ok'` (HTTP 200) — до middleware, очереди
-  и команд;
+- если обработчиков нет, `bot.run()` сразу отвечает `'ok'` (HTTP 200) — без middleware,
+  очереди, userData и команд. Подписчики `onTurn` при этом получают сокращённый turn
+  (`beforeTurn → afterHandler(skipped) → afterResponse('ok') → afterSave(skipped)`), чтобы
+  история сообщений видела `message_edited`, не создавая обращений к БД;
 - если все обработчики вернули `false`, конвейер команд всё равно не запускается;
 - `eventHandlersOnly` не подавляет отправку ответа сам по себе — это делает `skipAutoReply`.
   Если обработчик заполняет `ctx.text` и ответ должен уйти, `skipAutoReply` не выставляйте.
@@ -1302,7 +1312,8 @@ const upload = await myApi.uploadPhoto(controller, path);
   MAX — `POST /chats/{chatId}/actions` с `{"action":"typing_on"}`; у MAX адрес — только `chatId`:
   `/chats/{id}` принимает идентификатор чата, не пользователя).
 - **`sendEphemeral(userId, controllerOrText)`** — отправляет сообщение, видимое только получателю
-  (Slack-style ephemeral, Discord interaction followup с флагом `EPHEMERAL`). Реализуйте, только
+  (Slack-style ephemeral, Discord interaction followup с флагом `EPHEMERAL`; Telegram — `sendMessage`
+  с `ephemeral_message_parameters`, Bot API 10.2+, поле — с 10.3). Реализуйте, только
   если платформа умеет скрывать сообщение от остальных участников канала; базовой реализации
   сознательно нет: без метода `bot.ephemeral()` бросает `BotUnsupportedError`, а не отправляет
   публично. Наличие метода — признак capability: тогда же адаптер читает флаг
@@ -1476,3 +1487,9 @@ batch и `splitDelivery` в `webhookEvent` не выполняются — по�
 При явной ветке «нечего отправлять» адаптер может выставить опциональный
 `platformOptions.emptyResponse`; это отличается от отказа API (`sendFailed`).
 Политика идентификаторов, minimal/trace и доверенная ошибка — [Диагностика](../diagnostics.md).
+
+## Примеры адресации в каркасе CLI
+
+В каркасе `umbot add platform` примеры `editMessage`/`deleteMessage` включаются вместе
+с `getSentMessageId`, импортом `IMessageRef` и приведённым рядом `#callApi`.
+Настройте адрес и авторизацию по API своей платформы; `Request` ограничивает время запроса.

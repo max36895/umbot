@@ -1,6 +1,6 @@
 import { BotTest, IBotTestParams } from 'umbot/test';
 import { fullPlatforms } from 'umbot/plugins';
-import { permissionGuard, permissionMap } from 'umbot/middleware';
+import { commandPermissionGuard, permissionMap } from 'umbot/middleware';
 import skillStorageConfig from '../../config/skillStorageConfig';
 
 const bot = new BotTest();
@@ -17,13 +17,13 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
     admin: ['stats:read', 'admin'],
 };
 
-// Scoped-политика: каждый запрос проверяет, все ли требуемые разрешения выданы.
+// Политика применяется к выбранной команде, включая ввод с аргументами.
 // Отказ — обработчик не выполняется, пользователь получает deniedText.
-bot.use(
-    permissionGuard({
+bot.beforeCommand(
+    commandPermissionGuard({
         // Разрешения пользователя в текущей области. Область кодируется в строке
         // разрешения ('ws-a:admin'), поэтому права разных workspace не смешиваются.
-        getPermissions: (ctx) => ROLE_PERMISSIONS[String(ctx.userData.role) ?? 'user'] ?? [],
+        getPermissions: (ctx) => ROLE_PERMISSIONS[String(ctx.userData.role ?? 'user')] ?? [],
         required: permissionMap({
             статистика: 'stats:read',
             админка: 'admin', // только для администраторов

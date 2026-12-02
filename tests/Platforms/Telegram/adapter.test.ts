@@ -264,6 +264,19 @@ describe('TelegramAdapter', () => {
             expect(controller.userCommand).toBe('');
             expect(controller.originalUserCommand).toBe('');
         });
+
+        it('берёт текст медиа из caption: команда в подписи к фото срабатывает', async () => {
+            const query = makeTelegramMessage({
+                text: undefined,
+                caption: '/Start',
+                photo: [{ file_id: 'p1', width: 10, height: 10 }],
+            });
+            await adapter.setQueryData(query as never, controller);
+
+            expect(controller.userCommand).toBe('/start');
+            expect(controller.originalUserCommand).toBe('/Start');
+            expect(controller.eventType).toBe('photo');
+        });
     });
 
     describe('setQueryData — сообщения в групповых чатах', () => {

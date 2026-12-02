@@ -26,6 +26,9 @@
 Она выключена по умолчанию, включая dev: `bot.setAppConfig({ diagnostics: { enabled: true, trace: false } })`.
 `onError`, `onSlowRequest` и `onDiagnostic` получают контекст запроса; подписка сама сбор не включает.
 
+Необязательные история сообщений и LLM-коннектор живут в отдельной точке входа `umbot/extPlugins`:
+`createMessageHistory` и `createLlmConnector` — opt-in и не добавляют зависимостей.
+
 ## Быстрый старт
 
 Для примеров ниже нужен **Node.js 22+**. Сам фреймворк поддерживает Node.js от 20.20.2.
@@ -340,6 +343,8 @@ const bot = new Bot()
 ## 🛠 Инструменты разработчика
 
 - [CLI](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/cli/README) команды
+
+Сгенерированные CLI проекты требуют Node.js 24 (`engines`); сам фреймворк поддерживает Node.js от 20.20.2.
 
 ### Визуальный редактор (Umbot Flow)
 

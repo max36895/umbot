@@ -1,0 +1,312 @@
+/**
+ * Контракты LLM-коннектора `extPlugins/llm`.
+ *
+ * Ядро и пакет не зависят от AI SDK: провайдер — тонкий адаптер к OpenAI,
+ * Anthropic, YandexGPT или локальной модели. Коннектор отвечает за историю,
+ * бюджет времени/итераций, отмену, retry и идемпотентность tool-вызовов.
+ *
+ * @module extPlugins/llm/types
+ * @group Дополнительные плагины
+ */
+import type { BotController } from '../../controller';
+import type { IPluginFn } from '../../core/interfaces/IBot';
+import type { IMessageHistory } from '../messageHistory/types';
+
+/**
+ * Роль сообщения в контексте модели.
+ * @group Дополнительные плагины
+ */
+export type TLlmRole = 'system' | 'user' | 'assistant' | 'tool';
+
+/**
+ * Сообщение контекста модели.
+ * @group Дополнительные плагины
+ */
+export interface ILlmMessage {
+    /** Роль автора. */
+    readonly role: TLlmRole;
+    /** Текст сообщения; у assistant с tool calls может быть пустым. */
+    readonly content: string;
+    /** Имя инструмента для `role: 'tool'`. */
+    readonly name?: string;
+    /** Идентификатор tool call, на который отвечает сообщение. */
+    readonly toolCallId?: string;
+    /** Tool calls ассистента — провайдер маппит в свой формат. */
+    readonly toolCalls?: readonly ILlmToolCall[];
+}
+
+/**
+ * Запрос модели к инструменту.
+ * @group Дополнительные плагины
+ */
+export interface ILlmToolCall {
+    /** Идентификатор вызова (уникален в ответе модели). */
+    readonly id: string;
+    /** Имя инструмента. */
+    readonly name: string;
+    /** Аргументы; провайдер отдаёт разобранный JSON или строку. */
+    readonly arguments: unknown;
+}
+
+/**
+ * Расход токенов, если провайдер его сообщает.
+ * @group Дополнительные плагины
+ */
+export interface ILlmUsage {
+    readonly inputTokens?: number;
+    readonly outputTokens?: number;
+}
+
+/**
+ * Ответ модели.
+ * @group Дополнительные плагины
+ */
+export interface ILlmResponse {
+    /** Текст ответа; пустая строка, если модель только запросила инструменты. */
+    readonly text: string;
+    /** Запрошенные инструменты. */
+    readonly toolCalls?: readonly ILlmToolCall[];
+    /** Расход токенов. */
+    readonly usage?: ILlmUsage;
+    /** Причина остановки в терминах провайдера. */
+    readonly finishReason?: string;
+    /** Исходный ответ провайдера для отладки/логов приложения. */
+    readonly raw?: unknown;
+}
+
+/**
+ * Описание инструмента для модели.
+ * @group Дополнительные плагины
+ */
+export interface ILlmToolDefinition {
+    /** Имя, по которому модель вызывает инструмент. */
+    readonly name: string;
+    /** Описание назначения. */
+    readonly description?: string;
+    /** JSON Schema аргументов (передаётся провайдеру как есть). */
+    readonly parameters?: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * Запрос к провайдеру.
+ * @group Дополнительные плагины
+ */
+export interface ILlmRequest {
+    /** Контекст модели. */
+    readonly messages: readonly ILlmMessage[];
+    /** Доступные инструменты. */
+    readonly tools?: readonly ILlmToolDefinition[];
+    /** Лимит выходных токенов, если провайдер его поддерживает. */
+    readonly maxOutputTokens?: number;
+    /** Отмена по общему дедлайну `reply`; провайдер обязан передать в HTTP-клиент. */
+    readonly signal: AbortSignal;
+}
+
+/**
+ * Провайдер модели: единственный обязательный адаптер.
+ *
+ * @example
+ * ```ts
+ * const provider: ILlmProvider = {
+ *     async complete(request) {
+ *         const res = await fetch(LLM_URL, {
+ *             method: 'POST',
+ *             signal: request.signal,
+ *             body: JSON.stringify({ messages: request.messages }),
+ *         });
+ *         const data = (await res.json()) as { text?: string };
+ *         return { text: data.text ?? '' };
+ *     },
+ * };
+ * ```
+ *
+ * @group Дополнительные плагины
+ */
+export interface ILlmProvider {
+    /** Выполняет один запрос к модели. */
+    complete(request: ILlmRequest): Promise<ILlmResponse>;
+}
+
+/**
+ * Контекст выполнения инструмента.
+ * @group Дополнительные плагины
+ */
+export interface ILlmToolContext {
+    /** Отмена по дедлайну `reply`; передавайте в HTTP-клиент. */
+    readonly signal: AbortSignal;
+}
+
+/**
+ * Инструмент модели. Побочный эффект выполняет `execute`, текст модели его не
+ * подменяет; результат уходит обратно модели как tool-сообщение.
+ * @group Дополнительные плагины
+ */
+export interface ILlmTool extends ILlmToolDefinition {
+    /**
+     * Выполняет инструмент.
+     * @param args Аргументы от модели
+     * @param controller Контроллер текущего запроса
+     * @param context Сигнал отмены
+     * @returns Результат: строка или JSON-сериализуемое значение
+     */
+    execute(
+        args: unknown,
+        controller: BotController,
+        context: ILlmToolContext,
+    ): unknown | Promise<unknown>;
+}
+
+/**
+ * Категория ошибки коннектора.
+ * @group Дополнительные плагины
+ */
+export type TLlmErrorKind =
+    | 'timeout'
+    | 'aborted'
+    | 'rate_limit'
+    | 'provider'
+    | 'invalid_response'
+    | 'budget'
+    | 'tool'
+    | 'input';
+
+/**
+ * Ошибка коннектора: категория в `kind`, нативная причина — в `cause`.
+ *
+ * @example
+ * ```ts
+ * try {
+ *     ctx.text = await llm.reply(ctx);
+ * } catch (error) {
+ *     if (error instanceof LlmError && (error.kind === 'timeout' || error.kind === 'rate_limit')) {
+ *         ctx.text = 'Сервис перегружен, попробуйте позже.';
+ *     } else {
+ *         throw error;
+ *     }
+ * }
+ * ```
+ *
+ * @group Дополнительные плагины
+ */
+export class LlmError extends Error {
+    /** Категория ошибки. */
+    readonly kind: TLlmErrorKind;
+    /** Имеет ли смысл повтор. */
+    readonly retryable: boolean;
+    /** Пауза до повтора от провайдера, мс. */
+    readonly retryAfterMs: number | null;
+
+    /**
+     * @param message Текст ошибки
+     * @param options Категория и исходная причина
+     */
+    constructor(
+        message: string,
+        options: {
+            readonly kind: TLlmErrorKind;
+            readonly retryable?: boolean;
+            readonly retryAfterMs?: number;
+            readonly cause?: unknown;
+        },
+    ) {
+        super(message, options.cause !== undefined ? { cause: options.cause } : undefined);
+        this.name = 'LlmError';
+        this.kind = options.kind;
+        this.retryable = options.retryable === true;
+        this.retryAfterMs = typeof options.retryAfterMs === 'number' ? options.retryAfterMs : null;
+    }
+}
+
+/**
+ * Политика повторов запросов провайдера.
+ * @group Дополнительные плагины
+ */
+export interface ILlmRetryOptions {
+    /** Всего попыток, включая первую; по умолчанию 2. */
+    readonly attempts?: number;
+    /** Базовая пауза перед повтором, мс; по умолчанию 500. */
+    readonly baseDelayMs?: number;
+    /** Потолок паузы, мс; по умолчанию 8000. */
+    readonly maxDelayMs?: number;
+}
+
+/**
+ * Настройки `createLlmConnector`.
+ * @group Дополнительные плагины
+ */
+export interface ILlmConnectorOptions {
+    /** Провайдер модели. */
+    readonly provider: ILlmProvider;
+    /** История сообщений (`createMessageHistory`); без неё контекст строится из текущего ввода. */
+    readonly history?: IMessageHistory;
+    /** Сколько последних сообщений истории брать; по умолчанию 20. */
+    readonly historyLimit?: number;
+    /** Предел символов контекста; по умолчанию 12000. */
+    readonly maxHistoryChars?: number;
+    /** Системная инструкция или функция от контроллера. */
+    readonly system?: string | ((controller: BotController) => string);
+    /** Инструменты модели. */
+    readonly tools?: readonly ILlmTool[];
+    /** Максимум итераций «модель → инструменты → модель»; по умолчанию 4. */
+    readonly maxIterations?: number;
+    /** Максимум tool-вызовов за один reply; по умолчанию 8. */
+    readonly maxToolCalls?: number;
+    /** Общий дедлайн reply, мс; по умолчанию 30000. */
+    readonly timeoutMs?: number;
+    /** Лимит выходных токенов, передаётся провайдеру. */
+    readonly maxOutputTokens?: number;
+    /** Максимум символов результата инструмента; по умолчанию 8000. */
+    readonly maxToolResultChars?: number;
+    /** Ошибка инструмента: вернуть модели (`result`) или прервать (`throw`); по умолчанию `result`. */
+    readonly toolError?: 'result' | 'throw';
+    /** Повторы запросов провайдера при rate limit/сетевых сбоях. */
+    readonly retry?: ILlmRetryOptions;
+    /** Показывать «печатает», пока модель отвечает; по умолчанию `true`. */
+    readonly typing?: boolean;
+    /** Интервал обновления «печатает», мс; по умолчанию 4000. */
+    readonly typingIntervalMs?: number;
+    /** Записывать tool-сообщения в историю; по умолчанию `false`. */
+    readonly recordToolMessages?: boolean;
+}
+
+/**
+ * Опции низкоуровневого `complete`.
+ * @group Дополнительные плагины
+ */
+export interface ILlmCompleteOptions {
+    /** Внешний сигнал отмены. */
+    readonly signal?: AbortSignal;
+    /** Лимит выходных токенов. */
+    readonly maxOutputTokens?: number;
+}
+
+/**
+ * LLM-коннектор: плагин и вызовы модели.
+ * @group Дополнительные плагины
+ */
+export interface ILlmConnector {
+    /** Плагин для `bot.use()`; включает «печатает» и больше ничего не меняет. */
+    readonly plugin: IPluginFn;
+    /**
+     * Один агентский reply: контекст из истории, tool-цикл, бюджет и возврат текста.
+     * @param controller Контроллер текущего запроса
+     * @param input Ввод пользователя; по умолчанию `originalUserCommand`/`userCommand`
+     * @param options Внешняя отмена
+     * @returns Текст финального ответа модели
+     */
+    reply(
+        controller: BotController,
+        input?: string,
+        options?: { readonly signal?: AbortSignal },
+    ): Promise<string>;
+    /**
+     * Низкоуровневый запрос без истории/tools.
+     * @param messages Контекст
+     * @param options Отмена и лимит токенов
+     * @returns Ответ модели
+     */
+    complete(
+        messages: readonly ILlmMessage[],
+        options?: ILlmCompleteOptions,
+    ): Promise<ILlmResponse>;
+}

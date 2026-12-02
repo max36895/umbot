@@ -221,7 +221,15 @@ export class FormWizard {
         }
 
         formCtx.history.pop(); // Удаляем текущий шаг
-        const prevIndex = formCtx.history[formCtx.history.length - 1] || 0;
+        let prevIndex = formCtx.history[formCtx.history.length - 1] || 0;
+        // История персистится в userData: после изменения числа полей формы у
+        // «старых» пользователей индекс мог указывать за пределы списка — тогда
+        // форма просто возвращается к началу, а не падает TypeError на каждом
+        // запросе (500 с вечным реплаитом доставки).
+        if (prevIndex < 0 || prevIndex >= form.fields.length) {
+            prevIndex = 0;
+            formCtx.history = [0];
+        }
         const prevField = form.fields[prevIndex] as IAddFormField;
 
         for (let i = prevIndex + 1; i < form.fields.length; i++) {

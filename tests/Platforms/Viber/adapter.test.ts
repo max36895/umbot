@@ -120,6 +120,26 @@ describe('ViberAdapter', () => {
         jest.restoreAllMocks();
     });
 
+    describe('getSentMessageId', () => {
+        it('извлекает message_token из ответа send_message', () => {
+            expect(
+                adapter.getSentMessageId({
+                    status: 0,
+                    status_message: 'ok',
+                    message_token: 987654,
+                }),
+            ).toBe(987654);
+            expect(adapter.getSentMessageId({ status: 0, message_token: 'token-string' })).toBe(
+                'token-string',
+            );
+        });
+
+        it('без message_token возвращает null — sendTo не выдаёт ложную ссылку', () => {
+            expect(adapter.getSentMessageId({ status: 0 })).toBeNull();
+            expect(adapter.getSentMessageId(null)).toBeNull();
+        });
+    });
+
     // =============================================
     // isPlatformOnQuery
     // =============================================

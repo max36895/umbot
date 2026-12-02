@@ -14,7 +14,15 @@ import { TelegramRequest } from '../API/TelegramRequest';
  * нет. Загрузка: getFile → `file_path` → файл с сервера Telegram (до 20 МБ).
  */
 export function telegramAttachments(controller: BotController): IAttachment[] {
-    const message = (controller.requestObject as ITelegramContent | null)?.message;
+    // Файл текущего запроса лежит в разных полях update: обычное сообщение,
+    // пост канала и обе формы редактирования. Раньше читалось только message,
+    // и для channel_post/edited_* getAttachments() возвращал пустой список.
+    const update = controller.requestObject as ITelegramContent | null;
+    const message =
+        update?.message ??
+        update?.channel_post ??
+        update?.edited_message ??
+        update?.edited_channel_post;
     const file = telegramFileField(message as Record<string, unknown> | undefined);
     if (!file) {
         return [];

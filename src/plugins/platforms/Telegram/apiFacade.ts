@@ -14,6 +14,8 @@ import { TelegramRequest } from '../API/TelegramRequest';
 import { sendUploadedDocument } from '../Base/outgoingDocument';
 import { getPlatformRequestData } from '../Base/utils';
 import { T_TELEGRAM } from './constants';
+import type { ITelegramParams } from './interfaces/ITelegramPlatform';
+import { getMessageAddressParams } from './utils';
 
 /**
  * Технические данные Telegram-адаптера, которые использует фасад.
@@ -49,16 +51,19 @@ async function sendTelegramOutgoingDocument(
     if (!client.token) {
         return false;
     }
+    // Документ — ответ на текущий запрос: тема форума и цитирование идут из
+    // адреса запроса, иначе файл уходил в General.
+    const address = getMessageAddressParams(controller);
     return sendUploadedDocument(
         controller.appContext,
         file,
         [T_TELEGRAM, client.token],
         async (input) => {
-            const result = await client.sendDocument(
-                chatId,
-                input,
-                file.caption ? { caption: file.caption } : null,
-            );
+            const params: ITelegramParams = { ...(address ?? {}) };
+            if (file.caption) {
+                params.caption = file.caption;
+            }
+            const result = await client.sendDocument(chatId, input, params);
             return { sent: result !== null, token: result?.result?.document?.file_id };
         },
     );
@@ -123,9 +128,15 @@ export function makeTelegramApi(controller: BotController): IControllerApi {
     // приводим к Record для универсального типа фасада.
     const toRecord = (result: object | null): Record<string, unknown> | null =>
         result === null ? null : (result as unknown as Record<string, unknown>);
-    // exactOptionalPropertyTypes: caption кладём в params только при наличии.
-    const withCaption = (caption: string | undefined): { caption: string } | null =>
-        caption ? { caption } : null;
+    // Адрес ответа (тема форума и цитирование) — тот же, что у обычного
+    // текстового ответа: медиа не должно уходить в General.
+    const mediaParams = (caption: string | undefined): ITelegramParams => {
+        const params: ITelegramParams = { ...(getMessageAddressParams(controller) ?? {}) };
+        if (caption) {
+            params.caption = caption;
+        }
+        return params;
+    };
     return {
         async sendPhoto(
             image: string,
@@ -134,7 +145,14 @@ export function makeTelegramApi(controller: BotController): IControllerApi {
             const id = requireChatId();
             return id === null
                 ? null
-                : toRecord(await request().sendPhoto(id as string, image, params?.caption ?? null));
+                : toRecord(
+                      await request().sendPhoto(
+                          id as string,
+                          image,
+                          params?.caption ?? null,
+                          getMessageAddressParams(controller),
+                      ),
+                  );
         },
         async sendDocument(
             file: string,
@@ -147,7 +165,7 @@ export function makeTelegramApi(controller: BotController): IControllerApi {
                       await request().sendDocument(
                           id as string,
                           file,
-                          withCaption(params?.caption),
+                          mediaParams(params?.caption),
                       ),
                   );
         },
@@ -163,7 +181,7 @@ export function makeTelegramApi(controller: BotController): IControllerApi {
             return id === null
                 ? null
                 : toRecord(
-                      await request().sendAudio(id as string, file, withCaption(params?.caption)),
+                      await request().sendAudio(id as string, file, mediaParams(params?.caption)),
                   );
         },
         async sendVideo(
@@ -174,7 +192,7 @@ export function makeTelegramApi(controller: BotController): IControllerApi {
             return id === null
                 ? null
                 : toRecord(
-                      await request().sendVideo(id as string, file, withCaption(params?.caption)),
+                      await request().sendVideo(id as string, file, mediaParams(params?.caption)),
                   );
         },
         async answerCallback(

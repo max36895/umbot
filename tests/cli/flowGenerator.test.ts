@@ -33,6 +33,53 @@ function writeJsonAndGenerate(
 }
 
 describe('flowGenerator', () => {
+    it.each([undefined, { type: 'file', config: {} }])(
+        'предупреждает о FileAdapter в облаке без остановки генерации (%j)',
+        (database) => {
+            const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+            try {
+                const code = writeJsonAndGenerate(
+                    'cloud-storage',
+                    { name: 'cloud-storage', nodes: [], database },
+                    { useCloud: true },
+                );
+                expect(code).toContain('bot.use(new FileAdapter())');
+                expect(code).toContain(
+                    '// Yandex Cloud Functions: FileAdapter не сохраняет состояние между экземплярами функции.',
+                );
+                expect(warn).toHaveBeenCalledWith(expect.stringContaining('src/index.ts'));
+                expect(warn).toHaveBeenCalledWith(expect.stringContaining('MongoAdapter'));
+                expect(fs.existsSync(path.join(TEST_DIR, 'cloud-storage', 'serverless.yml'))).toBe(
+                    true,
+                );
+            } finally {
+                warn.mockRestore();
+            }
+        },
+    );
+
+    it.each([
+        [{ type: 'file', config: {} }, false],
+        [{ type: 'mongo', config: {} }, true],
+        [{ type: 'none', config: {} }, true],
+    ])(
+        'не добавляет предупреждение FileAdapter вне проблемного сценария (%j, %j)',
+        (database, useCloud) => {
+            const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+            try {
+                const code = writeJsonAndGenerate(
+                    'storage',
+                    { name: 'storage', nodes: [], database },
+                    { useCloud },
+                );
+                expect(code).not.toContain('// Yandex Cloud Functions: FileAdapter');
+                expect(warn.mock.calls.flat().join(' ')).not.toContain('FileAdapter');
+            } finally {
+                warn.mockRestore();
+            }
+        },
+    );
+
     describe('Pattern 1: Simple command', () => {
         it('generates addCommand with text', () => {
             const code = writeJsonAndGenerate('p1', {
@@ -1435,7 +1482,46 @@ describe('flowGenerator', () => {
             const packageJson = JSON.parse(
                 fs.readFileSync(path.join(TEST_DIR, 'dbmongo', 'package.json'), 'utf8'),
             ) as { dependencies: Record<string, string> };
-            expect(packageJson.dependencies.mongodb).toBe('7.1.1');
+            expect(packageJson.dependencies.mongodb).toBe(
+                require('../../package.json').peerDependencies.mongodb,
+            );
+        });
+
+        it('загружает конфигурацию до bot.use(): init адаптеров видит appConfig', () => {
+            const databases = [
+                ['order-file', { type: 'file', config: {} }],
+                ['order-mongo', { type: 'mongo', config: { database: 'mydb' } }],
+            ] as const;
+            for (const [name, database] of databases) {
+                const code = writeJsonAndGenerate(name, {
+                    name: 'test',
+                    nodes: [],
+                    edges: [],
+                    fallback: { text: 'Не понял' },
+                    welcome: { text: 'Привет!' },
+                    database,
+                    isLocalStorage: false,
+                });
+                const configIndex = code.indexOf('bot.setAppConfig(');
+                expect(configIndex).toBeGreaterThanOrEqual(0);
+                expect(configIndex).toBeLessThan(code.indexOf('bot.use('));
+            }
+        });
+
+        it('mongo: db задаётся в setAppConfig, чтобы DB_USER/DB_PASSWORD из .env применились', () => {
+            const code = writeJsonAndGenerate('dbmongo-config', {
+                name: 'test',
+                nodes: [],
+                edges: [],
+                fallback: { text: 'Не понял' },
+                welcome: { text: 'Привет!' },
+                database: { type: 'mongo', config: { host: 'db.example', database: 'mydb' } },
+                isLocalStorage: false,
+            });
+            const blockEnd = code.indexOf('});', code.indexOf('bot.setAppConfig('));
+            expect(code.slice(code.indexOf('bot.setAppConfig('), blockEnd)).toContain(
+                "db: { host: 'db.example', database: 'mydb' }",
+            );
         });
 
         it('no adapter import for none database', () => {
@@ -1901,6 +1987,7 @@ describe('flowGenerator', () => {
             ) as {
                 dependencies: Record<string, string>;
                 devDependencies: Record<string, string>;
+                engines: { node: string };
             };
             const workflow = fs.readFileSync(
                 path.join(__dirname, '../../cli/template/github/deploy.yml'),
@@ -1917,6 +2004,8 @@ describe('flowGenerator', () => {
             );
             expect(packageTemplate.devDependencies.typescript).toBe('6.0.3');
             expect(packageTemplate.devDependencies['@types/node']).toBe('24.13.4');
+            // Единое требование для create и from-flow: проект на Node 24.
+            expect(packageTemplate.engines.node).toBe('>=24.0.0');
             expect(workflow).not.toContain("cache: 'npm'");
             expect(
                 fs.readFileSync(path.join(__dirname, '../../cli/template/gitignore.text'), 'utf8'),
@@ -2516,6 +2605,54 @@ describe('flowGenerator', () => {
             expect(errors.some((e) => e.includes('`id`'))).toBe(true);
         });
 
+        it.each([
+            ['массив с прототипным ключом', ['__proto__'], 'неизвестная платформа'],
+            ['массив с constructor', ['constructor'], 'неизвестная платформа'],
+            ['строка вместо массива', 'max_app', 'должно быть массивом'],
+            ['дубликат платформы', ['telegram', 'telegram'], 'дубликат платформы'],
+        ])('platforms: %s — ошибка валидации', (_label, platforms, expected) => {
+            const jsonPath = writeFlowJson('bad_platforms', {
+                name: 'test',
+                // Недоверенный flow.json: ключи прототипа и строки не должны
+                // становиться именами импортов в сгенерированном проекте.
+                platforms,
+                nodes: [{ type: 'command', id: 'c1', name: 't', slots: ['t'] }],
+                edges: [],
+            });
+            expect(validateFlowSchema(jsonPath).join('\n')).toContain(expected);
+            expect(() => generateFromFlow(jsonPath, path.join(TEST_DIR, 'bad_platforms'))).toThrow(
+                'Некорректный flow.json',
+            );
+        });
+
+        it('welcome.buttons не массив — ошибка валидации до генерации', () => {
+            const jsonPath = writeFlowJson('bad_welcome', {
+                name: 'test',
+                welcome: { text: 'Привет', buttons: { title: 'Кнопка' } },
+                nodes: [{ type: 'command', id: 'c1', name: 't', slots: ['t'] }],
+                edges: [],
+            });
+            expect(validateFlowSchema(jsonPath).join('\n')).toContain(
+                '`welcome.buttons` должно быть массивом',
+            );
+            expect(() => generateFromFlow(jsonPath, path.join(TEST_DIR, 'bad_welcome'))).toThrow(
+                'Некорректный flow.json',
+            );
+        });
+
+        it('welcome и helpText не объекты — ошибка валидации', () => {
+            const jsonPath = writeFlowJson('bad_settings', {
+                name: 'test',
+                welcome: 'Привет',
+                helpText: 42,
+                nodes: [{ type: 'command', id: 'c1', name: 't', slots: ['t'] }],
+                edges: [],
+            });
+            const errors = validateFlowSchema(jsonPath).join('\n');
+            expect(errors).toContain('`welcome` должно быть объектом');
+            expect(errors).toContain('`helpText` должно быть объектом');
+        });
+
         it('флагует нетипизированные response.buttons и response.card.images (без краша генерации)', () => {
             const jsonPath = writeFlowJson('bad_response_fields', {
                 name: 'test',
@@ -2908,6 +3045,11 @@ describe('flowGenerator', () => {
             expect(serverlessYml).toContain('name: cloud-bot');
             expect(serverlessYml).toContain('runtime: nodejs22');
             expect(serverlessYml).toContain('entrypoint: dist/cloud/index.handler');
+            // Требование проекта — Node 24, но YCF пока предоставляет только nodejs22:
+            // облачный бандл и деплой остаются на 22 (исключение описано в deployment.md).
+            expect((JSON.parse(packageJson) as { engines: { node: string } }).engines.node).toBe(
+                '>=24.0.0',
+            );
             expect(packageJson).toContain('node ./scripts/deploy.js');
             expect(
                 fs.readFileSync(path.join(outputPath, 'scripts', 'deploy.js'), 'utf8'),
@@ -3043,6 +3185,7 @@ describe('flowGenerator', () => {
             ) as {
                 dependencies: Record<string, string>;
                 devDependencies: Record<string, string>;
+                engines: { node: string };
             };
 
             // Проект зависит от той версии umbot, чей CLI его сгенерировал
@@ -3056,6 +3199,8 @@ describe('flowGenerator', () => {
             );
             expect(packageJson.devDependencies.typescript).toBe('6.0.3');
             expect(packageJson.devDependencies['@types/node']).toBe('24.13.4');
+            // Такое же требование, как в шаблоне create (единый тулчейн).
+            expect(packageJson.engines.node).toBe('>=24.0.0');
             // esbuild нужен скрипту бандла, который вызывает npm run build
             expect(packageJson.devDependencies.esbuild).toBe(
                 (

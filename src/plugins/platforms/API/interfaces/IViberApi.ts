@@ -37,6 +37,12 @@ export interface IViberApi {
      * 0 - успешно, 1 - ошибка
      */
     status?: number;
+
+    /**
+     * Идентификатор отправленного сообщения (`send_message`).
+     * Используется как ссылка на сообщение для `bot.sendTo()`.
+     */
+    message_token?: number | string;
 }
 
 /**

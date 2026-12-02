@@ -113,6 +113,90 @@ export interface II18nPlugin extends IPluginFn {
 const PLACEHOLDER_PATTERN = /\{([a-zA-Z0-9_]+)\}/gu;
 
 /**
+ * Результат нормализации каталога и локалей.
+ */
+interface IBuiltCatalogs {
+    catalogs: Record<string, Record<string, TI18nEntry>>;
+    /** Индекс поиска: код локали в нижнем регистре → канонический ключ каталога. */
+    catalogByKey: Map<string, string>;
+    invalidLocales: string[];
+    defaultLocale: string;
+    fallbackLocale: string;
+}
+
+/**
+ * Приводит каталог к каноническим кодам локалей один раз при создании:
+ * `ru_RU` из чужой конфигурации не должен ронять `Intl` на первом переводе.
+ * @param options Настройки плагина
+ * @returns Нормализованный каталог, отброшенные коды и итоговые локали
+ */
+function buildCatalogs(options: II18nOptions): IBuiltCatalogs {
+    const defaultLocale = normalizeLocale(options.defaultLocale) ?? options.defaultLocale;
+    const fallbackLocale =
+        normalizeLocale(options.fallbackLocale ?? options.defaultLocale) ??
+        options.fallbackLocale ??
+        defaultLocale;
+    const catalogs: Record<string, Record<string, TI18nEntry>> = Object.create(null);
+    const catalogByKey = new Map<string, string>();
+    const invalidLocales: string[] = [];
+    for (const [rawLocale, entries] of Object.entries(options.catalogs)) {
+        const locale = normalizeLocale(rawLocale);
+        if (!locale || !entries || typeof entries !== 'object' || Array.isArray(entries)) {
+            invalidLocales.push(rawLocale);
+            continue;
+        }
+        if (Object.hasOwn(catalogs, locale)) {
+            invalidLocales.push(`${rawLocale} (дубликат ${locale})`);
+            continue;
+        }
+        catalogs[locale] = entries;
+        catalogByKey.set(locale.toLowerCase(), locale);
+    }
+    return { catalogs, catalogByKey, invalidLocales, defaultLocale, fallbackLocale };
+}
+
+/**
+ * Зависимости плагина: переводчик, локаль по умолчанию и проверка каталога.
+ */
+interface II18nPluginDeps {
+    translate(
+        key: string,
+        params: Record<string, unknown> | undefined,
+        locale: string | undefined,
+    ): string;
+    defaultLocale: string;
+    validate(appContext: AppContext): void;
+}
+
+/**
+ * Собирает плагин для `bot.use()`: проверка каталога при подключении и слот
+ * `plugins.i18n` для авто-перевода ответов (если опция включена).
+ * @param options Настройки плагина
+ * @param deps Переводчик и проверка каталога
+ * @returns Плагин с методом `t()`
+ */
+function makeI18nPlugin(options: II18nOptions, deps: II18nPluginDeps): IPluginFn {
+    return createPlugin((appContext: AppContext) => {
+        deps.validate(appContext);
+        if (options.translateResponses !== true) {
+            return undefined;
+        }
+        if (appContext.plugins['i18n']) {
+            appContext.logWarn(
+                'createI18n: слот plugins.i18n уже занят другим плагином — автоматический ' +
+                    'перевод ответов не установлен (t() плагина работает как раньше).',
+            );
+            return undefined;
+        }
+        appContext.plugins['i18n'] = (text: string): string =>
+            deps.translate(text, undefined, deps.defaultLocale);
+        return (): void => {
+            delete appContext.plugins['i18n'];
+        };
+    });
+}
+
+/**
  * Создаёт плагин локализации: каталоги, формы множественного числа, fallback локалей.
  *
  * Плагин подключается через `bot.use()`; сам переводчик `t()` доступен сразу
@@ -153,37 +237,59 @@ export function createI18n(options: II18nOptions): II18nPlugin {
     // PluralRules строится по локали один раз: запросы приходят потоком, и
     // создание объекта Intl на каждый перевод было бы лишней работой.
     const pluralRules = new Map<string, Intl.PluralRules>();
-    const fallbackLocale = options.fallbackLocale ?? options.defaultLocale;
+    const { catalogs, catalogByKey, invalidLocales, defaultLocale, fallbackLocale } =
+        buildCatalogs(options);
+    const defaultLocaleKey = defaultLocale.toLowerCase();
+    const fallbackLocaleKey = fallbackLocale.toLowerCase();
 
     /** Формы множественного числа локали (кэш конструктора Intl по коду локали). */
     const pluralCategory = (locale: string, count: number): string => {
         let rules = pluralRules.get(locale);
         if (!rules) {
-            rules = new Intl.PluralRules(locale);
+            try {
+                rules = new Intl.PluralRules(locale);
+            } catch {
+                // Некорректный код локали не должен доходить до RangeError:
+                // переводим формой по умолчанию, которую гарантирует контракт.
+                return 'other';
+            }
             pluralRules.set(locale, rules);
         }
-        return rules.select(count);
+        try {
+            return rules.select(count);
+        } catch {
+            return 'other';
+        }
     };
 
     /**
      * Перевод одной записи: строка — подстановка, объект — выбор формы
      * по `count` из параметров (без числа — форма `other`).
+     * @returns Текст перевода; `null` — запись каталога некорректна
      */
     const renderEntry = (
         locale: string,
         entry: TI18nEntry,
         params: Record<string, unknown> | undefined,
-    ): string => {
+    ): string | null => {
         if (typeof entry === 'string') {
             return interpolate(entry, params);
         }
-        const forms = entry;
+        if (!entry || typeof entry !== 'object') {
+            return null;
+        }
+        const other = (entry as { other?: unknown }).other;
+        if (typeof other !== 'string') {
+            // Обязательной формы other нет: каталог обещает «перевод вернёт
+            // сам ключ», поэтому t() не бросает TypeError на такой записи.
+            return null;
+        }
         const count = params && Object.hasOwn(params, 'count') ? Number(params.count) : Number.NaN;
         const category = Number.isFinite(count) ? pluralCategory(locale, count) : 'other';
         // Выбранной категории в каталоге может не быть (автор описал только
         // основные формы) — всегда остаётся обязательная `other`.
-        const template = forms[category as keyof II18nPluralForms] ?? forms.other;
-        return interpolate(template, params);
+        const template = (entry as unknown as Record<string, unknown>)[category];
+        return interpolate(typeof template === 'string' ? template : other, params);
     };
 
     /** Перевод ключа по цепочке локалей; ключа нет — сам ключ. */
@@ -192,47 +298,59 @@ export function createI18n(options: II18nOptions): II18nPlugin {
         params: Record<string, unknown> | undefined,
         locale: string | undefined,
     ): string => {
-        for (const candidate of localeChain(
-            locale ?? options.defaultLocale,
-            options.defaultLocale,
-            fallbackLocale,
-        )) {
-            // Object.hasOwn, а не прямой доступ: ключи и локали могут прийти
-            // извне, а каталог — обычный объект; `__proto__`/`toString` должны
-            // считаться отсутствующими записями, а не находкой на прототипе.
-            if (!Object.hasOwn(options.catalogs, candidate)) {
+        // Поиск идёт по нижнему регистру: теги BCP 47 регистронезависимы,
+        // а Intl.getCanonicalLocales на каждый перевод стоил ~4 мкс — больше,
+        // чем весь остальной горячий путь. Каталог канонизирован при создании.
+        const requested = localeLookupKey(locale ?? defaultLocale);
+        for (const candidate of localeChain(requested, defaultLocaleKey, fallbackLocaleKey)) {
+            const catalogKey = catalogByKey.get(candidate);
+            if (catalogKey === undefined) {
                 continue;
             }
-            const entries = options.catalogs[candidate];
+            const entries = catalogs[catalogKey];
             if (entries !== undefined && Object.hasOwn(entries, key)) {
-                return renderEntry(candidate, entries[key] as TI18nEntry, params);
+                return renderEntry(catalogKey, entries[key] as TI18nEntry, params) ?? key;
             }
         }
         return key;
     };
 
-    const plugin = createPlugin((appContext: AppContext) => {
-        validateCatalog(appContext, options.catalogs);
-        if (options.translateResponses !== true) {
-            return undefined;
-        }
-        if (appContext.plugins['i18n']) {
-            appContext.logWarn(
-                'createI18n: слот plugins.i18n уже занят другим плагином — автоматический ' +
-                    'перевод ответов не установлен (t() плагина работает как раньше).',
-            );
-            return undefined;
-        }
-        appContext.plugins['i18n'] = (text: string): string =>
-            translate(text, undefined, options.defaultLocale);
-        return (): void => {
-            delete appContext.plugins['i18n'];
-        };
+    const plugin = makeI18nPlugin(options, {
+        translate,
+        defaultLocale,
+        validate: (appContext: AppContext): void =>
+            validateCatalog(appContext, catalogs, invalidLocales, defaultLocale, fallbackLocale),
     });
 
-    const i18n = plugin as II18nPlugin;
-    i18n.t = translate;
-    return i18n;
+    return Object.assign(plugin, { t: translate }) as II18nPlugin;
+}
+
+/**
+ * Ключ поиска локали без вызова Intl: нижний регистр и дефис.
+ * Теги BCP 47 регистронезависимы, поэтому `RU_ru` и `ru-RU` — одна локаль.
+ * @param code Код локали
+ * @returns Нормализованный ключ поиска
+ */
+function localeLookupKey(code: string): string {
+    return code.trim().replace(/_/gu, '-').toLowerCase();
+}
+
+/**
+ * Приводит код локали к каноническому виду (`ru_RU` → `ru-RU`).
+ * @param code Код локали из конфигурации или аргумента `t()`
+ * @returns Канонический код либо `null`, если Intl его не знает
+ */
+function normalizeLocale(code: string): string | null {
+    const normalized = code.trim().replace(/_/gu, '-');
+    if (!normalized) {
+        return null;
+    }
+    try {
+        const [canonical] = Intl.getCanonicalLocales(normalized);
+        return canonical ?? null;
+    } catch {
+        return null;
+    }
 }
 
 /**
@@ -272,11 +390,38 @@ function localeChain(locale: string, defaultLocale: string, fallbackLocale: stri
 }
 
 /**
- * Проверяет каталог при подключении: запись должна быть строкой или объектом
- * с обязательной строковой формой `other`. Некорректная запись не роняет бот —
- * предупреждает с локалью и ключом, чтобы опечатку нашли до первого запроса.
+ * Проверяет каталог при подключении: код локали должен быть понятен Intl,
+ * запись — строкой или объектом с обязательной строковой формой `other`.
+ * Некорректная запись не роняет бот — предупреждает с локалью и ключом,
+ * чтобы опечатку нашли до первого запроса; `t()` вернёт сам ключ.
+ * @param appContext Контекст приложения для предупреждений
+ * @param catalogs Канонизированный каталог (ключи — коды локалей)
+ * @param invalidLocales Коды, отброшенные при сборке каталога
+ * @param defaultLocale Локаль по умолчанию
+ * @param fallbackLocale Запасная локаль
  */
-function validateCatalog(appContext: AppContext, catalogs: TI18nCatalog): void {
+function validateCatalog(
+    appContext: AppContext,
+    catalogs: TI18nCatalog,
+    invalidLocales: readonly string[],
+    defaultLocale: string,
+    fallbackLocale: string,
+): void {
+    for (const code of invalidLocales) {
+        appContext.logWarn(
+            `createI18n: код локали "${code}" в каталоге не распознан — каталог не подключён.`,
+        );
+    }
+    if (normalizeLocale(defaultLocale) === null) {
+        appContext.logWarn(
+            `createI18n: defaultLocale "${defaultLocale}" не распознан — переводы ищутся по каталогу как есть.`,
+        );
+    }
+    if (normalizeLocale(fallbackLocale) === null) {
+        appContext.logWarn(
+            `createI18n: fallbackLocale "${fallbackLocale}" не распознан — используется только defaultLocale.`,
+        );
+    }
     for (const [locale, entries] of Object.entries(catalogs)) {
         for (const [key, entry] of Object.entries(entries)) {
             const isPlural =

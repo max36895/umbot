@@ -100,6 +100,10 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
      */
     platformName = T_MAX_APP;
     /**
+     * Заголовок webhook-secret: конфигурация с секретом может быть загружена после init().
+     */
+    signatureName?: string = 'x-max-bot-api-secret';
+    /**
      * Универсальные события MAX (для валидации addEvent).
      */
     supportedEvents: readonly TEventType[] = ['message', 'callback', 'start', 'message_edited'];
@@ -218,7 +222,6 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
         // как через настройки адаптера, так и через конфигурацию приложения.
         const webhookSecret = this._platformOptions?.secret ?? platformToken?.webhookSecret;
         if (webhookSecret && platformToken) {
-            this.signatureName = 'x-max-bot-api-secret';
             platformToken.webhookSecret = String(webhookSecret);
         }
     }
@@ -362,6 +365,7 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
         // превращаются в userCommand='buy' и срабатывают через addAction/команду.
         controller.userCommand = normalizeActionPayload(query.callback.payload);
         controller.originalUserCommand = query.callback.payload ?? '';
+        controller.messageId = this.#getMessageId(query.message?.body);
         // Объект кнопки MAX передаёт JSON-строкой — разбираем, как Telegram и VK.
         controller.payload = tryParse(query.callback.payload ?? null);
         const requestData = getPlatformRequestData<IMaxRequestData>(controller, this.platformName);
@@ -414,12 +418,7 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
         controller.skipAutoReply = true;
         controller.platformOptions.eventHandlersOnly = true;
         controller.eventType = 'message_edited';
-        controller.userId = query.user?.user_id ?? 0;
-        if (query.chat_id !== undefined) {
-            getPlatformRequestData<IMaxRequestData>(controller, this.platformName).chatId =
-                query.chat_id;
-            controller.chatId = query.chat_id;
-        }
+        this.#setMessageData(query, controller);
     }
 
     /**
@@ -434,6 +433,7 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
         const chatId = object.recipient?.chat_id;
         if (chatId) {
             getPlatformRequestData<IMaxRequestData>(controller, this.platformName).chatId = chatId;
+            controller.chatId = chatId;
         }
         const body = object.body;
         const raw = body?.text ?? '';
@@ -453,13 +453,13 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
 
     /**
      * Идентификатор сообщения MAX: `mid` — настоящий идентификатор, по нему
-     * работают edit/delete (`bot.editMessage`); `seq` — порядковый номер,
-     * оставлен фолбэком на старые тела без `mid`.
+     * работают edit/delete (`bot.editMessage`). Порядковый номер `seq` для этих
+     * операций не подходит.
      * @param body Тело сообщения MAX
-     * @returns Идентификатор сообщения или `0`
+     * @returns Идентификатор сообщения или `null`
      */
-    #getMessageId(body: { mid?: string; seq?: number } | null | undefined): string | number {
-        return body?.mid || body?.seq || 0;
+    #getMessageId(body: { mid?: string; seq?: number } | null | undefined): string | null {
+        return body?.mid || null;
     }
 
     /**

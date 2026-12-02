@@ -163,6 +163,11 @@ export function parseTime(value: string): string | null {
     }
     const hours = Number(time[1]);
     const minutes = Number(time[2] ?? 0);
+    // Диапазоны проверяются здесь же: без них форма «время» принимала 99:99,
+    // а parseDateTime (у него проверка есть) — нет.
+    if (hours > 23 || minutes > 59) {
+        return null;
+    }
     return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
 }
 

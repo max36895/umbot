@@ -1,6 +1,7 @@
 import { setImmediate as yieldToLoop } from 'node:timers/promises';
 import { defaultSaveFileData, saveJsonFile } from '../../../core/AppContext';
 import { Base } from '../Base/Base';
+import type { IDbTableSchema } from '../../../models/db/schema';
 import {
     AppContext,
     IQueryData,
@@ -113,6 +114,8 @@ export class FileAdapter extends Base<IFileDbInfo> {
     #sharedTables = new WeakSet<TFileData>();
     #sharedRows = new WeakSet<IQueryData>();
     #rowExposure = new WeakMap<TFileData, number>();
+    /** TTL-политики из `ensureSchema`: устаревшие строки удаляются при обращении. */
+    #ttlTables = new Map<string, { field: string; seconds: number }>();
 
     /**
      * Время старта адаптера (init). Используется для детекции внешних изменений
@@ -148,6 +151,29 @@ export class FileAdapter extends Base<IFileDbInfo> {
         this.#readTable('UsersData');
         this.#readTable('SoundTokens');
         this.#readTable('ImageTokens');
+        return true;
+    }
+
+    /**
+     * Сохраняет TTL-политики таблиц: FileAdapter удаляет устаревшие строки сам
+     * при чтении и записи, как TTL-индекс MongoDB.
+     *
+     * Обновляются только переданные таблицы: частичный вызов (например, store
+     * истории передаёт одну свою таблицу) не сбрасывает политики остальных.
+     * @param tables Описание таблиц из `DB_TABLES_SCHEMA` и `appConfig.dbTables`
+     * @returns `true` — файловой БД схема не нужна
+     */
+    public ensureSchema(tables: readonly IDbTableSchema[]): boolean {
+        for (const table of tables) {
+            if (table.ttl) {
+                this.#ttlTables.set(table.tableName, {
+                    field: table.ttl.field,
+                    seconds: table.ttl.seconds,
+                });
+            } else {
+                this.#ttlTables.delete(table.tableName);
+            }
+        }
         return true;
     }
 
@@ -625,9 +651,57 @@ export class FileAdapter extends Base<IFileDbInfo> {
     }
 
     /**
+     * Удаляет строки, у которых поле TTL-политики уже наступило.
+     * Поле отсутствует или не разобрано как время — строка остаётся, как и в
+     * TTL-индексе MongoDB: удаляются только документы с датой.
+     * @param tableName Название таблицы
+     * @param data Содержимое таблицы
+     */
+    #pruneExpired(tableName: string, data: TFileData): void {
+        const ttl = this.#ttlTables.get(tableName);
+        if (!ttl || !Number.isFinite(ttl.seconds) || ttl.seconds < 0) {
+            return;
+        }
+        const cutoff = Date.now() - ttl.seconds * 1000;
+        let removed = false;
+        for (const key of Object.keys(data)) {
+            const row = data[key];
+            const value = row?.[ttl.field];
+            if (value === undefined || value === null) {
+                continue;
+            }
+            const time =
+                value instanceof Date
+                    ? value.getTime()
+                    : typeof value === 'number'
+                      ? value
+                      : typeof value === 'string' && /^\d+$/u.test(value)
+                        ? Number(value)
+                        : typeof value === 'string'
+                          ? Date.parse(value)
+                          : Number.NaN;
+            if (!Number.isFinite(time) || time > cutoff) {
+                continue;
+            }
+            delete data[key];
+            removed = true;
+        }
+        if (removed) {
+            this.#mediaIndexes.delete(data);
+            this.#update(tableName);
+        }
+    }
+
+    /**
      * Выполняет UPDATE-запрос.
-     * @param updateData Дополнительная информация для запроса. Содержит сам запрос, а также название таблицы и прочие данные.
-     * @returns true, если запись найдена по первичному ключу и обновлена (или отсутствует — операция
+     *
+     * Условие трактуется как полный фильтр, как в `_select`: если кроме первичного
+     * ключа в `query` есть поля, строка обновляется только при совпадении всех.
+     * Иначе составной ключ модели (`userId` + `platform`) учитывался бы при
+     * поиске, но не при записи, и чужой областью можно было бы задеть строку.
+     *
+     * @param updateData Дополнительная информация о запросе. Содержит сам запрос, а также название таблицы и прочие данные.
+     * @returns true, если условие содержит первичный ключ (запись обновлена или не найдена — операция
      *   безошибочна), иначе false (в update.data есть ключевое поле длиннее max правил модели)
      */
     public _update(updateData: IQuery): boolean {
@@ -653,9 +727,17 @@ export class FileAdapter extends Base<IFileDbInfo> {
                     return false;
                 }
                 const rowKey = this.#resolveRowKey(updateData, select, data);
-                if (rowKey !== null && data[rowKey] !== undefined) {
-                    data[rowKey] = this.#mergeRow(data[rowKey], update);
-                    this.#sharedRows.add(data[rowKey]);
+                const row = rowKey === null ? undefined : data[rowKey];
+                if (rowKey !== null && row !== undefined) {
+                    // Одиночный ключ сохраняет прежнюю семантику: запись ищется
+                    // по нему без проверки типов/полей. Дополнительные поля
+                    // условия обязаны совпасть — как в `_select`.
+                    if (keysCount(select) > 1 && !this.#matches(row, select)) {
+                        return true;
+                    }
+                    const merged = this.#mergeRow(row, update);
+                    data[rowKey] = merged;
+                    this.#sharedRows.add(merged);
                     this.#mediaIndexes.delete(data);
                     this.#update(updateData.tableName);
                 }
@@ -674,6 +756,7 @@ export class FileAdapter extends Base<IFileDbInfo> {
     public _insert(insertData: IQuery): boolean {
         const insert = insertData.data;
         const data = this.#readTable(insertData.tableName);
+        this.#pruneExpired(insertData.tableName, data);
         if (insert) {
             this.#applyRules(insertData, insert);
             // Ключ длиннее max не обрезается, а отклоняет вставку: обрезанный
@@ -719,6 +802,11 @@ export class FileAdapter extends Base<IFileDbInfo> {
 
     /**
      * Выполняет DELETE-запрос.
+     *
+     * Как и `_select`, применяет полный фильтр: при нескольких полях условия
+     * строка удаляется только при совпадении всех. Иначе чужой областью можно
+     * было бы удалить запись с тем же первичным ключом.
+     *
      * @param removeData Дополнительная информация для запроса. Содержит сам запрос, а также название таблицы и прочие данные.
      * @returns true, если условие содержит первичный ключ (запись удалена или отсутствовала), иначе false
      */
@@ -733,7 +821,11 @@ export class FileAdapter extends Base<IFileDbInfo> {
                     return false;
                 }
                 const rowKey = this.#resolveRowKey(removeData, remove, data);
-                if (rowKey !== null && data[rowKey] !== undefined) {
+                const row = rowKey === null ? undefined : data[rowKey];
+                if (rowKey !== null && row !== undefined) {
+                    if (keysCount(remove) > 1 && !this.#matches(row, remove)) {
+                        return true;
+                    }
                     this.#mediaIndexes.delete(data);
                     delete data[rowKey];
                     this.#update(removeData.tableName);
@@ -832,6 +924,7 @@ export class FileAdapter extends Base<IFileDbInfo> {
     ): IModelRes {
         const { tableName } = selectData;
         const content = this.#readTable(tableName);
+        this.#pruneExpired(tableName, content);
         if (!where) {
             if (!isOne) {
                 this.#exposeTable(content);
@@ -885,7 +978,15 @@ export class FileAdapter extends Base<IFileDbInfo> {
 
     #matches(row: IQueryData, where: IQueryData): boolean {
         for (const field in where) {
-            if (!Object.hasOwn(row, field) || row[field] !== where[field]) {
+            const value = where[field];
+            // Поле со значением undefined не задано (составной ключ модели не
+            // заполнен): `#getStorageKey` в этом случае тоже работает по
+            // первичному ключу. Ограничивать поиск по отсутствующему значению
+            // нельзя — легаси-строка без этого поля иначе стала бы недоступной.
+            if (value === undefined) {
+                continue;
+            }
+            if (!Object.hasOwn(row, field) || row[field] !== value) {
                 return false;
             }
         }

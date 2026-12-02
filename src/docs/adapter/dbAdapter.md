@@ -35,14 +35,15 @@
 - destroy(): void | Promise<void> — по умолчанию пустой метод. Переопределите, чтобы закрывать пул соединений при остановке приложения. Метод может быть вызван и заменой адаптера, и финальным закрытием — сделайте его идемпотентным.
 - close(tableName: string): void | Promise<void> — закрытие подключения к конкретной таблице.
 - \_query(callback: TQueryCb) — по умолчанию возвращает `null`. Переопределите, если хотите поддержать произвольные запросы через `model.query()`.
-- ensureSchema(tables: readonly IDbTableSchema[]): boolean | Promise<boolean> — по умолчанию ничего не делает. Для баз со схемой (SQL) **обязательно**: создайте недостающие таблицы и индексы по описанию `DB_TABLES_SCHEMA`. Фреймворк вызывает метод после каждого успешного `connect()`, до первого запроса к базе.
+- ensureSchema(tables: readonly IDbTableSchema[]): boolean | Promise<boolean> — по умолчанию ничего не делает. Для баз со схемой (SQL) **обязательно**: создайте недостающие таблицы и индексы по описанию `DB_TABLES_SCHEMA`. Фреймворк вызывает метод после каждого успешного `connect()`, до первого запроса к базе. Повторный вызов с подмножеством таблиц не сбрасывает подготовленное для остальных (индексы и TTL-политики сохраняются).
 
 ### Кто создаёт таблицы
 
 Фреймворк хранит данные в четырёх таблицах — `UsersData`, `ImageTokens`, `SoundTokens`, `DocumentTokens`:
 
 - **Хранилища без схемы** (`FileAdapter`, MongoDB) создают их сами: файл или коллекция появляются при первой записи.
-  `MongoAdapter` в `ensureSchema` дополнительно создаёт индексы.
+  `MongoAdapter` в `ensureSchema` дополнительно создаёт индексы и TTL-индексы по `table.ttl`;
+  `FileAdapter` удаляет устаревшие строки TTL-таблиц при обращении к ним.
 - **Базы со схемой** (PostgreSQL, MySQL, SQLite, YDB) — таблицы создаёт **адаптер** в `ensureSchema`. Без этого
   первый же запрос упадёт с ошибкой «таблица не существует». Готовые реализации, на которые можно опереться, —
   внешние пакеты [umbot-knex-adapter](https://github.com/max36895/umbot-knex-adapter) (SQL через Knex.js) и
@@ -51,9 +52,12 @@
 
 `ensureSchema` получает `DB_TABLES_SCHEMA` (экспортируется из `umbot`), а следом — таблицы приложения из
 `appConfig.dbTables`, если они заданы: имя таблицы, первичный ключ, `uniqueKeys`,
-поля с типами (`string` с `maxLength` / `text`) и наборы полей для индексов. Метод должен быть идемпотентным
-(`CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`); при сбое верните `false` или бросьте исключение —
-фреймворк запишет ошибку в лог и продолжит работу. Полный пример для PostgreSQL — в
+поля с типами (`string` с `maxLength` / `text`), наборы полей для индексов и необязательный `ttl`
+(поле-время и задержка в секундах; `0` — поле хранит момент удаления). Для SQL-базы создайте по `ttl`
+задание очистки или партиционирование: фреймворк сам удаляет такие строки только в Mongo и FileAdapter.
+Метод должен быть идемпотентным (`CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`); при сбое
+верните `false` или бросьте исключение — фреймворк запишет ошибку в лог и продолжит работу. Полный пример
+для PostgreSQL — в
 [спецификации внешних адаптеров](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/external-db-adapter-spec).
 
 > **FileAdapter и публичные боты.** Таблица `FileAdapter` растёт на каждого нового пользователя и целиком
@@ -137,7 +141,13 @@
 - пустая выборка (`_select`/`selectOne` ничего не нашёл) — `{ status: false }` **без** `error` на любом
   пути (по первичному ключу, сканом, пустая таблица); `error` — только реальный сбой доступа к данным;
 - `_update` **мержит** переданные поля поверх сохранённой строки и не записывает поля со значением
-  `undefined` — отсутствующие в запросе поля сохраняются (частичная запись не затирает остальное).
+  `undefined` — отсутствующие в запросе поля сохраняются (частичная запись не затирает остальное);
+- `query` — **полный фильтр**: `_update` и `_remove` применяются к строке, только если совпали все
+  поля условия, как в `_select`. Если в условии только первичный ключ, семантика прежняя. Отсутствие
+  совпадений — не ошибка (`true`), строка просто не меняется. Иначе составной ключ модели (`userId`
+  и `platform`, `id` и `conversationId`) учитывался бы при чтении, но не при записи. Поле со
+  значением `undefined` считается незаданным и условие не ограничивает — так же, как при построении
+  составного ключа строки.
 
 ## Критические нюансы (Скрытые контракты)
 
@@ -157,13 +167,16 @@ public validate(query: IQuery, element: IQueryData | null): IQueryData {
     if (rules) {
         rules.forEach((rule) => {
             rule.name.forEach((fieldName) => {
+                const value = element[fieldName];
+                if (value === undefined || value === null) return;
                 if (rule.type === 'string' || rule.type === 'text') {
-                    if (rule.max !== undefined) {
-                        element[fieldName] = Text.resize(element[fieldName] as string, rule.max);
-                    }
-                    element[fieldName] = this.escapeString(element[fieldName] as string);
+                    // Только строки: число/объект адаптер хранит как есть (как FileAdapter).
+                    // Иначе Text.resize падает на числе, а объект становится "[object Object]".
+                    if (typeof value !== 'string') return;
+                    const text = rule.max !== undefined ? Text.resize(value, rule.max) : value;
+                    element[fieldName] = this.escapeString(text);
                 } else if (rule.type === 'integer' || rule.type === 'int') {
-                    element[fieldName] = +(element[fieldName] as number);
+                    element[fieldName] = +(value as number);
                 }
             });
         });
@@ -171,6 +184,11 @@ public validate(query: IQuery, element: IQueryData | null): IQueryData {
     return element;
 }
 ```
+
+**Нестроковые значения строковых правил.** Правило `string`/`text` описывает формат поля, но не должно ломать
+запись: число, boolean или объект адаптер сохраняет как есть — так же поступает `FileAdapter`. Приведение
+`123 → "123"` сделало бы запись недоступной для `select`/`getOne` по исходному числовому id, а `Text.resize`
+на числе бросает `TypeError`.
 
 Затем вызывайте его в `_insert()` и `_update()`:
 

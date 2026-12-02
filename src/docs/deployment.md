@@ -318,6 +318,15 @@ docker run -p 3000:3000 -e ALISA_TOKEN=... -e TELEGRAM_TOKEN=... my-bot
 npx umbot create from-flow flow.json --usecloud
 ```
 
+Если `database` не задана или выбрана `file`, генерация завершается с предупреждением:
+FileAdapter не сохраняет userData и шаги между экземплярами функции. CLI оставляет комментарий перед
+подключением адаптера в `src/index.ts` и пояснение в README проекта. Для сохранения состояния выберите
+внешнюю БД (`database.type: "mongo"`); `/tmp` не решает проблему сохранности между экземплярами.
+
+Проект требует Node.js 24 локально (`engines`), но Cloud Functions пока предоставляет только runtime
+`nodejs22`: облачный бандл собирается с `target: 'node22'` и исполняется на Node 22. Когда YCF добавит
+`nodejs24`, замените runtime в `serverless.yml` и `scripts/deploy.js` — других правок не потребуется.
+
 Это добавит в проект:
 
 - Экспорт `handler` в `src/index.ts` для обработки запросов Cloud Functions
@@ -695,3 +704,6 @@ try {
 При `identifiers:"hash"` задайте общий секрет `UMBOT_DIAGNOSTICS_SALT` от 32 байт
 через secret manager. Не сохраняйте его в репозитории; ротация меняет отпечатки.
 Условия завершения хуков и ограничения serverless — [Диагностика](diagnostics.md).
+
+Версия драйвера Mongo в сгенерированном проекте согласована с umbot;
+подробности — [конфигурация БД генератора](json-format.md#база-данных).

@@ -173,6 +173,28 @@ describe('bot.setCoordination: дедупликация доставок', () =>
 
         expect(dedup.destroyed).toBe(true);
     });
+
+    it('setCoordination(null) возвращает встроенные in-memory реализации', async () => {
+        const dedup = new RecordingDedup();
+        const bot = createTransportBot(new IngressTestAdapter(), TraceController);
+        bot.setLogger(noopLogger);
+        bot.setCoordination({ deliveryDedup: dedup });
+        bot.setCoordination(null);
+
+        const body = JSON.stringify({
+            legacy: true,
+            message: { text: 'reset', chat: { id: 1 } },
+        });
+        const first = await bot.webhookEvent(body, {});
+        const second = await bot.webhookEvent(body, {});
+
+        // Обе доставки обработаны штатно, но внешний провайдер больше не вызывается:
+        // приёмом занимается встроенная in-memory дедупликация.
+        expect(first.statusCode).toBe(200);
+        expect(second.statusCode).toBe(200);
+        expect(dedup.accepted).toEqual([]);
+        expect(trace).toEqual(['start:reset', 'end:reset', 'start:reset', 'end:reset']);
+    });
 });
 
 describe('bot.setCoordination: очередь разговоров', () => {

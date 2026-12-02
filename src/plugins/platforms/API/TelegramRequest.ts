@@ -385,7 +385,7 @@ export class TelegramRequest {
      *   - HTML: <b>жирный</b>, <i>курсив</i>, <a href="http://localhost">ссылка</a>, <code>код</code>, <pre>pre</pre>
      * - disable_web_page_preview: отключить предпросмотр ссылок
      * - disable_notification: отключить уведомление
-     * - reply_to_message_id: ID сообщения для ответа
+     * - reply_parameters: JSON-параметры цитирования сообщения
      * - reply_markup: клавиатура в JSON формате
      *   - keyboard: обычная клавиатура
      *   - inline_keyboard: встроенная клавиатура
@@ -606,7 +606,7 @@ export class TelegramRequest {
      * - caption: подпись к фото (0-1024 символа)
      * - parse_mode: формат текста
      * - disable_notification: отключить уведомление
-     * - reply_to_message_id: ID сообщения для ответа
+     * - reply_parameters: JSON-параметры цитирования сообщения
      * - reply_markup: клавиатура в JSON
      * @returns Информация об отправленной фотографии или null при ошибке
      */
@@ -645,7 +645,7 @@ export class TelegramRequest {
      * - caption: подпись к документу
      * - parse_mode: формат текста
      * - disable_notification: отключить уведомление
-     * - reply_to_message_id: ID сообщения для ответа
+     * - reply_parameters: JSON-параметры цитирования сообщения
      * - reply_markup: клавиатура в JSON
      * @returns Информация об отправленном документе или null при ошибке
      */
@@ -658,7 +658,7 @@ export class TelegramRequest {
     public sendDocument(
         userId: TTelegramChatId,
         file: string | File,
-        params?: Pick<ITelegramParams, 'caption'> | null,
+        params?: ITelegramParams | null,
     ): Promise<ITelegramResult | null>;
     public async sendDocument(
         userId: TTelegramChatId,
@@ -668,8 +668,28 @@ export class TelegramRequest {
         if (typeof file !== 'string') {
             const body = new FormData();
             body.append('document', file);
-            if (params?.caption) {
-                body.append('caption', Text.resize(params.caption, TELEGRAM_CAPTION_MAX_LENGTH));
+            // Multipart-ветка обязана нести тот же адрес ответа (тема/цитирование),
+            // что и string-ветка: иначе документ из темы форума уходил в General.
+            const transportFields = [
+                'caption',
+                'parse_mode',
+                'message_thread_id',
+                'reply_to_message_id',
+                'reply_parameters',
+                'disable_notification',
+                'reply_markup',
+            ] as const;
+            for (const field of transportFields) {
+                const value = params?.[field];
+                if (value === undefined) {
+                    continue;
+                }
+                body.append(
+                    field,
+                    field === 'caption'
+                        ? Text.resize(String(value), TELEGRAM_CAPTION_MAX_LENGTH)
+                        : String(value),
+                );
             }
             this.#request.post = body;
             return this.call('sendDocument', userId);
@@ -698,7 +718,7 @@ export class TelegramRequest {
      * - performer: исполнитель
      * - title: название
      * - disable_notification: отключить уведомление
-     * - reply_to_message_id: ID сообщения для ответа
+     * - reply_parameters: JSON-параметры цитирования сообщения
      * - reply_markup: клавиатура в JSON
      * @returns Информация об отправленном аудио или null при ошибке
      */
@@ -766,7 +786,7 @@ export class TelegramRequest {
      * - width: ширина
      * - height: высота
      * - disable_notification: отключить уведомление
-     * - reply_to_message_id: ID сообщения для ответа
+     * - reply_parameters: JSON-параметры цитирования сообщения
      * - reply_markup: клавиатура в JSON
      * @returns Информация об отправленном видео или null при ошибке
      */

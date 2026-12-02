@@ -435,11 +435,10 @@ bot.use(new MyNluPlugin());
 ### Рецепт 16: i18n-плагин
 
 Слот i18n типизирован как `(key: string, ...params: unknown[]) => string`, но на практике фреймворк вызывает его с
-**единственным аргументом** — текущим `controller.text` в роли `key` — и ожидает получить переведённую строку. Вызов
-делает `BaseBotController` (контроллер по умолчанию) после отработки команды, перед отправкой ответа. Если вы
-подключили свой контроллер, унаследованный от `BotController`, перевод не выполнится — наследуйтесь от
-`BaseBotController` или вызывайте плагин сами. Функция или объект с методом `getData(key)` — оба варианта
-поддерживаются.
+**единственным аргументом** — текущим `controller.text` в роли `key` — и ожидает получить переведённую строку.
+Перевод применяет конвейер ответа бота (`Bot.#getPlatformContent`) после отработки команды и до `getContent()`.
+Это работает для **любого** контроллера: и для `BaseBotController`, и для наследника `BotController` — вызывать
+плагин в своём коде не нужно. Функция или объект с методом `getData(key)` — оба варианта поддерживаются.
 
 Каталоги, формы множественного числа и fallback локалей в готовом виде даёт плагин
 `createI18n` — [рецепт 23](#рецепт-23-локализация-на-несколько-языков-плагин-createi18n);
@@ -463,7 +462,7 @@ export const i18nPlugin = createPlugin((appContext: AppContext, bot: Bot): void 
     };
 });
 
-// В контроллере ничего делать не нужно: BaseBotController сам прогоняет
+// В контроллере ничего делать не нужно: конвейер ответа бота прогоняет
 // this.text через плагин перед отправкой ответа:
 //   this.text = 'hello'  →  пользователю уйдёт «Привет!»
 ```
@@ -825,33 +824,22 @@ move.handle(async (data, ctx) => {
 
 ### Редактирование отправленного сообщения
 
-В едином API каждый ответ — новое сообщение. В играх и счётчиках, где доска должна меняться на месте, вызовите метод
-платформы напрямую. В MAX для нажатий на кнопки есть опция `new MaxAdapter(token, { max_callback_edit_message: true })`
-— ответ заменяет сообщение с кнопкой. В Telegram — `editMessageText` через `TelegramRequest.call(метод, chatId,
-параметры)`; так же вызывается любой метод Bot API без отдельной обёртки (`deleteMessage`, `pinChatMessage`,
-`sendInvoice`):
+В едином API ссылку на доставленное сообщение возвращают `bot.sendTo()` и `bot.replyTo()`, а правят её
+`bot.editMessage()` и `bot.deleteMessage()` (Telegram и VK — текст, MAX — текст и клавиатура; платформа без
+возможности честно отклоняется `BotUnsupportedError`). Для сообщения, с которым пользователь взаимодействует прямо
+сейчас (нажатие кнопки), готовая ссылка — `ctx.messageRef`. В играх и счётчиках доска меняется на месте:
 
 ```ts
-import { T_TELEGRAM, TelegramRequest } from 'umbot/plugins';
-
 bot.addAction('refresh', async (_, ctx) => {
     const text = `Обновлено в ${new Date().toLocaleTimeString('ru-RU')}`;
-    if (ctx.appType !== T_TELEGRAM) {
-        ctx.text = text; // остальным платформам — новым сообщением
+    const ref = ctx.messageRef; // ссылка на сообщение с нажатой кнопкой
+    if (!ref) {
+        ctx.text = text; // платформа не дала id сообщения — отправим новым сообщением
         return;
     }
-    const chatId = ctx.platformOptions.requestData?.telegram?.chatId ?? ctx.userId;
-    const result = await new TelegramRequest(ctx.appContext).call(
-        'editMessageText',
-        String(chatId),
-        {
-            message_id: ctx.messageId, // у нажатия кнопки — id сообщения с этой кнопкой
-            text,
-            reply_markup: { inline_keyboard: [[{ text: 'Обновить', callback_data: 'refresh' }]] },
-        },
-    );
-    if (result) {
-        await ctx.api?.answerCallback(''); // снять «часики» с кнопки
+    const edited = await bot.editMessage(ref, text);
+    if (edited) {
+        await ctx.api?.answerCallback(''); // снять «часики» с кнопки (Telegram)
         ctx.skipAutoReply = true; // сообщение уже обновлено — новое не отправлять
     } else {
         ctx.text = text; // не вышло (причина в логе) — отправим новым сообщением
@@ -859,8 +847,28 @@ bot.addAction('refresh', async (_, ctx) => {
 });
 ```
 
-`call()` берёт токен из настроек бота, держит тайм-аут и при ошибке возвращает `null`, записав причину в лог (токен в
-логе маскируется).
+Проактивные доски (счётчик игры, который живёт без пользователя) строятся так же: `const ref = await
+bot.sendTo({ platform: 'telegram', chatId }, 'Счёт: 0')` — позже `bot.editMessage(ref, 'Счёт: 1')`.
+
+Платформенные вызовы остаются для того, чего в едином API нет (например, заменить inline-клавиатуру отредактированного
+сообщения на Telegram): `editMessageText` через `TelegramRequest.call(метод, chatId, параметры)`; так же вызывается
+любой метод Bot API без отдельной обёртки (`pinChatMessage`, `sendInvoice`):
+
+```ts
+import { T_TELEGRAM, TelegramRequest } from 'umbot/plugins';
+
+const chatId = ctx.platformOptions.requestData?.telegram?.chatId ?? ctx.userId;
+const result = await new TelegramRequest(ctx.appContext).call('editMessageText', String(chatId), {
+    message_id: ctx.messageId, // у нажатия кнопки — id сообщения с этой кнопкой
+    text,
+    reply_markup: { inline_keyboard: [[{ text: 'Обновить', callback_data: 'refresh' }]] },
+});
+```
+
+В MAX для нажатий на кнопки есть и опция адаптера
+`new MaxAdapter(token, { max_callback_edit_message: true })` — ответ заменяет сообщение с кнопкой без явного
+редактирования. `call()` берёт токен из настроек бота, держит тайм-аут и при ошибке возвращает `null`, записав причину
+в лог (токен в логе маскируется).
 
 ### Платежи и подписка
 
@@ -877,9 +885,14 @@ bot.addAction('refresh', async (_, ctx) => {
 
 ### i18n с плюрализацией
 
-Встроенный i18n-плагин слишком простой. Используйте `i18next` или `@formatjs/intl`, подключив их в слот `i18n` —
-`BaseBotController` пропустит `controller.text` через него перед отправкой ответа (см. рецепт 16 про свой
-контроллер):
+Для типовых случаев используйте готовый плагин `createI18n` из `umbot/plugins`: каталоги переводов по локалям,
+формы множественного числа через `Intl.PluralRules` (для русского one/few/many) и предсказуемый fallback
+(`ru-RU` → `ru` → `fallbackLocale`) — разбор и пример в
+[GUIDE](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/guide#перевод-на-несколько-языков--плагин-createi18n).
+Внешние библиотеки
+(`i18next`, `@formatjs/intl`) берите, когда нужны функции сверх этого (ICU-сообщения, загрузка каталогов по сети):
+подключите их в слот `i18n` — конвейер ответа пропустит `controller.text` через него перед отправкой,
+для любого контроллера (см. рецепт 16):
 
 ```ts
 import i18next from 'i18next';
@@ -1117,8 +1130,98 @@ bot.addCommand('cart', ['корзина'], (_, ctx) => {
   `plugins.i18n` вызывается фреймворком без контекста запроса, поэтому авто-перевод
   (`translateResponses: true`) работает в одной `defaultLocale`. Общего изменяемого состояния
   у плагина нет — локаль между пользователями утечь не может.
+- **Авто-перевод работает для любого контроллера**: слот `plugins.i18n` применяется в
+  конвейере ответа (`Bot.#getPlatformContent`), а не в действии контроллера.
+  Свой контроллер, унаследованный от `BotController`, получает переведённый `ctx.text` без
+  вызова `super.action(...)`.
 - **Нет ключа** — `t()` возвращает сам ключ (никаких исключений); формы множественного числа
   без нужной категории уходят в обязательную `other`. Отсутствующий параметр `{name}` остаётся
-  в тексте — потеря видна сразу.
+  в тексте — потеря видна сразу. Код локали нормализуется (`ru_RU` → `ru-RU`); некорректный
+  код локали или запись без `other` не бросают исключение — перевод вернёт сам ключ.
 - **Подключайте плагин до `bot.start()`**: каталог валидируется при подключении, опечатки в
   записях печатаются предупреждением сразу, а не при первом запросе.
+
+### Рецепт 24: Поддержка с историей и LLM-агентом
+
+История и LLM вынесены в `umbot/extPlugins` и включаются явно. Коннектор берёт контекст из истории, а ответ
+записывается обычным плагином истории после обработки turn.
+
+```ts
+import { Bot, BotPlatformError } from 'umbot';
+import { TelegramAdapter } from 'umbot/plugins';
+import { createLlmConnector, createMessageHistory, DbMessageHistoryStore } from 'umbot/extPlugins';
+import type { ILlmProvider, ILlmTool } from 'umbot/extPlugins';
+
+// Провайдер — тонкий адаптер к любому OpenAI-совместимому API.
+const provider: ILlmProvider = {
+    async complete(request) {
+        const res = await fetch(process.env.LLM_URL!, {
+            method: 'POST',
+            headers: {
+                'content-type': 'application/json',
+                authorization: `Bearer ${process.env.LLM_KEY}`,
+            },
+            signal: request.signal, // дедлайн и отмена коннектора
+            body: JSON.stringify({
+                model: 'gpt-4o-mini',
+                messages: request.messages,
+                tools: request.tools,
+                max_tokens: request.maxOutputTokens,
+            }),
+        });
+        if (!res.ok) {
+            throw new BotPlatformError('LLM HTTP error', { kind: 'server' });
+        }
+        const data = (await res.json()) as { text?: string };
+        return { text: data.text ?? '' };
+    },
+};
+
+const orderTool: ILlmTool = {
+    name: 'order_status',
+    description: 'Статус заказа по номеру',
+    parameters: {
+        type: 'object',
+        properties: { orderId: { type: 'string' } },
+        required: ['orderId'],
+    },
+    async execute(args, _ctx, { signal }) {
+        const orderId = (args as { orderId?: string }).orderId ?? '';
+        const res = await fetch(`${process.env.ORDERS_URL}/${orderId}`, { signal });
+        return res.ok ? res.json() : { error: 'Заказ не найден' };
+    },
+};
+
+const history = createMessageHistory({
+    store: (appContext) => new DbMessageHistoryStore(appContext),
+    maxMessages: 100,
+    awaitWrites: true, // serverless: запись успевает до заморозки
+});
+const llm = createLlmConnector({
+    provider,
+    history,
+    system: 'Ты — ассистент поддержки. Уточняй номер заказа.',
+    tools: [orderTool],
+    timeoutMs: 25_000,
+});
+
+const bot = new Bot().use(new TelegramAdapter(process.env.TELEGRAM_TOKEN!));
+bot.use(history.plugin).use(llm.plugin);
+
+bot.addCommand('ask', ['спроси'], async (_, ctx) => {
+    ctx.text = await llm.reply(ctx);
+});
+
+bot.addCommand('history', ['история'], async (_, ctx) => {
+    const page = await history.list(ctx, { limit: 10 });
+    ctx.text = page.messages.map((message) => `${message.role}: ${message.text}`).join('\n');
+});
+```
+
+- Без `store` и DB-адаптера история пишется в память; с адаптером — в таблицу `MessageHistory`, создаваемую лениво.
+- `LlmError(kind: 'timeout'|'rate_limit'|'budget'|...)` отдаёт категорию, нативная причина — в `cause`.
+- Инструменты с побочными эффектами должны быть идемпотентны между ходами: коннектор устраняет дубли только внутри
+  одного `reply`.
+- Retrieval не встроен: найденные документы подмешивайте в `system` или сообщения контекста.
+
+Подробности — [История сообщений](message-history.md) и [LLM-коннектор](llm.md).

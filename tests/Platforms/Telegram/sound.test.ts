@@ -69,7 +69,7 @@ describe('Telegram Sound', () => {
                 }
                 expect(send).toHaveBeenCalledWith(12345, expect.any(String), {
                     message_thread_id: 9,
-                    reply_to_message_id: 55,
+                    reply_parameters: JSON.stringify({ message_id: 55 }),
                 });
             },
         );

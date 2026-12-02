@@ -43,14 +43,24 @@ export interface IMaxSender {
  */
 export interface IMaxAttachment {
     /**
-     * Тип вложения.
+     * Тип вложения: изображение, аудио, видео, файл или inline-клавиатура.
      */
-    type?: 'image' | 'inline_keyboard';
+    type?: 'image' | 'audio' | 'video' | 'file' | 'inline_keyboard';
 
     /**
      * Полезная нагрузка вложения, представленная в виде произвольного объекта.
      */
     payload?: Record<string, unknown>;
+
+    /**
+     * Имя файла — на уровне вложения для `file` (в `payload` его нет).
+     */
+    filename?: string;
+
+    /**
+     * Размер файла в байтах — на уровне вложения для `file`.
+     */
+    size?: number;
 }
 
 /**

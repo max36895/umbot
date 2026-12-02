@@ -475,7 +475,7 @@ describe('Контракты платформ', () => {
             ),
         ).toBe(true);
         expect(controller.userCommand).toBe('');
-        expect(controller.messageId).toBe(0);
+        expect(controller.messageId).toBeNull();
         expect(controller.userId).toBe(0);
     });
 

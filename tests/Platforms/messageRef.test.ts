@@ -77,7 +77,7 @@ it.each(['photo', 'album'] as const)(
             const sent = calls.find((call) => call.url.endsWith(method));
             expect(sent).toBeDefined();
             const fields = JSON.parse(sent!.body) as Record<string, unknown>;
-            expect(String(fields.reply_to_message_id)).toBe('55');
+            expect(JSON.parse(String(fields.reply_parameters))).toEqual({ message_id: 55 });
             expect(String(fields.message_thread_id)).toBe('9');
         } finally {
             await bot.close();
@@ -215,14 +215,14 @@ describe('bot.sendTo(): Telegram', () => {
         expect(body.chat_id).toBe(-1001);
     });
 
-    it('replyTo проставляет reply_to_message_id', async () => {
+    it('replyTo проставляет reply_parameters', async () => {
         const { bot, calls } = makeBot(json(tgSendMessageResult));
         bot.use(new TelegramAdapter('1:t'));
         const source = { platform: T_TELEGRAM, chatId: -1001, messageId: 42 } as const;
         const ref = await bot.replyTo(source, 'Ответ в тред');
         expect(ref?.messageId).toBe(777);
-        const body = JSON.parse(calls[0].body) as { reply_to_message_id: number };
-        expect(body.reply_to_message_id).toBe(42);
+        const body = JSON.parse(calls[0].body) as { reply_parameters: string };
+        expect(JSON.parse(body.reply_parameters)).toEqual({ message_id: 42 });
     });
 
     it('сообщение с кнопками уходит через sendTo', async () => {
@@ -415,7 +415,7 @@ describe('getMessageAddressParams: приведение адресов Telegram 
                 threadId: '9',
                 platformOptions: { replyToMessageId: '55' },
             } as unknown as BotController),
-        ).toEqual({ message_thread_id: 9, reply_to_message_id: 55 });
+        ).toEqual({ message_thread_id: 9, reply_parameters: JSON.stringify({ message_id: 55 }) });
         expect(
             getMessageAddressParams({
                 threadId: 5,

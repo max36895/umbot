@@ -59,6 +59,18 @@ export type {
     TParseCb,
 } from './interfaces/IBot';
 export type { ILogger, TLoggerCb } from './interfaces/ILogger';
+export type { TBeforeCommandCb } from './interfaces/ICommandGuard';
+export type {
+    IAfterHandlerContext,
+    IAfterResponseContext,
+    IAfterSaveContext,
+    IBeforeTurnContext,
+    ITurnHookContextBase,
+    ITurnHooks,
+    TTurnHookContext,
+    TTurnOutcome,
+    TTurnStage,
+} from './interfaces/ITurnHooks';
 export { EMetric } from './interfaces/IAppContext';
 export type {
     AnyPluginData,
@@ -68,6 +80,7 @@ export type {
     IAppParam,
     IAppPlugin,
     IAppPluginFn,
+    INluProviderContext,
     IDir,
     ITokenPlatform,
     TAppMode,

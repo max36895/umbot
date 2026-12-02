@@ -57,6 +57,12 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
     #connectInFlight: Promise<boolean> | null = null;
 
     /**
+     * TTL-поля таблиц из `ensureSchema`. MongoDB удаляет документы только по
+     * BSON Date, поэтому строку/epoch из модели адаптер приводит к Date.
+     */
+    #ttlFields = new Map<string, string>();
+
+    /**
      * Лениво загружает модуль mongodb (один раз) и кэширует его.
      *
      * `mongodb` объявлен как опциональная peer-зависимость: он нужен только тем,
@@ -398,8 +404,34 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
     }
 
     /**
+     * Приводит значение TTL-поля к BSON Date: Mongo удаляет документы только
+     * по дате, а модель хранит ISO-строку, совместимую с SQL-адаптерами.
+     * @param tableName Таблица запроса
+     * @param data Данные вставки или обновления
+     */
+    #applyTtlField(tableName: string, data: IQueryData | null | undefined): void {
+        const field = this.#ttlFields.get(tableName);
+        if (!field || !data) {
+            return;
+        }
+        const value = data[field];
+        if (value === undefined || value === null || value instanceof Date) {
+            return;
+        }
+        const time =
+            typeof value === 'number'
+                ? value
+                : typeof value === 'string'
+                  ? Date.parse(value)
+                  : Number.NaN;
+        if (Number.isFinite(time)) {
+            data[field] = new Date(time);
+        }
+    }
+
+    /**
      * Выполняет UPDATE-запрос.
-     * @param updateData Дополнительная информация для запроса. Содержит сам запрос, а также название таблицы и прочие данные.
+     * @param updateData Дополнительная информация о запросе. Содержит сам запрос, а также название таблицы и прочие данные.
      * @returns true при успешном обновлении, иначе false (нет данных/первичного ключа, запрещённый запрос, ошибка драйвера)
      */
     public async _update(updateData: IQuery): Promise<boolean> {
@@ -424,6 +456,7 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
                     ),
                 ) as IQueryData;
             }
+            this.#applyTtlField(updateData.tableName, update);
             if (updateData.primaryKeyName) {
                 return !!(await this.query(async (_client, db: Db) => {
                     try {
@@ -460,6 +493,7 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
             if (!this.#isSafeMongoQuery(insert, 'data')) {
                 return false;
             }
+            this.#applyTtlField(insertData.tableName, insert);
             if (insertData.primaryKeyName) {
                 return !!(await this.query(async (_client, db: Db) => {
                     try {
@@ -558,6 +592,12 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
      * Валидация запросов.
      * Правила валидации (query.rules) применяются к element — метод мутирует
      * и возвращает его. При element === null возвращается {}.
+     *
+     * Строковые правила (`string`/`text`) применяются только к строкам:
+     * число, boolean или объект адаптер хранит как есть (как FileAdapter).
+     * Иначе `Text.resize` падает на числе (`text.charCodeAt is not a function`),
+     * а `escapeString` превращает объект в `"[object Object]"`; кроме того,
+     * приведение `123 → "123"` сломало бы `select`/`getOne` по исходному id.
      * @param query - Запрос: источник правил валидации (query.rules)
      * @param element - Валидируемый элемент данных
      * @returns Валидированный элемент; при element === null — {}
@@ -582,16 +622,18 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
                         break;
                 }
                 rule.name.forEach((data) => {
-                    if (element[data] === undefined || element[data] === null) {
+                    const value = element[data];
+                    if (value === undefined || value === null) {
                         return;
                     }
                     if (type === 'string') {
-                        if (rule.max !== undefined) {
-                            element[data] = Text.resize(element[data] as string, rule.max);
+                        if (typeof value !== 'string') {
+                            return;
                         }
-                        element[data] = this.escapeString(element[data] as string);
+                        const text = rule.max !== undefined ? Text.resize(value, rule.max) : value;
+                        element[data] = this.escapeString(text);
                     } else {
-                        element[data] = +(element[data] as number);
+                        element[data] = +(value as number);
                     }
                 });
             });
@@ -700,6 +742,9 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
      * Создание существующего индекса — no-op. Если у пользователя БД нет прав на
      * создание индексов, адаптер пишет предупреждение и продолжает работу.
      *
+     * Повторный вызов с подмножеством таблиц не сбрасывает TTL-политики остальных:
+     * TTL-карта обновляется только для переданных таблиц.
+     *
      * @param tables Описание встроенных таблиц (`DB_TABLES_SCHEMA`)
      * @returns true, если все индексы есть; false, если какой-то создать не удалось
      *
@@ -716,6 +761,15 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
         }
         const db = client.db(this._appContext.appConfig.db?.database);
         let ok = true;
+        // Только переданные таблицы: частичный вызов не должен лишать TTL
+        // остальные (иначе новые expiresAt пишутся строкой, и индекс их не видит).
+        for (const table of tables) {
+            if (table.ttl) {
+                this.#ttlFields.set(table.tableName, table.ttl.field);
+            } else {
+                this.#ttlFields.delete(table.tableName);
+            }
+        }
         for (const table of tables) {
             for (const fields of table.indexes) {
                 const name = `umbot_${fields.join('_')}`;
@@ -731,6 +785,31 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
                         `MongoAdapter: не удалось создать индекс "${name}" для "${table.tableName}" — ` +
                             'поиск будет работать без него, медленнее. Проверьте права пользователя БД ' +
                             `(createIndex). Текст ошибки: ${(err as Error).message}`,
+                    );
+                }
+            }
+            if (table.ttl) {
+                const { field, seconds } = table.ttl;
+                // TTL-индекс Mongo сам удаляет устаревшие строки; имя отдельное,
+                // чтобы не столкнуться с обычным индексом по тому же полю.
+                const name = `umbot_${table.tableName}_ttl_${field}`;
+                if (!Number.isFinite(seconds) || seconds < 0) {
+                    ok = false;
+                    this._appContext.logWarn(
+                        `MongoAdapter: TTL для "${table.tableName}" не создан — секунды должны быть неотрицательным числом.`,
+                    );
+                    continue;
+                }
+                try {
+                    await db
+                        .collection(table.tableName)
+                        .createIndex({ [field]: 1 }, { name, expireAfterSeconds: seconds });
+                } catch (err) {
+                    ok = false;
+                    this._appContext.logWarn(
+                        `MongoAdapter: не удалось создать TTL-индекс "${name}" для "${table.tableName}" — ` +
+                            'устаревшие записи не будут удаляться автоматически. Проверьте права ' +
+                            `пользователя БД (createIndex). Текст ошибки: ${(err as Error).message}`,
                     );
                 }
             }

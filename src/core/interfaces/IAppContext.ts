@@ -302,6 +302,16 @@ export interface IAppConfig {
     /** Диагностика включается явно. @example `bot.setAppConfig({ diagnostics: { enabled: true } });` */
     diagnostics?: IDiagnosticsConfig;
     /**
+     * Предел ожидания асинхронного NLU-провайдера (`plugins.nlu`, вернувшего Promise), мс.
+     *
+     * `0` — без предела. При истечении провайдер отменяется через `signal`, платформенный
+     * NLU сохраняется, ошибка пишется в лог, запрос продолжает обработку. Синхронные
+     * провайдеры опцию не используют.
+     * @defaultValue 5000
+     * @example `bot.setAppConfig({ nluTimeoutMs: 1500 }); // 0 — без таймаута`
+     */
+    nluTimeoutMs?: number;
+    /**
      * Путь к директории для логов ошибок и предупреждений
      */
     error_log?: string;
@@ -637,11 +647,42 @@ export type TAppPluginData<TArgs extends unknown[] = unknown[], TResult = unknow
     IAppPlugin<TArgs, TResult> | IAppPluginFn<TArgs, TResult>;
 
 /**
+ * Контекст вызова NLU-провайдера: пятый аргумент слота `plugins.nlu`.
+ *
+ * `signal` отменяется, когда истёк `nluTimeoutMs`: провайдер может передать его
+ * в `fetch`/HTTP-клиент, чтобы не оставлять запрос висеть после таймаута.
+ * Контроллер создаётся лениво — только если провайдер прочитал `signal`.
+ *
+ * @example
+ * ```ts
+ * appContext.plugins.nlu = async (text, platformNlu, platform, request, { signal }) => {
+ *     const res = await fetch(`${NLU_URL}?text=${encodeURIComponent(text)}`, { signal });
+ *     return { ...platformNlu, ...(await res.json()) };
+ * };
+ * ```
+ *
+ * @group Основное
+ */
+export interface INluProviderContext {
+    /** Сигнал отмены по таймауту `nluTimeoutMs`; не отменяется у синхронного вызова. */
+    readonly signal: AbortSignal;
+}
+
+/**
  * Тип для подключения любого пользовательского плагина.
  */
 export type AnyPluginData =
     | TAppPluginData<[key: string, ...params: unknown[]], string> // i18n
-    | TAppPluginData<[text: string, platformNlu: INlu, platform: string, request: unknown], INlu> // nlu
+    | TAppPluginData<
+          [
+              text: string,
+              platformNlu: INlu,
+              platform: string,
+              request: unknown,
+              context: INluProviderContext,
+          ],
+          INlu | Promise<INlu>
+      > // nlu
     | TAppPluginData<[], RegExpConstructor> // regExp
     | TAppPluginData;
 
@@ -685,7 +726,7 @@ export type AnyPluginData =
  * - Плагин должен устанавливать значение в `appContext.plugins['имя']`.
  * - Имя может быть:
  *     • `i18n` — должен соответствовать сигнатуре `TAppPluginData<[key: string, ...params: unknown[]], string>`
- *     • `nlu` — должен соответствовать сигнатуре `TAppPluginData<[text: string, platformNlu: INlu, platform: string, request: unknown], INlu>`
+ *     • `nlu` — `TAppPluginData<[text, platformNlu, platform, request, context], INlu | Promise<INlu>>`
  *     • `regExp` — должен соответствовать сигнатуре `TAppPluginData<[], RegExpConstructor>`
  *     • любое другое имя — произвольная сигнатура `AnyPluginData`
  *
@@ -710,26 +751,46 @@ export interface TAppPlugin {
      * - `text` — исходный текст запроса;
      * - `platformNlu` — предварительно заполненная платформой структура INlu;
      * - `platform` — имя платформы (например, 'alisa', 'telegram');
-     * - `request` — оригинальный объект запроса от платформы.
+     * - `request` — оригинальный объект запроса от платформы;
+     * - `context` — `{ signal }` для отмены внешнего запроса по `nluTimeoutMs`.
      *
      * Второй аргумент — предварительно заполненная платформой структура INlu
      * (например, в Алисе — с original_utterance, session, user и т.д.).
      * Плагин должен обогатить её intent'ом и entities.
      *
+     * Результат может быть синхронным `INlu` или `Promise<INlu>`. Асинхронный
+     * провайдер ожидается до middleware и поиска команд; при таймауте или ошибке
+     * платформенный NLU сохраняется, запрос продолжает обработку. Синхронный
+     * провайдер промис не создаёт.
+     *
      * @example
      * ```ts
-     * nlu: (text, platformNlu, platform, request) => {
-     *   return {
+     * // Синхронный провайдер — поведение прежних версий
+     * nlu: (text, platformNlu, platform, request) => ({
      *     ...platformNlu,
      *     intent: detectIntent(text),
-     *     entities: extractEntities(text)
-     *   };
-     * }
+     *     entities: extractEntities(text),
+     * });
+     * ```
+     *
+     * @example
+     * ```ts
+     * // Асинхронный внешний NLU: signal отменяет fetch по nluTimeoutMs
+     * nlu: async (text, platformNlu, platform, request, { signal }) => {
+     *     const res = await fetch(`${NLU_URL}?text=${encodeURIComponent(text)}`, { signal });
+     *     return { ...platformNlu, ...(await res.json()) };
+     * };
      * ```
      */
     nlu?: TAppPluginData<
-        [text: string, platformNlu: INlu, platform: string, request: unknown],
-        INlu
+        [
+            text: string,
+            platformNlu: INlu,
+            platform: string,
+            request: unknown,
+            context: INluProviderContext,
+        ],
+        INlu | Promise<INlu>
     >;
     /**
      * Плагин для получения конструктора регулярных выражений.

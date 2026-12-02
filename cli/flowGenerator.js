@@ -151,6 +151,41 @@ const URL_ORIGIN_PATTERN =
     /^(?:[a-z][a-z0-9+.-]*:\/\/[^/?#]*|\{\{env\.[A-Za-z_][A-Za-z0-9_]*\}\})[/?#]/i;
 
 /**
+ * Платформы, которые понимает генератор, и их адаптеры. Единый список нужен
+ * валидатору и генерации: неизвестный ключ (в том числе `__proto__`) не должен
+ * попадать в код как имя импорта.
+ */
+const FLOW_PLATFORMS = ['alisa', 'telegram', 'vk', 'marusia', 'max_app', 'viber', 'smart_app'];
+const VOICE_PLATFORMS = ['alisa', 'marusia', 'smart_app'];
+const CHAT_PLATFORMS = ['telegram', 'vk', 'max_app', 'viber'];
+const PLATFORM_ADAPTERS = {
+    alisa: 'AlisaAdapter',
+    telegram: 'TelegramAdapter',
+    vk: 'VkAdapter',
+    marusia: 'MarusiaAdapter',
+    max_app: 'MaxAdapter',
+    viber: 'ViberAdapter',
+    smart_app: 'SmartAppAdapter',
+};
+
+/**
+ * Имена адаптеров для выбранных платформ: только собственные ключи карты,
+ * без повторов. `PLATFORM_ADAPTERS['__proto__']` вернул бы Object.prototype,
+ * а дубликат платформы дал бы повторный `bot.use`.
+ * @param {string[]} platforms — платформы из flow.json
+ * @returns {string[]} имена классов адаптеров
+ */
+function platformAdapterNames(platforms) {
+    const names = [];
+    for (const platform of platforms) {
+        if (Object.hasOwn(PLATFORM_ADAPTERS, platform)) {
+            names.push(PLATFORM_ADAPTERS[platform]);
+        }
+    }
+    return [...new Set(names)];
+}
+
+/**
  * Первая команда с ролью (welcome/help/fallback). Роль задаётся полем role или именем команды.
  * @param {Object} doc — FlowDocument
  * @param {string} role — роль команды
@@ -171,7 +206,10 @@ function findRoleCommand(doc, role) {
 function getSettingsWelcome(doc) {
     if (findRoleCommand(doc, 'welcome')) return null;
     const text = String((doc.welcome && doc.welcome.text) || '');
-    const buttons = ((doc.welcome && doc.welcome.buttons) || []).filter(
+    // Не-массив buttons отсекает валидатор; повторная проверка не даёт
+    // «is not a function» при вызове генератора в обход валидации.
+    const rawButtons = doc.welcome && doc.welcome.buttons;
+    const buttons = (Array.isArray(rawButtons) ? rawButtons : []).filter(
         (b) => b && String(b.title || '').trim(),
     );
     return text.trim() || buttons.length ? { text, buttons } : null;
@@ -1878,25 +1916,15 @@ function generateIndexTs(doc, useCloud = false, outputPath = '.') {
     if (usesHttpEnv(doc)) utilsImports.push('env');
     lines.push(`import { ${utilsImports.join(', ')} } from './utils';`);
 
-    // Обработка платформ
-    const platforms = doc.platforms || [];
-    const ALL_PLATFORMS = ['alisa', 'telegram', 'vk', 'marusia', 'max_app', 'viber', 'smart_app'];
-    const VOICE_PLATFORMS = ['alisa', 'marusia', 'smart_app'];
-    const CHAT_PLATFORMS = ['telegram', 'vk', 'max_app', 'viber'];
+    // Обработка платформ. Не-массив отсекает валидатор; защита повтором — на
+    // случай вызова генератора в обход validateFlowSchema.
+    const platforms = Array.isArray(doc.platforms) ? doc.platforms : [];
 
-    // Маппинг платформ на адаптеры
-    const PLATFORM_ADAPTERS = {
-        alisa: 'AlisaAdapter',
-        telegram: 'TelegramAdapter',
-        vk: 'VkAdapter',
-        marusia: 'MarusiaAdapter',
-        max_app: 'MaxAdapter',
-        viber: 'ViberAdapter',
-        smart_app: 'SmartAppAdapter',
-    };
-
-    // Определяем, какие платформы подключать
-    const allSelected = platforms.length === 0 || platforms.length === ALL_PLATFORMS.length;
+    // Определяем, какие платформы подключать. Полный набор — только когда
+    // каждая запись известна и уникальна: 7 неизвестных ключей не должны
+    // превращаться в fullPlatforms при вызове генератора в обход валидации.
+    const selectedAdapters = platformAdapterNames(platforms);
+    const allSelected = platforms.length === 0 || selectedAdapters.length === FLOW_PLATFORMS.length;
     const voiceOnly = platforms.length > 0 && platforms.every((p) => VOICE_PLATFORMS.includes(p));
     const chatOnly = platforms.length > 0 && platforms.every((p) => CHAT_PLATFORMS.includes(p));
 
@@ -1908,9 +1936,8 @@ function generateIndexTs(doc, useCloud = false, outputPath = '.') {
         lines.push(`import { botPlatforms } from 'umbot/plugins';`);
     } else {
         // Импортируем только выбранные адаптеры
-        const adapterNames = platforms.map((p) => PLATFORM_ADAPTERS[p]).filter(Boolean);
-        if (adapterNames.length > 0) {
-            lines.push(`import { ${adapterNames.join(', ')} } from 'umbot/plugins';`);
+        if (selectedAdapters.length > 0) {
+            lines.push(`import { ${selectedAdapters.join(', ')} } from 'umbot/plugins';`);
         }
     }
 
@@ -1937,7 +1964,31 @@ function generateIndexTs(doc, useCloud = false, outputPath = '.') {
     lines.push(`bot.setAppMode('strict_prod');`);
     lines.push(``);
 
-    // Регистрация платформ
+    // Конфигурация загружается до bot.use(): init() адаптеров читает appConfig
+    // (токены, webhook-секреты MAX/Маруси) в момент регистрации плагина.
+    // .env генерируется всегда (с пустыми переменными токенов, если в flow.json их нет) —
+    // рантайм обязан его читать: без env в setAppConfig ядро в тихом режиме берёт только
+    // process.env, и токен, вписанный пользователем в .env вручную, не действовал.
+    // serverless-деплой не задет: .env в архив не попадает, при отсутствии файла
+    // переменные облака приходят через process.env тем же конвейером.
+    const mongoConfig =
+        doc.database && doc.database.type === 'mongo' ? doc.database.config || {} : null;
+    const dbHost = mongoConfig ? escapeStr(mongoConfig.host || 'localhost') : '';
+    const dbName = mongoConfig ? escapeStr(mongoConfig.database || 'bot_db') : '';
+    lines.push(`bot.setAppConfig({`);
+    lines.push(`    env: './.env',`);
+    if (doc.isLocalStorage === true) {
+        lines.push(`    isLocalStorage: true,`);
+    }
+    if (mongoConfig) {
+        // db тоже задаётся до чтения .env: #applyEnvDbConfig мержит DB_USER/DB_PASSWORD
+        // в appConfig.db только когда он уже есть; иначе креды из .env теряются.
+        lines.push(`    db: { host: '${dbHost}', database: '${dbName}' },`);
+    }
+    lines.push(`});`);
+    lines.push(``);
+
+    // Регистрация платформ — после конфигурации
     if (allSelected) {
         lines.push(`bot.use(fullPlatforms);`);
     } else if (voiceOnly) {
@@ -1946,38 +1997,29 @@ function generateIndexTs(doc, useCloud = false, outputPath = '.') {
         lines.push(`bot.use(botPlatforms);`);
     } else {
         // Регистрируем только выбранные адаптеры
-        const adapterNames = platforms.map((p) => PLATFORM_ADAPTERS[p]).filter(Boolean);
-        for (const name of adapterNames) {
+        for (const name of selectedAdapters) {
             lines.push(`bot.use(new ${name}());`);
         }
     }
     lines.push(``);
 
     if (doc.database && doc.database.type === 'file') {
+        if (useCloud) {
+            lines.push(
+                '// Yandex Cloud Functions: FileAdapter не сохраняет состояние между экземплярами функции.',
+            );
+            lines.push(
+                '// Для сохранения userData и шагов подключите внешнюю БД, например MongoAdapter.',
+            );
+        }
         lines.push(`bot.use(new FileAdapter());`);
-    } else if (doc.database && doc.database.type === 'mongo') {
-        const dbConfig = doc.database.config || {};
-        const dbHost = escapeStr(dbConfig.host || 'localhost');
-        const dbName = escapeStr(dbConfig.database || 'bot_db');
+    } else if (mongoConfig) {
         // user/pass MongoAdapter читает из DB_USER/DB_PASSWORD (env), литералами
         // в коммит-файл их писать нельзя — переносим в .env вместе с токенами
         // (в create-ветке CLI тот же сценарий — см. ConsoleController).
-        appendMongoCredentialsToEnv(outputPath, dbConfig);
+        appendMongoCredentialsToEnv(outputPath, mongoConfig);
         lines.push(`bot.use(new MongoAdapter({ host: '${dbHost}', database: '${dbName}' }));`);
     }
-    lines.push(``);
-
-    // .env генерируется всегда (с пустыми переменными токенов, если в flow.json их нет) —
-    // рантайм обязан его читать: без env в setAppConfig ядро в тихом режиме берёт только
-    // process.env, и токен, вписанный пользователем в .env вручную, не действовал.
-    // serverless-деплой не задет: .env в архив не попадает, при отсутствии файла
-    // переменные облака приходят через process.env тем же конвейером.
-    lines.push(`bot.setAppConfig({`);
-    lines.push(`    env: './.env',`);
-    if (doc.isLocalStorage === true) {
-        lines.push(`    isLocalStorage: true,`);
-    }
-    lines.push(`});`);
     lines.push(``);
 
     lines.push(`bot.setPlatformParams({`);
@@ -2444,7 +2486,7 @@ function generatePackageJson(doc, useCloud) {
     // на его возможности (кнопки с переходом, inline-кнопки Telegram и т.д.)
     const dependencies = { umbot: UMBOT_VERSION };
     if (doc.database?.type === 'mongo') {
-        dependencies.mongodb = '7.1.1';
+        dependencies.mongodb = require('../package.json').peerDependencies.mongodb;
     }
     const pkg = {
         name: (doc.name || 'my-bot').replace(/[^a-z0-9-]/gi, '-').toLowerCase(),
@@ -2453,8 +2495,10 @@ function generatePackageJson(doc, useCloud) {
         scripts: { start: 'node ./dist/index.js', build: 'tsc' },
         dependencies,
         devDependencies: { typescript: '6.0.3', '@types/node': '24.13.4' },
-        // Совпадает с шаблоном create и рантаймом Yandex Cloud Functions (nodejs22).
-        engines: { node: '>=22.0.0' },
+        // Требование одинаково для create и from-flow (шаблон package.json.text).
+        // Yandex Cloud Functions пока предоставляет только runtime nodejs22:
+        // облачный бандл собирается с target node22, см. deployment.md.
+        engines: { node: '>=24.0.0' },
     };
     if (useCloud) {
         pkg.scripts['build:cloud'] = 'npm run build && node ./scripts/bundle-cloud.js';
@@ -2593,6 +2637,7 @@ const PLATFORM_README = {
  * Генерирует README.md проекта: как установить, настроить токены, запустить и подключить платформы.
  * @param {Object} doc — FlowDocument
  * @param {boolean} useCloud — проект для Yandex Cloud Functions
+ * @param {String[]} httpEnvNames — http env имена
  * @returns {string} содержимое README.md
  */
 function generateReadme(doc, useCloud, httpEnvNames = []) {
@@ -2627,7 +2672,7 @@ function generateReadme(doc, useCloud, httpEnvNames = []) {
     out.push('');
     out.push('## 1. Установка');
     out.push('');
-    out.push('Нужен [Node.js](https://nodejs.org) версии 22 или новее.');
+    out.push('Нужен [Node.js](https://nodejs.org) версии 24 или новее.');
     out.push('');
     out.push('```bash');
     out.push('npm install');
@@ -2659,6 +2704,14 @@ function generateReadme(doc, useCloud, httpEnvNames = []) {
     if (useCloud) {
         out.push('## 3. Деплой в Yandex Cloud Functions');
         out.push('');
+        if (doc.database?.type === 'file') {
+            out.push(
+                '**Внимание:** FileAdapter не сохраняет userData и шаги между экземплярами функции. ' +
+                    'В `src/index.ts` перед подключением адаптера оставлен комментарий: замените FileAdapter ' +
+                    'на внешнюю БД, например MongoAdapter. Перенос файлов в `/tmp` проблему не решает.',
+            );
+            out.push('');
+        }
         out.push(
             'Установите и авторизуйте [yc CLI](https://yandex.cloud/ru/docs/cli/quickstart), создайте функцию с именем из `serverless.yml`, затем:',
         );
@@ -3012,6 +3065,8 @@ function generateFromFlow(flowJsonPath, outputPath, options = {}) {
 # Деплой выполняется командой 'npm run deploy' (scripts/deploy.js через yc CLI),
 # которая собирает аргументы сама и НЕ читает этот файл. Правки сюда эффекта
 # не дают — меняйте scripts/deploy.js или переменные в .env.
+# runtime nodejs22 — единственный поддерживаемый Node-рантайм Cloud Functions;
+# проект требует Node 24 локально (engines), облачный бандл собирается под node22.
 functions:
   - name: ${cloudFunctionName}
     runtime: nodejs22
@@ -3142,6 +3197,8 @@ const environment = fs.existsSync(envPath)
               return name + '=' + sanitized;
           }).filter((line) => line !== null).join(',')
     : '';
+// Yandex Cloud Functions пока предоставляет только nodejs22 (проект требует
+// Node 24 локально — engines); когда появится nodejs24, замените здесь и в serverless.yml.
 const args = ['serverless', 'function', 'version', 'create',
     '--function-name', '${cloudFunctionName}', '--runtime', 'nodejs22',
     '--entrypoint', '${CLOUD_ENTRY}.handler', '--memory', '128m',
@@ -3194,6 +3251,13 @@ try {
     console.log(
         'Подробности (публичный адрес, подключение платформ) — в README.md / Details (public URL, platform setup) — see README.md',
     );
+    if (options.useCloud && doc.database.type === 'file') {
+        console.warn(
+            'Проект создан, но FileAdapter не подходит для Yandex Cloud Functions: userData и шаги ' +
+                'не сохраняются между экземплярами функции. В src/index.ts перед bot.use(new FileAdapter()) ' +
+                'оставлен комментарий. Подключите внешнюю БД, например MongoAdapter; /tmp не обеспечивает сохранность данных.',
+        );
+    }
 }
 
 /**
@@ -3231,6 +3295,69 @@ function validateFlowSchema(flowJsonPath) {
     }
     if (!doc.name || typeof doc.name !== 'string') {
         errors.push('Отсутствует или некорректно поле `name` (строка-имя бота)');
+    }
+
+    // Платформы становятся именами импортов и вызовов bot.use(): неизвестный
+    // ключ (`__proto__`, `constructor`), строка вместо массива и дубликаты
+    // давали некомпилируемый проект при «валидном» flow.json.
+    if (doc.platforms !== undefined) {
+        if (!Array.isArray(doc.platforms)) {
+            errors.push('Поле `platforms` должно быть массивом');
+        } else {
+            const seen = new Set();
+            doc.platforms.forEach((platform, idx) => {
+                if (typeof platform !== 'string') {
+                    errors.push(`platforms[${idx}]: платформа должна быть строкой`);
+                    return;
+                }
+                if (!FLOW_PLATFORMS.includes(platform)) {
+                    errors.push(
+                        `platforms[${idx}]: неизвестная платформа "${sanitizeLogValue(platform)}" (допустимы: ${FLOW_PLATFORMS.join(', ')})`,
+                    );
+                    return;
+                }
+                if (seen.has(platform)) {
+                    errors.push(
+                        `platforms[${idx}]: дубликат платформы "${sanitizeLogValue(platform)}"`,
+                    );
+                    return;
+                }
+                seen.add(platform);
+            });
+        }
+    }
+
+    // welcome.buttons генератор передаёт в .filter: объект вместо массива
+    // проходил валидацию и ронял создание проекта сырым TypeError.
+    if (doc.welcome !== undefined) {
+        if (!doc.welcome || typeof doc.welcome !== 'object' || Array.isArray(doc.welcome)) {
+            errors.push('Поле `welcome` должно быть объектом');
+        } else {
+            if (doc.welcome.text !== undefined && typeof doc.welcome.text !== 'string') {
+                errors.push('Поле `welcome.text` должно быть строкой');
+            }
+            if (
+                doc.welcome.buttons !== undefined &&
+                doc.welcome.buttons !== null &&
+                !Array.isArray(doc.welcome.buttons)
+            ) {
+                errors.push('Поле `welcome.buttons` должно быть массивом');
+            } else if (Array.isArray(doc.welcome.buttons)) {
+                doc.welcome.buttons.forEach((button, idx) => {
+                    if (!button || typeof button !== 'object' || Array.isArray(button)) {
+                        errors.push(`welcome.buttons[${idx}]: кнопка должна быть объектом`);
+                    }
+                });
+            }
+        }
+    }
+
+    if (doc.helpText !== undefined) {
+        if (!doc.helpText || typeof doc.helpText !== 'object' || Array.isArray(doc.helpText)) {
+            errors.push('Поле `helpText` должно быть объектом');
+        } else if (doc.helpText.text !== undefined && typeof doc.helpText.text !== 'string') {
+            errors.push('Поле `helpText.text` должно быть строкой');
+        }
     }
 
     if (Array.isArray(doc.nodes)) {
@@ -3288,7 +3415,7 @@ function validateFlowSchema(flowJsonPath) {
                         );
                     } else if (
                         Array.isArray(card.images) &&
-                        card.images.some((img) => !img || typeof img !== 'object')
+                        card.images?.some((img) => !img || typeof img !== 'object')
                     ) {
                         errors.push(
                             `nodes[${idx}]: элементы \`response.card.images\` должны быть объектами`,

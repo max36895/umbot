@@ -8,10 +8,12 @@
  */
 global.fetch = jest.fn();
 
+import { createHash } from 'node:crypto';
 import { Bot, BotController, BotUnsupportedError } from '../../src';
 import type { IControllerApi, ITokenPlatform } from '../../src';
 import type { TOutgoingDocument } from '../../src/plugins';
 import { FileAdapter, makePlatformApi, sendDocument } from '../../src/plugins';
+import { DocumentTokens } from '../../src/models/DocumentTokens';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
 const noopLogger = {
@@ -114,6 +116,60 @@ describe('sendDocument: исходящие документы', () => {
             expect(bodyAsJson(calls[1]?.[1]).document).toBe('file-id-1');
         });
 
+        it('просроченный токен кэша не используется — файл загружается заново', async () => {
+            (global.fetch as jest.Mock).mockResolvedValueOnce(telegramDocument('file-id-old'));
+            const controller = makeController('telegram', tokens);
+            await sendDocument(controller, { buffer: PDF, filename: 'report.pdf' });
+
+            // Ключ кэша — sha256 от платформы, получателя, имени и содержимого файла.
+            const key = createHash('sha256')
+                .update(JSON.stringify(['telegram', 'tg-token', 'report.pdf']))
+                .update(PDF)
+                .digest('hex');
+            const model = new DocumentTokens(controller.appContext, key);
+            const found = await model.selectOne();
+            expect(found.status).toBe(true);
+            model.init(found.data ?? null);
+            expect(model.expiresAt).not.toBeNull();
+            model.expiresAt = new Date(Date.now() - 1000);
+            await expect(model.update()).resolves.toBe(true);
+
+            (global.fetch as jest.Mock).mockResolvedValueOnce(telegramDocument('file-id-new'));
+            await expect(
+                sendDocument(controller, { buffer: PDF, filename: 'report.pdf' }),
+            ).resolves.toBe(true);
+
+            const calls = (global.fetch as jest.Mock).mock.calls as [string, RequestInit][];
+            expect(calls).toHaveLength(2);
+            expect(calls[1]?.[1]?.body).toBeInstanceOf(FormData);
+        });
+
+        it('отклонённый сохранённый токен удаляется, файл загружается заново', async () => {
+            (global.fetch as jest.Mock).mockResolvedValueOnce(telegramDocument('file-id-old'));
+            const controller = makeController('telegram', tokens);
+            await sendDocument(controller, { buffer: PDF, filename: 'report.pdf' });
+
+            (global.fetch as jest.Mock)
+                .mockResolvedValueOnce(jsonResponse({ ok: false, description: 'file_id invalid' }))
+                .mockResolvedValueOnce(telegramDocument('file-id-new'));
+            await expect(
+                sendDocument(controller, { buffer: PDF, filename: 'report.pdf' }),
+            ).resolves.toBe(true);
+
+            const calls = (global.fetch as jest.Mock).mock.calls as [string, RequestInit][];
+            expect(calls).toHaveLength(3);
+            // Вторая попытка — мёртвый file_id из кэша.
+            expect(bodyAsJson(calls[1]?.[1]).document).toBe('file-id-old');
+            // Платформа отклонила токен: запись удалена, файл загружен заново.
+            expect(calls[2]?.[1]?.body).toBeInstanceOf(FormData);
+
+            // Новый токен сохранён: следующая отправка снова идёт без загрузки.
+            (global.fetch as jest.Mock).mockResolvedValueOnce(telegramDocument('file-id-new'));
+            await sendDocument(controller, { buffer: PDF, filename: 'report.pdf' });
+            const last = (global.fetch as jest.Mock).mock.calls.at(-1) as [string, RequestInit];
+            expect(bodyAsJson(last[1]).document).toBe('file-id-new');
+        });
+
         it('cache: false отключает кэш и загружает файл заново', async () => {
             (global.fetch as jest.Mock).mockImplementation(async () =>
                 telegramDocument('file-id-x'),
@@ -155,6 +211,36 @@ describe('sendDocument: исходящие документы', () => {
             expect(calls[0]?.[0]).toBe('https://cdn.example/report.pdf');
             const uploaded = (calls[1]?.[1]?.body as FormData).get('document');
             expect((uploaded as File).name).toBe('report.pdf');
+        });
+
+        it('URL с приватного хоста по умолчанию не скачивается', async () => {
+            const controller = makeController('telegram', tokens);
+            const warn = jest.fn();
+            bot?.getAppContext().setLogger({ warn });
+
+            await expect(
+                sendDocument(controller, { url: 'http://127.0.0.1/report.pdf', size: 3 }),
+            ).resolves.toBe(false);
+
+            expect(global.fetch).not.toHaveBeenCalled();
+            expect(JSON.stringify(warn.mock.calls)).toContain('allowPrivateHosts');
+        });
+
+        it('allowPrivateHosts: true разрешает файл с внутреннего сервера', async () => {
+            (global.fetch as jest.Mock)
+                .mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3]), { status: 200 }))
+                .mockResolvedValueOnce(telegramDocument('file-id-private'));
+            const controller = makeController('telegram', tokens);
+
+            await expect(
+                sendDocument(controller, {
+                    url: 'http://127.0.0.1/report.pdf',
+                    size: 3,
+                    allowPrivateHosts: true,
+                }),
+            ).resolves.toBe(true);
+
+            expect(global.fetch).toHaveBeenCalledTimes(2);
         });
 
         it.each<[string, TOutgoingDocument]>([

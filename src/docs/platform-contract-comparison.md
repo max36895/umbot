@@ -113,6 +113,11 @@ VK на техобслуживании).
 
 ## 4. MAX
 
+Проверка webhook-secret учитывает текущую конфигурацию независимо от порядка `use()` и
+`setAppConfig()`, включая загрузку `MAX_WEBHOOK_SECRET` из `.env` после регистрации адаптера.
+При заданном секрете запрос без верного заголовка отклоняется с HTTP 401 до обработчиков.
+Сверено 2026-11-30: [POST /subscriptions](https://dev.max.ru/docs-api/methods/POST/subscriptions/).
+
 Источник: [Bot API](https://dev.max.ru/docs-api) ✅ — сверено с живой документацией
 2026-08-29.
 
@@ -366,3 +371,8 @@ API ✅). Фреймворк: `ViberRequest.call()` — успех `data.status 
 исходного host:port; другие CDN требуют `allowRedirectHosts` в параметрах `download`.
 Telegram-файлы с токеном не следуют редиректам. Единый контракт и пример —
 [загрузка вложений](http-client.md#редиректы-при-загрузке-вложений).
+
+### Идентификаторы MAX
+
+Правки и callback MAX сохраняют `messageRef`, если есть `body.mid`; `seq` не служит ID сообщения.
+Подробнее — [интеграция MAX](platform-integration.md#идентификаторы-сообщений-max).

@@ -57,6 +57,24 @@ export interface IDbTableSchema {
      * создать индекс — без него поиск идёт полным перебором таблицы.
      */
     indexes: readonly (readonly string[])[];
+    /**
+     * Автоматическое удаление устаревших записей по полю-времени.
+     * MongoDB создаёт по нему TTL-индекс, FileAdapter удаляет строки при
+     * обращении к таблице. SQL-адаптер может использовать описание для
+     * задания очистки или партиционирования.
+     *
+     * @example
+     * ```ts
+     * // Удалять запись через сутки после createdAt
+     * const ttl = { field: 'createdAt', seconds: 86_400 };
+     * ```
+     */
+    ttl?: {
+        /** Поле с датой/временем: `Date`, ISO-строка или epoch-миллисекунды */
+        readonly field: string;
+        /** Задержка после значения поля; `0` — поле хранит момент удаления */
+        readonly seconds: number;
+    };
 }
 
 /**
@@ -114,13 +132,17 @@ export const DB_TABLES_SCHEMA: readonly IDbTableSchema[] = [
     {
         // Ключ — sha256 от платформы, получателя, имени и содержимого файла:
         // отправка того же документа не загружает его повторно (см. sendUploadedDocument).
+        // expiresAt ограничивает рост таблицы: платформа могла удалить вложение,
+        // а строка на каждый уникальный файл иначе копится бесконечно.
         tableName: 'DocumentTokens',
         primaryKeyName: 'id',
         uniqueKeys: [],
         fields: {
             id: { type: 'string', maxLength: 150 },
             token: { type: 'string', maxLength: 150 },
+            expiresAt: { type: 'string', maxLength: 40 },
         },
         indexes: [],
+        ttl: { field: 'expiresAt', seconds: 0 },
     },
 ];

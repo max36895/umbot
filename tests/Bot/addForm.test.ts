@@ -779,6 +779,29 @@ describe('Bot.startForm и расширенные поля формы', () => {
         expect(completed).toEqual({ name: 'Олег', city: 'Москва' });
     });
 
+    it('back: история от прежней конфигурации формы не роняет запрос', async () => {
+        const bot = makeBot();
+        bot.addForm('signup', {
+            fields: [
+                { name: 'name', prompt: 'Имя?' },
+                { name: 'city', prompt: 'Город?' },
+            ],
+            back: { command: 'назад' },
+            onComplete: () => undefined,
+        });
+        const ctx = new BotController(bot.getAppContext());
+        bot.startForm(ctx, 'signup');
+        await reply(bot, ctx, 'Иван');
+        // У «старого» пользователя история указывает на удалённое поле (индекс 5):
+        // форма возвращается к началу вместо TypeError на каждом запросе.
+        const data = ctx.userData as Record<string, unknown>;
+        (data.__formctx_signup as Record<string, unknown>).history = [0, 5];
+
+        await reply(bot, ctx, 'назад');
+        expect(ctx.thisIntentName).toBe('__form_signup_0');
+        expect(ctx.text).toBe('(Текущее значение: Иван)\nИмя?');
+    });
+
     it('back: зависимые ответы после предыдущего поля очищаются при ветвлении', async () => {
         const bot = makeBot();
         let completed: unknown = null;

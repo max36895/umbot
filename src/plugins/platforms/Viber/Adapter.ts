@@ -106,6 +106,20 @@ export class ViberAdapter extends BasePlatform<IViberContent | string> {
     }
 
     /**
+     * Извлекает идентификатор отправленного сообщения из ответа `send_message`
+     * (`message_token`) — источник ссылки для `bot.sendTo()`.
+     * @param result Ответ Viber API
+     * @returns `message_token` или `null`, если ответ его не содержит
+     */
+    getSentMessageId(result: unknown): string | number | null {
+        const token = (result as { message_token?: unknown } | null)?.message_token;
+        if (typeof token === 'number' && Number.isFinite(token)) {
+            return token;
+        }
+        return typeof token === 'string' && token.length > 0 ? token : null;
+    }
+
+    /**
      * Инициализирует адаптер: вызывает базовую инициализацию и переносит
      * опции конструктора (токен, api_version, sender) в конфигурацию платформы.
      * @param appContext Контекст приложения (конфиги, токены, логгер)

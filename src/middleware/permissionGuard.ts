@@ -1,6 +1,9 @@
 // middleware/permissionGuard.ts
-import { BotController } from '../controller';
-import { AppContext, MiddlewareNext } from '../core';
+import type { BotController } from '../controller/BotController';
+import type { AppContext } from '../core/AppContext';
+import type { MiddlewareNext } from '../core/Bot';
+import type { TBeforeCommandCb } from '../core/interfaces/ICommandGuard';
+import { isPromise } from '../utils/isPromise';
 
 /**
  * Источник разрешений пользователя: возвращает права, которыми пользователь
@@ -17,9 +20,19 @@ export type TPermissionResolver = (ctx: BotController) => string[] | Promise<str
  */
 export type TPermissionRequirement = string | readonly string[];
 
-/** Что требуется запросу: `null`/`undefined` — запрос не ограничен. */
+/**
+ * Вычисляет требуемые разрешения; `null`/`undefined` не ограничивают выполнение.
+ * @param ctx Контроллер текущего запроса
+ * @param commandName Выбранное имя, только на стадии beforeCommand
+ * @returns Разрешение или список обязательных разрешений, возможно асинхронно
+ * @example
+ * ```ts
+ * const required: TPermissionRequirementFn = (_ctx, name) => name === 'admin' ? 'admin' : null;
+ * ```
+ */
 export type TPermissionRequirementFn = (
     ctx: BotController,
+    commandName?: string,
 ) => TPermissionRequirement | null | undefined | Promise<TPermissionRequirement | null | undefined>;
 
 /**
@@ -32,7 +45,7 @@ export interface IPermissionGuardOptions {
      */
     getPermissions: TPermissionResolver;
     /**
-     * Что требуется текущему запросу: разрешение, список разрешений или `null`
+     * Что требуется запросу или выбранной команде: разрешение, список или `null`
      * для запросов без ограничения (по умолчанию — ничего не требуется и всё
      * пропускается: включение guard'а само по себе ничего не запрещает).
      */
@@ -57,14 +70,15 @@ export interface IPermissionGuardOptions {
  * разрешения какого чата/команды вернуть. Сами роли берите из доверенного
  * источника — `payload` и `user_id` в запросе платформы подделываются.
  *
- * Для статической карты «команда → разрешения» есть {@link permissionMap}.
+ * Для команд используйте {@link commandPermissionGuard} и {@link permissionMap}:
+ * middleware выполняется до выбора команды и не знает её имени.
  *
  * @param options Резолвер разрешений, требуемые разрешения, текст отказа.
  * @returns Middleware для `bot.use(...)`.
  *
  * @example
  * ```ts
- * import { permissionGuard, permissionMap } from 'umbot/middleware';
+ * import { permissionGuard } from 'umbot/middleware';
  *
  * bot.use(permissionGuard({
  *     // Роли пользователя в workspace этого чата — из своей БД, не из payload
@@ -72,11 +86,7 @@ export interface IPermissionGuardOptions {
  *         const workspace = await workspaces.of(ctx.userId, ctx.chatId);
  *         return rolesOf(ctx.userId).in(workspace);
  *     },
- *     required: permissionMap({
- *         'stats': 'stats:read',
- *         'billing': ['billing:read', 'billing:write'], // все перечисленные
- *         'admin': 'admin',
- *     }),
+ *     required: () => 'workspace:read',
  *     deniedText: 'Команда доступна не всем.',
  * }));
  * ```
@@ -86,115 +96,156 @@ export function permissionGuard(
 ): (ctx: BotController, next: MiddlewareNext) => Promise<void> {
     const deniedText = options.deniedText ?? 'Недостаточно прав.';
     return async (ctx: BotController, next: MiddlewareNext): Promise<void> => {
-        let missing: readonly string[];
-        try {
-            const required = options.required ? await options.required(ctx) : null;
-            const requiredList =
-                required === null || required === undefined
-                    ? []
-                    : typeof required === 'string'
-                      ? [required]
-                      : required;
-            if (requiredList.length === 0) {
-                missing = [];
-            } else {
-                const granted = await options.getPermissions(ctx);
-                // Неверная форма результата (не массив) — та же ошибка резолвера:
-                // fail-closed, а не TypeError посреди пайплайна.
-                missing = requiredList.filter(
-                    (permission) => !Array.isArray(granted) || !granted.includes(permission),
-                );
-            }
-        } catch (e) {
-            // Fail-closed: ошибка вычисления требований или прав — отказ, не пропуск.
-            ctx.appContext.logError('permissionGuard: ошибка проверки прав', {
-                error: e instanceof Error ? e.message : String(e),
-            });
-            ctx.text = deniedText;
-            return;
+        if (await checkPermissions(options, deniedText, ctx)) {
+            await next();
         }
-        if (missing.length > 0) {
-            // Отказ в аудите: без данных пользователя — только что недостаётся.
-            ctx.appContext.logWarn('permissionGuard: доступ запрещён', { missing });
-            ctx.text = deniedText;
-            return;
-        }
-        await next();
     };
 }
 
 /**
- * Строит функцию `required` для {@link permissionGuard} из статической карты
- * «имя команды/действия → требуемые разрешения». Имя — как зарегистрировано в
- * `bot.addCommand`/`bot.addAction`: текст команды и payload callback-кнопки
- * приводятся ядром к одному виду, поэтому правило работает и для текста,
- * и для кнопки. Запросы без точного совпадения (свободный текст, медиа)
- * не ограничиваются — проверяйте их отдельно, если нужно.
- *
- * При первом запросе карта сверяется с реестром команд: ключ, который не совпал
- * ни с одной командой (опечатка), и команда, находимая только регуляркой или
- * подстрокой, дают предупреждение в лог — иначе правило молча не срабатывало бы.
- *
- * @param map Карта разрешений; значение — разрешение или список (все обязательны).
- *
+ * Создаёт проверку прав на уже выбранную команду для `bot.beforeCommand`.
+ * Имя передаёт ядро: аргументы, регулярки и кастомный резолвер не обходят карту.
+ * Ошибки требований и источника прав запрещают запуск. Без асинхронных резолверов
+ * проверка возвращает boolean и не создаёт промис.
+ * @param options Источник прав, требования и текст отказа
+ * @returns Проверка выбранной команды
  * @example
  * ```ts
- * permissionMap({ stats: 'stats:read', admin: 'admin' })
+ * bot.beforeCommand(commandPermissionGuard({
+ *     getPermissions: (ctx) => rolesOf(ctx.userId),
+ *     required: permissionMap({ admin: 'admin' }),
+ * }));
+ * ```
+ */
+export function commandPermissionGuard(options: IPermissionGuardOptions): TBeforeCommandCb {
+    const deniedText = options.deniedText ?? 'Недостаточно прав.';
+    return (ctx, commandName) => checkPermissions(options, deniedText, ctx, commandName);
+}
+
+/** Вычисляет требования и обрабатывает ошибки синхронных и асинхронных резолверов. */
+function checkPermissions(
+    options: IPermissionGuardOptions,
+    deniedText: string,
+    ctx: BotController,
+    commandName?: string,
+): boolean | Promise<boolean> {
+    try {
+        const required = options.required?.(ctx, commandName);
+        if (isPromise(required)) {
+            return required
+                .then((value) => checkRequired(options, deniedText, ctx, value))
+                .catch((error: unknown) => denyError(ctx, deniedText, error));
+        }
+        const result = checkRequired(options, deniedText, ctx, required);
+        return isPromise(result)
+            ? result.catch((error: unknown) => denyError(ctx, deniedText, error))
+            : result;
+    } catch (error) {
+        return denyError(ctx, deniedText, error);
+    }
+}
+
+/** Не обращается к источнику прав, если требования отсутствуют. */
+function checkRequired(
+    options: IPermissionGuardOptions,
+    deniedText: string,
+    ctx: BotController,
+    required: TPermissionRequirement | null | undefined,
+): boolean | Promise<boolean> {
+    if (required == null || required.length === 0) {
+        return true;
+    }
+    const granted = options.getPermissions(ctx);
+    return isPromise(granted)
+        ? granted.then((value) => checkGranted(ctx, deniedText, required, value))
+        : checkGranted(ctx, deniedText, required, granted);
+}
+
+/** Список недостающих прав создаётся только при отказе. */
+function checkGranted(
+    ctx: BotController,
+    deniedText: string,
+    required: TPermissionRequirement,
+    granted: readonly string[],
+): boolean {
+    const valid = Array.isArray(granted);
+    if (valid) {
+        if (typeof required === 'string') {
+            if (granted.includes(required)) {
+                return true;
+            }
+        } else {
+            let all = true;
+            for (const permission of required) {
+                if (!granted.includes(permission)) {
+                    all = false;
+                    break;
+                }
+            }
+            if (all) {
+                return true;
+            }
+        }
+    }
+    const missing =
+        typeof required === 'string'
+            ? [required]
+            : required.filter((permission) => !valid || !granted.includes(permission));
+    ctx.text = deniedText;
+    ctx.appContext.logWarn('permissionGuard: доступ запрещён', { missing });
+    return false;
+}
+
+/** Ошибка политики запрещает выполнение и оставляет пользователю текст отказа. */
+function denyError(ctx: BotController, deniedText: string, error: unknown): false {
+    ctx.text = deniedText;
+    ctx.appContext.logError('permissionGuard: ошибка проверки прав', {
+        error: error instanceof Error ? error.message : String(error),
+    });
+    return false;
+}
+
+/**
+ * Создаёт требования по имени выбранной команды для {@link commandPermissionGuard}.
+ * Поиск текста здесь не выполняется: имя передаёт стадия `beforeCommand`.
+ * Ранний вызов без имени команды бросает ошибку, чтобы не пропустить защищённую команду.
+ * @param map Карта «имя команды → разрешение или список обязательных разрешений»
+ * @returns Резолвер требований; команда без правила не ограничивается
+ * @example
+ * ```ts
+ * bot.beforeCommand(commandPermissionGuard({
+ *     getPermissions: (ctx) => rolesOf(ctx.userId),
+ *     required: permissionMap({ stats: 'stats:read', admin: 'admin' }),
+ * }));
  * ```
  */
 export function permissionMap(
     map: Record<string, TPermissionRequirement>,
 ): TPermissionRequirementFn {
     const keys = Object.keys(map);
-    let validated = false;
-    return (ctx: BotController): TPermissionRequirement | null => {
-        if (!validated) {
-            // Карта статична, регистрация команд завершена до первого запроса:
-            // повторять проверку на каждом запросе незачем.
-            validated = true;
+    const validated = new WeakSet<AppContext>();
+    return (ctx, commandName): TPermissionRequirement | null => {
+        if (commandName === undefined) {
+            throw new Error(
+                'permissionMap требует выбранную команду: используйте ' +
+                    'bot.beforeCommand(commandPermissionGuard(...)) вместо middleware permissionGuard.',
+            );
+        }
+        if (!validated.has(ctx.appContext)) {
+            validated.add(ctx.appContext);
             validatePermissionMap(ctx.appContext, keys);
         }
-        const command = ctx.appContext.command.getExactMatchCommand(
-            (ctx.userCommand ?? '').trim().toLowerCase(),
-        );
-        if (command === undefined || !Object.hasOwn(map, command)) {
-            return null;
-        }
-        // ?? null — noUncheckedIndexedAccess: hasOwn гарантирует наличие, но не тип.
-        return map[command] ?? null;
+        return Object.hasOwn(map, commandName) ? (map[commandName] ?? null) : null;
     };
 }
 
-/**
- * Сверяет ключи карты с реестром команд и предупреждает о правилах, которые
- * не могут сработать. Отказ в доступе остаётся за обработчиком: предупреждение
- * адресовано разработчику, а не пользователю.
- * @param appContext Контекст приложения (реестр команд и логгер)
- * @param keys Ключи карты разрешений
- */
+/** Предупреждает об опечатках; способ поиска команды не ограничивает политику. */
 function validatePermissionMap(appContext: AppContext, keys: readonly string[]): void {
     for (const key of keys) {
-        const command = appContext.command.commands.get(key);
-        if (command === undefined) {
+        if (!appContext.command.commands.has(key)) {
             appContext.logWarn(
                 `permissionMap: ключ "${key}" не совпадает ни с одной зарегистрированной ` +
                     'командой — правило не сработает. Укажите имя из bot.addCommand/addAction.',
-            );
-            continue;
-        }
-        // Точный индекс строится по литеральным слотам: если ни один слот не
-        // приводит к этой команде, ограничение по ней не сработает ни разу.
-        const reachable = (command.slots ?? []).some(
-            (slot) =>
-                typeof slot === 'string' &&
-                slot !== '' &&
-                appContext.command.getExactMatchCommand(slot) === key,
-        );
-        if (!reachable) {
-            appContext.logWarn(
-                `permissionMap: команда "${key}" находится только по регулярному выражению ` +
-                    '(или слотам без точного совпадения) — правило для неё не сработает. ' +
-                    'Проверяйте права внутри обработчика или добавьте точный слот.',
             );
         }
     }

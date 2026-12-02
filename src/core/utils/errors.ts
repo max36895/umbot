@@ -4,7 +4,16 @@
  * такой доставки не спасает, но Telegram и MAX повторяют любой ответ, кроме 2xx,
  * поэтому адаптеры мессенджеров не возвращают `false` для служебных событий,
  * а подтверждают их через `skipAutoReply`.
- * @internal
+ *
+ * @example
+ * ```ts
+ * import { BotBadRequestError } from 'umbot';
+ *
+ * // Свой ingress: битый запрос отвечает 400, а не 500
+ * if (typeof body !== 'object') {
+ *     throw new BotBadRequestError('Тело запроса не является JSON-объектом.');
+ * }
+ * ```
  */
 export class BotBadRequestError extends Error {
     constructor(message: string) {

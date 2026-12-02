@@ -27,6 +27,10 @@ let timer: NodeJS.Timeout | null = null;
  */
 export function coarseTime(): number {
     if (timer === null) {
+        // Первый вызов после загрузки модуля (или холодного старта serverless):
+        // метка, взятая при импорте, отставала бы на всё время простоя процесса
+        // и первый запрос получал бы «время обработки» = простой.
+        current = Date.now();
         timer = setInterval(() => {
             current = Date.now();
         }, CLOCK_RESOLUTION_MS);

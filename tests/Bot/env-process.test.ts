@@ -133,4 +133,26 @@ describe('AppContext: токены из process.env без настроенно�
             delete process.env.TELEGRAM_TOKEN;
         }
     });
+
+    it('DB_USER/DB_PASSWORD из env-файла применяются к db из setAppConfig', () => {
+        // На этом порядке держится генератор from-flow: db задаётся в setAppConfig,
+        // а креды лежат в .env (литералами в исходнике их хранить нельзя).
+        const envPath = path.join(os.tmpdir(), `umbot-env-db-${Date.now()}.env`);
+        fs.writeFileSync(envPath, 'DB_USER=admin\nDB_PASSWORD=p@ss\n', 'utf8');
+        try {
+            const bot = createBot();
+            bot.setAppConfig({
+                env: envPath,
+                db: { host: 'db.example', database: 'bot' },
+            });
+            expect(bot.getAppContext().appConfig.db).toEqual({
+                host: 'db.example',
+                database: 'bot',
+                user: 'admin',
+                pass: 'p@ss',
+            });
+        } finally {
+            fs.unlinkSync(envPath);
+        }
+    });
 });

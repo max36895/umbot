@@ -4,7 +4,7 @@ import type {
     IAttachmentDownloadOptions,
     TAttachmentKind,
 } from '../../../core/interfaces/IAttachment';
-import { asString, downloadAttachmentFile, makeAttachment } from '../Base/attachmentFile';
+import { asNumber, asString, downloadAttachmentFile, makeAttachment } from '../Base/attachmentFile';
 import { T_MAX_APP } from './constants';
 import type { IMaxRequestContent } from './interfaces/IMaxPlatform';
 
@@ -14,8 +14,11 @@ import type { IMaxRequestContent } from './interfaces/IMaxPlatform';
  */
 export function maxAttachments(controller: BotController): IAttachment[] {
     const message = (controller.requestObject as IMaxRequestContent | null)?.message?.body;
-    const attachments = message?.attachments;
-    if (!Array.isArray(attachments)) {
+    const raw = message?.attachments;
+    // MAX допускает одиночный объект вместо массива (IMaxMessageBody):
+    // без нормализации такое вложение терялось.
+    const attachments = Array.isArray(raw) ? raw : raw && typeof raw === 'object' ? [raw] : [];
+    if (attachments.length === 0) {
         return [];
     }
     const appContext = controller.appContext;
@@ -35,7 +38,21 @@ export function maxAttachments(controller: BotController): IAttachment[] {
             ? (options: IAttachmentDownloadOptions): Promise<Buffer | null> =>
                   downloadAttachmentFile(appContext, url, options)
             : null;
-        result.push(makeAttachment(T_MAX_APP, { kind, native: attachment, url }, loader));
+        // Имя и размер MAX кладёт на уровень вложения (FileAttachment), а не в
+        // payload; без них документ терял метаданные общего контракта.
+        result.push(
+            makeAttachment(
+                T_MAX_APP,
+                {
+                    kind,
+                    native: attachment,
+                    url,
+                    fileName: asString(attachment.filename),
+                    fileSize: asNumber(attachment.size),
+                },
+                loader,
+            ),
+        );
     }
     return result;
 }

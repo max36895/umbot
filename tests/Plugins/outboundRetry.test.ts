@@ -29,6 +29,10 @@ function warnTexts(warn: jest.Mock): string[] {
 
 const okResponse = (): Response => new Response('{"ok":true}', { status: 200 });
 
+/** TypeError как у undici: причина — объект с кодом сетевой ошибки. */
+const networkTypeError = (code: string): TypeError =>
+    new TypeError('fetch failed', { cause: { code } });
+
 /** Ответ 429: заголовок Retry-After и/или тело с retry_after (формат Telegram). */
 function rate429Response(init?: { retryAfterHeader?: string; body?: string }): Response {
     const headers: Record<string, string> = {};
@@ -215,11 +219,11 @@ describe('outboundRetry: сетевые сбои', () => {
         jest.useRealTimers();
     });
 
-    it('TypeError от fetch — повтор с паузой baseDelayMs и успехом', async () => {
+    it('TypeError до соединения (ECONNREFUSED) — повтор с паузой baseDelayMs и успехом', async () => {
         jest.useFakeTimers({ doNotFake: ['nextTick'] });
         const underlying = jest
             .fn()
-            .mockRejectedValueOnce(new TypeError('fetch failed'))
+            .mockRejectedValueOnce(networkTypeError('ECONNREFUSED'))
             .mockResolvedValueOnce(okResponse());
         const { client } = makeBot(underlying, { baseDelayMs: 100 });
 
@@ -233,9 +237,25 @@ describe('outboundRetry: сетевые сбои', () => {
         expect(underlying).toHaveBeenCalledTimes(2);
     });
 
+    it('TypeError после отправки (UND_ERR_SOCKET) — без повтора: возможен дубль', async () => {
+        const underlying = jest.fn().mockRejectedValue(networkTypeError('UND_ERR_SOCKET'));
+        const { client } = makeBot(underlying, { maxAttempts: 3 });
+
+        await expect(client('https://api.example.com/send')).rejects.toThrow('fetch failed');
+        expect(underlying).toHaveBeenCalledTimes(1);
+    });
+
+    it('TypeError без причины (сторонний fetch) — без повтора', async () => {
+        const underlying = jest.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+        const { client } = makeBot(underlying, { maxAttempts: 3 });
+
+        await expect(client('https://api.example.com/send')).rejects.toThrow('Failed to fetch');
+        expect(underlying).toHaveBeenCalledTimes(1);
+    });
+
     it('сетевая ошибка при отменённом signal — без повтора', async () => {
         const controller = new AbortController();
-        const underlying = jest.fn().mockRejectedValue(new TypeError('fetch failed'));
+        const underlying = jest.fn().mockRejectedValue(networkTypeError('ECONNREFUSED'));
         const { client } = makeBot(underlying, { maxAttempts: 3 });
         controller.abort();
 

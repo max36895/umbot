@@ -12,7 +12,7 @@
 
 | Уровень           | Кто поддерживает | Откуда берётся                                                                            |
 | ----------------- | ---------------- | ----------------------------------------------------------------------------------------- |
-| Встроенный        | команда umbot    | `umbot`, `umbot/plugins`, `umbot/middleware` — приходит вместе с фреймворком              |
+| Встроенный        | команда umbot    | `umbot`, `umbot/plugins`, `umbot/extPlugins`, `umbot/middleware` — приходит с фреймворком |
 | Официальный пакет | команда umbot    | отдельный npm-пакет в репозиториях автора фреймворка                                      |
 | Сторонний пакет   | сообщество       | отдельный npm-пакет, прошедший [входные требования](#как-добавить-пакет-в-реестр) реестра |
 
@@ -20,18 +20,20 @@
 
 Ставить отдельно ничего не нужно: всё перечисленное приходит с пакетом `umbot`.
 
-| Расширение                                                                | Что делает                                                                            | Точка входа        | Документация                                                       |
-| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------ | ------------------------------------------------------------------ |
-| Адаптеры платформ                                                         | Алиса, Маруся, Сбер SmartApp, Telegram, VK, MAX, Viber                                | `umbot/plugins`    | [Подключение платформ](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration)                    |
-| Адаптеры БД: `FileAdapter`, `MongoAdapter`                                | Файловое хранилище для разработки и небольших проектов, MongoDB                       | `umbot/plugins`    | [Адаптер БД](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter)                                 |
-| `createI18n`                                                              | Каталоги переводов, формы множественного числа, fallback локалей                      | `umbot/plugins`    | [GUIDE](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE)                                                  |
-| `outboundRetry`                                                           | Повтор исходящих запросов при 429 и сетевых сбоях с учётом `Retry-After`              | `umbot/plugins`    | [HTTP-клиент](http-client.md)                                      |
-| `sendDocument`                                                            | Исходящие документы и файлы без платформенных веток                                   | `umbot/plugins`    | [GUIDE](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE)                                                  |
-| `getAttachments`, `downloadAttachmentFile`                                | Нормализованные входящие вложения с ленивой загрузкой                                 | `umbot/plugins`    | [GUIDE](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE)                                                  |
-| API-клиенты: `TelegramRequest`, `VkRequest`, `MaxRequest`, `ViberRequest` | Прямые вызовы API платформ, включая `call(method)`                                    | `umbot/plugins`    | [Контракт адаптера](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter)                    |
-| Middleware                                                                | `rateLimiter`, `authGuard`, `permissionGuard`, `requestId`, `maintenance`, `ipFilter` | `umbot/middleware` | [Middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware)                                        |
-| Conformance kit                                                           | Проверка внешнего платформенного адаптера без сети и патчей ядра                      | `umbot/test`       | [Conformance kit](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing#conformance-kit-внешнего-адаптера-32) |
-| `Preload`                                                                 | Предзагрузка изображений и звуков на платформы с кэшем токенов                        | `umbot/preload`    | [GUIDE](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE)                                                  |
+| Расширение                                                                   | Что делает                                                                                                      | Точка входа        | Документация                                                                                                   |
+| ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------- |
+| Адаптеры платформ                                                            | Алиса, Маруся, Сбер SmartApp, Telegram, VK, MAX, Viber                                                          | `umbot/plugins`    | [Подключение платформ](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration)                    |
+| Адаптеры БД: `FileAdapter`, `MongoAdapter`                                   | Файловое хранилище для разработки и небольших проектов, MongoDB                                                 | `umbot/plugins`    | [Адаптер БД](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter)                                 |
+| `createI18n`                                                                 | Каталоги переводов, формы множественного числа, fallback локалей                                                | `umbot/plugins`    | [GUIDE](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE)                                                  |
+| `outboundRetry`                                                              | Повтор исходящих запросов при 429 и сетевых сбоях с учётом `Retry-After`                                        | `umbot/plugins`    | [HTTP-клиент](http-client.md)                                                                                  |
+| `sendDocument`                                                               | Исходящие документы и файлы без платформенных веток                                                             | `umbot/plugins`    | [GUIDE](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE)                                                  |
+| `getAttachments`, `downloadAttachmentFile`                                   | Нормализованные входящие вложения с ленивой загрузкой                                                           | `umbot/plugins`    | [GUIDE](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE)                                                  |
+| `createMessageHistory`, `MemoryMessageHistoryStore`, `DbMessageHistoryStore` | История сообщений: запись, пагинация, retention, память/БД/свой store                                           | `umbot/extPlugins` | [История сообщений](message-history.md)                                                                        |
+| `createLlmConnector`, `LlmError`                                             | LLM-агент: история, tools, бюджет, отмена, повторы                                                              | `umbot/extPlugins` | [LLM-коннектор](llm.md)                                                                                        |
+| API-клиенты: `TelegramRequest`, `VkRequest`, `MaxRequest`, `ViberRequest`    | Прямые вызовы API платформ, включая `call(method)`                                                              | `umbot/plugins`    | [Контракт адаптера](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter)                    |
+| Middleware                                                                   | `rateLimiter`, `authGuard`, `permissionGuard`, `commandPermissionGuard`, `requestId`, `maintenance`, `ipFilter` | `umbot/middleware` | [Middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware)                                        |
+| Conformance kit                                                              | Проверка внешнего платформенного адаптера без сети и патчей ядра                                                | `umbot/test`       | [Conformance kit](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing#conformance-kit-внешнего-адаптера-32) |
+| `Preload`                                                                    | Предзагрузка изображений и звуков на платформы с кэшем токенов                                                  | `umbot/preload`    | [GUIDE](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE)                                                  |
 
 Состав модуля `umbot/plugins` и выбор адаптера — в [гайде по плагинам](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/src/plugins/README); каталог готовых
 middleware и шаблон своего — в [README middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/src/middleware/README).
@@ -75,8 +77,9 @@ middleware и шаблон своего — в [README middleware](https://www.m
 - В `peerDependencies` указывается диапазон от минимальной версии umbot, на которой пакет реально проверен:
   `"umbot": "^3.1.0"` (совместимо со всеми `3.x`). Завышать диапазон «на всякий случай» не нужно —
   это скрывает непроверенные версии.
-- Используйте только публичные точки входа: `umbot`, `umbot/plugins`, `umbot/middleware`, `umbot/test`,
-  `umbot/utils`, `umbot/preload`, `umbot/build`. Импорты из `dist/` и внутренних папок не гарантируются.
+- Используйте только публичные точки входа: `umbot`, `umbot/plugins`, `umbot/extPlugins`, `umbot/middleware`,
+  `umbot/test`, `umbot/utils`, `umbot/validate`, `umbot/preload`, `umbot/build`. Импорты из `dist/` и внутренних папок
+  не гарантируются.
 - Публичный API umbot следует semver: в пределах `3.x` методы, классы и точки входа не удаляются и не меняют
   сигнатуры. Поведенческие изменения, которые требуют правки кода расширения, перечисляются в блоке «Миграция»
   CHANGELOG соответствующего релиза.
