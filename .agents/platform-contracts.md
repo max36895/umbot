@@ -144,6 +144,9 @@
   `payload.items` is required in ANSWER_TO_USER; `pronounceText` has no documented length limit.
 - **Telegram voice** — synthesized OGG/Opus goes via `sendVoice`; `sendAudio` accepts only MP3/M4A.
 - **MAX bot_started** — carries `payload` (deep-link) and must be answered (welcome), not skipped.
+- **MAX bot_added/bot_removed** — since 10.12.2026 no `user` object (channel scenarios). The adapter
+  acks them as service events (`sendInInit: 'ok'`) and must not rely on `user`; the delivery-dedup key
+  takes `chat_id` first (before `user`), so both events stay deduplicated without it.
 - **Deep-link parameters** (all mapped to the `start` event, parameter in `controller.payload`):
   Telegram — the text `/start <param>` (`/start@bot <param>` in groups; when the bot username is known —
   option `telegram_bot_username` or `getMe` at polling start — a `/start@<other>` command is NOT a start

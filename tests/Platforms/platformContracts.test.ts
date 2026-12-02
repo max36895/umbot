@@ -441,22 +441,29 @@ describe('Контракты платформ', () => {
         });
     });
 
-    it('распознаёт и безопасно подтверждает служебные MAX webhook-события', async () => {
-        const context = createContext();
-        context.appConfig.tokens[T_MAX_APP] = { token: 'max-token' };
-        const adapter = new MaxAdapter();
-        adapter.init(context);
-        const controller = new TestController(context);
-        const event = { update_type: 'bot_added', timestamp: Date.now(), chat_id: 42 } as const;
-        const sendMessage = jest.spyOn(MaxRequest.prototype, 'messagesSend');
+    // С 10.12.2026 MAX не передаёт user в bot_added/bot_removed: обработка обязана обходиться без него.
+    it.each(['bot_added', 'bot_removed'] as const)(
+        'безопасно подтверждает служебное MAX-событие %s без объекта user',
+        async (updateType) => {
+            const context = createContext();
+            context.appConfig.tokens[T_MAX_APP] = { token: 'max-token' };
+            const adapter = new MaxAdapter();
+            adapter.init(context);
+            const controller = new TestController(context);
+            const timestamp = Date.now();
+            const event = { update_type: updateType, timestamp, chat_id: 42 };
+            const sendMessage = jest.spyOn(MaxRequest.prototype, 'messagesSend');
 
-        expect(adapter.isPlatformOnQuery(event)).toBe(true);
-        expect(await adapter.setQueryData(event, controller)).toBe(true);
-        await adapter.getContent(controller);
+            expect(adapter.isPlatformOnQuery(event)).toBe(true);
+            expect(adapter.getDeliveryId(event)).toBe(`${updateType}:${timestamp}:42`);
+            expect(await adapter.setQueryData(event, controller)).toBe(true);
+            await adapter.getContent(controller);
 
-        expect(controller.skipAutoReply).toBe(true);
-        expect(sendMessage).not.toHaveBeenCalled();
-    });
+            expect(controller.skipAutoReply).toBe(true);
+            expect(controller.userId).toBeNull();
+            expect(sendMessage).not.toHaveBeenCalled();
+        },
+    );
 
     it('не падает на MAX-сообщении без body и sender', async () => {
         const context = createContext();
