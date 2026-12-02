@@ -1,17 +1,17 @@
 /**
- * Готовый плагин локализации над стандартным слотом `plugins.i18n`: каталоги
- * переводов, формы множественного числа через встроенный `Intl.PluralRules`
- * и предсказуемый fallback локалей. Внешних зависимостей нет.
+ * Готовый плагин локализации: каталоги переводов, формы множественного числа
+ * через встроенный `Intl.PluralRules` и предсказуемый fallback локалей.
+ * Внешних зависимостей нет.
  *
- * Ядро вызывает слот `plugins.i18n` с единственным аргументом — текстом ответа —
- * и без контекста запроса, поэтому автоматический перевод ответов работает
- * в одной локали по умолчанию. Переводы под конкретного пользователя (его язык
- * в `userData`, язык платформенного запроса) берите через `t()` с явной локалью:
- * у плагина нет изменяемого состояния на пользователя — локаль между диалогами
- * утечь не может.
+ * Авто-перевод ответов включается `translateResponses`. Без `getLocale` он идёт
+ * через слот `plugins.i18n` и всегда в `defaultLocale`: ядро передаёт в слот
+ * только текст, контекста запроса у него нет. С `getLocale` плагин переводит
+ * ответ в стадии `afterHandler`, где доступен контроллер, — локаль вычисляется
+ * на каждый turn, состояния на пользователя нет.
  */
 import { createPlugin } from '../core';
 import type { AppContext, IPluginFn } from '../core';
+import type { BotController } from '../controller';
 
 /**
  * Запись каталога: готовая строка либо формы множественного числа.
@@ -61,6 +61,8 @@ export type TI18nCatalog = Record<string, Record<string, TI18nEntry>>;
  * const i18n = createI18n({
  *     catalogs: { ru: { greeting: 'Привет!' }, en: { greeting: 'Hello!' } },
  *     defaultLocale: 'ru',
+ *     translateResponses: true,
+ *     getLocale: (ctx) => String(ctx.userData.locale ?? 'ru'),
  * });
  * bot.use(i18n);
  * i18n.t('greeting', {}, 'en'); // 'Hello!'
@@ -77,11 +79,34 @@ export interface II18nOptions {
      */
     fallbackLocale?: string;
     /**
-     * Автоматический перевод текста ответа через слот `plugins.i18n`
-     * (переводит `controller.text` по `defaultLocale` — контекста запроса у слота нет).
+     * Автоматический перевод текста ответа (`controller.text`).
      * По умолчанию `false`.
+     *
+     * Без {@link II18nOptions.getLocale} перевод идёт через слот `plugins.i18n`
+     * и всегда в `defaultLocale`. С `getLocale` — в стадии `afterHandler`
+     * по локали запроса, слот при этом не занимается.
      */
     translateResponses?: boolean;
+    /**
+     * Локаль запроса для авто-перевода ответов. Работает вместе с
+     * `translateResponses: true`: плагин переводит `controller.text` в стадии
+     * `afterHandler` и не занимает слот `plugins.i18n`. Резолвер вызывается
+     * на каждый turn и получает контроллер запроса (`userData`,
+     * `requestObject`, `userId`, `appType`). `null`/`undefined` — перевод
+     * в `defaultLocale`.
+     *
+     * @example
+     * ```ts
+     * const getLocale = (ctx: BotController): string => String(ctx.userData.locale ?? 'ru');
+     * const i18n = createI18n({
+     *     catalogs: { ru: { 'menu.title': 'Меню' }, en: { 'menu.title': 'Menu' } },
+     *     defaultLocale: 'ru',
+     *     translateResponses: true,
+     *     getLocale,
+     * });
+     * ```
+     */
+    getLocale?: (controller: BotController) => string | null | undefined;
 }
 
 /**
@@ -111,6 +136,13 @@ export interface II18nPlugin extends IPluginFn {
  * данных видна в сообщении, а не тихо заменяется пустотой.
  */
 const PLACEHOLDER_PATTERN = /\{([a-zA-Z0-9_]+)\}/gu;
+
+/**
+ * Боты, на которых createI18n уже переводит ответы по локали запроса.
+ * Реестр общий для всех экземпляров плагина: второй afterHandler на том же
+ * боте перевёл бы текст дважды. WeakSet не удерживает закрытые боты.
+ */
+const REQUEST_LOCALE_BOTS = new WeakSet<AppContext>();
 
 /**
  * Результат нормализации каталога и локалей.
@@ -156,7 +188,24 @@ function buildCatalogs(options: II18nOptions): IBuiltCatalogs {
 }
 
 /**
- * Зависимости плагина: переводчик, локаль по умолчанию и проверка каталога.
+ * Число разных языков в каталоге: региональные варианты (`ru`, `ru-RU`) —
+ * один язык. Нужно для предупреждения о каталоге, который выглядит
+ * многоязычным, а авто-перевод без `getLocale` идёт только в `defaultLocale`.
+ * @param catalogs Нормализованный каталог
+ * @returns Количество языков
+ */
+function countLanguages(catalogs: Record<string, unknown>): number {
+    const baseLanguages = new Set<string>();
+    for (const locale of Object.keys(catalogs)) {
+        // split всегда даёт хотя бы один элемент; ?? для типов без noUncheckedIndexedAccess.
+        baseLanguages.add(locale.split('-')[0] ?? locale);
+    }
+    return baseLanguages.size;
+}
+
+/**
+ * Зависимости плагина: переводчик, локаль по умолчанию, признак многоязычного
+ * каталога и проверка каталога.
  */
 interface II18nPluginDeps {
     translate(
@@ -165,21 +214,78 @@ interface II18nPluginDeps {
         locale: string | undefined,
     ): string;
     defaultLocale: string;
+    /** В каталоге больше одного языка: без `getLocale` авто-перевод всегда в `defaultLocale`. */
+    hasMultipleLanguages: boolean;
     validate(appContext: AppContext): void;
 }
 
 /**
- * Собирает плагин для `bot.use()`: проверка каталога при подключении и слот
- * `plugins.i18n` для авто-перевода ответов (если опция включена).
+ * Собирает плагин для `bot.use()`: проверка каталога при подключении и
+ * авто-перевод ответов — с `getLocale` через хук `afterHandler`, без него
+ * через слот `plugins.i18n` в `defaultLocale`.
  * @param options Настройки плагина
- * @param deps Переводчик и проверка каталога
+ * @param deps Переводчик, проверка каталога и признак многоязычного каталога
  * @returns Плагин с методом `t()`
  */
 function makeI18nPlugin(options: II18nOptions, deps: II18nPluginDeps): IPluginFn {
-    return createPlugin((appContext: AppContext) => {
+    return createPlugin((appContext: AppContext, bot) => {
         deps.validate(appContext);
+        const getLocale = options.getLocale;
         if (options.translateResponses !== true) {
+            if (typeof getLocale === 'function') {
+                appContext.logWarn(
+                    'createI18n: getLocale задан без translateResponses: true — автоматический ' +
+                        'перевод ответов не установлен.',
+                );
+            }
             return undefined;
+        }
+        if (typeof getLocale === 'function') {
+            if (REQUEST_LOCALE_BOTS.has(appContext)) {
+                appContext.logWarn(
+                    'createI18n: авто-перевод по getLocale уже установлен на этом боте — ' +
+                        'повторная подписка пропущена.',
+                );
+                return undefined;
+            }
+            if (appContext.plugins['i18n']) {
+                appContext.logWarn(
+                    'createI18n: режим getLocale не использует слот plugins.i18n — ' +
+                        'установленный другим плагином слот может перевести ответ повторно.',
+                );
+            }
+            const off = bot.onTurn({
+                afterHandler: (context): void => {
+                    // После ошибки handler'а ответ не формируется — переводить нечего.
+                    if (context.outcome === 'error') {
+                        return;
+                    }
+                    const text = context.controller.text;
+                    if (!text) {
+                        return;
+                    }
+                    let locale: string | null | undefined;
+                    try {
+                        locale = getLocale(context.controller);
+                    } catch (error) {
+                        appContext.logError(
+                            'createI18n: getLocale завершился ошибкой — ответ остаётся без перевода.',
+                            { error },
+                        );
+                        return;
+                    }
+                    context.controller.text =
+                        typeof locale === 'string'
+                            ? deps.translate(text, undefined, locale)
+                            : deps.translate(text, undefined, undefined);
+                },
+            });
+            const cleanup = (): void => {
+                off();
+                REQUEST_LOCALE_BOTS.delete(appContext);
+            };
+            REQUEST_LOCALE_BOTS.add(appContext);
+            return cleanup;
         }
         if (appContext.plugins['i18n']) {
             appContext.logWarn(
@@ -187,6 +293,13 @@ function makeI18nPlugin(options: II18nOptions, deps: II18nPluginDeps): IPluginFn
                     'перевод ответов не установлен (t() плагина работает как раньше).',
             );
             return undefined;
+        }
+        if (deps.hasMultipleLanguages) {
+            appContext.logWarn(
+                'createI18n: translateResponses без getLocale переводит ответы только в ' +
+                    `defaultLocale "${deps.defaultLocale}", хотя в каталоге несколько языков. ` +
+                    'Задайте getLocale, чтобы перевод шёл по локали запроса.',
+            );
         }
         appContext.plugins['i18n'] = (text: string): string =>
             deps.translate(text, undefined, deps.defaultLocale);
@@ -200,10 +313,12 @@ function makeI18nPlugin(options: II18nOptions, deps: II18nPluginDeps): IPluginFn
  * Создаёт плагин локализации: каталоги, формы множественного числа, fallback локалей.
  *
  * Плагин подключается через `bot.use()`; сам переводчик `t()` доступен сразу
- * после создания и не требует ожидания старта бота. С опцией `translateResponses`
- * плагин ставит хук `plugins.i18n` и убирает его при уничтожении (`bot.close()`,
- * `bot.clearUse()`); существующий хук не перезаписывается — об этом печатается
- * предупреждение.
+ * после создания и не требует ожидания старта бота. Опция `translateResponses`
+ * включает авто-перевод текста ответа: без `getLocale` — через слот
+ * `plugins.i18n` в `defaultLocale`, с `getLocale` — в стадии `afterHandler`
+ * по локали запроса (слот при этом не занимается, перевод выполняется один раз).
+ * Установленный слот не перезаписывается — об этом печатается предупреждение.
+ * Хуки и слот убираются при уничтожении плагина (`bot.close()`, `bot.clearUse()`).
  *
  * Цепочка поиска перевода: явная локаль (или `defaultLocale`) → её базовый код
  * (`ru-RU` → `ru`) → `fallbackLocale` → `defaultLocale`. Ни одна ступень не
@@ -214,7 +329,7 @@ function makeI18nPlugin(options: II18nOptions, deps: II18nPluginDeps): IPluginFn
  *
  * @example
  * ```ts
- * import { Bot, BaseBotController } from 'umbot';
+ * import { Bot } from 'umbot';
  * import { createI18n } from 'umbot/plugins';
  *
  * const i18n = createI18n({
@@ -223,13 +338,14 @@ function makeI18nPlugin(options: II18nOptions, deps: II18nPluginDeps): IPluginFn
  *         en: { 'menu.profile': 'Profile', 'apples.count': { one: '{count} apple', other: '{count} apples' } },
  *     },
  *     defaultLocale: 'ru',
+ *     translateResponses: true, // авто-перевод конвейером ответа
+ *     getLocale: (ctx) => String(ctx.userData.locale ?? 'ru'),
  * });
  *
  * const bot = new Bot().use(i18n);
  *
  * bot.addCommand('profile', ['профиль'], (_, ctx) => {
- *     const locale = String(ctx.userData.locale ?? 'ru');
- *     ctx.text = i18n.t('menu.profile', {}, locale); // перевод под язык пользователя
+ *     ctx.text = 'menu.profile'; // переведётся под локаль запроса
  * });
  * ```
  */
@@ -239,6 +355,7 @@ export function createI18n(options: II18nOptions): II18nPlugin {
     const pluralRules = new Map<string, Intl.PluralRules>();
     const { catalogs, catalogByKey, invalidLocales, defaultLocale, fallbackLocale } =
         buildCatalogs(options);
+    const hasMultipleLanguages = countLanguages(catalogs) > 1;
     const defaultLocaleKey = defaultLocale.toLowerCase();
     const fallbackLocaleKey = fallbackLocale.toLowerCase();
 
@@ -318,6 +435,7 @@ export function createI18n(options: II18nOptions): II18nPlugin {
     const plugin = makeI18nPlugin(options, {
         translate,
         defaultLocale,
+        hasMultipleLanguages,
         validate: (appContext: AppContext): void =>
             validateCatalog(appContext, catalogs, invalidLocales, defaultLocale, fallbackLocale),
     });
