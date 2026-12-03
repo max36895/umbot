@@ -1213,8 +1213,6 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
 
     /**
      * Включён ли JSON-формат встроенного логгера (`logFormat: 'json'`).
-     * Свой логгер (`setLogger`) форматом не управляется: он получает
-     * маскированные text+meta, как раньше.
      */
     #isJsonLogs(): boolean {
         return this.appConfig.logFormat === 'json';

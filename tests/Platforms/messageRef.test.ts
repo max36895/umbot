@@ -1,17 +1,11 @@
 /**
- * Адресация сообщений (A8): bot.sendTo/replyTo/editMessage/deleteMessage и
+ * Адресация сообщений: bot.sendTo/replyTo/editMessage/deleteMessage и
  * controller.messageRef. Ссылка (IMessageRef) собирается из идентификатора,
  * который адаптер извлекает из ответа API (getSentMessageId); неподдерживаемая
  * операция бросает BotUnsupportedError — молчаливого успеха нет.
  */
 import { Bot, BaseBotController, BotController, BotUnsupportedError } from '../../src';
-import {
-    MarusiaAdapter,
-    T_MARUSIA,
-    T_TELEGRAM,
-    TelegramAdapter,
-    TelegramRequest,
-} from '../../src/plugins';
+import { MarusiaAdapter, T_MARUSIA, T_TELEGRAM, TelegramAdapter } from '../../src/plugins';
 import { getMessageAddressParams } from '../../src/plugins/platforms/Telegram/utils';
 
 interface ICall {
@@ -337,17 +331,6 @@ describe('controller.messageRef: адрес сообщения текущего 
             {},
         );
         expect(seen).toEqual({ platform: T_TELEGRAM, chatId: -1001, userId: 42, messageId: 55 });
-    });
-
-    it('spies TelegramRequest для проверки захвата sentMessageId через checkSendResult', async () => {
-        const { bot } = makeBot(json({ ok: true, result: { message_id: 9 } }));
-        bot.use(new TelegramAdapter('1:t'));
-        jest.spyOn(TelegramRequest.prototype, 'sendMessage').mockResolvedValue({
-            ok: true,
-            result: { message_id: 9 },
-        });
-        const ref = await bot.sendTo({ platform: T_TELEGRAM, chatId: -1001 }, 'Через спай');
-        expect(ref?.messageId).toBe(9);
     });
 
     it('callback в теме форума даёт полный ключ разговорной сессии (chatId + threadId)', async () => {

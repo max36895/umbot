@@ -1,9 +1,5 @@
 /**
- * Регресс: `MongoAdapter.validate` вызывал `Text.resize(element[data] as string, max)`
- * для строковых правил и падал на числовом значении (`text.charCodeAt is not a
- * function`). Числовой userId — допустимое состояние `UsersData` (VK в 3.1.x),
- * поэтому адаптер обязан вести себя как FileAdapter: строковые правила к
- * нестроковым значениям не применяются, значение сохраняется как есть.
+ * Числовые userId сохраняются без применения правил для строк.
  */
 import { AppContext, IModelRules, IQuery } from '../../src';
 import { MongoAdapter } from '../../src/plugins';

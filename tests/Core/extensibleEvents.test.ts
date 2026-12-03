@@ -1,5 +1,5 @@
 /**
- * A9: расширяемые события — событие стороннего адаптера (объявленное в его
+ * расширяемые события — событие стороннего адаптера (объявленное в его
  * supportedEvents) регистрируется без ложных предупреждений, стандартный
  * перечень стабилен, неизвестное имя предупреждает. Типовое расширение через
  * декларацию модуля проверяется компилятором в tests/Core/extensibleEventsFixture.
@@ -65,7 +65,7 @@ function makeLabBot(): { bot: Bot; warns: () => string[] } {
     return { bot, warns: (): string[] => warn.mock.calls.map((call) => String(call[0])) };
 }
 
-describe('A9: реестр событий', () => {
+describe('реестр событий', () => {
     it('стандартный перечень стабилен: 17 событий в известном порядке', () => {
         expect([...ALL_EVENT_TYPES]).toEqual(STANDARD_EVENT_NAMES);
     });
@@ -114,7 +114,7 @@ describe('A9: реестр событий', () => {
     });
 });
 
-describe('A9: типовое расширение реестра (compile fixture)', () => {
+describe('типовое расширение реестра (compile fixture)', () => {
     it('декларация модуля делает кастомное событие полноценным для компилятора', () => {
         expectProjectToTypeCheck(resolve(__dirname, 'extensibleEventsFixture'));
     });

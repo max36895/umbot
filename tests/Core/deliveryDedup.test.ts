@@ -205,7 +205,6 @@ describe('DeliveryDedup: предел записей и окно дедупли�
         const adapter = new AckTestAdapter();
         const first = eventOf(1);
 
-        // Раньше new Array(10_000_000_000) бросал RangeError на первом accept.
         const delivery = (await dedup.accept(adapter, first.event, first.body)) as IDelivery;
         dedup.finish(delivery, true);
         const again = await dedup.accept(adapter, first.event, first.body);

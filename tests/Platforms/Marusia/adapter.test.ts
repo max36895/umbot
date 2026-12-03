@@ -134,7 +134,15 @@ describe('MarusiaAdapter', () => {
 
             expect(result).toBe(true);
             expect(controller.text).toBe('pong');
-            expect(controller.platformOptions.sendInInit).toBeDefined();
+            expect(controller.platformOptions.sendInInit).toEqual({
+                version: '1.0',
+                response: { text: 'pong', end_session: false },
+                session: {
+                    session_id: 'test-session',
+                    message_id: 1,
+                    user_id: 'test-user',
+                },
+            });
         });
 
         it('устанавливает state из user', () => {
@@ -184,7 +192,9 @@ describe('MarusiaAdapter', () => {
             const result = adapter.setQueryData(queryObj as IMarusiaWebhookRequest, controller);
 
             expect(result).toBe(false);
-            expect(controller.platformOptions.error).toBeDefined();
+            expect(controller.platformOptions.error).toBe(
+                'MarusiaAdapter.setQueryData(): Переданы некорректные данные!',
+            );
         });
 
         it('возвращает false для null-запроса', () => {
@@ -276,13 +286,11 @@ describe('MarusiaAdapter', () => {
                 },
             ];
 
-            const getSoundsSpy = jest
-                .spyOn(controller.sound, 'getSounds')
-                .mockResolvedValue('Приветствие со звуком');
+            jest.spyOn(controller.sound, 'getSounds').mockResolvedValue('Приветствие со звуком');
 
-            await adapter.getContent(controller);
+            const result = await adapter.getContent(controller);
 
-            expect(getSoundsSpy).toHaveBeenCalled();
+            expect(result.response?.tts).toBe('Приветствие со звуком');
         });
 
         it('не оставляет оборванный speaker-тег на границе TTS', async () => {

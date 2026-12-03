@@ -184,17 +184,13 @@ function writeJsonArray(
     values: readonly unknown[],
     depth: number,
 ): boolean {
-    let first = true;
     let completed = appendJson(context, '[');
-    for (const element of values) {
-        if (!completed) {
-            break;
-        }
-        if (!first && !appendJson(context, ',')) {
+    for (let index = 0; completed && index < values.length; index++) {
+        if (index > 0 && !appendJson(context, ',')) {
             completed = false;
             break;
         }
-        first = false;
+        const element = values[index];
         const value =
             element === undefined || typeof element === 'function' || typeof element === 'symbol'
                 ? null
@@ -215,13 +211,21 @@ function writeJsonArray(
  * @param depth Текущая глубина
  * @returns `true`, если объект записан полностью
  */
-function writeJsonObject(context: IJsonWriteContext, record: object, depth: number): boolean {
+function writeJsonObject(
+    context: IJsonWriteContext,
+    record: Record<string, unknown>,
+    depth: number,
+): boolean {
     let first = true;
     let completed = appendJson(context, '{');
-    for (const [key, element] of Object.entries(record)) {
+    for (const key in record) {
         if (!completed) {
             break;
         }
+        if (!Object.hasOwn(record, key)) {
+            continue;
+        }
+        const element = record[key];
         if (element === undefined || typeof element === 'function' || typeof element === 'symbol') {
             continue;
         }
@@ -285,7 +289,7 @@ function writeJsonValue(context: IJsonWriteContext, item: unknown, depth: number
         }
         return writeJsonValue(context, converted, depth + 1);
     }
-    const record = item as object;
+    const record = item as Record<string, unknown>;
     if (context.seen.has(record)) {
         throw new TypeError('Converting circular structure to JSON');
     }
@@ -302,8 +306,7 @@ function writeJsonValue(context: IJsonWriteContext, item: unknown, depth: number
  *
  * Повторяет поведение `JSON.stringify` в существенном: `toJSON`, пропуск
  * `undefined` в объектах, `null` для них в массивах, исключение на цикле.
- * В отличие от него не строит всю строку: память ограничена лимитом, а не
- * размером результата инструмента.
+ * Чтение значений прекращается, когда исчерпан лимит строки.
  * @param value Значение
  * @param limit Предел символов
  * @returns JSON-текст (может быть оборван на лимите)

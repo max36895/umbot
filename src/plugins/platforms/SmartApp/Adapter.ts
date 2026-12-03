@@ -571,9 +571,7 @@ export class SmartAppAdapter extends BasePlatform<string | ISberSmartAppWebhookR
     getQueryExample(query: string, userId: string, count: number): Record<string, unknown> {
         return {
             messageName: 'MESSAGE_TO_SKILL',
-            // uuid.userId — строковое поле протокола SmartApp: идентификатор
-            // передаётся как есть (+userId раньше превращал нечисловые
-            // идентификаторы в "NaN").
+            // Протокол SmartApp принимает uuid.userId как строку.
             uuid: { userId, userChannel: '', sub: '' },
             messageId: count,
             sessionId: `${userId}`,

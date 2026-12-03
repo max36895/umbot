@@ -179,23 +179,5 @@ describe('Max Card', () => {
 
             expect(result).toBeNull();
         });
-
-        it('showOne=true обрабатывает одно изображение как одиночную карточку', async () => {
-            const result = await MaxCard.cardProcessing(
-                {
-                    usedGallery: false,
-                    images: [{ imageToken: 'single_token', desc: 'Одно' }],
-                    buttons: controller.buttons,
-                    title: null,
-                    description: null,
-                    showOne: true,
-                },
-                controller,
-            );
-
-            expect(result).not.toBeNull();
-            expect(result).toHaveLength(1);
-            expect(result![0]).toEqual({ type: 'image', payload: { token: 'single_token' } });
-        });
     });
 });

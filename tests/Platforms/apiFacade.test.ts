@@ -97,6 +97,11 @@ describe('makePlatformApi: выбор фасада по платформе', () 
             expect.stringContaining('sendPhoto'),
             expect.objectContaining({ method: 'POST' }),
         );
+        const body = (global.fetch as jest.Mock).mock.calls[0][1].body as FormData;
+        expect(body).toBeInstanceOf(FormData);
+        expect(body.get('chat_id')).toBe('42');
+        expect(body.get('photo')).toBeTruthy();
+        expect(body.get('caption')).toBe('подпись');
         // TelegramRequest.call() возвращает конверт {ok, result} целиком.
         expect(result).toEqual({ ok: true, result: { message_id: 1 } });
     });
@@ -229,7 +234,9 @@ describe('Telegram webhook-reply (opt-in)', () => {
         controller.card.addImage('http://localhost/x.jpg', 'заголовок');
         const result = await adapter.getContent(controller);
         expect(result).toBe('ok');
-        expect(global.fetch).toHaveBeenCalled();
+        // Карточка не помещается в webhook-ответ: изображение уходит POST'ом.
+        const urls = (global.fetch as jest.Mock).mock.calls.map((call) => String(call[0]));
+        expect(urls.some((url) => url.includes('/sendPhoto'))).toBe(true);
     });
 
     it('включён, но callback-запрос уходит обычным путём (нужен answerCallbackQuery)', async () => {
@@ -254,8 +261,10 @@ describe('Telegram webhook-reply (opt-in)', () => {
         controller.text = 'заказ оформлен';
         const result = await adapter.getContent(controller);
         expect(result).toBe('ok');
-        // answerCallbackQuery и sendMessage ушли через API.
-        expect(global.fetch).toHaveBeenCalled();
+        // В webhook-reply режиме callback-ответ не помещается в тело вебхука —
+        // текст уходит обычным POST sendMessage.
+        const urls = (global.fetch as jest.Mock).mock.calls.map((call) => String(call[0]));
+        expect(urls.some((url) => url.includes('/sendMessage'))).toBe(true);
     });
 
     it('включён: текст длиннее 4096 обрезается, сеть не трогаем (Telegram отклонил бы молча)', async () => {
@@ -354,7 +363,7 @@ describe('MAX-фасад: вложения и answerCallback', () => {
         },
     );
 
-    it('answerCallback передаёт chat_id запроса как dialog_id (очередь 2 ответа/сек)', async () => {
+    it('answerCallback отправляет callback_id и текст ответа в /answers', async () => {
         const { context, controller } = setupMax();
         // Callback-запрос MAX: callback_id внутри query.callback, чат — в
         // query.message.recipient.chat_id (адаптер кладёт их в requestData).
@@ -374,16 +383,12 @@ describe('MAX-фасад: вложения и answerCallback', () => {
         });
         const api = makePlatformApi(controller) as IControllerApi;
         const result = await api.answerCallback('готово');
-        // Ответ API максимума возвращается конвертом; главное — запрос ушёл.
         expect(result).not.toBeNull();
-        const calls = (global.fetch as jest.Mock).mock.calls;
-        expect(calls.length).toBeGreaterThan(0);
-        const last = calls[calls.length - 1] as unknown[];
-        expect(String(last[0])).toContain('/answers');
-        expect(String(last[0])).toContain(`callback_id=${encodeURIComponent('cb-77')}`);
-        // dialogId=777 включает waitForMaxMessageTurn ДО fetch: если путь
-        // сломан, fetch не вызывается вовсе.
-        expect(last[1]).toBeDefined();
+        const [url, options] = (global.fetch as jest.Mock).mock.calls[0] as [string, RequestInit];
+        expect(String(url)).toContain('/answers');
+        expect(String(url)).toContain(`callback_id=${encodeURIComponent('cb-77')}`);
+        const body = JSON.parse(String(options.body)) as { message?: { text?: string } };
+        expect(body.message?.text).toBe('готово');
     });
 });
 
@@ -423,11 +428,10 @@ describe('VK-фасад: caption у sendDocument', () => {
         expect(calls.length).toBe(4);
         const messagesCall = calls[calls.length - 1] as unknown[];
         expect(String(messagesCall[0])).toContain('messages.send');
-        const body = String(messagesCall[1]?.body);
-        // httpBuildQuery кодирует пробел как '+', не как '%20'.
-        expect(body).toContain(encodeURIComponent('ваш').slice(0, 3));
-        expect(body).toContain('%D0%BE%D1%82%D1%87%D1%91%D1%82');
-        expect(body).toContain(`attachment=${encodeURIComponent('doc5_10')}`);
+        const body = new URLSearchParams(String(messagesCall[1]?.body));
+        // Пробел кодируется как '+', URLSearchParams декодирует обратно.
+        expect(body.get('message')).toBe('ваш отчёт');
+        expect(body.get('attachment')).toBe('doc5_10');
     });
 });
 

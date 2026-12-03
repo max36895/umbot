@@ -17,16 +17,15 @@ import type { IPluginFn } from '../../core/interfaces/IBot';
 /**
  * Область хранения истории: платформа и разговор.
  *
- * `conversationKey` совпадает с ключом разговорной сессии (`userId_chatId[_threadId]`
- * или значение `conversationKey` из конфигурации), поэтому история не смешивает
- * личные чаты, группы и threads.
+ * По умолчанию история использует область разговорной сессии. Плагин может
+ * задать свой ключ, например общий для чата.
  *
  * @group Дополнительные плагины
  */
 export interface IHistoryScope {
     /** Имя платформы (`'telegram'`, `'vk'`, …). */
     readonly platform: string;
-    /** Ключ разговора, совпадающий с ключом сессии. */
+    /** Ключ области, в которой хранится история. */
     readonly conversationKey: string;
     /** Отправитель (для фильтрации и отображения). */
     readonly userId?: string | number;
@@ -101,7 +100,7 @@ export interface IHistoryListOptions {
     /** Размер страницы; по умолчанию 50. */
     readonly limit?: number;
     /**
-     * Курсор: вернуть сообщения старше записи с этим `id`.
+     * Курсор из `nextBefore` предыдущей страницы.
      * `undefined` — самая свежая страница.
      */
     readonly before?: string;
@@ -248,9 +247,9 @@ export interface IMessageHistoryOptions {
     /** Какие сообщения записывать автоматически. */
     readonly record?: IHistoryRecordOptions;
     /**
-     * Свой ключ разговора. По умолчанию используется `conversationKey` из хуков
-     * turn (тот же ключ, что у сессии и очереди). Нужен только для нестандартных
-     * областей; должен совпадать с ключом, который вы передаёте в ручных вызовах.
+     * Свой ключ истории. Плагин вычисляет его в `beforeTurn` и использует
+     * для всех записей и чтений по контроллеру в рамках запроса.
+     * По умолчанию используется ключ разговорной сессии.
      */
     readonly conversationKey?: (controller: BotController) => string;
 }

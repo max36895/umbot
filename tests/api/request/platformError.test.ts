@@ -229,8 +229,7 @@ describe('parseRetryAfterHeader', () => {
 });
 
 /**
- * Минимальный mock-адаптер: getContent бросает переданную ошибку — так путь
- * отправки проверяется без сети (сценарий приёмки F17 «на двух mock адаптерах»).
+ * Возвращает заданную ошибку отправки без сетевого вызова.
  */
 class FailingSendAdapter extends BasePlatformAdapter {
     public override platformName = 'fail-send';

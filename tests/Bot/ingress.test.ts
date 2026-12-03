@@ -16,7 +16,7 @@ import {
     trace,
 } from '../helpers/transportAdapters';
 
-describe('A3: ingress-хук адаптера', () => {
+describe('ingress-хук адаптера', () => {
     beforeEach(() => {
         resetTrace();
     });

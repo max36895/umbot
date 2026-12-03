@@ -233,9 +233,7 @@ describe('FileAdapter: TTL из описания таблицы', () => {
 });
 
 /**
- * Регресс: `ensureSchema` очищал TTL-карту целиком, и частичный вызов
- * (`DbMessageHistoryStore` передаёт только свою таблицу при первой записи)
- * отключал автоочистку `DocumentTokens` в рекомендуемой конфигурации.
+ * Ленивое создание таблицы истории сохраняет настройки TTL для DocumentTokens.
  */
 describe('FileAdapter: частичный ensureSchema сохраняет TTL остальных таблиц', () => {
     let dir: string;

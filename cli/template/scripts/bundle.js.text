@@ -1,14 +1,4 @@
 'use strict';
-// Сборка одного файла из tsc-выхода: dist/index.bundle.js заменяет dist/index.js.
-// Node.js загружает один бандл быстрее сотен модулей umbot из node_modules,
-// поэтому каждый старт процесса (pm2 restart, запуск контейнера) экономит
-// ~100 мс на require. Цифры и когда это важно — deployment.md,
-// раздел «Холодный старт и сборка».
-//
-// Почему нет keepNames: esbuild превращает его в per-instance __name() —
-// Object.defineProperty на каждый создаваемый объект в пути запроса,
-// что замедляет обработку (замер: −40…−60%). Отличия имён функций/классов
-// после переименования коллизий бандла — только косметика в стектрейсах.
 const fs = require('node:fs');
 const path = require('node:path');
 const { buildSync } = require('esbuild');
@@ -26,6 +16,7 @@ buildSync({
     // Проект требует Node 24 (engines). Облачный бандл собирается отдельно
     // под node22: Yandex Cloud Functions пока не предоставляет nodejs24.
     target: 'node24',
+    // keepNames добавляет вызовы Object.defineProperty при создании объектов запроса.
     // Опциональные зависимости загружает Node.js. RE2 содержит нативный модуль.
     external: ['mongodb', 're2'],
 });

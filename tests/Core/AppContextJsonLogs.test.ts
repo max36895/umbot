@@ -4,7 +4,7 @@ import { AppContext } from '../../src';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
 /**
- * F28: logFormat: 'json' — каждая запись встроенного логгера одна строка JSON
+ * logFormat: 'json' — каждая запись встроенного логгера одна строка JSON
  * (консоль и файлы error.log/warn.log), маскирование секретов работает в обоих
  * форматах, сообщения конвейера логирования остаются человекочитаемыми.
  *

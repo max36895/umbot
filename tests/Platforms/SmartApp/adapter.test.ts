@@ -280,7 +280,9 @@ describe('SmartAppAdapter', () => {
 
             const result = adapter.getContent(controller);
 
-            expect(result.payload?.suggestions?.buttons).toBeDefined();
+            expect(result.payload?.suggestions?.buttons).toEqual([
+                { title: 'Кнопка 1', actions: [{ text: 'Кнопка 1', type: 'text' }] },
+            ]);
         });
 
         it('удаляет неподдерживаемые звуковые маркеры из TTS', () => {

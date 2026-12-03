@@ -17,15 +17,6 @@ function createContext(): AppContext {
 }
 
 describe('Viber buttonProcessing: кнопка без options', () => {
-    it('не падает на кнопке, собранной вручную без options', () => {
-        const context = createContext();
-        const manualButton = {
-            title: 'Просто кнопка',
-        } as IButtonType;
-
-        expect(() => buttonProcessing([manualButton], context)).not.toThrow();
-    });
-
     it('собирает reply-кнопку без options корректно', () => {
         const context = createContext();
         const manualButton = { title: 'Продолжить' } as IButtonType;

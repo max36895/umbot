@@ -1,5 +1,5 @@
 /**
- * A4: close() — запрет новых внешних операций синхронно, дрейн принятых до
+ * close() — запрет новых внешних операций синхронно, дрейн принятых до
  * пустого реестра. Acked-запрос (HTTP-ответ уже отправлен) и остаток batch
  * завершаются до уничтожения зависимостей (плагины, БД).
  */
@@ -22,7 +22,7 @@ import { WebhookServer } from '../../src/core/utils/WebhookServer';
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-describe('A4: close() дожидается принятых операций', () => {
+describe('close() дожидается принятых операций', () => {
     beforeEach(() => {
         resetTrace();
         jest.restoreAllMocks();

@@ -95,22 +95,25 @@ describe('Request: AbortSignal-таймаут', () => {
         expect(options.signal).toBeUndefined();
     });
 
-    it('maxTimeQuery кастомизируется: разные значения попадают в сигнал', async () => {
-        // Шпионируем AbortSignal.timeout, чтобы проверить переданное значение
-        const timeoutSpy = jest.spyOn(AbortSignal, 'timeout');
-
-        const httpClient = jest.fn().mockResolvedValue({
-            ok: true,
-            json: async () => ({}),
+    it('maxTimeQuery задаёт собственный срок: 30 мс вместо дефолтных 2000', async () => {
+        let capturedSignal: AbortSignal | undefined;
+        const httpClient = jest.fn().mockImplementation((_url: string, options: RequestInit) => {
+            capturedSignal = options.signal as AbortSignal;
+            return new Promise(() => {
+                /* never resolves; abort must come from outside */
+            });
         });
         const ctx = makeContext(httpClient);
         const req = new Request(ctx);
         req.url = 'https://example.com/api';
-        req.maxTimeQuery = 7500;
+        req.maxTimeQuery = 30;
 
-        await req.send();
+        const pending = req.send();
+        // При дефолтных 2000 мс сигнал за это время не сработал бы.
+        await new Promise((resolve) => setTimeout(resolve, 100));
 
-        expect(timeoutSpy).toHaveBeenCalledWith(7500);
+        expect(capturedSignal?.aborted).toBe(true);
+        pending.catch(() => undefined);
     });
 
     it('send возвращает status:false если httpClient бросил AbortError', async () => {

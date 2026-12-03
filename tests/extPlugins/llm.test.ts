@@ -17,7 +17,7 @@ import type {
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
 /**
- * F18: LLM-коннектор. Mock-провайдер без сети: контекст из истории, tool-цикл,
+ * LLM-коннектор. Mock-провайдер без сети: контекст из истории, tool-цикл,
  * memo, timeout, retry, malformed output и ошибки инструментов.
  */
 function getContent(query = 'спроси'): string {
@@ -570,9 +570,13 @@ describe('createLlmConnector', () => {
 
     it('tool-результат сериализуется порциями, а не целиком до обрезки', async () => {
         const stringify = jest.spyOn(JSON, 'stringify');
+        const readUnused = jest.fn(() => 'лишнее поле');
         const huge = {
             data: 'x'.repeat(100_000),
             nested: { list: Array.from({ length: 1_000 }, (_, index) => index) },
+            get unused(): string {
+                return readUnused();
+            },
         };
         const requests: ILlmMessage[][] = [];
         let call = 0;
@@ -609,6 +613,7 @@ describe('createLlmConnector', () => {
         // Полный объект в JSON.stringify не попадал: лимит применяется до сборки строки.
         expect(stringify).not.toHaveBeenCalledWith(huge);
         expect(stringify).not.toHaveBeenCalledWith(huge.nested);
+        expect(readUnused).not.toHaveBeenCalled();
     });
 
     it('toJSON, вернувший undefined, не оставляет оборванный JSON', async () => {

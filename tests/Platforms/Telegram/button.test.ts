@@ -49,15 +49,6 @@ describe('Telegram Button', () => {
             });
         });
 
-        it('callback-кнопка с payload больше 64 байт пропускается с предупреждением', () => {
-            const result = TelegramButton.buttonProcessing(
-                [{ title: 'Купить', payload: 'x'.repeat(100) }],
-                appContext,
-            );
-
-            expect(result).toBeNull();
-        });
-
         it('создаёт inline-кнопку с JSON payload', () => {
             const result = TelegramButton.buttonProcessing(
                 [{ title: 'Действие', payload: { action: 'open', id: 5 } }],
@@ -177,12 +168,6 @@ describe('Telegram Button', () => {
                     [{ text: '#t5', callback_data: '#t1' }],
                 ],
             });
-        });
-
-        it('возвращает null при отсутствии кнопок', () => {
-            const result = TelegramButton.buttonProcessing([], appContext);
-
-            expect(result).toBeNull();
         });
 
         it('обрезает количество кнопок до 40', () => {

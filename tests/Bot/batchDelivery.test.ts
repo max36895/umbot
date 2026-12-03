@@ -1,5 +1,5 @@
 /**
- * A4: batch-конверт — одно HTTP-тело, несколько логических событий.
+ * batch-конверт — одно HTTP-тело, несколько логических событий.
  * Подпись по конверту ДО разделения; события строго последовательно
  * (async setQueryData первого медленнее второго — порядок сохраняется);
  * per-event дедупликация (без подписи — хэш содержимого события, не конверта);
@@ -22,7 +22,7 @@ import {
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-describe('A4: batch-конверт', () => {
+describe('batch-конверт', () => {
     let metricCalls: Array<{ name: string; value: unknown }>;
 
     beforeEach(() => {
@@ -80,6 +80,52 @@ describe('A4: batch-конверт', () => {
         expect(metricCalls.some((m) => m.name === EMetric.TURN_BATCH_FAILED)).toBe(true);
     });
 
+    it.each([false, true])(
+        'отказ дедупликации одного события не прерывает пачку (ранний ack: %s)',
+        async (earlyAck) => {
+            const adapter = new BatchTestAdapter();
+            if (earlyAck) {
+                adapter.envelopeAck = { when: 'now', body: 'accepted' };
+            }
+            const bot = createBot(adapter);
+            const first = { platform: adapter.platformName, key: 'e1' };
+            const third = { platform: adapter.platformName, key: 'e3' };
+            const finish = jest.fn();
+            const acceptEvent = jest
+                .fn()
+                .mockReturnValueOnce(first)
+                .mockRejectedValueOnce(new Error('временный отказ провайдера'))
+                .mockReturnValueOnce(third);
+            bot.setCoordination({
+                deliveryDedup: {
+                    accept: () => null,
+                    acceptEvent,
+                    finish,
+                    setDeliveryAck: () => {},
+                },
+            });
+            const res = createMockRes();
+            try {
+                await bot.webhookHandle(
+                    createMockReq(batchEnvelope([{ id: 'e1' }, { id: 'e2' }, { id: 'e3' }])),
+                    res,
+                );
+                expect(trace).toEqual(['start:e1', 'end:e1', 'start:e3', 'end:e3']);
+                expect(acceptEvent).toHaveBeenCalledTimes(3);
+                expect(finish).toHaveBeenCalledWith(first, true);
+                expect(finish).toHaveBeenCalledWith(third, true);
+                expect(finish).not.toHaveBeenCalledWith(null, false);
+                expect(res.statusCode).toBe(earlyAck ? 200 : 500);
+                expect(res.ends).toEqual([earlyAck ? 'accepted' : 'Internal Server Error']);
+                expect(
+                    metricCalls.filter((m) => m.name === EMetric.TURN_BATCH_FAILED),
+                ).toHaveLength(1);
+            } finally {
+                await bot.close();
+            }
+        },
+    );
+
     it('некорректное событие (BotBadRequestError) считается обработанным: 200 без сигнала повтора', async () => {
         const adapter = new BatchTestAdapter();
         // Разбор битого события завершается отказом адаптера (setQueryData → false):
@@ -108,8 +154,7 @@ describe('A4: batch-конверт', () => {
         expect(res1.statusCode).toBe(500);
         expect(adapter.eventsSeen).toEqual(['e1', 'e2', 'e3']);
 
-        // Платформа повторила доставку всего конверта: e1/e3 — дубликаты,
-        // e2 (entry удалена после сбоя) обрабатывается заново и теперь успешна.
+        // Повтор всего конверта должен обработать только событие со сбоем.
         const res2 = createMockRes();
         await bot.webhookHandle(createMockReq(body), res2);
         expect(adapter.eventsSeen).toEqual(['e1', 'e2', 'e3', 'e2']);

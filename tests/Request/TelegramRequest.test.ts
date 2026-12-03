@@ -3,7 +3,7 @@ global.fetch = jest.fn();
 jest.mock('../../src/utils/standard/util', () => ({
     ...jest.requireActual('../../src/utils'),
     isFile: jest.fn().mockReturnValue(true),
-    fread: jest.fn().mockReturnValue({ data: new Uint8Array([1, 2, 3]) }),
+    fread: jest.fn().mockReturnValue({ success: true, data: new Uint8Array([1, 2, 3]) }),
 }));
 jest.mock('fs', () => ({
     ...jest.requireActual('fs'),
@@ -119,19 +119,23 @@ describe('TelegramRequest', () => {
     });
 
     it('should send document', async () => {
+        const mockResponse = { ok: true, result: { message_id: 55 } };
         (global.fetch as jest.Mock).mockResolvedValueOnce({
             ok: true,
-            json: async () => ({ ok: true, result: {} }),
+            json: async () => mockResponse,
         });
 
-        await telegram.sendDocument(12345, 'doc.pdf');
+        const result = await telegram.sendDocument(12345, 'doc.pdf');
 
-        expect(global.fetch).toHaveBeenCalledWith(
-            expect.stringContaining('sendDocument'),
-            expect.objectContaining({
-                body: expect.any(FormData),
-            }),
-        );
+        expect(result).toEqual(mockResponse);
+        const [url, options] = (global.fetch as jest.Mock).mock.calls[0] as [string, RequestInit];
+        expect(url).toContain('sendDocument');
+        const formData = options.body as FormData;
+        expect(formData).toBeInstanceOf(FormData);
+        expect(formData.get('chat_id')).toBe('12345');
+        const document = formData.get('document');
+        expect(document).toBeInstanceOf(Blob);
+        expect((document as File).name).toBe('doc.pdf');
     });
 
     it('should send audio', async () => {
@@ -319,8 +323,16 @@ describe('TelegramRequest', () => {
     });
 
     // === Проверка URL ===
-    it('should construct correct API URL', () => {
-        const url = telegram['_getUrl']();
-        expect(url).toBe('https://api.telegram.org/bot123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11/');
+    it('строит URL метода с токеном из конфигурации', async () => {
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({ ok: true, result: { message_id: 1 } }),
+        });
+
+        await telegram.sendMessage(12345, 'Hi');
+
+        expect((global.fetch as jest.Mock).mock.calls[0][0]).toBe(
+            'https://api.telegram.org/bot123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11/sendMessage',
+        );
     });
 });

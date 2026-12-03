@@ -32,20 +32,6 @@ describe('VkRequest', () => {
 
     // === messagesSend ===
 
-    it('should send message with peer_id and message', async () => {
-        /*(global.fetch as jest.Mock).mockResolvedValueOnce({
-            ok: true,
-            json: async () => ({ response: { message_id: 123 } }),
-        });
-
-        const result = await vk.messagesSend(12345, 'Hello');
-
-        expect(result).toEqual({ message_id: 123 });
-        const body = (global.fetch as jest.Mock).mock.calls[0][1].body as string;
-        expect(body).toContain('peer_id=12345&message=Hello&access_token=test-token');
-*/
-    });
-
     it('числовой id строкой уходит в peer_id, а не в domain', async () => {
         // Регресс: '123' (после escapeString DB-адаптера или bot.send('123', ...))
         // отправлялся как короткий адрес domain=123.

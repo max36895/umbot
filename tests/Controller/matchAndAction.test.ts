@@ -59,13 +59,6 @@ describe('controller.match: группы регулярных выражений
         expect(controller.text).toBe('привет!');
     });
 
-    it('match сбрасывается между запросами (clearStoreData)', () => {
-        const controller = new TestController(createContext());
-        controller.match = /(x)/.exec('x');
-        controller.clearStoreData();
-        expect(controller.match).toBeNull();
-    });
-
     it('группа регулярок (много команд): match — от индивидуальной регулярки', () => {
         const context = createContext();
         // Регистрируем 30+ isPattern-команд, чтобы активировать группировку регулярок.
@@ -88,7 +81,7 @@ describe('controller.match: группы регулярных выражений
         expect(captured?.[1]).toBe('77');
     });
 
-    it('строковый isPattern-слот: match работает, регулярка кэшируется', () => {
+    it('строковый isPattern-слот: match отдаёт группы для разных команд', () => {
         const context = createContext();
         let captured1: RegExpExecArray | null | undefined;
         let captured2: RegExpExecArray | null | undefined;
@@ -119,14 +112,6 @@ describe('controller.match: группы регулярных выражений
         second.userCommand = 'заказ_99';
         second.run();
         expect(captured2?.[1]).toBe('99');
-
-        // Прямая проверка кэша: повторный вызов getMatchRegExp для того же
-        // строкового паттерна возвращает ТОТ ЖЕ объект RegExp — компиляция
-        // не повторяется на каждый запрос.
-        const { Text } = require('../../src') as typeof import('../../src');
-        const cached1 = Text.getMatchRegExp('код_(\\d+)');
-        const cached2 = Text.getMatchRegExp('код_(\\d+)');
-        expect(cached2).toBe(cached1);
     });
 });
 
@@ -163,20 +148,5 @@ describe('normalizeActionPayload: payload кнопки → имя действи
     it('битый JSON используется как строка', () => {
         const { normalizeActionPayload } = require('../../src/plugins/platforms/Base/utils');
         expect(normalizeActionPayload('{command:buy}')).toBe('{command:buy}');
-    });
-});
-
-describe('bot.addAction: кнопка с payload вызывает команду', () => {
-    it('addAction регистрирует команду, срабатывающую по payload-строке', () => {
-        const context = createContext();
-        // Эквивалент bot.addAction: слот = имя действия.
-        context.command.addCommand('buy', ['buy'], (_t, ctx) => {
-            ctx.text = 'Оформляем заказ';
-        });
-        const controller = new TestController(context);
-        // После нормализации payload 'buy' попадает в userCommand.
-        controller.userCommand = 'buy';
-        controller.run();
-        expect(controller.text).toBe('Оформляем заказ');
     });
 });

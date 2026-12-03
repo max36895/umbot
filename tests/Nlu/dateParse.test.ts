@@ -144,7 +144,6 @@ describe('Nlu.getDate/getTime/getDateTime (сегодня подменяется
 
     it('относительные даты считаются от подменённого «сегодня»', () => {
         expect(Nlu.getDate('сегодня')).toEqual({ status: true, result: '2026-11-17' });
-        // Раньше «завтра» падало с RangeError: в парсер уходила дата со временем
         expect(Nlu.getDate('завтра')).toEqual({ status: true, result: '2026-11-18' });
     });
 

@@ -10,7 +10,7 @@
  * навыка/приложения (alisa_skill_id / smartapp_application_id), покрытие в bot.test.ts.
  */
 import { createHmac } from 'node:crypto';
-import { Bot } from '../../src';
+import { Bot, BotController } from '../../src';
 import {
     MarusiaAdapter,
     MaxAdapter,
@@ -29,11 +29,11 @@ function createBotWithWarnings(): { bot: Bot; warnings: string[] } {
     return { bot, warnings };
 }
 
-async function startAndClose(bot: Bot, port: number): Promise<void> {
-    const server = bot.start('localhost', port);
-    await new Promise<void>((resolve) => {
-        server!.on('listening', resolve);
-        server!.on('error', resolve);
+async function startAndClose(bot: Bot): Promise<void> {
+    const server = bot.start('localhost', 0);
+    await new Promise<void>((resolve, reject) => {
+        server!.once('listening', resolve);
+        server!.once('error', reject);
     });
     await bot.close();
 }
@@ -42,7 +42,7 @@ describe('Предупреждение о вебхуке без подписи',
     it('Маруся без marusia_verify_signature → warning; с опцией и секретом → молчание', async () => {
         const insecure = createBotWithWarnings();
         insecure.bot.use(new MarusiaAdapter());
-        await startAndClose(insecure.bot, 3114);
+        await startAndClose(insecure.bot);
         const warn = insecure.warnings.find((w) => w.includes('БЕЗ проверки подписи'));
         expect(warn).toBeDefined();
         expect(warn).toContain('marusia');
@@ -52,7 +52,7 @@ describe('Предупреждение о вебхуке без подписи',
         optionWithoutSecret.bot.use(
             new MarusiaAdapter(undefined, { marusia_verify_signature: true }),
         );
-        await startAndClose(optionWithoutSecret.bot, 3116);
+        await startAndClose(optionWithoutSecret.bot);
         expect(optionWithoutSecret.warnings).toContainEqual(
             expect.stringContaining('запросы будут отклонены'),
         );
@@ -63,35 +63,35 @@ describe('Предупреждение о вебхуке без подписи',
             tokens: { marusia: { webhookSecret: 'marusia-webhook-secret' } },
         });
         secure.bot.use(new MarusiaAdapter(undefined, { marusia_verify_signature: true }));
-        await startAndClose(secure.bot, 3115);
+        await startAndClose(secure.bot);
         expect(secure.warnings.find((w) => w.includes('БЕЗ проверки подписи'))).toBeUndefined();
     });
 
     it('MAX без webhookSecret → warning; с секретом → молчание', async () => {
         const insecure = createBotWithWarnings();
         insecure.bot.use(new MaxAdapter('max-token'));
-        await startAndClose(insecure.bot, 3110);
+        await startAndClose(insecure.bot);
         const warn = insecure.warnings.find((w) => w.includes('БЕЗ проверки подписи'));
         expect(warn).toBeDefined();
         expect(warn).toContain('max_app');
 
         const secure = createBotWithWarnings();
         secure.bot.use(new MaxAdapter('max-token', { secret: 'max-secret' }));
-        await startAndClose(secure.bot, 3111);
+        await startAndClose(secure.bot);
         expect(secure.warnings.find((w) => w.includes('БЕЗ проверки подписи'))).toBeUndefined();
     });
 
     it('Viber без токена → warning; с токеном подпись активна → молчание', async () => {
         const insecure = createBotWithWarnings();
         insecure.bot.use(new ViberAdapter());
-        await startAndClose(insecure.bot, 3112);
+        await startAndClose(insecure.bot);
         const warn = insecure.warnings.find((w) => w.includes('БЕЗ проверки подписи'));
         expect(warn).toBeDefined();
         expect(warn).toContain('viber');
 
         const secure = createBotWithWarnings();
         secure.bot.use(new ViberAdapter('viber-token'));
-        await startAndClose(secure.bot, 3113);
+        await startAndClose(secure.bot);
         expect(secure.warnings.find((w) => w.includes('БЕЗ проверки подписи'))).toBeUndefined();
     });
 });
@@ -122,7 +122,7 @@ describe('Отклонение запроса с неверной подпись
         const accepted = await bot.webhookEvent(update, {
             'x-telegram-bot-api-secret-token': 'tg-secret',
         });
-        expect(accepted.statusCode).not.toBe(401);
+        expect(accepted.statusCode).toBe(200);
     });
 
     it('VK: неверный secret в теле → 401', async () => {
@@ -143,14 +143,22 @@ describe('Отклонение запроса с неверной подпись
     });
 
     it('Viber: HMAC подписи x-viber-content-signature от тела → 401 при несовпадении', async () => {
+        class SilentController extends BotController {
+            action(): void {
+                this.skipAutoReply = true;
+            }
+        }
+
         const { bot } = createBotWithWarnings();
+        bot.initBotController(SilentController);
         bot.use(new ViberAdapter('viber-token'));
 
         const body = JSON.stringify({
             event: 'message',
             timestamp: 1,
-            message_sender: { id: 'u1' },
-            message: { text: 'привет' },
+            message_token: 1,
+            sender: { id: 'u1', name: 'U', api_version: 8 },
+            message: { type: 'text', text: 'привет' },
         });
         const sign = (source: string): string =>
             createHmac('sha256', 'viber-token').update(source).digest('hex');
@@ -161,7 +169,7 @@ describe('Отклонение запроса с неверной подпись
         expect(rejected.statusCode).toBe(401);
 
         const accepted = await bot.webhookEvent(body, { 'x-viber-content-signature': sign(body) });
-        expect(accepted.statusCode).not.toBe(401);
+        expect(accepted.statusCode).toBe(200);
     });
     it('MAX: неверный x-max-bot-api-secret → 401', async () => {
         const { bot } = createBotWithWarnings();
@@ -212,7 +220,7 @@ describe('Отклонение запроса с неверной подпись
         expect(wrongSignature.statusCode).toBe(401);
 
         const accepted = await bot.webhookEvent(body, { 'x-marusia-signature': sign(body) });
-        expect(accepted.statusCode).not.toBe(401);
+        expect(accepted.statusCode).toBe(200);
         expect(JSON.stringify(accepted.body)).toContain('Салют!');
     });
 
@@ -233,6 +241,6 @@ describe('Отклонение запроса с неверной подпись
             request: { command: 'привет', original_utterance: 'привет', type: 'SimpleUtterance' },
         });
         const result = await bot.webhookEvent(body, {});
-        expect(result.statusCode).not.toBe(401);
+        expect(result.statusCode).toBe(200);
     });
 });

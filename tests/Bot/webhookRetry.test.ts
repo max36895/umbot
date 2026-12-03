@@ -1,5 +1,5 @@
 /**
- * A4: повторы доставки — ожидание исхода, takeover, отсутствие ложных ответов.
+ * повторы доставки — ожидание исхода, takeover, отсутствие ложных ответов.
  * Исход определяет ответ повтора: успех → протокольное подтверждение;
  * сбой исходной → один из ожидающих обрабатывает заново; дедлайн не даёт отказа —
  * повтор дожидается исхода исходной обработки (ответ-отказ — только batch-путь,
@@ -21,7 +21,7 @@ import {
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-describe('A4: повторы доставки (дедупликация)', () => {
+describe('повторы доставки (дедупликация)', () => {
     beforeEach(() => {
         resetTrace();
         jest.restoreAllMocks();
@@ -30,6 +30,30 @@ describe('A4: повторы доставки (дедупликация)', () =>
     function createBot(adapter: AckTestAdapter): Bot {
         return createTransportBot(adapter, AckTraceController);
     }
+
+    it.each(['HTTP', 'serverless'])(
+        'дедуплицирует повтор между транспортами, первый вход %s',
+        async (firstTransport) => {
+            const bot = createBot(new AckTestAdapter());
+            const body = ackUpdate(1);
+            const sendHttp = async (): Promise<number> => {
+                const response = createMockRes();
+                await bot.webhookHandle(createMockReq(body), response);
+                return response.statusCode;
+            };
+            const sendEvent = async (): Promise<number> =>
+                (await bot.webhookEvent(body)).statusCode;
+            try {
+                const [first, retry] =
+                    firstTransport === 'HTTP' ? [sendHttp, sendEvent] : [sendEvent, sendHttp];
+                expect(await first()).toBe(200);
+                expect(await retry()).toBe(200);
+                expect(trace).toEqual(['start:1', 'end:1']);
+            } finally {
+                await bot.close();
+            }
+        },
+    );
 
     it('исходная обработка успешна → повтор подтверждён 200 без повторной логики', async () => {
         const adapter = new AckTestAdapter();

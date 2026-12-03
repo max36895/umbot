@@ -1,5 +1,5 @@
 import { Bot, BotController } from '../../src';
-import { TelegramAdapter, AlisaAdapter } from '../../src/plugins';
+import { TelegramAdapter, AlisaAdapter, MaxAdapter } from '../../src/plugins';
 
 /**
  * Тесты депонирования предупреждения о неподдерживаемом локальном хранилище.
@@ -26,32 +26,6 @@ describe('Bot: депонирование localStorage-warn', () => {
             date: 1700000000,
             text,
         },
-    });
-
-    it('предупреждение выводится один раз на платформу при повторных запросах', async () => {
-        const bot = new Bot('telegram');
-        bot.initBotController(WarnDepotController);
-        const warnCalls: string[] = [];
-        bot.setLogger({
-            error: () => {},
-            log: () => {},
-            warn: (message: string) => {
-                warnCalls.push(String(message));
-            },
-        });
-        bot.use(new TelegramAdapter());
-        // isLocalStorage включён, но Telegram его не поддерживает и DB-адаптера нет —
-        // конфигурация, на которой раньше warn стрелял на каждый запрос.
-        bot.setAppConfig({ isLocalStorage: true });
-
-        for (let i = 0; i < 5; i++) {
-            await bot.run('telegram', tgUpdate('привет', 1000 + i));
-        }
-
-        const storageWarns = warnCalls.filter((m) =>
-            m.includes('не поддерживает локальное хранилище'),
-        );
-        expect(storageWarns).toHaveLength(1);
     });
 
     it('предупреждает при первом переходе на шаг без хранилища', async () => {
@@ -129,43 +103,43 @@ describe('Bot: депонирование localStorage-warn', () => {
         expect(warnCount.value).toBe(1);
     });
 
-    it('каждая платформа депонируется независимо', async () => {
+    it('предупреждение депонируется отдельно для каждой платформы', async () => {
         const bot = new Bot();
+        const warns: { message: string; platform: unknown }[] = [];
         bot.initBotController(WarnDepotController);
-        const platforms = new Set<string>();
         bot.setLogger({
             error: () => {},
             log: () => {},
             warn: (message: string, meta?: Record<string, unknown>) => {
-                if (String(message).includes('не поддерживает локальное хранилище')) {
-                    platforms.add(String(meta?.platform));
-                }
+                warns.push({ message: String(message), platform: meta?.platform });
             },
         });
         bot.use(new TelegramAdapter());
+        bot.use(new MaxAdapter('max-token'));
         bot.setAppConfig({ isLocalStorage: true });
-
-        await bot.run('telegram', tgUpdate('a', 1));
-        await bot.run('telegram', tgUpdate('b', 2));
-        // Вторая платформа без localStorage тоже должна получить свой warn.
-        const bot2 = new Bot();
-        bot2.initBotController(WarnDepotController);
-        bot2.setLogger({
-            error: () => {},
-            log: () => {},
-            warn: (message: string) => {
-                if (String(message).includes('не поддерживает локальное хранилище')) {
-                    platforms.add(String(message));
-                }
-            },
+        const maxUpdate = (text: string, mid: string): object => ({
+            update_type: 'message_created',
+            timestamp: 1,
+            message: { sender: { user_id: 9 }, recipient: { chat_id: 42 }, body: { mid, text } },
         });
-        bot2.use(new TelegramAdapter());
-        bot2.setAppConfig({ isLocalStorage: true });
-        await bot2.run('telegram', tgUpdate('c', 3));
-        await bot2.run('telegram', tgUpdate('d', 4));
 
-        // Оба инстанса выдали по одному предупреждению (депозит per-instance).
-        expect(platforms.size).toBeGreaterThanOrEqual(1);
+        try {
+            await bot.run('telegram', tgUpdate('a', 1));
+            await bot.run('telegram', tgUpdate('b', 2));
+            await bot.run('max_app', maxUpdate('a', 'm-1'));
+            await bot.run('max_app', maxUpdate('b', 'm-2'));
+        } finally {
+            await bot.close();
+        }
+
+        const storageWarns = warns.filter((w) =>
+            w.message.includes('не поддерживает локальное хранилище'),
+        );
+        // По одному предупреждению на платформу, а не на запрос.
+        expect(storageWarns).toHaveLength(2);
+        expect(new Set(storageWarns.map((w) => w.platform))).toEqual(
+            new Set(['telegram', 'max_app']),
+        );
     });
 
     it('при поддерживаемом localStorage warn не выводится вовсе', async () => {

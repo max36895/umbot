@@ -3,7 +3,7 @@ import { T_ALISA, AlisaAdapter } from '../../src/plugins';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
 /**
- * A10: `plugins.nlu` может вернуть Promise. Проверяем, что синхронный путь не
+ * `plugins.nlu` может вернуть Promise. Проверяем, что синхронный путь не
  * меняется, асинхронный ожидается до middleware/команд, а таймаут, abort и
  * ошибка оставляют платформенный NLU и не прерывают запрос.
  */
@@ -36,7 +36,7 @@ function getContent(
     });
 }
 
-describe('A10: асинхронный NLU-провайдер', () => {
+describe('асинхронный NLU-провайдер', () => {
     let bot: Bot;
     let tempDir: string;
     let logError: jest.Mock;
@@ -168,7 +168,10 @@ describe('A10: асинхронный NLU-провайдер', () => {
             ctx.text = 'Ответ';
         });
 
-        await expect(bot.run(T_ALISA, getContent('привет'))).resolves.toBeTruthy();
+        const response = (await bot.run(T_ALISA, getContent('привет'))) as {
+            response?: { text?: string };
+        };
+        expect(response.response?.text).toBe('Ответ');
 
         expect(command).toHaveBeenCalledTimes(1);
     });
@@ -190,7 +193,10 @@ describe('A10: асинхронный NLU-провайдер', () => {
             ctx.text = 'Ответ';
         });
 
-        await expect(bot.run(T_ALISA, getContent('привет'))).resolves.toBeTruthy();
+        const response = (await bot.run(T_ALISA, getContent('привет'))) as {
+            response?: { text?: string };
+        };
+        expect(response.response?.text).toBe('Ответ');
 
         expect(command).toHaveBeenCalledTimes(1);
     });
@@ -205,7 +211,10 @@ describe('A10: асинхронный NLU-провайдер', () => {
             ctx.text = 'Ответ';
         });
 
-        await expect(bot.run(T_ALISA, getContent('привет'))).resolves.toBeTruthy();
+        const response = (await bot.run(T_ALISA, getContent('привет'))) as {
+            response?: { text?: string };
+        };
+        expect(response.response?.text).toBe('Ответ');
 
         expect(seen?.intents).toEqual({ platform_intent: {} });
         expect(logError).toHaveBeenCalledTimes(1);
@@ -226,7 +235,7 @@ describe('A10: асинхронный NLU-провайдер', () => {
         expect(logError).toHaveBeenCalledTimes(1);
     });
 
-    it('не применяет sync-результат не-INlu', () => {
+    it('не применяет sync-результат не-INlu', async () => {
         // Синхронная ветка валидируется так же, как асинхронная: мусор вместо
         // INlu не должен попадать в контроллер и ломать поиск команд.
         bot.getAppContext().plugins.nlu = (): INlu => 'мусор' as unknown as INlu;
@@ -236,7 +245,10 @@ describe('A10: асинхронный NLU-провайдер', () => {
             ctx.text = 'Ответ';
         });
 
-        expect(bot.run(T_ALISA, getContent('привет'))).resolves.toBeTruthy();
+        const response = (await bot.run(T_ALISA, getContent('привет'))) as {
+            response?: { text?: string };
+        };
+        expect(response.response?.text).toBe('Ответ');
 
         expect(seen?.intents).toEqual({ platform_intent: {} });
         expect(logError).toHaveBeenCalledTimes(1);

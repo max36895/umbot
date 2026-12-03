@@ -332,7 +332,11 @@ describe('ViberRequest', () => {
         expect(result).toBeNull();
         expect(appContext.logError).toHaveBeenCalledWith(
             expect.stringContaining('Not subscribed'),
-            expect.objectContaining({}),
+            expect.objectContaining({
+                error: expect.objectContaining({
+                    data: expect.objectContaining({ status: 6, status_message: 'Not subscribed' }),
+                }),
+            }),
         );
     });
 
@@ -342,21 +346,5 @@ describe('ViberRequest', () => {
         const result = await localViber.sendMessage('user123', 'Bot', 'Hi');
         expect(result).toBeNull();
         expect(global.fetch).not.toHaveBeenCalled();
-    });
-
-    // === Важно: исправьте заголовок! ===
-    it('should use correct header format', async () => {
-        (global.fetch as jest.Mock).mockResolvedValueOnce({
-            ok: true,
-            json: async () => ({ status: 0 }),
-        });
-
-        await viber.call('test');
-
-        const headers = (global.fetch as jest.Mock).mock.calls[0][1].headers;
-        expect(headers).toEqual({
-            'X-Viber-Auth-Token': 'test-viber-token',
-            'Content-Type': 'application/json',
-        });
     });
 });

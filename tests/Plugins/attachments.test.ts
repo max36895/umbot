@@ -1,5 +1,5 @@
 /**
- * F15: нормализованные входящие вложения getAttachments — распознавание
+ * Нормализованные входящие вложения getAttachments — распознавание
  * photo/voice/document по payload платформ, ленивая загрузка с пределом
  * размера и тайм-аутом, отказ загрузки без токена или без прямой ссылки.
  */
@@ -50,7 +50,7 @@ function binaryResponse(bytes: number): Response {
 }
 
 describe('getAttachments: Telegram', () => {
-    it('фото — kind, native sizes и file_id самого крупного размера', () => {
+    it('фото — kind, native и mimeType', () => {
         const { controller } = makeController('telegram', {
             message: {
                 photo: [
@@ -65,7 +65,11 @@ describe('getAttachments: Telegram', () => {
         expect(photo?.platform).toBe('telegram');
         expect(photo?.mimeType).toBe('image/jpeg');
         expect(photo?.url).toBeNull();
-        expect(Array.isArray(photo?.native)).toBe(true);
+        // native — исходный массив размеров из payload платформы.
+        expect(photo?.native).toEqual([
+            { file_id: 'small-id', width: 90, height: 90 },
+            { file_id: 'large-id', width: 1280, height: 960 },
+        ]);
     });
 
     it('channel_post — документ поста виден как вложение', () => {
@@ -548,7 +552,6 @@ it('делегирует зарегистрированному сторонне
     expect(controller.api).toBeNull();
     expect(getAttachments(controller)).toBe(expected);
     expect(getCustomAttachments).toHaveBeenCalledWith(controller);
-    expect(expected[0]?.download).not.toHaveBeenCalled();
 });
 
 describe('downloadAttachmentFile', () => {
@@ -623,7 +626,9 @@ describe('downloadAttachmentFile: приватные хосты (SSRF)', () => {
         const httpClient = jest.fn().mockResolvedValue(binaryResponse(4));
         ctx.httpClient = httpClient;
 
-        await expect(downloadAttachmentFile(ctx, url)).resolves.toBeTruthy();
+        const downloaded = await downloadAttachmentFile(ctx, url);
+        expect(downloaded).toBeInstanceOf(Buffer);
+        expect(downloaded?.byteLength).toBe(4);
         expect(httpClient).toHaveBeenCalledTimes(1);
     });
 
@@ -632,11 +637,11 @@ describe('downloadAttachmentFile: приватные хосты (SSRF)', () => {
         const httpClient = jest.fn().mockResolvedValue(binaryResponse(4));
         ctx.httpClient = httpClient;
 
-        await expect(
-            downloadAttachmentFile(ctx, 'http://127.0.0.1:9300/file', {
-                allowPrivateHosts: true,
-            }),
-        ).resolves.toBeTruthy();
+        const downloaded = await downloadAttachmentFile(ctx, 'http://127.0.0.1:9300/file', {
+            allowPrivateHosts: true,
+        });
+        expect(downloaded).toBeInstanceOf(Buffer);
+        expect(downloaded?.byteLength).toBe(4);
         expect(httpClient).toHaveBeenCalledTimes(1);
     });
 });

@@ -101,7 +101,7 @@ describe('Bot.setPlatformResolver', () => {
         // Должен использоваться адаптер platform_a
         expect(mockAdapterA.getContent).toHaveBeenCalled();
         expect(mockAdapterB.getContent).not.toHaveBeenCalled();
-        expect(result).toBeDefined();
+        expect(result).toEqual({ text: 'platform_a' });
     });
 
     it('should fallback to standard detection if resolver returns null', async () => {

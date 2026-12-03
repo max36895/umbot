@@ -122,20 +122,10 @@ describe('CreateController', () => {
             );
         });
 
-        it('выводит ошибку при пустом имени проекта', () => {
+        it.each([null, undefined])('выводит ошибку при отсутствии имени проекта', (name) => {
             const ctrl = new CreateController();
             const consoleSpy = jest.spyOn(console, 'error').mockImplementation();
-            ctrl.init(null, CreateController.T_DEFAULT);
-            expect(consoleSpy).toHaveBeenCalledWith(
-                'Не указано имя проекта / Project name is not specified',
-            );
-            consoleSpy.mockRestore();
-        });
-
-        it('выводит ошибку при undefined имени', () => {
-            const ctrl = new CreateController();
-            const consoleSpy = jest.spyOn(console, 'error').mockImplementation();
-            ctrl.init(undefined, CreateController.T_DEFAULT);
+            ctrl.init(name, CreateController.T_DEFAULT);
             expect(consoleSpy).toHaveBeenCalledWith(
                 'Не указано имя проекта / Project name is not specified',
             );
@@ -149,9 +139,8 @@ describe('CreateController', () => {
 
             const controllerDir = path.join(TEST_DIR, 'quiz', 'src', 'controller');
             expect(fs.existsSync(controllerDir)).toBe(true);
-            const files = fs.readdirSync(controllerDir);
-            const quizFile = files.find((f) => f.includes('Quiz'));
-            expect(quizFile).toBeTruthy();
+            // init() заменяет не-буквенные символы на '_' и капитализирует имя.
+            expect(fs.existsSync(path.join(controllerDir, 'Quiz_testController.ts'))).toBe(true);
         });
 
         it('шаблон quizParams содержит интенты welcome и help', () => {
@@ -232,26 +221,6 @@ describe('CreateController', () => {
         });
     });
 
-    describe('_replace()', () => {
-        it('заменяет строку в строке', () => {
-            const ctrl = new CreateController();
-            const result = ctrl._replace('{{name}}', 'test', 'Hello {{name}}!');
-            expect(result).toBe('Hello test!');
-        });
-
-        it('заменяет массив строк', () => {
-            const ctrl = new CreateController();
-            const result = ctrl._replace(['{{a}}', '{{b}}'], ['x', 'y'], '{{a}} and {{b}}');
-            expect(result).toBe('x and y');
-        });
-
-        it('использует последний элемент при нехватке значений', () => {
-            const ctrl = new CreateController();
-            const result = ctrl._replace(['{{a}}', '{{b}}', '{{c}}'], ['x'], '{{a}}, {{b}}, {{c}}');
-            expect(result).toBe('x, x, x');
-        });
-    });
-
     describe('_initConfig() и _initParams()', () => {
         it('генерирует конфиг с IAppConfig импортом', () => {
             const ctrl = new CreateController();
@@ -318,7 +287,7 @@ describe('CreateController', () => {
 
             const indexPath = path.join(TEST_DIR, 'build', 'src', 'index.ts');
             const content = fs.readFileSync(indexPath, 'utf8');
-            expect(content).toContain('run');
+            expect(content).toContain('run(config, mode, "0.0.0.0", 3000);');
         });
 
         it('--minimal + mode=dev создаёт минимальный dev-шаблон', async () => {

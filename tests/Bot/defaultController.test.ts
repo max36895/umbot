@@ -54,13 +54,6 @@ describe('Дефолтный контроллер из ленивой загру
         bot.clearCommands();
     });
 
-    it('new Bot() без контроллера не бросает "Не определен класс с логикой приложения"', async () => {
-        // Если ленивый require в #getBotController сломается, #botControllerClass
-        // останется пустым и run() бросит ошибку об отсутствии контроллера.
-        bot.setPlatformParams({ empty_text: 'OK' });
-        await expect(bot.run(T_ALISA, getContent('привет', 5))).resolves.toBeDefined();
-    });
-
     it('дефолтный контроллер отвечает empty_text на нераспознанный ввод', async () => {
         bot.setPlatformParams({ empty_text: 'DEFAULT_EMPTY' });
         // НЕ регистрируем ни одной команды и НЕ задаём свой контроллер —

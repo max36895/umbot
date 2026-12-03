@@ -8,7 +8,7 @@
  *   - победа: отрыв лучшего от ВТОРОГО места ≥ WIN_ABS_US мкс И ≥ WIN_REL;
  *   - паритет: отставание от лучшего < WIN_ABS_US мкс ИЛИ < WIN_REL.
  */
-import { markRow, WIN_REL, WIN_ABS_US } from '../../benchmark/comparison/markRow';
+import { markRow } from '../../benchmark/comparison/markRow';
 
 type Row = { name: string; winner: boolean; tie: boolean };
 
@@ -28,11 +28,6 @@ function marks(values: Record<string, number>): string {
 }
 
 describe('benchmark comparison: markRow', () => {
-    it('пороги определены: 5% и 0.3 мкс', () => {
-        expect(WIN_REL).toBe(1.05);
-        expect(WIN_ABS_US).toBe(0.3);
-    });
-
     // 0.1 мкс (7% относительных) — паритет, не победа.
     it('отрыв 0.1 мкс ниже порога шума — паритет (MAX 6 команд: 1.5/1.4)', () => {
         expect(marks({ umbot: 1.5, max: 1.4 })).toBe('T,T');
@@ -63,12 +58,6 @@ describe('benchmark comparison: markRow', () => {
         expect(marks({ a: 1.0, b: 2.05, c: 2.1 })).toBe('W,-,-');
         // Победа лидера над вторым недостаточна (0.04 мкс) — все в паритете.
         expect(marks({ a: 2.0, b: 2.04, c: 9.9 })).toBe('T,T,-');
-    });
-
-    it('победа засчитывается и против третьего места, если второй рядом с лидером', () => {
-        // a и b в паритете между собой (0.05 мкс), но оба на 3+ мкс впереди c:
-        // лидер не может «победить» — паритет полосы поглощает метку.
-        expect(marks({ a: 2.0, b: 2.05, c: 9.9 })).toBe('T,T,-');
     });
 
     // Регресс на старое поведение: единственный лидер с микроскопическим

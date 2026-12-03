@@ -1,5 +1,5 @@
 /**
- * F24: conformance kit — позитивные прогоны и отрицательные проверки:
+ * Набор проверок — позитивные прогоны и отрицательные проверки:
  * заведомо сломанный адаптер обязан провалить соответствующий сценарий
  * (иначе kit не доказывает соответствие, а просто всё одобряет).
  */
@@ -183,7 +183,7 @@ function scenariosOf(
     return report[field].map((item) => (typeof item === 'string' ? item : item.scenario));
 }
 
-describe('F24: conformance kit адаптеров', () => {
+describe('Набор проверок адаптеров', () => {
     it.each([false, true])(
         'проверяет обнаружение и ingress только после init: ingress=%s',
         async (ingress) => {

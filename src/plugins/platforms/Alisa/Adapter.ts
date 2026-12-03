@@ -351,19 +351,13 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
      */
     protected async _getResponse(controller: BotController): Promise<IAlisaResponse> {
         const resizedText = Text.resize(controller.text, 1024);
-        // Голосовой кейс: tts ссылочно равен text (Bot подставляет controller.tts = controller.text
-        // для голосовых платформ). Теги <speaker> отсутствуют по определению — это тот же
-        // обработанный text без разметки, поэтому regex-скан resizeAlisaTts даст ту же строку.
-        // Строгие === и длина-чек безопасны: строка-ссылка одна, а короткий text
-        // никогда не мог содержать невлезающий тег.
+        // Если строки совпадают и целиком входят в ответ, отдельный разбор TTS не нужен.
         const tts =
             controller.tts === controller.text && controller.text.length <= ALISA_TTS_MAX_LENGTH
                 ? resizedText
                 : resizeAlisaTts(controller.tts);
         const response: IAlisaResponse = {
             text: resizedText,
-            // `<speaker>` и `sil <[...]>` не входят в лимит 1024 у Алисы. Обычная
-            // Text.resize считала их и могла разрезать тег посередине.
             tts: tts,
             end_session: controller.isEnd,
         };

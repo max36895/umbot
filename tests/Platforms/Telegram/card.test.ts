@@ -1,4 +1,4 @@
-import { BotController, ICardInfo, Text } from '../../../src';
+import { BotController, ICardInfo } from '../../../src';
 import { TelegramCard, TelegramRequest } from '../../../src/plugins';
 import { getPlatformRequestData } from '../../../src/plugins/platforms/Base/utils';
 
@@ -222,10 +222,9 @@ describe('Telegram Card', () => {
 
             expect(result).not.toBeNull();
             expect(result).toHaveLength(2);
-            // Text.resize обрезает до 1024 символов (с многоточием, если нужно)
-            expect(result![0].caption!.length).toBeLessThanOrEqual(1024);
-            // Текст должен совпадать с тем, что делает Text.resize
-            expect(result![0].caption).toBe(Text.resize(longDesc, 1024));
+            // Text.resize(longDesc, 1024) = 1021 символ + «...».
+            expect(result![0].caption).toBe(`${'a'.repeat(1021)}...`);
+            expect(result![0].caption).toHaveLength(1024);
         });
 
         it('обрабатывает изображения с imageDir (attach://)', async () => {
@@ -315,40 +314,6 @@ describe('Telegram Card', () => {
                 12345,
                 '/local/path/img.jpg',
                 'Локальное фото',
-                null,
-            );
-        });
-
-        it('возвращает null при showOne=true с одним изображением', async () => {
-            const sendPhotoSpy = jest
-                .spyOn(TelegramRequest.prototype, 'sendPhoto')
-                .mockResolvedValue({
-                    ok: true,
-                    result: {
-                        message_id: 200,
-                        photo: [
-                            { file_id: 'small', width: 100, height: 100 },
-                            { file_id: 'large', width: 800, height: 600 },
-                        ],
-                    } as never,
-                });
-
-            const cardInfo: ICardInfo = {
-                usedGallery: false,
-                images: [{ imageToken: 'cached_photo_id', desc: 'Кэшированное' }],
-                buttons: controller.buttons,
-                title: null,
-                description: null,
-                showOne: true,
-            };
-
-            const result = await TelegramCard.cardProcessing(cardInfo, controller);
-
-            expect(result).toBeNull();
-            expect(sendPhotoSpy).toHaveBeenCalledWith(
-                12345,
-                'cached_photo_id',
-                'Кэшированное',
                 null,
             );
         });

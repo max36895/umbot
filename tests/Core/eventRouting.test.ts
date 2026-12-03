@@ -1,5 +1,4 @@
-import { AppContext, Bot, BotController } from '../../src';
-import { ALL_EVENT_TYPES } from '../../src/core/events';
+import { AppContext, Bot, BotController, isEventType } from '../../src';
 import {
     AlisaAdapter,
     BasePlatformAdapter,
@@ -26,10 +25,16 @@ function createContext(): AppContext {
 describe('Событийный роутинг (bot.addEvent / controller.eventType)', () => {
     it('реестр событий пуст по умолчанию — конвейер не меняется', () => {
         const context = createContext();
+        context.command.addCommand('ping', ['ping'], (_t, ctx) => {
+            ctx.text = 'pong';
+        });
         const controller = new TestController(context);
-        controller.userCommand = 'привет';
-        // run() без зарегистрированных событий идёт по обычному пути: ничего не падает.
-        expect(() => controller.run()).not.toThrow();
+        controller.userCommand = 'ping';
+
+        controller.run();
+
+        // Без событий запрос идёт обычным путём и команда срабатывает.
+        expect(controller.text).toBe('pong');
     });
 
     it('eventType по умолчанию — message', () => {
@@ -81,8 +86,9 @@ describe('Событийный роутинг (bot.addEvent / controller.eventTy
 
     it('skipAutoReply оставляет обработку команды на пользовательском событии', () => {
         const context = createContext();
-        const command = jest.fn();
-        context.command.addCommand('ping', ['ping'], command);
+        context.command.addCommand('ping', ['ping'], (_t, ctx) => {
+            ctx.text = 'pong';
+        });
         const controller = new TestController(context);
         controller.eventType = 'callback';
         controller.userCommand = 'ping';
@@ -90,7 +96,9 @@ describe('Событийный роутинг (bot.addEvent / controller.eventTy
 
         controller.run();
 
-        expect(command).toHaveBeenCalledTimes(1);
+        // Команда выполнилась, но автоответ подавлен.
+        expect(controller.text).toBe('pong');
+        expect(controller.skipAutoReply).toBe(true);
     });
 
     it('async-хендлер с false передаёт запрос конвейеру', async () => {
@@ -237,28 +245,17 @@ describe('Событийный роутинг (bot.addEvent / controller.eventTy
         expect(context.command.hasEvents).toBe(false);
     });
 
-    it('типы событий: isEventType распознаёт валидные и отклоняет неизвестные', () => {
-        expect(isEventType('photo')).toBe(true);
-        expect(isEventType('callback')).toBe(true);
-        expect(isEventType('message')).toBe(true);
-        expect(isEventType('unknown_event')).toBe(false);
-        expect(isEventType('')).toBe(false);
-    });
-
     it('supportedEvents объявлен всеми встроенными адаптерами и состоит из валидных событий', () => {
-        const adapters: { name: string; events: readonly string[] }[] = [
-            { name: 'telegram', events: new TelegramAdapter().supportedEvents },
-            {
-                name: 'vk',
-                events: new VkAdapter('t', { vk_load_user_info: false }).supportedEvents,
-            },
-            { name: 'max_app', events: new MaxAdapter('t').supportedEvents },
-            { name: 'viber', events: new ViberAdapter('t').supportedEvents },
-            { name: 'alisa', events: new AlisaAdapter('t').supportedEvents },
-            { name: 'marusia', events: new MarusiaAdapter('t').supportedEvents },
-            { name: 'smart_app', events: new SmartAppAdapter().supportedEvents },
+        const adapters: readonly (readonly string[])[] = [
+            new TelegramAdapter().supportedEvents,
+            new VkAdapter('t', { vk_load_user_info: false }).supportedEvents,
+            new MaxAdapter('t').supportedEvents,
+            new ViberAdapter('t').supportedEvents,
+            new AlisaAdapter('t').supportedEvents,
+            new MarusiaAdapter('t').supportedEvents,
+            new SmartAppAdapter().supportedEvents,
         ];
-        for (const { name, events } of adapters) {
+        for (const events of adapters) {
             expect(Array.isArray(events)).toBe(true);
             expect(events.length).toBeGreaterThan(0);
             for (const event of events) {
@@ -266,7 +263,6 @@ describe('Событийный роутинг (bot.addEvent / controller.eventTy
             }
             // Каждая платформа поддерживает базовое событие message.
             expect(events).toContain('message');
-            expect(name.length).toBeGreaterThan(0);
         }
         // Telegram дополнительно поддерживает медиа и callback/inline.
         expect(new TelegramAdapter().supportedEvents).toContain('photo');
@@ -277,11 +273,8 @@ describe('Событийный роутинг (bot.addEvent / controller.eventTy
     });
 
     it('BasePlatform по умолчанию объявляет только message — кастомная платформа расширяет сама', () => {
-        // Наследник без переопределения получает минимум; с переопределением —
-        // собственный перечень, который учитывается валидацией addEvent.
-        class CustomPlatform extends BasePlatformAdapter {
-            platformName = 'custom_platform';
-            supportedEvents: readonly string[] = ['message', 'photo'];
+        class MinimalPlatform extends BasePlatformAdapter {
+            platformName = 'minimal_platform';
 
             isPlatformOnQuery(): boolean {
                 return false;
@@ -293,8 +286,13 @@ describe('Событийный роутинг (bot.addEvent / controller.eventTy
                 return 'ok';
             }
         }
-        const custom = new CustomPlatform();
-        expect(custom.supportedEvents).toEqual(['message', 'photo']);
+        expect(new MinimalPlatform().supportedEvents).toEqual(['message']);
+
+        class CustomPlatform extends MinimalPlatform {
+            platformName = 'custom_platform';
+            supportedEvents: readonly string[] = ['message', 'photo'];
+        }
+        expect(new CustomPlatform().supportedEvents).toEqual(['message', 'photo']);
     });
 });
 
@@ -420,7 +418,3 @@ describe('Событие start по ссылке-приглашению (Telegra
         await bot.close();
     });
 });
-
-function isEventType(event: string): boolean {
-    return (ALL_EVENT_TYPES as readonly string[]).includes(event);
-}

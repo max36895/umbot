@@ -156,7 +156,7 @@ class MessageHistory implements IMessageHistory {
     readonly plugin: IPluginFn;
     readonly #options: IResolvedHistoryOptions;
     readonly #configuredStore: IMessageHistoryOptions['store'];
-    readonly #scopes = new WeakMap<BotController, IHistoryScope>();
+    readonly #scopes = new WeakMap<BotController, IHistoryScope | null>();
     /** Контроллеры, чьё входящее сообщение записано в текущем turn. */
     readonly #incomingRecorded = new WeakSet<BotController>();
     readonly #trimCounters = new Map<string, Map<string, number>>();
@@ -242,51 +242,22 @@ class MessageHistory implements IMessageHistory {
     }
 
     /**
-     * Область истории из хука turn.
-     * @param context Контекст хука
+     * Определяет область истории с учётом ключа плагина.
+     * @param controller Контроллер запроса
+     * @param platform Платформа запроса
+     * @param sessionKey Ключ сессии из хука; вне turn вычисляется по контроллеру
      * @returns Область или `null` без ключа разговора
      */
-    #scopeFromHook(context: IBeforeTurnContext | IAfterSaveContext): IHistoryScope | null {
-        const key = context.conversationKey;
-        if (key === null || key === '') {
-            return null;
-        }
-        const controller = context.controller;
-        const scope: IHistoryScope = {
-            platform: context.platform,
-            conversationKey: key,
-            ...(controller.userId !== null && controller.userId !== undefined
-                ? { userId: controller.userId }
-                : {}),
-            ...(controller.chatId !== null && controller.chatId !== undefined
-                ? { chatId: controller.chatId }
-                : {}),
-            ...(controller.threadId !== null && controller.threadId !== undefined
-                ? { threadId: controller.threadId }
-                : {}),
-        };
-        this.#scopes.set(controller, scope);
-        return scope;
-    }
-
-    /**
-     * Строит область по контроллеру вне хука.
-     * @param controller Контроллер запроса
-     * @returns Область истории
-     * @throws BotUnsupportedError Без платформы/пользователя и ключа разговора
-     */
-    #scopeFromController(controller: BotController): IHistoryScope {
-        const cached = this.#scopes.get(controller);
-        if (cached) {
-            return cached;
-        }
-        const platform = controller.appType;
+    #resolveScope(
+        controller: BotController,
+        platform: string | null,
+        sessionKey?: string | null,
+    ): IHistoryScope | null {
         const conversationKey =
-            this.#options.conversationKey?.(controller) ?? defaultConversationKey(controller);
+            this.#options.conversationKey?.(controller) ??
+            (sessionKey === undefined ? defaultConversationKey(controller) : sessionKey);
         if (!platform || !conversationKey) {
-            throw new BotUnsupportedError(
-                'Не удалось определить область истории: нужен platform и conversationKey.',
-            );
+            return null;
         }
         return {
             platform,
@@ -301,6 +272,24 @@ class MessageHistory implements IMessageHistory {
                 ? { threadId: controller.threadId }
                 : {}),
         };
+    }
+
+    /**
+     * Строит область по контроллеру вне хука.
+     * @param controller Контроллер запроса
+     * @returns Область истории
+     * @throws BotUnsupportedError Без платформы/пользователя и ключа разговора
+     */
+    #scopeFromController(controller: BotController): IHistoryScope {
+        const cached = this.#scopes.get(controller);
+        const scope =
+            cached === undefined ? this.#resolveScope(controller, controller.appType) : cached;
+        if (!scope) {
+            throw new BotUnsupportedError(
+                'Не удалось определить область истории: нужен platform и conversationKey.',
+            );
+        }
+        return scope;
     }
 
     /**
@@ -451,18 +440,21 @@ class MessageHistory implements IMessageHistory {
     }
 
     /**
-     * Стадия `beforeTurn`: входящее сообщение или правка.
+     * Фиксирует область на весь turn перед записью входящего сообщения или правки.
      * @param context Контекст хука
      */
     #beforeTurn(context: IBeforeTurnContext): void {
         if (this.#closed) {
             return;
         }
-        const scope = this.#scopeFromHook(context);
+        const controller = context.controller;
+        this.#scopes.delete(controller);
+        this.#incomingRecorded.delete(controller);
+        const scope = this.#resolveScope(controller, context.platform, context.conversationKey);
+        this.#scopes.set(controller, scope);
         if (!scope || !this.#options.incoming) {
             return;
         }
-        const controller = context.controller;
         if (controller.eventType === 'message_edited') {
             this.#recordEdit(scope, controller);
             return;
@@ -547,7 +539,7 @@ class MessageHistory implements IMessageHistory {
             return;
         }
         const controller = context.controller;
-        const scope = this.#scopeFromHook(context);
+        const scope = this.#scopes.get(controller);
         if (!scope) {
             return;
         }

@@ -19,7 +19,7 @@ import type { IHistoryMessage, IHistoryScope, IMessageHistoryStore } from '../..
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
 /**
- * F14: история сообщений. Проверяем контракт store, автоматическую запись
+ * История сообщений. Проверяем контракт store, автоматическую запись
  * turn'ов, пагинацию, retention, правку и сохранение в FileAdapter.
  */
 const SCOPE: IHistoryScope = {
@@ -86,7 +86,7 @@ describe('MemoryMessageHistoryStore', () => {
         const page = await store.list(SCOPE, { limit: 2 });
         expect(page.messages.map((item) => item.id)).toEqual(['b', 'c']);
         expect(page.hasMore).toBe(true);
-        expect(page.nextBefore).toBe('b');
+        expect(page.nextBefore).not.toBeNull();
 
         const older = await store.list(SCOPE, {
             limit: 2,
@@ -97,28 +97,51 @@ describe('MemoryMessageHistoryStore', () => {
         expect(older.nextBefore).toBeNull();
     });
 
-    it('курсор с дублирующимся id продолжает пагинацию, а не отдаёт пустую страницу', async () => {
-        // Дубликаты реальны: несколько callback-нажатий на одном сообщении бота
-        // дают одинаковый детерминированный id.
+    it('курсор проходит все записи с одинаковым id и временем ровно один раз', async () => {
         const store = new MemoryMessageHistoryStore();
         store.append(SCOPE, [
-            message('a', 1),
-            message('dup', 2),
-            message('dup', 2),
-            message('c', 3),
+            message('dup', 1, 'первое'),
+            message('dup', 1, 'второе'),
+            message('dup', 1, 'третье'),
         ]);
 
-        const page = await store.list(SCOPE, { limit: 2 });
-        expect(page.messages.map((item) => item.id)).toEqual(['dup', 'c']);
-        expect(page.nextBefore).toBe('dup');
+        const newest = await store.list(SCOPE, { limit: 1 });
+        const middle = await store.list(SCOPE, { limit: 1, before: newest.nextBefore! });
+        const oldest = await store.list(SCOPE, { limit: 1, before: middle.nextBefore! });
 
-        const older = await store.list(SCOPE, {
-            limit: 2,
-            ...(page.nextBefore ? { before: page.nextBefore } : {}),
-        });
-        // Страница за курсором содержит сообщения до последнего вхождения «dup».
-        expect(older.messages.map((item) => item.id)).toEqual(['a', 'dup']);
-        expect(older.hasMore).toBe(false);
+        expect(newest.messages[0]?.text).toBe('третье');
+        expect(middle.messages[0]?.text).toBe('второе');
+        expect(oldest.messages[0]?.text).toBe('первое');
+        expect(oldest.hasMore).toBe(false);
+        expect(oldest.nextBefore).toBeNull();
+    });
+
+    it('курсор сохраняет позицию после вытеснения более старой записи с тем же id', async () => {
+        const store = new MemoryMessageHistoryStore();
+        store.append(SCOPE, [
+            message('dup', 1, 'первое'),
+            message('dup', 1, 'второе'),
+            message('dup', 1, 'третье'),
+        ]);
+        const latest = await store.list(SCOPE, { limit: 1 });
+        store.trim(SCOPE, { maxMessages: 2, maxAgeMs: 0 });
+
+        const previous = await store.list(SCOPE, { limit: 1, before: latest.nextBefore! });
+        expect(previous.messages.map(({ text }) => text)).toEqual(['второе']);
+        expect(previous.hasMore).toBe(false);
+    });
+
+    it('принимает ID записи как курсор при чтении страницы', async () => {
+        const store = new MemoryMessageHistoryStore();
+        store.append(SCOPE, [message('a', 1), message('b', 2)]);
+        const previous = await store.list(SCOPE, { before: 'b' });
+        expect(previous.messages.map(({ id }) => id)).toEqual(['a']);
+    });
+
+    it('для положительного лимита меньше единицы возвращает одну запись', async () => {
+        const store = new MemoryMessageHistoryStore();
+        store.append(SCOPE, [message('a', 1)]);
+        expect((await store.list(SCOPE, { limit: 0.5 })).messages).toEqual([message('a', 1)]);
     });
 
     it('применяет retention по количеству и возрасту', async () => {
@@ -196,6 +219,35 @@ describe('createMessageHistory: автоматическая запись turn',
     afterEach(async () => {
         await bot.close();
         await removeTestDir(tempDir);
+    });
+
+    it('использует ключ истории для чтения в обработчике и для обеих записей', async () => {
+        const conversationKey = jest.fn(() => 'workspace');
+        const history = createMessageHistory({ conversationKey });
+        bot.setAppConfig({ conversationKey: () => 'session' });
+        bot.use(history.plugin);
+        bot.addCommand('history', ['история'], async (_, ctx) => {
+            ctx.text = (await history.latest(ctx)).map((item) => item.text).join(', ');
+        });
+        await bot.run(T_ALISA, getContent('история'));
+
+        const records = await history.latest({ ...SCOPE, conversationKey: 'workspace' });
+        expect(records.map(({ role, text }) => [role, text])).toEqual([
+            ['user', 'история'],
+            ['assistant', 'история'],
+        ]);
+        expect(await history.latest({ ...SCOPE, conversationKey: 'session' })).toEqual([]);
+        expect(conversationKey).toHaveBeenCalledTimes(1);
+    });
+
+    it('пустой ключ плагина отключает запись для запроса с ключом сессии', async () => {
+        const history = createMessageHistory({ conversationKey: () => '' });
+        bot.use(history.plugin);
+        bot.addCommand('hello', ['hello'], (_, ctx) => {
+            ctx.text = 'ответ';
+        });
+        await bot.run(T_ALISA, getContent('hello'));
+        expect(await history.latest(SCOPE)).toEqual([]);
     });
 
     it.each([
@@ -665,7 +717,10 @@ describe('createMessageHistory: автоматическая запись turn',
             ctx.text = 'Ответ';
         });
 
-        await expect(bot.run(T_ALISA, getContent('привет'))).resolves.toBeTruthy();
+        const response = (await bot.run(T_ALISA, getContent('привет'))) as {
+            response?: { text?: string };
+        };
+        expect(response.response?.text).toBe('Ответ');
 
         expect(logError).toHaveBeenCalled();
         expect((await history.latest(SCOPE)).length).toBe(0);

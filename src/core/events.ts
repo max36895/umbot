@@ -124,9 +124,7 @@ export type TStandardEventType =
  * }
  * ```
  *
- * Значение члена — слот типа payload события (сейчас не читается ядром:
- * данные события обработчик берёт из контроллера; слот резервирует
- * типобезопасное расширение на будущее).
+ * Реестр задаёт имена событий. Обработчик читает данные события из контроллера.
  */
 export interface IEventTypeRegistry {
     message: unknown;
@@ -155,11 +153,7 @@ export interface IEventTypeRegistry {
  */
 export type TEventType = keyof IEventTypeRegistry & string;
 
-/**
- * Страж синхронности: каждый стандартный тип должен быть в реестре.
- * При удалении события из реестра без удаления из `TStandardEventType`
- * сборка падает здесь.
- */
+/** Проверяет при сборке, что реестр содержит все стандартные события. */
 const STANDARD_EVENTS_IN_REGISTRY: TStandardEventType extends TEventType ? true : never = true;
 void STANDARD_EVENTS_IN_REGISTRY;
 

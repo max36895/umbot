@@ -38,15 +38,17 @@ export function sortHistoryMessages(messages: readonly IHistoryMessage[]): IHist
  *
  * @param messages Сообщения в хронологическом порядке
  * @param options Размер страницы, курсор `before` и нижняя граница `minAt`
+ * @param cursorOf Курсор записи, если её id может повторяться
  * @returns Страница и признак наличия более старых сообщений
  */
 export function paginateHistory(
     messages: readonly IHistoryMessage[],
     options: IHistoryListOptions = {},
+    cursorOf?: (message: IHistoryMessage) => string,
 ): IHistoryPage {
     const limit =
         typeof options.limit === 'number' && options.limit > 0
-            ? Math.floor(options.limit)
+            ? Math.max(1, Math.floor(options.limit))
             : DEFAULT_HISTORY_PAGE_SIZE;
     const minAt = options.minAt;
     const alive =
@@ -54,28 +56,26 @@ export function paginateHistory(
             ? messages.filter((message) => message.at >= minAt)
             : messages;
     let end = alive.length;
-    if (options.before) {
-        // Ищем ПОСЛЕДНЕЕ вхождение курсора: id может повторяться (несколько
-        // callback-нажатий на одном сообщении бота), и первое вхождение указывало
-        // бы границу раньше предыдущей страницы — страница сокращалась бы и
-        // следующая пагинация возвращала пустой результат.
-        let index = -1;
-        for (let i = alive.length - 1; i >= 0; i--) {
-            if (alive[i]?.id === options.before) {
-                index = i;
-                break;
-            }
+    const before = options.before;
+    if (before) {
+        const cursorIndex = cursorOf
+            ? alive.findLastIndex((message) => cursorOf(message) === before)
+            : -1;
+        const index =
+            cursorIndex >= 0
+                ? cursorIndex
+                : alive.findLastIndex((message) => message.id === before);
+        if (index >= 0) {
+            end = index;
         }
-        // Неизвестный курсор (истёк TTL, сменился store) не ломает чтение:
-        // возвращаем самую свежую страницу.
-        end = index >= 0 ? index : alive.length;
     }
     const start = Math.max(0, end - limit);
     const page = alive.slice(start, end).map((message) => ({ ...message }));
     const hasMore = start > 0;
+    const first = alive[start];
     return {
         messages: page,
         hasMore,
-        nextBefore: hasMore && page[0] ? page[0].id : null,
+        nextBefore: hasMore && first ? (cursorOf?.(first) ?? first.id) : null,
     };
 }

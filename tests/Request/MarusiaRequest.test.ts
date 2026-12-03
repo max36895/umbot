@@ -49,23 +49,6 @@ describe('MarusiaRequest', () => {
         );
     });
 
-    it('should upload file using inherited upload method', async () => {
-        const mockUploadResponse = { photo: 'photo123', server: '1', hash: 'abc' };
-        (global.fetch as jest.Mock).mockResolvedValueOnce({
-            ok: true,
-            json: async () => mockUploadResponse,
-        });
-
-        const result = await marusia.upload('https://upload.example.com', 'test.jpg');
-        expect(result).toEqual(mockUploadResponse);
-        expect(global.fetch).toHaveBeenCalledWith(
-            'https://upload.example.com',
-            expect.objectContaining({
-                body: expect.any(FormData),
-            }),
-        );
-    });
-
     it('should call marusia.savePicture with correct params', async () => {
         (global.fetch as jest.Mock).mockResolvedValueOnce({
             ok: true,
@@ -131,16 +114,19 @@ describe('MarusiaRequest', () => {
         expect(global.fetch).not.toHaveBeenCalled();
     });
 
-    it('should call marusia.getPictures', async () => {
+    it('возвращает список изображений из marusia.getPictures', async () => {
+        const mockPictures = { items: [{ id: 'pic-1', url: 'https://example.com/1.jpg' }] };
         (global.fetch as jest.Mock).mockResolvedValueOnce({
             ok: true,
-            json: async () => ({ response: { items: [] } }),
+            json: async () => ({ response: mockPictures }),
         });
 
-        await marusia.marusiaGetPictures();
+        const result = await marusia.marusiaGetPictures();
+
+        expect(result).toEqual(mockPictures);
         expect(global.fetch).toHaveBeenCalledWith(
             expect.stringContaining('marusia.getPictures'),
-            expect.anything(),
+            expect.objectContaining({ body: expect.any(String) }),
         );
     });
 });

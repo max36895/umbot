@@ -3111,10 +3111,7 @@ buildSync({
     target: 'node22',
     minifySyntax: true,
     minifyWhitespace: true,
-    // keepNames НЕ включён: esbuild превращает его в per-instance __name() —
-    // Object.defineProperty на каждый создаваемый объект, что замедляет обработку
-    // запроса (замер: −40…−60%). Отличия .name после переименования коллизий
-    // бандла — косметика в стектрейсах и диагностике адаптеров.
+    // keepNames добавляет вызовы Object.defineProperty при создании объектов запроса.
     // Опциональные зависимости загружает Node.js. RE2 содержит нативный модуль.
     external: ['mongodb', 're2'],
 });

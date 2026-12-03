@@ -3,7 +3,7 @@ import { T_ALISA, AlisaAdapter, FileAdapter } from '../../src/plugins';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
 /**
- * A7: хуки вокруг turn. Проверяем порядок стадий, исходы skipped/error,
+ * хуки вокруг turn. Проверяем порядок стадий, исходы skipped/error,
  * изоляцию ошибок хуков и отписку. Настоящий сетевой ввод не используется:
  * AlisaAdapter разбирает локальный JSON, isLocalStorage не требует БД.
  */
@@ -57,7 +57,7 @@ class FailingContentAdapter extends AlisaAdapter {
     }
 }
 
-describe('A7: хуки вокруг turn', () => {
+describe('хуки вокруг turn', () => {
     let bot: Bot;
     let tempDir: string;
 
@@ -215,6 +215,28 @@ describe('A7: хуки вокруг turn', () => {
         await expect(bot.run(T_ALISA, getContent('привет'))).rejects.toThrow('content boom');
         expect(outcomes).toEqual(['handler:ok', 'response:error:null', 'save:error']);
     });
+
+    it.each([false, true])(
+        'пробрасывает отклонение getContent без причины (хуки: %s)',
+        async (withHooks) => {
+            const adapter = new AlisaAdapter();
+            bot.use(adapter);
+            jest.spyOn(adapter, 'getContent').mockRejectedValue(undefined);
+            const outcomes: string[] = [];
+            if (withHooks) {
+                bot.onTurn({
+                    afterResponse: (ctx) => {
+                        outcomes.push(`response:${ctx.outcome}`);
+                    },
+                    afterSave: (ctx) => {
+                        outcomes.push(`save:${ctx.outcome}`);
+                    },
+                });
+            }
+            await expect(bot.run(T_ALISA, getContent('привет'))).rejects.toBeUndefined();
+            expect(outcomes).toEqual(withHooks ? ['response:error', 'save:error'] : []);
+        },
+    );
 
     it('ошибка сохранения вызывает afterSave с outcome=error', async () => {
         // Сохранение идёт в БД: FileAdapter, isLocalStorage выключен.

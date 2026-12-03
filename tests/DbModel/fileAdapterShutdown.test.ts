@@ -8,7 +8,6 @@
  */
 import { writeFileSync, readFileSync } from 'fs';
 import { join } from 'path';
-import timers = require('node:timers/promises');
 import { AppContext } from '../../src';
 import { FileAdapter } from '../../src/plugins';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
@@ -62,17 +61,12 @@ describe('FileAdapter: сохранность данных при close/destroy'
         const query = { tableName: 'UsersData', primaryKeyName: 'id' };
         const first = adapter._select(query, { id: '1' }, true).data as { revision: number };
         const last = adapter._select(query, { id: '20000' }, true).data as { revision: number };
-        const yieldSpy = jest.spyOn(timers, 'setImmediate');
-        try {
-            const closed = adapter.close('UsersData');
-            first.revision = 1;
-            last.revision = 1;
-            await closed;
-            expect(yieldSpy).toHaveBeenCalled();
-            expect(readTable(dir)).toEqual(rows);
-        } finally {
-            yieldSpy.mockRestore();
-        }
+        const closed = adapter.close('UsersData');
+        first.revision = 1;
+        last.revision = 1;
+        await closed;
+        // Снимок согласован: изменения, сделанные между чанками, не потеряны.
+        expect(readTable(dir)).toEqual(rows);
     });
 
     it('передаёт исходную таблицу переопределённому saveFileData', async () => {
@@ -91,31 +85,43 @@ describe('FileAdapter: сохранность данных при close/destroy'
     });
 
     it('destroy() сохраняет данные всех таблиц и дожидается in-flight записи', async () => {
-        adapter._insert({
-            tableName: 'UsersData',
-            primaryKeyName: 'userId',
-            data: { userId: '42', score: 1 },
+        jest.useFakeTimers();
+        const originalSave = AppContext.prototype.saveFileData;
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            release = resolve;
         });
-        // Убираем таймеры (эмулируем, что debounce сработал): осталась только
-        // in-flight асинхронная запись. Раньше destroy() при отсутствии таймеров
-        // не форсил сохранение. Важно: перед занулением снимаем таймеры через
-        // clearTimeout — иначе они продолжают жить в очереди Node и стреляют
-        // после removeTestDir, пересоздавая папку с пустой таблицей (fwrite
-        // делает mkdir recursive) — в полном прогоне воркер Jest живёт и
-        // после сьюта, и папка оставалась в tests/.tmp.
-        const fileData = (
-            adapter as unknown as {
-                getCachedFileData: (t: string) => Record<string, unknown>;
-            }
-        ).getCachedFileData('UsersData');
-        clearTimeout(fileData.timeOutId as ReturnType<typeof setTimeout> | null);
-        clearTimeout(fileData.forceTimeOutId as ReturnType<typeof setTimeout> | null);
-        fileData.timeOutId = null;
-        fileData.forceTimeOutId = null;
+        let started = false;
+        const save = jest
+            .spyOn(AppContext.prototype, 'saveFileData')
+            .mockImplementation(async function (fileName, data) {
+                started = true;
+                await gate;
+                return originalSave.call(this, fileName, data);
+            });
+        try {
+            adapter._insert({
+                tableName: 'UsersData',
+                primaryKeyName: 'userId',
+                data: { userId: '42', score: 1 },
+            });
+            // Debounce-таймер отработал, а запись (tmp+rename) ещё в полёте.
+            await jest.advanceTimersByTimeAsync(500);
+            expect(started).toBe(true);
 
-        await adapter.destroy();
+            const destroyed = adapter.destroy();
+            // destroy() не завершается, пока in-flight запись не дождётся gate.
+            await Promise.resolve();
+            expect(readTable(dir)).toEqual({});
 
-        expect(readTable(dir)).toEqual({ '42': { userId: '42', score: 1 } });
+            release();
+            await destroyed;
+
+            expect(readTable(dir)).toEqual({ '42': { userId: '42', score: 1 } });
+        } finally {
+            save.mockRestore();
+            jest.useRealTimers();
+        }
     });
 
     it('повторный close() не перезаписывает файл пустым объектом', async () => {

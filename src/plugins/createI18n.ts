@@ -85,6 +85,7 @@ export interface II18nOptions {
      * Без {@link II18nOptions.getLocale} перевод идёт через слот `plugins.i18n`
      * и всегда в `defaultLocale`. С `getLocale` — в стадии `afterHandler`
      * по локали запроса, слот при этом не занимается.
+     * На голосовых платформах переведённый текст используется как TTS по умолчанию.
      */
     translateResponses?: boolean;
     /**

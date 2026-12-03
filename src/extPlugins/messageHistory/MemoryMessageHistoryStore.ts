@@ -11,6 +11,8 @@
  * @module extPlugins/messageHistory/MemoryMessageHistoryStore
  * @group Дополнительные плагины
  */
+import { randomUUID } from 'node:crypto';
+import { MemorySessionStorage } from '../../core/utils/MemorySessionStorage';
 import { compareHistoryMessages, paginateHistory } from './pagination';
 import type {
     IHistoryListOptions,
@@ -72,8 +74,13 @@ function insertMessage(bucket: IHistoryMessage[], message: IHistoryMessage): voi
  * @group Дополнительные плагины
  */
 export class MemoryMessageHistoryStore implements IMessageHistoryStore {
-    readonly #platforms = new Map<string, Map<string, IHistoryMessage[]>>();
+    readonly #platforms = new Map<string, MemorySessionStorage<IHistoryMessage[]>>();
     readonly #maxConversations: number;
+    readonly #cursors = new WeakMap<IHistoryMessage, string>();
+    readonly #cursorPrefix = randomUUID() + ':';
+    #cursorSequence = 0;
+    readonly #cursorOf = (message: IHistoryMessage): string =>
+        this.#cursors.get(message) ?? message.id;
 
     /**
      * @param options Предел числа разговоров на платформу
@@ -82,7 +89,7 @@ export class MemoryMessageHistoryStore implements IMessageHistoryStore {
         const configured = options.maxConversations;
         this.#maxConversations =
             typeof configured === 'number' && configured > 0
-                ? Math.floor(configured)
+                ? configured
                 : DEFAULT_MAX_CONVERSATIONS;
     }
 
@@ -94,26 +101,16 @@ export class MemoryMessageHistoryStore implements IMessageHistoryStore {
     #touch(scope: IHistoryScope): IHistoryMessage[] {
         let platform = this.#platforms.get(scope.platform);
         if (!platform) {
-            platform = new Map();
+            platform = new MemorySessionStorage({ maxSize: this.#maxConversations, ttl: 0 });
             this.#platforms.set(scope.platform, platform);
         }
-        let bucket = platform.get(scope.conversationKey);
+        const bucket = platform.touch(scope.conversationKey);
         if (bucket) {
-            // Перемещение в конец Map — O(1) без обхода: так LRU не зависит
-            // от числа разговоров.
-            platform.delete(scope.conversationKey);
-            platform.set(scope.conversationKey, bucket);
             return bucket;
         }
-        bucket = [];
-        platform.set(scope.conversationKey, bucket);
-        if (platform.size > this.#maxConversations) {
-            const oldest = platform.keys().next();
-            if (!oldest.done) {
-                platform.delete(oldest.value);
-            }
-        }
-        return bucket;
+        const messages: IHistoryMessage[] = [];
+        platform.set(scope.conversationKey, messages);
+        return messages;
     }
 
     /**
@@ -133,14 +130,7 @@ export class MemoryMessageHistoryStore implements IMessageHistoryStore {
      * @returns Сообщения или `undefined`
      */
     #touchExisting(scope: IHistoryScope): IHistoryMessage[] | undefined {
-        const platform = this.#platforms.get(scope.platform);
-        const bucket = platform?.get(scope.conversationKey);
-        if (!bucket || !platform) {
-            return undefined;
-        }
-        platform.delete(scope.conversationKey);
-        platform.set(scope.conversationKey, bucket);
-        return bucket;
+        return this.#platforms.get(scope.platform)?.touch(scope.conversationKey);
     }
 
     /** @inheritdoc */
@@ -150,7 +140,9 @@ export class MemoryMessageHistoryStore implements IMessageHistoryStore {
         }
         const bucket = this.#touch(scope);
         for (const message of messages) {
-            insertMessage(bucket, message);
+            const entry = { ...message };
+            this.#cursors.set(entry, this.#cursorPrefix + ++this.#cursorSequence);
+            insertMessage(bucket, entry);
         }
     }
 
@@ -162,7 +154,7 @@ export class MemoryMessageHistoryStore implements IMessageHistoryStore {
         if (!bucket) {
             return { messages: [], hasMore: false, nextBefore: null };
         }
-        return paginateHistory(bucket, options);
+        return paginateHistory(bucket, options, this.#cursorOf);
     }
 
     /** @inheritdoc */
@@ -199,6 +191,7 @@ export class MemoryMessageHistoryStore implements IMessageHistoryStore {
             ...(patch.text !== undefined ? { text: patch.text } : {}),
             ...(patch.meta !== undefined ? { meta: patch.meta } : {}),
         };
+        this.#cursors.set(next, this.#cursorOf(current));
         bucket[index] = next;
         return true;
     }

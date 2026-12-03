@@ -1,5 +1,5 @@
 /**
- * A4: getAckDeadline — отдельное понятие и не должно включать голосовую ветку
+ * getAckDeadline — отдельное понятие и не должно включать голосовую ветку
  * очередей (UserQueues: наличие getResponseTimeout bypass-ит serial/drop/latest
  * и ограничивает ожидание половиной оставшегося срока). Адаптер с ack-дедлайном,
  * но без getResponseTimeout, обрабатывается в выбранном режиме конкурентности
@@ -16,7 +16,7 @@ import {
     trace,
 } from '../helpers/transportAdapters';
 
-describe('A4: ack-дедлайн не влияет на режимы очереди разговоров', () => {
+describe('ack-дедлайн не влияет на режимы очереди разговоров', () => {
     beforeEach(() => {
         resetTrace();
         jest.restoreAllMocks();

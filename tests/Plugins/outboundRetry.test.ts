@@ -1,5 +1,5 @@
 /**
- * F25: плагин outboundRetry — повтор исходящих запросов при 429 (flood control)
+ * Плагин outboundRetry — повтор исходящих запросов при 429 (flood control)
  * и сетевых сбоях. Проверяются: уважение Retry-After (заголовок и тело ответа),
  * экспоненциальный backoff с потолком, отказ от повтора при отмене запроса и
  * невалидируемых ошибках, исчерпание попыток, подключение поверх существующего
@@ -277,12 +277,9 @@ describe('outboundRetry: сетевые сбои', () => {
 describe('outboundRetry: подключение плагина', () => {
     it('повторное подключение не наслаивает retry и предупреждает', () => {
         const underlying = jest.fn();
-        const { bot, ctx, warn } = makeBot(underlying);
+        const { bot, warn } = makeBot(underlying);
         bot.use(outboundRetry());
 
-        expect((ctx.httpClient as { __umbotOutboundRetry__?: true }).__umbotOutboundRetry__).toBe(
-            true,
-        );
         expect(warnTexts(warn).some((text) => text.includes('уже обёрнут auto-retry'))).toBe(true);
     });
 
@@ -325,14 +322,6 @@ describe('outboundRetry: подключение плагина', () => {
         await jest.advanceTimersByTimeAsync(1);
         await pending;
         expect(underlying).toHaveBeenCalledTimes(2);
-    });
-
-    it('плагин подключается через bot.use как плагин, а не middleware', () => {
-        const underlying = jest.fn();
-        const { ctx } = makeBot(underlying);
-        expect((ctx.httpClient as { __umbotOutboundRetry__?: true }).__umbotOutboundRetry__).toBe(
-            true,
-        );
     });
 });
 

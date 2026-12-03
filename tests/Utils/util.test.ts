@@ -226,13 +226,15 @@ describe('getFileInfoSync', () => {
         fs.writeFileSync(filePath, 'data');
         const result = getFileInfoSync(filePath);
         expect(result.success).toBe(true);
-        expect(result.data).toBeDefined();
+        // data — реальный fs.Stats с размером записанного файла.
+        expect(result.data).toMatchObject({ size: 4 });
     });
 
     it('возвращает success:false для несуществующего файла', () => {
         const result = getFileInfoSync(path.join(TMP_DIR, 'missing.txt'));
         expect(result.success).toBe(false);
-        expect(result.error).toBeDefined();
+        // Ошибка обёрнута в Error, а не потеряна/строкой.
+        expect(result.error).toBeInstanceOf(Error);
     });
 });
 
@@ -248,7 +250,8 @@ describe('freadSync', () => {
     it('возвращает ошибку для несуществующего файла', () => {
         const result = freadSync(path.join(TMP_DIR, 'missing.txt'));
         expect(result.success).toBe(false);
-        expect(result.error).toBeDefined();
+        // Ошибка обёрнута в Error, а не потеряна/строкой.
+        expect(result.error).toBeInstanceOf(Error);
     });
 });
 
@@ -270,7 +273,8 @@ describe('fwriteSync', () => {
     it('возвращает ошибку при записи в недопустимое место (синхр.)', () => {
         const result = fwriteSync(path.join(TMP_DIR, 'nonexistent', 'file.txt'), 'data');
         expect(result.success).toBe(false);
-        expect(result.error).toBeDefined();
+        // Ошибка обёрнута в Error, а не потеряна/строкой.
+        expect(result.error).toBeInstanceOf(Error);
     });
 });
 
@@ -286,7 +290,8 @@ describe('unlinkSync', () => {
     it('возвращает ошибку для несуществующего файла', () => {
         const result = unlinkSync(path.join(TMP_DIR, 'missing.txt'));
         expect(result.success).toBe(false);
-        expect(result.error).toBeDefined();
+        // Ошибка обёрнута в Error, а не потеряна/строкой.
+        expect(result.error).toBeInstanceOf(Error);
     });
 });
 
@@ -383,7 +388,7 @@ describe('mkdir (async)', () => {
         expect(fs.existsSync(newDir)).toBe(true);
     });
 
-    it('во��вращает ошибку при создании в недопустимом месте', async () => {
+    it('возвращает ошибку при создании в недопустимом месте', async () => {
         const result = await mkdir(path.join(TMP_DIR, 'nonexistent', 'deep'));
         expect(result.success).toBe(false);
     });
@@ -401,7 +406,8 @@ describe('fread (async)', () => {
     it('возвращает ошибку для несуществующего файла', async () => {
         const result = await fread(path.join(TMP_DIR, 'missing.txt'));
         expect(result.success).toBe(false);
-        expect(result.error).toBeDefined();
+        // Ошибка обёрнута в Error, а не потеряна/строкой.
+        expect(result.error).toBeInstanceOf(Error);
     });
 });
 
@@ -423,7 +429,8 @@ describe('fwrite (async)', () => {
     it('возвращает ошибку при записи в недопустимое место (асинхр.)', async () => {
         const result = await fwrite(path.join(TMP_DIR, 'nonexistent', 'file.txt'), 'data');
         expect(result.success).toBe(false);
-        expect(result.error).toBeDefined();
+        // Ошибка обёрнута в Error, а не потеряна/строкой.
+        expect(result.error).toBeInstanceOf(Error);
     });
 });
 
@@ -439,7 +446,8 @@ describe('unlink (async)', () => {
     it('возвращает ошибку для несуществующего файла', async () => {
         const result = await unlink(path.join(TMP_DIR, 'missing.txt'));
         expect(result.success).toBe(false);
-        expect(result.error).toBeDefined();
+        // Ошибка обёрнута в Error, а не потеряна/строкой.
+        expect(result.error).toBeInstanceOf(Error);
     });
 });
 

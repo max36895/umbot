@@ -22,6 +22,8 @@ You are an AI agent working with the umbot framework codebase. Your task is to m
    │ ├── utils/UserQueues.ts # INTERNAL. Per-user sequential execution of requests.
    │ ├── utils/PollingRunner.ts # INTERNAL. Long-polling loops for Telegram/VK/MAX.
    │ ├── utils/WebhookServer.ts # INTERNAL. Built-in HTTP webhook server (Bot.start/close).
+   │ ├── utils/WebhookDelivery.ts # INTERNAL. HTTP and serverless delivery, acknowledgements and deduplication.
+   │ ├── utils/PendingOperations.ts # INTERNAL. Shared drain of accepted deliveries and turns before shutdown.
    │ ├── utils/FormWizard.ts # INTERNAL. Multi-step forms engine (addForm/startForm).
    │ ├── utils/menu.ts # INTERNAL. Menu-from-screens factory (defineMenu).
    │ ├── utils/actions.ts # INTERNAL. Button-action factory (defineAction).

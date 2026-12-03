@@ -3,7 +3,7 @@ import { BaseBotController } from '../../src/controller';
 import { permissionGuard, permissionMap } from '../../src/middleware';
 
 /**
- * F10: permissionGuard — scoped-политика прав. Отказ не выполняет обработчик,
+ * permissionGuard — scoped-политика прав. Отказ не выполняет обработчик,
  * workspace scope не теряется, ошибки резолверов — fail-closed, карта
  * permissionMap одинаково работает для текста команды и callback-кнопки.
  */

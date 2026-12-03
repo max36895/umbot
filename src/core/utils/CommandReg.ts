@@ -418,10 +418,6 @@ export class CommandReg {
     #markDirty(): void {
         this.#commandsListDirty = true;
         this.#searchPlan = null;
-        // Один таймер на пачку регистраций: пересоздание setTimeout на каждый
-        // addCommand стоило ~270 нс/команда. План читает список команд в момент
-        // срабатывания, поэтому все регистрации до него попадут в план; команды
-        // после — взведут таймер заново.
         if (this.#planTimer) {
             return;
         }

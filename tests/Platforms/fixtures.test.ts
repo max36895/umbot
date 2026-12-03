@@ -400,13 +400,6 @@ describe('Marusia: фикстуры', () => {
         expect(controller.messageId).toBe(0);
     });
 
-    it('health-check ping → ответ pong телом вебхука', () => {
-        const { adapter } = setup();
-        const controller = new TestController(createContext());
-        adapter.setQueryData(fixture('marusia', 'ping') as never, controller);
-        expect(controller.platformOptions.sendInInit).toBeDefined();
-    });
-
     it('ответ собирается в формате Маруси (response.buttons)', async () => {
         const { adapter } = setup();
         const controller = new TestController(createContext());

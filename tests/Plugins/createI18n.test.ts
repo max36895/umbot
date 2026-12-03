@@ -1,5 +1,5 @@
 /**
- * F08: плагин локализации createI18n — каталоги, формы множественного числа,
+ * Плагин локализации createI18n — каталоги, формы множественного числа,
  * fallback локалей, подстановки и авто-перевод ответов: через слот plugins.i18n
  * (defaultLocale) и по локали запроса (getLocale, стадия afterHandler).
  */
@@ -82,8 +82,6 @@ describe('createI18n: перевод ключей', () => {
     });
 
     it('некорректная запись каталога не бросает — перевод возвращает ключ', () => {
-        // Плагин обещает «без исключений»: запись-объект без other раньше
-        // давала TypeError при подстановках, а беc count — undefined.
         const { i18n } = makeI18n({
             catalogs: {
                 ru: { broken: { one: 'одна' }, notEntry: 42 },
@@ -225,6 +223,47 @@ describe('createI18n: подстановки', () => {
 });
 
 describe('createI18n: авто-перевод ответов', () => {
+    it.each([
+        ['локаль по умолчанию', undefined],
+        ['локаль запроса', (): string => 'en'],
+    ] as const)('голосовой ответ звучит на языке текста (%s)', async (_label, getLocale) => {
+        const { bot } = makeI18n({
+            catalogs: catalog,
+            defaultLocale: 'en',
+            translateResponses: true,
+            ...(getLocale ? { getLocale } : {}),
+        });
+        bot.use(new AlisaAdapter());
+        bot.addCommand('profile', ['profile'], (_, ctx) => {
+            ctx.text = 'menu.profile';
+        });
+        try {
+            const result = (await bot.run(T_ALISA, alisaQuery('profile'))) as IAlisaWebhookResponse;
+            expect(result.response).toMatchObject({ text: 'Profile', tts: 'Profile' });
+        } finally {
+            await bot.close();
+        }
+    });
+
+    it('сохраняет явно заданный голосовой текст при переводе', async () => {
+        const { bot } = makeI18n({
+            catalogs: catalog,
+            defaultLocale: 'en',
+            translateResponses: true,
+        });
+        bot.use(new AlisaAdapter());
+        bot.addCommand('profile', ['profile'], (_, ctx) => {
+            ctx.text = 'menu.profile';
+            ctx.tts = 'Open your profile';
+        });
+        try {
+            const result = (await bot.run(T_ALISA, alisaQuery('profile'))) as IAlisaWebhookResponse;
+            expect(result.response).toMatchObject({ text: 'Profile', tts: 'Open your profile' });
+        } finally {
+            await bot.close();
+        }
+    });
+
     it('по умолчанию слот plugins.i18n не заполняется', () => {
         const { bot } = makeI18n({ catalogs: catalog, defaultLocale: 'ru' });
         expect(bot.getAppContext().plugins['i18n']).toBeUndefined();
@@ -238,21 +277,6 @@ describe('createI18n: авто-перевод ответов', () => {
             translateResponses: true,
         });
         expect(warns()).toEqual([]);
-    });
-
-    it('translateResponses ставит хук, переводящий текст по цепочке локалей', () => {
-        const { bot } = makeI18n({
-            catalogs: {
-                ru: { 'Начать игру': 'Начать игру' },
-                en: { 'Начать игру': 'Start the game' },
-            },
-            defaultLocale: 'ru',
-            fallbackLocale: 'en',
-            translateResponses: true,
-        });
-        const hook = bot.getAppContext().plugins['i18n'] as (key: string) => string;
-        // Текст как ключ: в ru совпадение — текст остаётся; en-версия — перевод.
-        expect(hook('Начать игру')).toBe('Начать игру');
     });
 
     it('авто-перевод применяется в конвейере ответа, а не только в BaseBotController', async () => {

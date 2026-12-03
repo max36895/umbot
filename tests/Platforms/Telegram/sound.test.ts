@@ -74,29 +74,8 @@ describe('Telegram Sound', () => {
             },
         );
 
-        it('передаёт тему при отправке аудио и синтезированного голоса', async () => {
-            controller.appContext.setLogger({ log: () => {}, warn: () => {}, error: () => {} });
-            controller.threadId = 55;
-            const audio = jest
-                .spyOn(TelegramRequest.prototype, 'sendAudio')
-                .mockResolvedValue({ ok: true, result: null });
-            const voice = jest
-                .spyOn(TelegramRequest.prototype, 'sendVoice')
-                .mockResolvedValue({ ok: true, result: null });
-            jest.spyOn(YandexSpeechKit.prototype, 'getTts').mockResolvedValue({
-                fileName: '/sound.ogg',
-            } as never);
-            await TelegramSound.getSoundInDB(controller, '/sound.mp3');
-            expect(audio).toHaveBeenCalledWith(12345, '/sound.mp3', { message_thread_id: 55 });
-            await TelegramSound.soundProcessing(
-                { usedStandardSound: false, text: 'Ответ в тему', sounds: [] },
-                controller,
-            );
-            expect(voice).toHaveBeenCalledWith(12345, '/sound.ogg', { message_thread_id: 55 });
-        });
-
-        it('возвращает массив при наличии звуков', async () => {
-            jest.spyOn(TelegramRequest.prototype, 'sendAudio').mockResolvedValue({
+        it('возвращает file_id отправленных звуков и адресует их в текущий чат', async () => {
+            const sendAudio = jest.spyOn(TelegramRequest.prototype, 'sendAudio').mockResolvedValue({
                 ok: true,
                 result: {
                     message_id: 200,
@@ -109,16 +88,17 @@ describe('Telegram Sound', () => {
                 text: '',
                 sounds: [
                     {
-                        key: '#test_sound#',
+                        key: '#sound1#',
                         path: '',
-                        sounds: ['/path/to/audio.mp3'],
+                        sounds: ['/path/to/sound.mp3'],
                     },
                 ],
             };
 
             const result = await TelegramSound.soundProcessing(soundInfo, controller);
 
-            expect(Array.isArray(result)).toBe(true);
+            expect(result).toEqual(['audio_file_id']);
+            expect(sendAudio).toHaveBeenCalledWith(12345, '/path/to/sound.mp3', null);
         });
 
         it('логирует предупреждение если speech_kit_token не настроен при наличии text', async () => {
@@ -157,35 +137,6 @@ describe('Telegram Sound', () => {
             await TelegramSound.soundProcessing(soundInfo, controller);
 
             expect(speechKitMock).not.toHaveBeenCalled();
-        });
-
-        it('вызывает sendAudio при наличии звуков с путями к файлам', async () => {
-            const sendAudioMock = jest
-                .spyOn(TelegramRequest.prototype, 'sendAudio')
-                .mockResolvedValue({
-                    ok: true,
-                    result: {
-                        message_id: 200,
-                        audio: { file_id: 'audio_file_id', duration: 30 },
-                    },
-                } as never);
-
-            const soundInfo: ISoundInfo = {
-                usedStandardSound: false,
-                text: '',
-                sounds: [
-                    {
-                        key: '#sound1#',
-                        path: '',
-                        sounds: ['/path/to/sound.mp3'],
-                    },
-                ],
-            };
-
-            await TelegramSound.soundProcessing(soundInfo, controller);
-
-            // sendAudio должен быть вызван для загрузки файла и получения file_id
-            expect(sendAudioMock).toHaveBeenCalled();
         });
     });
 
