@@ -1,4 +1,4 @@
-import { AppContext, Card } from '../../../src';
+import { AppContext, BaseBotController, Card } from '../../../src';
 import { SmartAppCard } from '../../../src/plugins';
 
 describe('SmartApp Card', () => {
@@ -8,10 +8,14 @@ describe('SmartApp Card', () => {
         const card = new Card(context);
         card.addImage('https://example.com/image.jpg', '', '', {
             title: 'Открыть',
-            payload: 'open',
+            // payload-строка намеренно: проверяется сериализация не-объектного payload.
+            payload: 'open' as unknown as object,
         });
 
-        const result = await card.getCards(SmartAppCard.cardProcessing);
+        const result = await card.getCards(
+            SmartAppCard.cardProcessing,
+            new BaseBotController(context),
+        );
         const item = result?.card?.cells?.[0];
 
         expect(item?.left?.texts?.title.text).toBe('Открыть');
@@ -30,7 +34,10 @@ describe('SmartApp Card', () => {
             url: 'https://example.com',
         });
 
-        const result = await card.getCards(SmartAppCard.cardProcessing);
+        const result = await card.getCards(
+            SmartAppCard.cardProcessing,
+            new BaseBotController(context),
+        );
         const cells = result?.card?.cells ?? [];
 
         expect(cells).not.toEqual(

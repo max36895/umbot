@@ -191,7 +191,12 @@ describe('i18n-docs: export → import → build', () => {
             '## Раздел два',
             'Текст.',
         ]);
-        const [title, link, heading, text] = Object.keys(pending);
+        const [title, link, heading, text] = Object.keys(pending) as [
+            string,
+            string,
+            string,
+            string,
+        ];
         run(
             'import',
             writeTranslation({
@@ -216,7 +221,7 @@ describe('i18n-docs: export → import → build', () => {
             readFileSync(join(root, 'i18n/en/pending.json'), 'utf8'),
         ) as Record<string, { ru: string }>;
         const textHash = Object.keys(pending).find(
-            (hash) => pending[hash].ru === 'Текст.',
+            (hash) => pending[hash]!.ru === 'Текст.',
         ) as string;
 
         expect(() => run('import', writeTranslation({ [textHash]: 'Текст.' }))).toThrow();

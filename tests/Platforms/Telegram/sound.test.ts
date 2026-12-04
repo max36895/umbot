@@ -89,7 +89,6 @@ describe('Telegram Sound', () => {
                 sounds: [
                     {
                         key: '#sound1#',
-                        path: '',
                         sounds: ['/path/to/sound.mp3'],
                     },
                 ],
@@ -172,7 +171,6 @@ describe('Telegram Sound', () => {
                 sounds: [
                     {
                         key: '#sound1#',
-                        path: '',
                         sounds: ['/path/to/sound.mp3'],
                     },
                 ],
@@ -195,7 +193,6 @@ describe('Telegram Sound', () => {
                 sounds: [
                     {
                         key: '#sound1#',
-                        path: '',
                         sounds: ['/path/to/sound.mp3'],
                     },
                 ],

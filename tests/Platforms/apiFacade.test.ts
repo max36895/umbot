@@ -351,14 +351,14 @@ describe('MAX-фасад: вложения и answerCallback', () => {
             expect(calls.length).toBe(3);
             // Последний вызов — POST messages с вложением и подписью
             // (текст и attachments на верхнем уровне тела).
-            const last = calls[calls.length - 1] as unknown[];
+            const last = calls[calls.length - 1] as [string, RequestInit];
             expect(String(last[0])).toContain('/messages');
-            const body = JSON.parse(String(last[1]?.body)) as {
+            const body = JSON.parse(String(last[1].body)) as {
                 attachments: { type: string; payload: { token: string } }[];
                 text: string;
             };
-            expect(body.attachments[0].type).toBe(expectedType);
-            expect(body.attachments[0].payload.token).toBe('tok-1');
+            expect(body.attachments[0]!.type).toBe(expectedType);
+            expect(body.attachments[0]!.payload.token).toBe('tok-1');
             expect(body.text).toBe('подпись');
         },
     );
@@ -426,9 +426,9 @@ describe('VK-фасад: caption у sendDocument', () => {
         await api.sendDocument('doc.pdf', { caption: 'ваш отчёт' });
         const calls = (global.fetch as jest.Mock).mock.calls;
         expect(calls.length).toBe(4);
-        const messagesCall = calls[calls.length - 1] as unknown[];
+        const messagesCall = calls[calls.length - 1] as [string, RequestInit];
         expect(String(messagesCall[0])).toContain('messages.send');
-        const body = new URLSearchParams(String(messagesCall[1]?.body));
+        const body = new URLSearchParams(String(messagesCall[1].body));
         // Пробел кодируется как '+', URLSearchParams декодирует обратно.
         expect(body.get('message')).toBe('ваш отчёт');
         expect(body.get('attachment')).toBe('doc5_10');

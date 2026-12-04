@@ -436,7 +436,7 @@ export function myMiddleware(options: { skip?: boolean } = {}) {
 
 При явно включённой диагностике `requestId()` переиспользует `ctx.traceId`.
 `appContext.lastRequestId` — последний выданный ID, для текущего запроса используйте
-`ctx.traceId` / `ctx.platformOptions.requestId`. Подписки и режимы — [Диагностика](diagnostics.md).
+`ctx.traceId` / `ctx.platformOptions.requestId`. Подписки и режимы — [Диагностика](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/diagnostics).
 
 Служебные события с `eventHandlersOnly` проходят через подписчиков `onTurn`, даже если
 для события нет `addEvent`. Команды, fallback, middleware и сохранение userData для таких

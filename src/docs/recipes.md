@@ -1259,4 +1259,4 @@ bot.addCommand('history', ['история'], async (_, ctx) => {
   одного `reply`.
 - Retrieval не встроен: найденные документы подмешивайте в `system` или сообщения контекста.
 
-Подробности — [История сообщений](message-history.md) и [LLM-коннектор](llm.md).
+Подробности — [История сообщений](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/message-history) и [LLM-коннектор](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/llm).

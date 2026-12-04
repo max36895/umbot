@@ -22,6 +22,7 @@ import {
     VkRequest,
     VkSound,
 } from '../../src/plugins';
+import type { ITelegramResult, IVKSendMessage } from '../../src/plugins';
 
 interface ICall {
     url: string;
@@ -64,7 +65,7 @@ describe('bot.send(): Telegram', () => {
     it('успешная отправка — ok', async () => {
         const { bot, calls } = setup(json({ ok: true, result: { message_id: 1 } }));
         await expect(bot.send('42', 'Привет', T_TELEGRAM)).resolves.toBe('ok');
-        expect(calls[0].url).toContain('/sendMessage');
+        expect(calls[0]!.url).toContain('/sendMessage');
     });
 
     it('ответ на вебхук: ошибка API не меняет тело ответа (ok), иначе Telegram повторит апдейт', async () => {
@@ -110,7 +111,7 @@ describe('bot.send(): Telegram', () => {
         });
         await expect(bot.send('42', 'Привет', T_TELEGRAM)).resolves.toBe('ok');
         expect(calls).toHaveLength(1);
-        expect(calls[0].url).toContain('/sendMessage');
+        expect(calls[0]!.url).toContain('/sendMessage');
     });
 
     it('контроллер с кнопками: клавиатура уходит, ошибка API — false', async () => {
@@ -119,7 +120,7 @@ describe('bot.send(): Telegram', () => {
         controller.text = 'Выберите';
         controller.buttons.addBtn('Да');
         await expect(bot.send('42', controller, T_TELEGRAM)).resolves.toBe(false);
-        expect(calls[0].body).toContain('reply_markup');
+        expect(calls[0]!.body).toContain('reply_markup');
     });
 
     it('флаг ошибки сбрасывается: повторная успешная отправка тем же контроллером — ok', async () => {
@@ -235,7 +236,7 @@ describe('bot.send(): Viber', () => {
         controller.requestObject = { event: 'conversation_started' };
         await expect(bot.send('u1', controller, T_VIBER)).resolves.toBe('ok');
         expect(calls.length).toBeGreaterThan(0);
-        expect(calls[0].body).toContain('Привет!');
+        expect(calls[0]!.body).toContain('Привет!');
     });
 });
 
@@ -453,7 +454,8 @@ describe('bot.send(): контроллер входящего запроса у�
         const adapter = bot.getAppContext().platforms[T_TELEGRAM]!;
         const sendMessage = jest
             .spyOn(TelegramRequest.prototype, 'sendMessage')
-            .mockResolvedValue({ message_id: 1 });
+            // Мок неполный: тест проверяет только аргументы вызова.
+            .mockResolvedValue({ message_id: 1 } as unknown as ITelegramResult);
         const ctx = new BaseBotController(bot.getAppContext());
         await adapter.setQueryData(
             {
@@ -485,7 +487,8 @@ describe('bot.send(): контроллер входящего запроса у�
         const adapter = bot.getAppContext().platforms[T_VK]!;
         const messagesSend = jest
             .spyOn(VkRequest.prototype, 'messagesSend')
-            .mockResolvedValue({ message_id: 1 });
+            // Мок неполный: тест проверяет только аргументы вызова.
+            .mockResolvedValue({ message_id: 1 } as unknown as IVKSendMessage);
         const ctx = new BaseBotController(bot.getAppContext());
         await adapter.setQueryData(
             {
@@ -540,7 +543,8 @@ describe('bot.send(): контроллер входящего запроса у�
         const adapter = bot.getAppContext().platforms[T_TELEGRAM]!;
         const sendMessage = jest
             .spyOn(TelegramRequest.prototype, 'sendMessage')
-            .mockResolvedValue({ message_id: 1 });
+            // Мок неполный: тест проверяет только аргументы вызова.
+            .mockResolvedValue({ message_id: 1 } as unknown as ITelegramResult);
         const sendPhoto = jest
             .spyOn(TelegramRequest.prototype, 'sendPhoto')
             .mockResolvedValue({ ok: true, result: null });

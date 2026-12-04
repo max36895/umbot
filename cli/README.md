@@ -396,7 +396,7 @@ npm start
     - Размещайте файлы в соответствующих директориях
     - Документируйте нестандартные решения
 
-Диапазон версии Mongo-драйвера согласован с umbot — см. [конфигурацию генератора](../src/docs/json-format.md).
+Диапазон версии Mongo-драйвера согласован с umbot — см. [конфигурацию генератора](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/json-format).
 
 В каркасе `umbot add platform` примеры `editMessage`/`deleteMessage` включаются вместе
 с `getSentMessageId`, импортом `IMessageRef` и приведённым рядом `#callApi`.

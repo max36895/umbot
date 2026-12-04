@@ -4,7 +4,7 @@
  */
 import { Bot, BotController } from '../../src';
 import { MaxAdapter, TelegramAdapter, VkAdapter, clearVkUserCache } from '../../src/plugins';
-import type { AppContext, IPlatformAdapter } from '../../src';
+import type { AppContext, TPlugin } from '../../src';
 
 interface ICall {
     url: string;
@@ -17,7 +17,7 @@ function json(body: unknown, status = 200): Response {
     return new Response(JSON.stringify(body), { status });
 }
 
-function setup(adapter: IPlatformAdapter, handler: THandler): { calls: ICall[]; errors: string[] } {
+function setup(adapter: TPlugin, handler: THandler): { calls: ICall[]; errors: string[] } {
     const calls: ICall[] = [];
     const errors: string[] = [];
     const bot = new Bot();

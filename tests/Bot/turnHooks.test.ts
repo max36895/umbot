@@ -1,5 +1,5 @@
 import { Bot, BotController, UsersData } from '../../src';
-import { T_ALISA, AlisaAdapter, FileAdapter } from '../../src/plugins';
+import { T_ALISA, AlisaAdapter, FileAdapter, type IAlisaWebhookResponse } from '../../src/plugins';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
 /**
@@ -50,9 +50,9 @@ class ThrowingController extends BotController {
     }
 }
 
-/** Адаптер, у которого падает формирование ответа. */
+/** Адаптер с синхронным throw из getContent: контракт допускает и такой отказ. */
 class FailingContentAdapter extends AlisaAdapter {
-    public getContent(): string | object {
+    public getContent(): Promise<IAlisaWebhookResponse> {
         throw new Error('content boom');
     }
 }
@@ -348,8 +348,12 @@ describe('хуки вокруг turn', () => {
     it('подписка во время turn действует со следующего запроса', async () => {
         const events: string[] = [];
         bot.onTurn({
-            beforeTurn: () => events.push('first:before'),
-            afterSave: () => events.push('first:save'),
+            beforeTurn: () => {
+                events.push('first:before');
+            },
+            afterSave: () => {
+                events.push('first:save');
+            },
         });
         let subscribed = false;
         bot.addCommand('hello', ['привет'], (_, ctx) => {
@@ -357,8 +361,12 @@ describe('хуки вокруг turn', () => {
             if (!subscribed) {
                 subscribed = true;
                 bot.onTurn({
-                    beforeTurn: () => events.push('late:before'),
-                    afterSave: () => events.push('late:save'),
+                    beforeTurn: () => {
+                        events.push('late:before');
+                    },
+                    afterSave: () => {
+                        events.push('late:save');
+                    },
                 });
             }
             ctx.text = 'Ответ';
@@ -381,8 +389,12 @@ describe('хуки вокруг turn', () => {
     it('отписка во время turn не обрывает текущий turn', async () => {
         const events: string[] = [];
         const off = bot.onTurn({
-            beforeTurn: () => events.push('before'),
-            afterSave: () => events.push('save'),
+            beforeTurn: () => {
+                events.push('before');
+            },
+            afterSave: () => {
+                events.push('save');
+            },
         });
         bot.addCommand('hello', ['привет'], (_, ctx) => {
             events.push('handler');

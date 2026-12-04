@@ -77,7 +77,11 @@ describe('ingress-хук адаптера', () => {
         const body = '{"legacy":true,"message":{"text":"байты","chat":{"id":1}}}';
         await bot.webhookHandle(createMockReq(body, { headers: { 'x-test-ingress': '1' } }), res);
         expect(adapter.ingressCalls).toHaveLength(1);
-        const request = adapter.ingressCalls[0] as { rawBodyBuffer: Buffer; rawBody: string };
+        const request = adapter.ingressCalls[0] as {
+            rawBodyBuffer: Buffer;
+            rawBody: string;
+            method: string;
+        };
         expect(request.rawBodyBuffer.toString('utf8')).toBe(body);
         expect(request.rawBody).toBe(body);
         expect(request.method).toBe('POST');
@@ -158,7 +162,8 @@ describe('ingress-хук адаптера', () => {
 
     it('async handleIngress вернул payload → pipeline без legacy-пути и без повторной верификации', async () => {
         const adapter = new IngressTestAdapter();
-        const contract: IPlatformAdapter = adapter;
+        /** Контракт с конкретным TQuery: хендлер ingress проверяется через интерфейс. */
+        const contract = adapter as unknown as IPlatformAdapter;
         contract.handleIngress = jest.fn(async () => ({
             query: { message: { text: 'async-payload', chat: { id: 1 } } },
         }));
@@ -182,7 +187,7 @@ describe('ingress-хук адаптера', () => {
     it('асинхронный null передаёт запрос следующему ingress без повторной проверки подписи', async () => {
         const first = new IngressTestAdapter();
         first.platformName = 'first';
-        const contract: IPlatformAdapter = first;
+        const contract = first as unknown as IPlatformAdapter;
         contract.handleIngress = jest.fn(async () => null);
         const second = new IngressTestAdapter();
         const verification = jest.spyOn(second, 'isCorrectQuery');
@@ -205,7 +210,10 @@ describe('ingress-хук адаптера', () => {
 
     it('исключение в handleIngress → 500, ответ отправлен', async () => {
         const adapter = new IngressTestAdapter();
-        jest.spyOn(adapter, 'handleIngress').mockRejectedValue(new Error('ingress boom'));
+        // Контракт допускает async handleIngress, у заглушки метод синхронный.
+        (adapter as unknown as IPlatformAdapter).handleIngress = jest.fn(async () => {
+            throw new Error('ingress boom');
+        });
         const bot = createBot(adapter);
         const res = createMockRes();
         await bot.webhookHandle(createMockReq('{}', { headers: { 'x-test-ingress': '1' } }), res);

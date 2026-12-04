@@ -703,9 +703,10 @@ describe('Bot', () => {
             bot.initBotController(TestBotController);
             bot.setAppConfig({ tokens: { telegram: { token: 'tok', webhookSecret: 'secret' } } });
             bot.use(new TelegramAdapter());
+            // Ответ API не читается: важно, что вызов не уходит в сеть и считается успешным.
             const callSpy = jest
                 .spyOn(TelegramRequest.prototype, 'call')
-                .mockResolvedValue(undefined);
+                .mockResolvedValue({ ok: true });
             const ok = await bot.webhookEvent(tgBody, {
                 'X-Telegram-Bot-Api-Secret-Token': 'secret',
             });

@@ -4,7 +4,7 @@
  * приложения. Ошибка `destroy()` логируется, но не отменяет очистку остальных
  * плагинов и закрытие БД.
  */
-import { Bot } from '../../src';
+import { Bot, type AppContext } from '../../src';
 import type { IPlugin, IPluginFn } from '../../src/core/interfaces/IBot';
 
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -81,7 +81,7 @@ describe('Bot: await destroy плагинов в close()', () => {
         bot.use(makePlugin('good', events));
         let dbClosed = false;
         bot.use({
-            init: (appContext) => {
+            init: (appContext: AppContext) => {
                 appContext.database.adapter = {
                     init: () => {},
                     destroy: async () => {
@@ -91,6 +91,7 @@ describe('Bot: await destroy плагинов в close()', () => {
                 // Соединение установлено — только тогда AppContext.close() закрывает БД.
                 appContext.database.isSendConnect = true;
             },
+            destroy: (): void => {},
         });
 
         await expect(bot.close()).resolves.toBeUndefined();

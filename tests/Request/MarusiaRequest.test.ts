@@ -93,8 +93,8 @@ describe('MarusiaRequest', () => {
     });
 
     it('should return null if no token is provided', async () => {
-        appContext.appConfig.tokens.marusia = { token: undefined };
-        appContext.appConfig.tokens.vk = { token: undefined };
+        appContext.appConfig.tokens.marusia = {};
+        appContext.appConfig.tokens.vk = {};
         const localMarusia = new MarusiaRequest(appContext);
 
         const result = await localMarusia.marusiaGetPictureUploadLink();
@@ -104,7 +104,7 @@ describe('MarusiaRequest', () => {
 
     it('не подставляет VK-токен, если токен Маруси не задан', async () => {
         // Раньше MarusiaRequest наследовал токен VK от родителя и слал его в API Маруси
-        appContext.appConfig.tokens.marusia = { token: undefined };
+        appContext.appConfig.tokens.marusia = {};
         appContext.appConfig.tokens.vk = { token: 'vk-secret-token' };
         const localMarusia = new MarusiaRequest(appContext);
 

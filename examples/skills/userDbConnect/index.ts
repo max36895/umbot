@@ -11,4 +11,13 @@ bot.use(new DBAdapter());
 bot.setAppConfig(skillDefaultConfig());
 bot.setPlatformParams(skillDefaultParam());
 bot.initBotController(StandardController);
+
+// Читаем данные, которые адаптер БД сохранил в прошлом запросе: этим
+// проверяется, что реализованы и запись, и чтение.
+bot.addCommand('saved', ['что сохранено'], (_, ctx) => {
+    const saved = ctx.userData.saved;
+    ctx.text = saved
+        ? `В базе: ${String(saved)}`
+        : 'В базе пока ничего нет — сначала выполните "сохрани ...".';
+});
 bot.test();

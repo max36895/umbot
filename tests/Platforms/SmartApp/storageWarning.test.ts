@@ -28,7 +28,7 @@ describe('SmartAppAdapter: предупреждение о дефолтном х
         // Сеть заблокирована: обращение к хранилищу возвращает пустые данные.
         sendSpy = jest
             .spyOn(Request.prototype, 'send')
-            .mockResolvedValue({ status: true, data: {}, err: undefined });
+            .mockResolvedValue({ status: true, data: {} });
     });
 
     afterEach(() => {

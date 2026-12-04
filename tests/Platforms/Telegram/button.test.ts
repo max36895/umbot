@@ -1,5 +1,13 @@
-import { AppContext } from '../../../src';
+import { AppContext, type IButtonType } from '../../../src';
 import { TelegramButton } from '../../../src/plugins';
+
+/**
+ * Частичные кнопки для buttonProcessing: адаптер читает только заданные поля,
+ * отсутствующие type/hide/options остаются undefined, как и в рантайме.
+ */
+function partialButtons(buttons: Partial<IButtonType>[]): IButtonType[] {
+    return buttons as IButtonType[];
+}
 
 describe('Telegram Button', () => {
     let appContext: AppContext;
@@ -15,7 +23,7 @@ describe('Telegram Button', () => {
     describe('buttonProcessing', () => {
         it('создаёт inline-кнопку с url', () => {
             const result = TelegramButton.buttonProcessing(
-                [{ title: 'Сайт', url: 'https://example.com' }],
+                partialButtons([{ title: 'Сайт', url: 'https://example.com' }]),
                 appContext,
             );
 
@@ -26,7 +34,7 @@ describe('Telegram Button', () => {
 
         it('создаёт inline-кнопку с callback_data', () => {
             const result = TelegramButton.buttonProcessing(
-                [{ title: 'Купить', payload: 'buy_item' }],
+                partialButtons([{ title: 'Купить', payload: 'buy_item' }]),
                 appContext,
             );
 
@@ -40,7 +48,9 @@ describe('Telegram Button', () => {
             // на payload других платформ не должен ронять валидную кнопку
             const bigPayload = 'x'.repeat(200);
             const result = TelegramButton.buttonProcessing(
-                [{ title: 'Сайт', url: 'https://example.com', payload: bigPayload }],
+                partialButtons([
+                    { title: 'Сайт', url: 'https://example.com', payload: bigPayload },
+                ]),
                 appContext,
             );
 
@@ -51,7 +61,7 @@ describe('Telegram Button', () => {
 
         it('создаёт inline-кнопку с JSON payload', () => {
             const result = TelegramButton.buttonProcessing(
-                [{ title: 'Действие', payload: { action: 'open', id: 5 } }],
+                partialButtons([{ title: 'Действие', payload: { action: 'open', id: 5 } }]),
                 appContext,
             );
 
@@ -64,7 +74,7 @@ describe('Telegram Button', () => {
 
         it('создаёт reply-кнопки', () => {
             const result = TelegramButton.buttonProcessing(
-                [{ title: 'Кнопка 1' }, { title: 'Кнопка 2' }],
+                partialButtons([{ title: 'Кнопка 1' }, { title: 'Кнопка 2' }]),
                 appContext,
             );
 
@@ -76,7 +86,9 @@ describe('Telegram Button', () => {
 
         it('создаёт reply-кнопку с request_contact', () => {
             const result = TelegramButton.buttonProcessing(
-                [{ title: 'Поделиться номером', options: { request_contact: true } }],
+                partialButtons([
+                    { title: 'Поделиться номером', options: { request_contact: true } },
+                ]),
                 appContext,
             );
 
@@ -88,7 +100,7 @@ describe('Telegram Button', () => {
 
         it('создаёт reply-кнопку с request_location', () => {
             const result = TelegramButton.buttonProcessing(
-                [{ title: 'Поделиться гео', options: { request_location: true } }],
+                partialButtons([{ title: 'Поделиться гео', options: { request_location: true } }]),
                 appContext,
             );
 
@@ -100,7 +112,7 @@ describe('Telegram Button', () => {
 
         it('options.inline: текстовая кнопка становится inline с текстом в callback_data', () => {
             const result = TelegramButton.buttonProcessing(
-                [{ title: 'Да', options: { inline: true } }],
+                partialButtons([{ title: 'Да', options: { inline: true } }]),
                 appContext,
             );
 
@@ -112,10 +124,10 @@ describe('Telegram Button', () => {
         it('options.inline: длинный текст (> 64 байт) передаётся токеном #t<n>', () => {
             const long = 'Очень длинная надпись на кнопке больше лимита';
             const result = TelegramButton.buttonProcessing(
-                [
+                partialButtons([
                     { title: 'Коротко', options: { inline: true } },
                     { title: long, options: { inline: true } },
-                ],
+                ]),
                 appContext,
             );
 
@@ -129,7 +141,10 @@ describe('Telegram Button', () => {
 
         it('смешанные кнопки: текстовые становятся inline, а не пропадают', () => {
             const result = TelegramButton.buttonProcessing(
-                [{ title: 'Купить', payload: { command: 'buy' } }, { title: 'Назад' }],
+                partialButtons([
+                    { title: 'Купить', payload: { command: 'buy' } },
+                    { title: 'Назад' },
+                ]),
                 appContext,
             );
 
@@ -143,7 +158,9 @@ describe('Telegram Button', () => {
 
         it('кнопка запроса контакта не становится inline даже с options.inline', () => {
             const result = TelegramButton.buttonProcessing(
-                [{ title: 'Номер', options: { request_contact: true, inline: true } }],
+                partialButtons([
+                    { title: 'Номер', options: { request_contact: true, inline: true } },
+                ]),
                 appContext,
             );
 
@@ -155,10 +172,10 @@ describe('Telegram Button', () => {
 
         it('текст, похожий на JSON или токен, передаётся токеном', () => {
             const result = TelegramButton.buttonProcessing(
-                [
+                partialButtons([
                     { title: '{"a":1}', options: { inline: true } },
                     { title: '#t5', options: { inline: true } },
-                ],
+                ]),
                 appContext,
             );
 
@@ -171,11 +188,11 @@ describe('Telegram Button', () => {
         });
 
         it('обрезает количество кнопок до 40', () => {
-            const manyButtons = Array.from({ length: 50 }, (_, i) => ({
+            const manyButtons: Partial<IButtonType>[] = Array.from({ length: 50 }, (_, i) => ({
                 title: `Кнопка ${i + 1}`,
             }));
 
-            const result = TelegramButton.buttonProcessing(manyButtons, appContext);
+            const result = TelegramButton.buttonProcessing(partialButtons(manyButtons), appContext);
 
             expect(result?.keyboard?.length).toBe(40);
         });
@@ -185,7 +202,7 @@ describe('Telegram Button', () => {
             const logWarn = jest.spyOn(appContext, 'logWarn').mockImplementation(() => {});
 
             const result = TelegramButton.buttonProcessing(
-                [{ title: 'Длинный', payload: longPayload }],
+                partialButtons([{ title: 'Длинный', payload: longPayload }]),
                 appContext,
             );
 
@@ -197,7 +214,7 @@ describe('Telegram Button', () => {
 
         it('не создаёт изменённый callback_data при многобайтном превышении', () => {
             const result = TelegramButton.buttonProcessing(
-                [{ title: 'Действие', payload: `${'a'.repeat(63)}😀` }],
+                partialButtons([{ title: 'Действие', payload: `${'a'.repeat(63)}😀` }]),
                 appContext,
             );
             expect(result).toBeNull();

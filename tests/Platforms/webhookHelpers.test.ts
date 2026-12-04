@@ -97,7 +97,7 @@ describe('pUtils: хелперы верификации вебхуков', () =>
         it('вложенный JSON payload остаётся строкой — раскодирует адаптер через JSON.parse', () => {
             const payload = JSON.stringify({ type: 'block_actions', actions: [] });
             const form = pUtils.parseFormBody(`payload=${encodeURIComponent(payload)}`);
-            expect(JSON.parse(form.payload)).toEqual({ type: 'block_actions', actions: [] });
+            expect(JSON.parse(form.payload!)).toEqual({ type: 'block_actions', actions: [] });
         });
 
         it('прототипно-опасные ключи пропускаются — подмена прототипа исключена', () => {

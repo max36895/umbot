@@ -6,7 +6,7 @@
  * а не от peer_id чата входящего запроса, чей контроллер переиспользовали.
  */
 import { BotController } from '../../../src';
-import { T_VK, VkRequest, VkSound } from '../../../src/plugins';
+import { T_VK, VkRequest, VkSound, type IVkUploadServer } from '../../../src/plugins';
 import { getPlatformRequestData } from '../../../src/plugins/platforms/Base/utils';
 
 class TestController extends BotController {
@@ -33,9 +33,10 @@ describe('VkSound', () => {
     describe('getSoundInDB', () => {
         it('протактивная отправка: загрузка голосового идёт от адресата send()', async () => {
             getPlatformRequestData<{ peerId?: number }>(controller, T_VK).peerId = 4242;
+            // Ответ не используется: тест проверяет аргументы загрузки.
             const docsGet = jest
                 .spyOn(VkRequest.prototype, 'docsGetMessagesUploadServer')
-                .mockResolvedValue({});
+                .mockResolvedValue({} as IVkUploadServer);
 
             controller.platformOptions.isProactive = true;
             await VkSound.getSoundInDB(controller, '/voice.ogg');

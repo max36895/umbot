@@ -109,12 +109,21 @@ export default class DBAdapter extends BaseDbAdapter {
      */
     _insert(insertData: IQuery): boolean | Promise<boolean> {
         if (insertData.data) {
+            const primaryKey = insertData.data[insertData.primaryKeyName as string] as string;
+            // Тот же запрет, что в _update/_remove: ключ приходит из данных
+            // пользователя и не должен подменять прототип хранилища.
+            if (
+                primaryKey === '__proto__' ||
+                primaryKey === 'constructor' ||
+                primaryKey === 'prototype'
+            ) {
+                return false;
+            }
             this._appContext.database.databaseInfo ??= {};
             this._appContext.database.databaseInfo[insertData.tableName] ??= {};
             // @ts-expect-error
-            this._appContext.database.databaseInfo[insertData.tableName][
-                insertData.data[insertData.primaryKeyName as string] as string
-            ] = insertData.data;
+            this._appContext.database.databaseInfo[insertData.tableName][primaryKey] =
+                insertData.data;
             return true;
         }
         return false;

@@ -11,6 +11,7 @@ import {
     MaxButton,
     VkSound,
     IViberContent,
+    type IMaxButton,
 } from '../../src/plugins';
 import { Preload } from '../../src/Preload';
 import { isRegex } from '../../src/utils/standard/RegExp';
@@ -118,7 +119,7 @@ describe('BotController: async-шаг и исключения', () => {
             }
         }
         bot.initBotController(StepController);
-        bot.addStep('stale', async () => false);
+        bot.addStep('stale', async (): Promise<false> => false);
         bot.addCommand('buy', ['купить'], (_t, ctx) => {
             ctx.text = 'Покупаем';
         });
@@ -245,7 +246,8 @@ describe('Мелкие контракты и утечки состояния', (
                 options: {},
             } as never,
         ]);
-        expect(res.buttons[0]?.[0]).toEqual({
+        const rows = res.buttons as IMaxButton[][];
+        expect(rows[0]?.[0]).toEqual({
             type: 'link',
             text: 'Купить',
             url: 'https://example.com',
@@ -352,7 +354,7 @@ describe('Контракты кнопок MAX по схеме SDK', () => {
             { title: 'Где я', options: { request_location: true, quick: true } } as never,
             { title: 'Апп', options: { web_app: 'app', contact_id: 7, quick: true } } as never,
         ]);
-        const [message, callback, geo, app] = res.buttons.map((row) => row[0]);
+        const [message, callback, geo, app] = (res.buttons as IMaxButton[][]).map((row) => row[0]);
         expect(message).toEqual({ type: 'message', text: 'Текст' });
         expect(callback).toEqual({
             type: 'callback',

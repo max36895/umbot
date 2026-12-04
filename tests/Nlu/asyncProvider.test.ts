@@ -1,4 +1,4 @@
-import { Bot, INlu } from '../../src';
+import { Bot, IBaseEntities, INlu } from '../../src';
 import { T_ALISA, AlisaAdapter } from '../../src/plugins';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
@@ -61,7 +61,7 @@ describe('асинхронный NLU-провайдер', () => {
             calls.push(args);
             return { ...(args[1] as INlu), entities: [{ type: 'provider', value: 'ok' }] };
         };
-        let seen: INlu | null = null;
+        let seen: INlu | undefined;
         bot.addCommand('hello', ['привет'], (_, ctx) => {
             seen = ctx.nlu.getNluValue();
             ctx.text = 'Ответ';
@@ -84,7 +84,7 @@ describe('асинхронный NLU-провайдер', () => {
             entities: [{ type: 'object', value: 'ok' }],
         }));
         bot.getAppContext().plugins.nlu = { getData };
-        let seen: INlu | null = null;
+        let seen: INlu | undefined;
         bot.addCommand('hello', ['привет'], (_, ctx) => {
             seen = ctx.nlu.getNluValue();
             ctx.text = 'Ответ';
@@ -105,11 +105,13 @@ describe('асинхронный NLU-провайдер', () => {
             return { ...(args[1] as INlu), entities: [{ type: 'async', value: 'ok' }] };
         };
         bot.use(async (ctx, next) => {
-            events.push(`middleware:${ctx.nlu.getNluValue().entities?.[0]?.type ?? 'none'}`);
+            const entities = ctx.nlu.getNluValue().entities as IBaseEntities[] | undefined;
+            events.push(`middleware:${entities?.[0]?.type ?? 'none'}`);
             await next();
         });
         bot.addCommand('hello', ['привет'], (_, ctx) => {
-            events.push(`command:${ctx.nlu.getNluValue().entities?.[0]?.type ?? 'none'}`);
+            const entities = ctx.nlu.getNluValue().entities as IBaseEntities[] | undefined;
+            events.push(`command:${entities?.[0]?.type ?? 'none'}`);
             ctx.text = 'Ответ';
         });
 
@@ -133,7 +135,7 @@ describe('асинхронный NLU-провайдер', () => {
                 // Провайдер никогда не ответит: turn должен завершиться по таймауту.
             });
         };
-        let seen: INlu | null = null;
+        let seen: INlu | undefined;
         bot.addCommand('hello', ['привет'], (_, ctx) => {
             seen = ctx.nlu.getNluValue();
             ctx.text = 'Ответ';
@@ -205,7 +207,7 @@ describe('асинхронный NLU-провайдер', () => {
         bot.getAppContext().plugins.nlu = async (): Promise<INlu> => {
             throw new Error('nlu down');
         };
-        let seen: INlu | null = null;
+        let seen: INlu | undefined;
         bot.addCommand('hello', ['привет'], (_, ctx) => {
             seen = ctx.nlu.getNluValue();
             ctx.text = 'Ответ';
@@ -223,7 +225,7 @@ describe('асинхронный NLU-провайдер', () => {
 
     it('не применяет async-результат не-INlu', async () => {
         bot.getAppContext().plugins.nlu = async (): Promise<INlu> => null as unknown as INlu;
-        let seen: INlu | null = null;
+        let seen: INlu | undefined;
         bot.addCommand('hello', ['привет'], (_, ctx) => {
             seen = ctx.nlu.getNluValue();
             ctx.text = 'Ответ';
@@ -239,7 +241,7 @@ describe('асинхронный NLU-провайдер', () => {
         // Синхронная ветка валидируется так же, как асинхронная: мусор вместо
         // INlu не должен попадать в контроллер и ломать поиск команд.
         bot.getAppContext().plugins.nlu = (): INlu => 'мусор' as unknown as INlu;
-        let seen: INlu | null = null;
+        let seen: INlu | undefined;
         bot.addCommand('hello', ['привет'], (_, ctx) => {
             seen = ctx.nlu.getNluValue();
             ctx.text = 'Ответ';
@@ -258,7 +260,7 @@ describe('асинхронный NLU-провайдер', () => {
         bot.getAppContext().plugins.nlu = (): INlu => {
             throw new Error('sync nlu');
         };
-        let seen: INlu | null = null;
+        let seen: INlu | undefined;
         bot.addCommand('hello', ['привет'], (_, ctx) => {
             seen = ctx.nlu.getNluValue();
             ctx.text = 'Ответ';
@@ -276,7 +278,7 @@ describe('асинхронный NLU-провайдер', () => {
             await new Promise((resolve) => setTimeout(resolve, 30));
             return { ...(args[1] as INlu), entities: [{ type: 'late', value: 'ok' }] };
         };
-        let seen: INlu | null = null;
+        let seen: INlu | undefined;
         bot.addCommand('hello', ['привет'], (_, ctx) => {
             seen = ctx.nlu.getNluValue();
             ctx.text = 'Ответ';
@@ -309,7 +311,7 @@ describe('асинхронный NLU-провайдер', () => {
     });
 
     it('без plugins.nlu запрос обрабатывается без NLU-провайдера', async () => {
-        let seen: INlu | null = null;
+        let seen: INlu | undefined;
         bot.addCommand('hello', ['привет'], (_, ctx) => {
             seen = ctx.nlu.getNluValue();
             ctx.text = 'Ответ';

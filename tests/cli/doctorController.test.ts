@@ -67,7 +67,8 @@ describe('umbot doctor', () => {
         const lines: string[] = [];
         const result = await runDoctor({
             cwd: dir,
-            offline: options.offline,
+            // exactOptionalPropertyTypes: необязательный offline передаём только заданным
+            ...(options.offline === undefined ? {} : { offline: options.offline }),
             fetchImpl,
             print: (line) => lines.push(line),
         });

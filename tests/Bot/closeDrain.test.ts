@@ -239,9 +239,9 @@ describe('close() дожидается принятых операций', () =>
         bot.setLogger({ error: () => {}, warn: () => {} });
         await bot.close();
         await expect(bot.run('acktest', {})).rejects.toThrow(/Bot закрывается/);
-        await expect(
-            bot.startPolling({ appType: 'acktest', adapter: new AckTestAdapter() }),
-        ).rejects.toThrow(/Bot закрывается/);
+        await expect(bot.startPolling({ platforms: ['acktest'] })).rejects.toThrow(
+            /Bot закрывается/,
+        );
     });
 
     it('close() идемпотентен: повторный вызов завершается без ошибок', async () => {

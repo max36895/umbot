@@ -15,7 +15,8 @@ describe('Сценарии стенда сравнения', () => {
         const instance = {};
         const setup = jest.fn(async () => {});
         const unused = jest.fn();
-        const participant = await stressParticipant(
+        // runner — JS без деклараций: возвращает участника с текущим инстансом.
+        const participant = (await stressParticipant(
             {
                 umbot: {},
                 competitors: [
@@ -24,7 +25,7 @@ describe('Сценарии стенда сравнения', () => {
                 ],
             },
             'selected',
-        );
+        )) as unknown as { currentInst: object };
         expect(unused).not.toHaveBeenCalled();
         expect(participant.currentInst).toBe(instance);
         expect(setup).toHaveBeenCalledWith(instance, {

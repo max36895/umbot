@@ -292,7 +292,7 @@ type THttpClient = (url: URL | RequestInfo, init?: RequestInit) => Promise<Respo
 сохраняя результат `status:false`. В исходящей операции ошибку представляет
 `outbound.failed`, чтобы не дублировать одно событие. Категории HTTP переиспользуют
 `platformErrorFromRequest`; семантические ошибки при HTTP 200 распознаёт
-платформенный клиент. Подробности — [Диагностика](diagnostics.md).
+платформенный клиент. Подробности — [Диагностика](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/diagnostics).
 
 ## Редиректы при загрузке вложений
 

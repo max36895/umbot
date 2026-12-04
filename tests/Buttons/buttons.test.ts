@@ -8,6 +8,7 @@ import {
     TelegramButton,
     ViberButton,
     VkButton,
+    type IVkButton,
 } from '../../src/plugins';
 import { getButton } from '../../src/components/button/Button';
 
@@ -474,7 +475,7 @@ describe('Buttons test', () => {
         expect(result).toEqual({
             inline_keyboard: [[{ text: 'Ссылка', url: 'https://example.com', style: 'primary' }]],
         });
-        expect(result!.inline_keyboard![0][0].style).toBe('primary');
+        expect(result!.inline_keyboard![0]![0]!.style).toBe('primary');
     });
 
     it('Get buttons Max', () => {
@@ -597,12 +598,12 @@ describe('Buttons test', () => {
         expect(result).toBeDefined();
         expect(result!.buttons.length).toBe(1);
 
-        // @ts-expect-error что-то с типизацией
-        const button = result?.buttons[0][0];
+        // buttons — union плоского массива и рядов; VK всегда отдаёт ряды.
+        const button = (result?.buttons as IVkButton[][] | undefined)?.[0]?.[0];
         // action.type должен остаться 'text', а не стать 'open_app'
-        expect(button.action.type).toBe(VkButton.VK_TYPE_TEXT);
+        expect(button!.action.type).toBe(VkButton.VK_TYPE_TEXT);
         // action.label должен остаться 'Текст', а не стать 'Hacked'
-        expect(button.action.label).toBe('Текст');
+        expect(button!.action.label).toBe('Текст');
     });
 
     it('VK does not mutate a universal button or leak foreign options', () => {

@@ -204,8 +204,8 @@ fs.writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify({
         };
         expect(args[args.indexOf('--entrypoint') + 1]).toBe('dist/cloud/index.handler');
         expect(files.sort()).toEqual(['dist', 'dist/cloud', 'dist/cloud/index.js', 'package.json']);
-        expect(fs.existsSync(args[args.indexOf('--source-path') + 1])).toBe(false);
-        const environment = args[args.indexOf('--environment') + 1];
+        expect(fs.existsSync(args[args.indexOf('--source-path') + 1]!)).toBe(false);
+        const environment = args[args.indexOf('--environment') + 1]!;
         const pairs = environment.split(',');
         expect(pairs).toContain('TELEGRAM_TOKEN=abc');
         expect(pairs).toContain('VK_TOKEN=quoted value');

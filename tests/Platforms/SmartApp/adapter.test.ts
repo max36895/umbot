@@ -1,6 +1,21 @@
 import { AppContext, BotController } from '../../../src';
 import { T_SMART_APP, SmartAppAdapter } from '../../../src/plugins';
-import type { ISberSmartAppWebhookRequest } from '../../../src/plugins';
+import type {
+    ISberSmartAppDeviceInfo,
+    ISberSmartAppResponsePayload,
+    ISberSmartAppWebhookRequest,
+    ISberSmartAppWebhookResponse,
+} from '../../../src/plugins';
+
+// payload объявлен как object | ISberSmartAppResponsePayload; в тестах это
+// всегда ANSWER_TO_USER — сужаем широкий тип контракта для чтения полей.
+const answerPayload = (response: ISberSmartAppWebhookResponse): ISberSmartAppResponsePayload =>
+    response.payload as ISberSmartAppResponsePayload;
+
+// В сценариях SERVER_ACTION/RATING_RESULT payload намеренно неполный
+// (нет message) и содержит поля без типа — правим его как запись.
+const rawPayload = (query: ISberSmartAppWebhookRequest): Record<string, unknown> =>
+    query.payload as unknown as Record<string, unknown>;
 
 class TestSmartAppController extends BotController {
     action(): void {
@@ -113,7 +128,9 @@ describe('SmartAppAdapter', () => {
 
         it('возвращает false для запроса без необходимых полей', () => {
             expect(
-                adapter.isPlatformOnQuery({ messageName: 'test' } as ISberSmartAppWebhookRequest),
+                adapter.isPlatformOnQuery({
+                    messageName: 'test',
+                } as unknown as ISberSmartAppWebhookRequest),
             ).toBe(false);
         });
     });
@@ -143,12 +160,11 @@ describe('SmartAppAdapter', () => {
             const query = makeSmartAppRequest({
                 messageName: 'SERVER_ACTION',
             });
-            (query.payload as Record<string, unknown>).server_action = {
+            rawPayload(query).server_action = {
                 action_id: 'umbot_action',
                 parameters: { orderId: 42 },
             };
-            delete (query.payload as Record<string, unknown>).message;
-
+            delete rawPayload(query).message;
             adapter.setQueryData(query, controller);
 
             expect(controller.payload).toEqual({ orderId: 42 });
@@ -159,11 +175,11 @@ describe('SmartAppAdapter', () => {
                 messageName: 'RUN_APP',
                 messageId: 0,
             });
-            (query.payload as Record<string, unknown>).server_action = {
+            rawPayload(query).server_action = {
                 action_id: 'start',
                 parameters: { source: 'deep_link' },
             };
-            delete (query.payload as Record<string, unknown>).message;
+            delete rawPayload(query).message;
 
             adapter.setQueryData(query, controller);
 
@@ -175,9 +191,9 @@ describe('SmartAppAdapter', () => {
             const query = makeSmartAppRequest({
                 messageName: 'RATING_RESULT',
             });
-            (query.payload as Record<string, unknown>).status_code = { code: 1 };
-            (query.payload as Record<string, unknown>).rating = { estimation: 5 };
-            delete (query.payload as Record<string, unknown>).message;
+            rawPayload(query).status_code = { code: 1 };
+            rawPayload(query).rating = { estimation: 5 };
+            delete rawPayload(query).message;
 
             adapter.setQueryData(query, controller);
 
@@ -188,7 +204,9 @@ describe('SmartAppAdapter', () => {
 
         it('устанавливает isScreen=true при отсутствии capabilities', () => {
             const query = makeSmartAppRequest();
-            query.payload!.device!.capabilities = {} as { screen: { available: boolean } };
+            // capabilities намеренно пустые: проверяем поведение при их отсутствии.
+            query.payload.device.capabilities =
+                {} as unknown as ISberSmartAppDeviceInfo['capabilities'];
 
             adapter.setQueryData(query, controller);
 
@@ -214,9 +232,10 @@ describe('SmartAppAdapter', () => {
             const result = adapter.getContent(controller);
 
             expect(result.messageName).toBe('ANSWER_TO_USER');
-            expect(result.payload?.pronounceText).toBe('Привет!');
-            expect(result.payload?.finished).toBe(false);
-            expect(result.payload?.auto_listening).toBe(true);
+            const payload = answerPayload(result);
+            expect(payload.pronounceText).toBe('Привет!');
+            expect(payload.finished).toBe(false);
+            expect(payload.auto_listening).toBe(true);
         });
 
         it('добавляет emotion при наличии', () => {
@@ -225,9 +244,9 @@ describe('SmartAppAdapter', () => {
             controller.text = 'Ответ';
             controller.emotion = 'joy';
 
-            const result = adapter.getContent(controller);
+            const payload = answerPayload(adapter.getContent(controller));
 
-            expect(result.payload?.emotion).toEqual({ emotionId: 'joy' });
+            expect(payload.emotion).toEqual({ emotionId: 'joy' });
         });
 
         it('добавляет TTS pronounceTextType как application/ssml', () => {
@@ -236,10 +255,10 @@ describe('SmartAppAdapter', () => {
             controller.text = 'Текст';
             controller.tts = '<speak>Озвучка</speak>';
 
-            const result = adapter.getContent(controller);
+            const payload = answerPayload(adapter.getContent(controller));
 
-            expect(result.payload?.pronounceText).toBe('<speak>Озвучка</speak>');
-            expect(result.payload?.pronounceTextType).toBe('application/ssml');
+            expect(payload.pronounceText).toBe('<speak>Озвучка</speak>');
+            expect(payload.pronounceTextType).toBe('application/ssml');
         });
 
         it('не помечает обычный текст со знаком «<» как SSML', () => {
@@ -250,9 +269,9 @@ describe('SmartAppAdapter', () => {
             controller.text = 'Текст';
             controller.tts = 'Если x < y, то заплатите меньше';
 
-            const result = adapter.getContent(controller);
+            const payload = answerPayload(adapter.getContent(controller));
 
-            expect(result.payload?.pronounceTextType).toBe('application/text');
+            expect(payload.pronounceTextType).toBe('application/text');
         });
 
         it('добавляет команду close_app при isEnd', () => {
@@ -261,11 +280,11 @@ describe('SmartAppAdapter', () => {
             controller.text = 'Пока';
             controller.isEnd = true;
 
-            const result = adapter.getContent(controller);
+            const payload = answerPayload(adapter.getContent(controller));
 
-            expect(result.payload?.finished).toBe(true);
-            expect(result.payload?.auto_listening).toBe(false);
-            expect(result.payload?.items).toEqual(
+            expect(payload.finished).toBe(true);
+            expect(payload.auto_listening).toBe(false);
+            expect(payload.items).toEqual(
                 expect.arrayContaining([
                     expect.objectContaining({ command: { type: 'close_app' } }),
                 ]),
@@ -278,9 +297,9 @@ describe('SmartAppAdapter', () => {
             controller.text = 'Выберите';
             controller.buttons.addBtn('Кнопка 1');
 
-            const result = adapter.getContent(controller);
+            const payload = answerPayload(adapter.getContent(controller));
 
-            expect(result.payload?.suggestions?.buttons).toEqual([
+            expect(payload.suggestions?.buttons).toEqual([
                 { title: 'Кнопка 1', actions: [{ text: 'Кнопка 1', type: 'text' }] },
             ]);
         });
@@ -290,11 +309,11 @@ describe('SmartAppAdapter', () => {
             controller.text = 'Начало #bell# конец';
             controller.sound.sounds = [{ key: '#bell#', sounds: ['bell'] }];
 
-            const result = adapter.getContent(controller);
+            const payload = answerPayload(adapter.getContent(controller));
 
-            expect(result.payload?.pronounceText).not.toContain('#bell#');
-            expect(result.payload?.pronounceText).toContain('Начало');
-            expect(result.payload?.pronounceText).toContain('конец');
+            expect(payload.pronounceText).not.toContain('#bell#');
+            expect(payload.pronounceText).toContain('Начало');
+            expect(payload.pronounceText).toContain('конец');
         });
     });
 

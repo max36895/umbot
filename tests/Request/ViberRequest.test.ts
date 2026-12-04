@@ -119,7 +119,7 @@ describe('ViberRequest', () => {
     });
 
     it('should not invent a visible Viber sender name', async () => {
-        delete appContext.appConfig.tokens.viber.sender;
+        delete appContext.appConfig.tokens.viber!.sender;
 
         await expect(viber.richMedia('user123', [{ Text: 'Card' }])).resolves.toBeNull();
 
@@ -134,7 +134,7 @@ describe('ViberRequest', () => {
 
         await viber.sendMessage('user123', 'BotName', 'x'.repeat(7001), {
             receiver: 'other-user',
-            sender: { name: 'Other Bot' },
+            sender: { name: 'Other Bot', avatar: '' },
             text: 'overridden',
             type: 'picture',
             min_api_version: '7',
@@ -341,7 +341,7 @@ describe('ViberRequest', () => {
     });
 
     it('should return null if no token provided', async () => {
-        appContext.appConfig.tokens.viber = { token: undefined };
+        appContext.appConfig.tokens.viber = {};
         const localViber = new ViberRequest(appContext);
         const result = await localViber.sendMessage('user123', 'Bot', 'Hi');
         expect(result).toBeNull();

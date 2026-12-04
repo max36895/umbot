@@ -1,4 +1,4 @@
-import { AppContext, Bot, BotController, isEventType } from '../../src';
+import { AppContext, Bot, BotController, isEventType, type TEventType } from '../../src';
 import {
     AlisaAdapter,
     BasePlatformAdapter,
@@ -11,7 +11,7 @@ import {
 } from '../../src/plugins';
 
 class TestController extends BotController {
-    action(): void {
+    action(_intentName: string | null): void {
         return;
     }
 }
@@ -106,7 +106,7 @@ describe('Событийный роутинг (bot.addEvent / controller.eventTy
         context.command.addCommand('ping', ['ping'], (_t, ctx) => {
             ctx.text = 'pong';
         });
-        context.command.addEvent('message', async () => false);
+        context.command.addEvent('message', async (): Promise<false> => false);
         const controller = new TestController(context);
         controller.eventType = 'message';
         controller.userCommand = 'ping';
@@ -189,7 +189,7 @@ describe('Событийный роутинг (bot.addEvent / controller.eventTy
     it('async-хендлер с false передаёт событие СЛЕДУЮЩЕМУ хендлеру, а не конвейеру', async () => {
         const context = createContext();
         const calls: string[] = [];
-        context.command.addEvent('photo', async () => {
+        context.command.addEvent('photo', async (): Promise<false> => {
             calls.push('first');
             return false;
         });
@@ -209,8 +209,8 @@ describe('Событийный роутинг (bot.addEvent / controller.eventTy
         context.command.addCommand('ping', ['ping'], (_t, ctx) => {
             ctx.text = 'pong';
         });
-        context.command.addEvent('message', async () => false);
-        context.command.addEvent('message', async () => false);
+        context.command.addEvent('message', async (): Promise<false> => false);
+        context.command.addEvent('message', async (): Promise<false> => false);
         const controller = new TestController(context);
         controller.eventType = 'message';
         controller.userCommand = 'ping';
@@ -221,7 +221,7 @@ describe('Событийный роутинг (bot.addEvent / controller.eventTy
     it('смешанная цепочка: async-false → sync-перехват', async () => {
         const context = createContext();
         const calls: string[] = [];
-        context.command.addEvent('callback', async () => {
+        context.command.addEvent('callback', async (): Promise<false> => {
             calls.push('async');
             return false;
         });
@@ -290,7 +290,7 @@ describe('Событийный роутинг (bot.addEvent / controller.eventTy
 
         class CustomPlatform extends MinimalPlatform {
             platformName = 'custom_platform';
-            supportedEvents: readonly string[] = ['message', 'photo'];
+            supportedEvents: readonly TEventType[] = ['message', 'photo'];
         }
         expect(new CustomPlatform().supportedEvents).toEqual(['message', 'photo']);
     });
@@ -351,7 +351,7 @@ describe('Bot.addEvent: валидация по supportedEvents подключё
     it('кастомная платформа с собственным supportedEvents закрывает валидацию', () => {
         class CustomPlatform extends BasePlatformAdapter {
             platformName = 'custom_platform';
-            supportedEvents: readonly string[] = ['message', 'sticker'];
+            supportedEvents: readonly TEventType[] = ['message', 'sticker'];
 
             isPlatformOnQuery(): boolean {
                 return false;

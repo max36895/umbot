@@ -45,7 +45,9 @@ describe('FileAdapter: сохранность данных при close/destroy'
         adapter._insert({
             tableName: 'UsersData',
             primaryKeyName: 'userId',
+            query: null,
             data: { userId: '42', score: 1 },
+            rules: [],
         });
 
         await adapter.close('UsersData');
@@ -58,7 +60,13 @@ describe('FileAdapter: сохранность данных при close/destroy'
             Array.from({ length: 20_000 }, (_, i) => [String(i + 1), { revision: 0 }]),
         );
         writeFileSync(join(dir, 'UsersData.json'), JSON.stringify(rows));
-        const query = { tableName: 'UsersData', primaryKeyName: 'id' };
+        const query = {
+            tableName: 'UsersData',
+            primaryKeyName: 'id',
+            query: null,
+            data: null,
+            rules: [],
+        };
         const first = adapter._select(query, { id: '1' }, true).data as { revision: number };
         const last = adapter._select(query, { id: '20000' }, true).data as { revision: number };
         const closed = adapter.close('UsersData');
@@ -94,7 +102,7 @@ describe('FileAdapter: сохранность данных при close/destroy'
         let started = false;
         const save = jest
             .spyOn(AppContext.prototype, 'saveFileData')
-            .mockImplementation(async function (fileName, data) {
+            .mockImplementation(async function (this: AppContext, fileName, data) {
                 started = true;
                 await gate;
                 return originalSave.call(this, fileName, data);
@@ -103,7 +111,9 @@ describe('FileAdapter: сохранность данных при close/destroy'
             adapter._insert({
                 tableName: 'UsersData',
                 primaryKeyName: 'userId',
+                query: null,
                 data: { userId: '42', score: 1 },
+                rules: [],
             });
             // Debounce-таймер отработал, а запись (tmp+rename) ещё в полёте.
             await jest.advanceTimersByTimeAsync(500);
@@ -128,7 +138,9 @@ describe('FileAdapter: сохранность данных при close/destroy'
         adapter._insert({
             tableName: 'UsersData',
             primaryKeyName: 'userId',
+            query: null,
             data: { userId: '42', score: 1 },
+            rules: [],
         });
         await adapter.close('UsersData');
 
@@ -146,7 +158,9 @@ describe('FileAdapter: сохранность данных при close/destroy'
         adapter._insert({
             tableName: 'UsersData',
             primaryKeyName: 'userId',
+            query: null,
             data: { userId: '7', visits: 3 },
+            rules: [],
         });
 
         await adapter.destroy();
@@ -184,7 +198,9 @@ describe('FileAdapter: сохранность данных при close/destroy'
             adapter._insert({
                 tableName: 'UsersData',
                 primaryKeyName: 'userId',
+                query: null,
                 data: { userId: '42', score: 1 },
+                rules: [],
             });
             // debounce-таймер срабатывает — запись уходит «в полёт».
             jest.advanceTimersByTime(1000);

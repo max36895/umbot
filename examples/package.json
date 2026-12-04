@@ -25,7 +25,19 @@
         "typed-errors": "node dist/skills/typed-errors/index.js",
         "json-logs": "node dist/skills/json-logs/index.js",
         "user-db": "node dist/skills/userDbConnect/index.js",
-        "llm-agent": "node dist/skills/llmAgent/index.js"
+        "llm-agent": "node dist/skills/llmAgent/index.js",
+        "command-args": "node dist/skills/commandArgs/index.js",
+        "menu": "node dist/skills/menu/index.js",
+        "i18n": "node dist/skills/i18n/index.js",
+        "pipeline": "node dist/skills/pipeline/index.js",
+        "broadcast": "node dist/skills/broadcast/index.js",
+        "attachments": "node dist/skills/attachments/index.js",
+        "webhook": "node dist/skills/webhook/index.js",
+        "navigation": "node dist/skills/navigation/index.js",
+        "middleware": "node dist/skills/middleware/index.js",
+        "retry": "node dist/skills/retry/index.js",
+        "concurrency": "node dist/skills/concurrency/index.js",
+        "testing": "node dist/skills/testing/index.js"
     },
     "repository": {
         "type": "git",

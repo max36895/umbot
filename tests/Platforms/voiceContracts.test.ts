@@ -332,7 +332,8 @@ describe('Голос в чатах: достаточно tts и speech_kit_token
         controller.tts = 'Победа!';
         const tts = jest.spyOn(YandexSpeechKit.prototype, 'getTts');
         expect(controller.isSoundInit()).toBe(false);
-        await adapter.getContent(controller).catch(() => undefined);
+        // getContent может вернуть значение синхронно — оборачиваем в Promise ради catch.
+        await Promise.resolve(adapter.getContent(controller)).catch(() => undefined);
         expect(tts).not.toHaveBeenCalled();
         tts.mockRestore();
     });

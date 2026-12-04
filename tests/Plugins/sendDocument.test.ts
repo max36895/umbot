@@ -9,7 +9,7 @@
 global.fetch = jest.fn();
 
 import { createHash } from 'node:crypto';
-import { Bot, BotController, BotUnsupportedError } from '../../src';
+import { BaseBotController, Bot, BotController, BotUnsupportedError } from '../../src';
 import type { IControllerApi, ITokenPlatform } from '../../src';
 import type { TOutgoingDocument } from '../../src/plugins';
 import { FileAdapter, makePlatformApi, sendDocument } from '../../src/plugins';
@@ -71,7 +71,7 @@ describe('sendDocument: исходящие документы', () => {
         bot.use(new FileAdapter());
         const appContext = bot.getAppContext();
         appContext.setAppConfig({ tokens });
-        const controller = new BotController(appContext);
+        const controller = new BaseBotController(appContext);
         controller.appType = platform;
         controller.userId = userId;
         controller.setApiFactory(makePlatformApi);

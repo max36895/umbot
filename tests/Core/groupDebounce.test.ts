@@ -26,7 +26,7 @@ describe('Дебаунс сборки групп регулярок', () => {
         for (let i = 0; i < 320; i++) {
             commandReg.addCommand(`cmd_${i}`, [new RegExp(`^zz_cmd_${i}_${BS}$`)], () => {});
         }
-        const hostName = [...commandReg.regexpGroup.keys()][0];
+        const hostName = [...commandReg.regexpGroup.keys()][0]!;
         const group = commandReg.regexpGroup.get(hostName);
         if (!group) {
             throw new Error('группа не создана');
@@ -37,11 +37,11 @@ describe('Дебаунс сборки групп регулярок', () => {
         if (!compiled) {
             throw new Error('компиляция не удалась');
         }
-        const lastMember = group.commands[group.commands.length - 1];
+        const lastMember = group.commands[group.commands.length - 1]!;
         const lastIdx = lastMember.slice('cmd_'.length);
         expect(compiled.test(`zz_cmd_${lastIdx}_42`)).toBe(true);
         // И не только последний: середина группы
-        const midMember = group.commands[Math.floor(group.commands.length / 2)];
+        const midMember = group.commands[Math.floor(group.commands.length / 2)]!;
         const midIdx = midMember.slice('cmd_'.length);
         expect(compiled.test(`zz_cmd_${midIdx}_7`)).toBe(true);
     });
@@ -52,13 +52,13 @@ describe('Дебаунс сборки групп регулярок', () => {
             commandReg.addCommand(`cmd_${i}`, [new RegExp(`^zz_cmd_${i}_${BS}$`)], () => {});
         }
         setTimeout(() => {
-            const hostName = [...commandReg.regexpGroup.keys()][0];
+            const hostName = [...commandReg.regexpGroup.keys()][0]!;
             const group = commandReg.regexpGroup.get(hostName);
             if (!group?.regExp || typeof group.regExp === 'string') {
                 done(new Error('таймер не подменил regExp объектом'));
                 return;
             }
-            const lastMember = group.commands[group.commands.length - 1];
+            const lastMember = group.commands[group.commands.length - 1]!;
             expect(group.regExp.test(`zz_cmd_${lastMember.slice(4)}_99`)).toBe(true);
             done();
         }, 60);
@@ -69,11 +69,11 @@ describe('Дебаунс сборки групп регулярок', () => {
         for (let i = 0; i < 320; i++) {
             commandReg.addCommand(`cmd_${i}`, [new RegExp(`^zz_cmd_${i}_${BS}$`)], () => {});
         }
-        const hostName = [...commandReg.regexpGroup.keys()][0];
+        const hostName = [...commandReg.regexpGroup.keys()][0]!;
         const group = commandReg.regexpGroup.get(hostName);
-        const before = getGroupRegExpCompiled(group);
+        const before = getGroupRegExpCompiled(group!);
         setTimeout(() => {
-            const after = getGroupRegExpCompiled(group);
+            const after = getGroupRegExpCompiled(group!);
             // Обе компиляции матчат одинаковые входы
             const probe = 'zz_cmd_305_11';
             expect(before?.test(probe)).toBe(true);

@@ -185,11 +185,15 @@ describe('MarusiaAdapter', () => {
 
         it('возвращает false для запроса без session и request', () => {
             const query = makeMarusiaRequest();
-            const queryObj = query as Record<string, unknown>;
+            const queryObj = query as unknown as Record<string, unknown>;
             delete queryObj.session;
             delete queryObj.request;
 
-            const result = adapter.setQueryData(queryObj as IMarusiaWebhookRequest, controller);
+            // Запрос намеренно битый: без session и request.
+            const result = adapter.setQueryData(
+                queryObj as unknown as IMarusiaWebhookRequest,
+                controller,
+            );
 
             expect(result).toBe(false);
             expect(controller.platformOptions.error).toBe(
@@ -280,9 +284,7 @@ describe('MarusiaAdapter', () => {
             controller.sound.sounds = [
                 {
                     key: 'S_AUDIO_GAME_WIN',
-                    path: '',
                     sounds: [],
-                    isStandard: true,
                 },
             ];
 

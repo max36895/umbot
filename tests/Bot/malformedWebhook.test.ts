@@ -6,7 +6,7 @@
  * Тест фиксирует контракт: битое тело или битые поля апдейта не дают HTTP 5xx —
  * на 5xx платформы ретраят доставку бесконечно.
  */
-import { Bot, BotController, IPlatformAdapter } from '../../src';
+import { Bot, BotController } from '../../src';
 import {
     AlisaAdapter,
     MarusiaAdapter,
@@ -32,7 +32,7 @@ function createBot(): Bot {
 }
 
 describe('Мусорное тело вебхука', () => {
-    const adapters: [string, () => IPlatformAdapter][] = [
+    const adapters = [
         ['Telegram', (): TelegramAdapter => new TelegramAdapter('tg-token')],
         ['VK', (): VkAdapter => new VkAdapter('vk-token')],
         ['MAX', (): MaxAdapter => new MaxAdapter('max-token')],
@@ -40,7 +40,7 @@ describe('Мусорное тело вебхука', () => {
         ['Alisa', (): AlisaAdapter => new AlisaAdapter()],
         ['Marusia', (): MarusiaAdapter => new MarusiaAdapter()],
         ['SmartApp', (): SmartAppAdapter => new SmartAppAdapter()],
-    ];
+    ] as const;
     it.each(adapters)('%s: битый JSON в теле → 400, не 5xx', async (_name, makeAdapter) => {
         const bot = createBot();
         bot.use(makeAdapter());

@@ -703,7 +703,7 @@ try {
 Для мониторинга рекомендуем явно включить диагностику, выбрав `trace:false`.
 При `identifiers:"hash"` задайте общий секрет `UMBOT_DIAGNOSTICS_SALT` от 32 байт
 через secret manager. Не сохраняйте его в репозитории; ротация меняет отпечатки.
-Условия завершения хуков и ограничения serverless — [Диагностика](diagnostics.md).
+Условия завершения хуков и ограничения serverless — [Диагностика](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/diagnostics).
 
 Версия драйвера Mongo в сгенерированном проекте согласована с umbot;
-подробности — [конфигурация БД генератора](json-format.md#база-данных).
+подробности — [конфигурация БД генератора](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/json-format#база-данных).

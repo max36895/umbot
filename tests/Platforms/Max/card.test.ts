@@ -1,5 +1,9 @@
-import { BotController } from '../../../src';
+import { BotController, IImageType } from '../../../src';
 import { T_MAX_APP, MaxCard, MaxRequest } from '../../../src/plugins';
+
+// Изображения в фикстурах намеренно неполные: адаптер читает только
+// imageToken/imageDir, остальные поля остаются undefined, как у реального объекта.
+const imagesOf = (images: Partial<IImageType>[]): IImageType[] => images as unknown as IImageType[];
 
 class TestController extends BotController {
     action(): void {
@@ -41,7 +45,7 @@ describe('Max Card', () => {
             const result = await MaxCard.cardProcessing(
                 {
                     usedGallery: false,
-                    images: [{ imageToken: 'https://example.com/img.jpg', desc: 'Фото' }],
+                    images: imagesOf([{ imageToken: 'https://example.com/img.jpg', desc: 'Фото' }]),
                     buttons: controller.buttons,
                     title: null,
                     description: null,
@@ -61,7 +65,7 @@ describe('Max Card', () => {
             const result = await MaxCard.cardProcessing(
                 {
                     usedGallery: false,
-                    images: [{ imageToken: 'local_token_123', desc: 'Фото' }],
+                    images: imagesOf([{ imageToken: 'local_token_123', desc: 'Фото' }]),
                     buttons: controller.buttons,
                     title: null,
                     description: null,
@@ -82,7 +86,7 @@ describe('Max Card', () => {
             const result = await MaxCard.cardProcessing(
                 {
                     usedGallery: false,
-                    images: [{ imageDir: '/local/path/img.jpg', desc: 'Локальное' }],
+                    images: imagesOf([{ imageDir: '/local/path/img.jpg', desc: 'Локальное' }]),
                     buttons: controller.buttons,
                     title: null,
                     description: null,
@@ -97,11 +101,11 @@ describe('Max Card', () => {
             const result = await MaxCard.cardProcessing(
                 {
                     usedGallery: true,
-                    images: [
+                    images: imagesOf([
                         { imageToken: 'token_1', desc: 'Фото 1' },
                         { imageToken: 'https://example.com/2.jpg', desc: 'Фото 2' },
                         { imageToken: 'token_3', desc: 'Фото 3' },
-                    ],
+                    ]),
                     buttons: controller.buttons,
                     title: null,
                     description: null,
@@ -120,10 +124,12 @@ describe('Max Card', () => {
         });
 
         it('ограничивает количество элементов до 12', async () => {
-            const images = Array.from({ length: 15 }, (_, i) => ({
-                imageToken: `token_${i}`,
-                desc: `Фото ${i + 1}`,
-            }));
+            const images = imagesOf(
+                Array.from({ length: 15 }, (_, i) => ({
+                    imageToken: `token_${i}`,
+                    desc: `Фото ${i + 1}`,
+                })),
+            );
 
             const result = await MaxCard.cardProcessing(
                 {
@@ -144,10 +150,10 @@ describe('Max Card', () => {
             const result = await MaxCard.cardProcessing(
                 {
                     usedGallery: true,
-                    images: [
+                    images: imagesOf([
                         { imageDir: '/local/1.jpg', desc: '1' },
                         { imageToken: 'remote_2', desc: '2' },
-                    ],
+                    ]),
                     buttons: controller.buttons,
                     title: null,
                     description: null,
@@ -165,11 +171,11 @@ describe('Max Card', () => {
             const result = await MaxCard.cardProcessing(
                 {
                     usedGallery: true,
-                    images: [
+                    images: imagesOf([
                         // Без imageToken и imageDir
-                        {} as { imageToken?: string; imageDir?: string; desc: string },
-                        {} as { imageToken?: string; imageDir?: string; desc: string },
-                    ],
+                        {},
+                        {},
+                    ]),
                     buttons: controller.buttons,
                     title: null,
                     description: null,

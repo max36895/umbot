@@ -147,7 +147,7 @@ describe('createLlmConnector', () => {
     });
 
     it('выполняет tool-цикл и возвращает финальный текст', async () => {
-        const execute = jest.fn(async () => ({ temp: 20 }));
+        const execute = jest.fn(async (_args: unknown) => ({ temp: 20 }));
         const tool: ILlmTool = {
             name: 'weather',
             description: 'Погода',
@@ -179,7 +179,7 @@ describe('createLlmConnector', () => {
     });
 
     it('не выполняет одинаковый tool call дважды в одном reply', async () => {
-        const execute = jest.fn(async () => 'ok');
+        const execute = jest.fn(async (_args: unknown) => 'ok');
         const tool: ILlmTool = { name: 'ping', execute };
         let call = 0;
         const provider: ILlmProvider = {

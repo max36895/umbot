@@ -4,6 +4,21 @@ import { main, generateEnv } from '../../cli/controllers/ConsoleController.js';
 import { utils } from '../../cli/utils.js';
 
 /**
+ * main() в CLI не типизирован (JS): TS вывел param из значения по умолчанию,
+ * где command/appName равны null. Обёртка описывает фактический контракт вызова.
+ */
+type CliMainParams = {
+    command?: string | null;
+    appName?: string | null;
+    mode?: string;
+    hostname?: string;
+    port?: number;
+    params?: Record<string, unknown>;
+};
+
+const runMain = main as (params: CliMainParams, argv: string[]) => Promise<void>;
+
+/**
  * Security-тесты CLI: права .env с секретами, предупреждение о пути проекта
  * вне текущего каталога и внятное сообщение при переполнении стека в from-flow.
  */
@@ -31,7 +46,7 @@ describe('CLI security: права .env', () => {
 
     itPosix('create с isEnv пишет .env с правами 0600 (секреты не читаемы другими)', async () => {
         const projectDir = path.join(tmpDir, 'env-mode-bot');
-        await main(
+        await runMain(
             {
                 command: 'create',
                 appName: 'env_mode_bot',
@@ -101,7 +116,7 @@ describe('CLI security: права .env', () => {
             }),
         );
         const projectDir = path.join(tmpDir, 'env-append-bot');
-        await main({ command: 'create' }, [
+        await runMain({ command: 'create' }, [
             'node',
             'umbot',
             'create',
@@ -147,7 +162,7 @@ describe('CLI security: предупреждение о params.path вне те�
         });
 
         try {
-            await main(
+            await runMain(
                 {
                     command: 'create',
                     appName: 'outside_bot',
@@ -174,7 +189,7 @@ describe('CLI security: предупреждение о params.path вне те�
     it('params.path внутри cwd не даёт предупреждения', async () => {
         const projectDir = path.join(tmpDir, 'inside-bot');
 
-        await main(
+        await runMain(
             {
                 command: 'create',
                 appName: 'inside_bot',
@@ -231,7 +246,7 @@ describe('CLI security: сообщение при переполнении ст�
         process.exitCode = 0;
 
         try {
-            await main({ command: 'create' }, [
+            await runMain({ command: 'create' }, [
                 'node',
                 'umbot',
                 'create',
@@ -281,7 +296,7 @@ describe('CLI security: симлинк/junction в params.path', () => {
         // Точка входа создаёт и каталог (mkdirSync), и .env: оба должны быть отклонены
         // проверкой непустоты через симлинк, как это делает прямой путь.
         await expect(
-            main(
+            runMain(
                 {
                     command: 'create',
                     appName: 'via_link_bot',

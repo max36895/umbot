@@ -32,7 +32,7 @@ describe('CommandReg: группировка all-RegExp слотов (isPattern 
         // Матч по группе находит правильную команду. До debounce-таймера
         // паттерн группы — строка; компиляция идёт через getGroupRegExpCompiled
         // (как в проде) и обязана вернуть полную группу (см. фикс дебаунса).
-        const hostName = [...commandReg.regexpGroup.keys()][0];
+        const hostName = [...commandReg.regexpGroup.keys()][0]!;
         const group = commandReg.regexpGroup.get(hostName);
         expect(group).toBeDefined();
         if (!group) {
@@ -47,7 +47,7 @@ describe('CommandReg: группировка all-RegExp слотов (isPattern 
         }
         // Паттерны всех членов группы вошли в компиляцию
         expect(group.commands.length).toBeGreaterThan(1);
-        const probe = group.commands[group.commands.length - 1];
+        const probe = group.commands[group.commands.length - 1]!;
         const m = compiled.exec(`zz_cmd_${probe.slice(4)}_777`);
         expect(m).not.toBeNull();
     });
@@ -59,7 +59,7 @@ describe('CommandReg: группировка all-RegExp слотов (isPattern 
         }
         // Хост группы обязан иметь isPattern=true, иначе #getCommand пойдёт
         // в индивидуальный матч вместо группового exec
-        const hostName = [...commandReg.regexpGroup.keys()][0];
+        const hostName = [...commandReg.regexpGroup.keys()][0]!;
         expect(commandReg.commands.get(hostName)?.isPattern).toBe(true);
     });
 

@@ -9,6 +9,7 @@ import {
     T_MAX_APP,
     T_TELEGRAM,
     TelegramAdapter,
+    type IAlisaWebhookResponse,
 } from '../../src/plugins';
 import {
     createMessageHistory,
@@ -69,8 +70,9 @@ class EditAdapter extends AlisaAdapter {
         return true;
     }
 
-    public getContent(): string {
-        return 'ok';
+    /** Транспорт Алисы не нужен: тест проверяет запись истории, а не формат ответа. */
+    public async getContent(): Promise<IAlisaWebhookResponse> {
+        return 'ok' as unknown as IAlisaWebhookResponse;
     }
 }
 
@@ -440,9 +442,10 @@ describe('createMessageHistory: автоматическая запись turn',
                 return true;
             }
 
-            public getContent(controller: BotController): string {
+            /** Транспорт Алисы не нужен: важна только пометка о недоставке. */
+            public async getContent(controller: BotController): Promise<IAlisaWebhookResponse> {
                 controller.platformOptions.sendFailed = true;
-                return 'ok';
+                return 'ok' as unknown as IAlisaWebhookResponse;
             }
         }
         bot.use(new ReplyFailedAdapter());
@@ -473,7 +476,7 @@ describe('createMessageHistory: автоматическая запись turn',
                 return true;
             }
 
-            public getContent(): string {
+            public getContent(): Promise<IAlisaWebhookResponse> {
                 throw new Error('content boom');
             }
         }

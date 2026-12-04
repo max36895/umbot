@@ -326,7 +326,7 @@ describe('bot.setCoordination: очередь разговоров', () => {
 
         expect(result).toBe('ok');
         expect(queue.contexts).toHaveLength(1);
-        const [context] = queue.contexts;
+        const context = queue.contexts[0]!;
         expect(context.mode).toBe('serial');
         expect(context.maxWait).toBe(1234);
         expect(context.maxQueue).toBe(7);
@@ -351,9 +351,9 @@ describe('bot.setCoordination: очередь разговоров', () => {
         await bot.run('voice-test', {});
 
         expect(queue.contexts).toHaveLength(1);
-        expect(queue.contexts[0].mode).toBe('wait');
+        expect(queue.contexts[0]!.mode).toBe('wait');
         // getResponseTimeout 3000, getProcessingTime 1000 → (3000 - 1000) / 2.
-        expect(queue.contexts[0].maxWait).toBe(1000);
+        expect(queue.contexts[0]!.maxWait).toBe(1000);
     });
 
     it('после первого запроса провайдеров менять нельзя', async () => {

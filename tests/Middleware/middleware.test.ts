@@ -1,12 +1,12 @@
 import { authGuard, requestId, maintenance, ipFilter } from '../../src/middleware';
-import { BotController } from '../../src/controller';
+import { BaseBotController, BotController } from '../../src/controller';
 import { AppContext } from '../../src/core';
 
 describe('middleware', () => {
     function makeCtx(): BotController {
         const appContext = new AppContext();
         appContext.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
-        return new BotController(appContext);
+        return new BaseBotController(appContext);
     }
     function makeNext(): { called: boolean; fn: () => Promise<void> } {
         const state = { called: false };
@@ -161,7 +161,7 @@ describe('middleware', () => {
         function makeCtxWithIp(ip: string | null): BotController {
             const appContext = new AppContext();
             appContext.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
-            const ctx = new BotController(appContext);
+            const ctx = new BaseBotController(appContext);
             if (ip) {
                 // IP заполняется фреймворком в webhookHandle из сокета HTTP-запроса
                 ctx.platformOptions.clientIp = ip;
@@ -260,7 +260,7 @@ describe('middleware', () => {
             const appContext = new AppContext();
             const warnSpy = jest.fn();
             appContext.setLogger({ log: () => {}, error: () => {}, warn: warnSpy });
-            const ctx = new BotController(appContext);
+            const ctx = new BaseBotController(appContext);
             const middleware = ipFilter({ whitelist: ['10.0.0.1'] });
             const next = makeNext();
 

@@ -1,4 +1,4 @@
-import { T_VIBER, ViberAdapter, IViberContent } from '../../../src/plugins';
+import { T_VIBER, ViberAdapter, IViberContent, type IViberUser } from '../../../src/plugins';
 import { AppContext, BotController, BaseBotController } from '../../../src/index';
 import { ViberRequest } from '../../../src/plugins/platforms/API';
 import { createHmac } from 'node:crypto';
@@ -158,7 +158,7 @@ describe('ViberAdapter', () => {
 
         it('не требует message_token для детекции (conversation_started без поля)', () => {
             const query = makeConversationStarted();
-            delete (query as Record<string, unknown>).message_token;
+            delete query.message_token;
             expect(adapter.isPlatformOnQuery(query)).toBe(true);
         });
 
@@ -413,7 +413,8 @@ describe('ViberAdapter', () => {
 
         it('использует VIBER_DEFAULT_API_VERSION при отсутствии api_version в запросе', async () => {
             const query = makeMessageEvent({
-                sender: { id: 'user-api', name: 'Тест' } as IViberContent['sender'],
+                // api_version нет намеренно: проверяется значение по умолчанию.
+                sender: { id: 'user-api', name: 'Тест' } as IViberUser,
             });
 
             await adapter.setQueryData(query, controller);
@@ -469,7 +470,7 @@ describe('ViberAdapter', () => {
             const customAdapter = new ViberAdapter('custom-token');
             customAdapter.init(appContext);
 
-            expect(appContext.appConfig.tokens.viber.token).toBe('custom-token');
+            expect(appContext.appConfig.tokens!.viber!.token).toBe('custom-token');
         });
 
         it('сохраняет viber_api_version в appConfig', () => {
@@ -478,7 +479,7 @@ describe('ViberAdapter', () => {
             } as Record<string, unknown>);
             customAdapter.init(appContext);
 
-            expect(appContext.appConfig.tokens.viber.api_version).toBe('10');
+            expect(appContext.appConfig.tokens!.viber!.api_version).toBe('10');
         });
 
         it('сохраняет viber_sender в appConfig', () => {
@@ -488,7 +489,7 @@ describe('ViberAdapter', () => {
             } as Record<string, unknown>);
             customAdapter.init(appContext);
 
-            expect(appContext.appConfig.tokens.viber.sender).toEqual(sender);
+            expect(appContext.appConfig.tokens!.viber!.sender).toEqual(sender);
         });
     });
 
@@ -504,7 +505,7 @@ describe('ViberAdapter', () => {
         };
 
         it('возвращает true при корректной HMAC-подписи', () => {
-            const token = appContext.appConfig.tokens[T_VIBER].token as string;
+            const token = appContext.appConfig.tokens![T_VIBER]!.token as string;
             const query = makeMessageEvent();
             const rawBody = JSON.stringify(query);
             const signature = sign(token, rawBody);
@@ -515,7 +516,7 @@ describe('ViberAdapter', () => {
         });
 
         it('возвращает true при строковом query (raw body)', () => {
-            const token = appContext.appConfig.tokens[T_VIBER].token as string;
+            const token = appContext.appConfig.tokens![T_VIBER]!.token as string;
             const rawBody = JSON.stringify(makeMessageEvent());
             const signature = sign(token, rawBody);
 
@@ -539,7 +540,7 @@ describe('ViberAdapter', () => {
         });
 
         it('возвращает false, если тело изменено после подписи (tampering)', () => {
-            const token = appContext.appConfig.tokens[T_VIBER].token as string;
+            const token = appContext.appConfig.tokens![T_VIBER]!.token as string;
             const original = makeMessageEvent();
             const originalBody = JSON.stringify(original);
             const signature = sign(token, originalBody);
@@ -571,7 +572,7 @@ describe('ViberAdapter', () => {
         });
 
         it('возвращает true если токен не задан (opt-out от проверки)', () => {
-            delete appContext.appConfig.tokens[T_VIBER].token;
+            delete appContext.appConfig.tokens![T_VIBER]!.token;
             const query = makeMessageEvent();
             // По семантике Base.isCorrectQuery — проверка skip-able, если токен не задан
             expect(adapter.isCorrectQuery(query)).toBe(true);

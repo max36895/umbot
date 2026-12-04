@@ -14,7 +14,7 @@ to keep conversation logic separate from its API.
 [Examples](https://github.com/max36895/umbot/tree/main/examples) ·
 [Issues](https://github.com/max36895/umbot/issues)
 
-For debugging and monitoring, we recommend explicitly enabling [request diagnostics](src/docs/diagnostics.md).
+For debugging and monitoring, we recommend explicitly enabling [request diagnostics](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/diagnostics).
 Diagnostics are disabled by default, including dev: `bot.setAppConfig({ diagnostics: { enabled: true, trace: false } })`.
 `onError`, `onSlowRequest`, and `onDiagnostic` provide request context; subscribing does not enable collection.
 
@@ -23,7 +23,7 @@ Optional message history and an LLM connector live in a separate entry point, `u
 
 ## Quick start
 
-Use **Node.js 22 or later** for the examples below. The framework itself supports Node.js 20.20.2 or later.
+Use **Node.js 20.20.2 or later** for the examples below — the same floor as the framework's `engines`.
 
 ### 1. Get a reply without a token
 

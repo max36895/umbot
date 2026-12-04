@@ -29,7 +29,7 @@ class TestBotController extends BotController {
         super();
     }
 
-    action(intentName: string | null, isCommand?: boolean) {
+    action(intentName: string | null, _isCommand?: boolean): void {
         switch (intentName) {
             case 'btn':
                 this.buttons.addBtn('1');
@@ -57,11 +57,10 @@ class TestBotController extends BotController {
         }
 
         this.text = 'test';
-        return 'test';
     }
 }
 
-function getContent(query: string, count = 0) {
+function getContent(query: string, count = 0): string {
     return JSON.stringify({
         meta: {
             locale: 'ru-Ru',
@@ -94,10 +93,12 @@ function getContent(query: string, count = 0) {
 }
 
 function median(values: number[]): number {
-    if (values.length === 0) return 0;
+    if (values.length === 0) {
+        return 0;
+    }
     const sorted = [...values].sort((a, b) => a - b);
     const mid = Math.floor(sorted.length / 2);
-    return sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+    return sorted.length % 2 !== 0 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
 }
 
 async function getPerformance(fn: () => Promise<void>, bot?: Bot): Promise<void> {

@@ -99,6 +99,7 @@ describe('AppContext: токены из process.env без настроенно�
         process.env.TELEGRAM_TOKEN = 'env-token';
         const bot = createBot();
         bot.setAppConfig({ tokens: { telegram: { token: 'explicit-token' } } });
+        // Перезаписываем только текст: остальные параметры остаются прежними.
         bot.setPlatformParams({ welcome_text: 'Привет' });
         expect(bot.getAppContext().appConfig.tokens.telegram?.token).toBe('explicit-token');
         delete process.env.TELEGRAM_TOKEN;
@@ -111,6 +112,7 @@ describe('AppContext: токены из process.env без настроенно�
             tokens: { telegram: { token: 'explicit-token' } },
             env: 'local',
         });
+        // Перезаписываем только текст: остальные параметры остаются прежними.
         bot.setPlatformParams({ welcome_text: 'Привет' });
         expect(bot.getAppContext().appConfig.tokens.telegram?.token).toBe('env-token');
         delete process.env.TELEGRAM_TOKEN;

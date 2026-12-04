@@ -59,6 +59,10 @@ export class DemoAdapter extends BasePlatformAdapter<IDemoQuery> {
         controller.originalUserCommand = query.text;
         controller.messageId = query.messageCount;
         controller.eventType = 'message';
+        // У демо-платформы нет реального API: ответ «доставлен» печатью в
+        // консоль, поэтому плагинам (история сообщений) его можно считать
+        // доставленным. В BotTest ядро по умолчанию ставит skipAutoReply=true.
+        controller.skipAutoReply = false;
         return true;
     }
 

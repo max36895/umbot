@@ -5,9 +5,15 @@
  * декларацию модуля проверяется компилятором в tests/Core/extensibleEventsFixture.
  */
 import { resolve } from 'node:path';
-import { ALL_EVENT_TYPES, Bot, BotController, isEventType } from '../../src';
+import { ALL_EVENT_TYPES, BaseBotController, Bot, BotController, isEventType } from '../../src';
+import type { TEventType } from '../../src';
 import { BasePlatformAdapter } from '../../src/plugins';
 import { expectProjectToTypeCheck } from '../helpers/typecheck';
+
+/** Кастомное событие стороннего адаптера: вне стандартного реестра регистрируется намеренно. */
+const LAB_EVENT = 'lab.reaction' as TEventType;
+/** Опечатка в имени события — тоже намеренно. */
+const LAB_EVENT_TYPO = 'photo.reactio' as TEventType;
 
 /** Порядок стандартных событий — контракт валидации (дифт роняет тест). */
 const STANDARD_EVENT_NAMES = [
@@ -33,7 +39,7 @@ const STANDARD_EVENT_NAMES = [
 /** Адаптер, выставляющий кастомное событие «lab.reaction» по payload-метке. */
 class LabAdapter extends BasePlatformAdapter {
     platformName = 'lab';
-    supportedEvents = ['message', 'lab.reaction'];
+    supportedEvents: readonly TEventType[] = ['message', LAB_EVENT];
 
     isPlatformOnQuery(query: object): boolean {
         return typeof query === 'object' && query !== null && 'lab' in query;
@@ -45,7 +51,7 @@ class LabAdapter extends BasePlatformAdapter {
             return false;
         }
         controller.userId = 'lab-user';
-        controller.eventType = source.lab.kind === 'reaction' ? 'lab.reaction' : 'message';
+        controller.eventType = source.lab.kind === 'reaction' ? LAB_EVENT : 'message';
         controller.userCommand = 'реакция';
         return true;
     }
@@ -78,13 +84,13 @@ describe('реестр событий', () => {
 
     it('событие, объявленное адаптером, регистрируется без предупреждений', () => {
         const { bot, warns } = makeLabBot();
-        bot.addEvent('lab.reaction', () => undefined);
+        bot.addEvent(LAB_EVENT, () => undefined);
         expect(warns()).toEqual([]);
     });
 
     it('имя, которое не знает ни ядро, ни адаптеры, предупреждает', () => {
         const { bot, warns } = makeLabBot();
-        bot.addEvent('photo.reactio', () => undefined);
+        bot.addEvent(LAB_EVENT_TYPO, () => undefined);
         expect(warns().some((text) => text.includes('не из стандартного перечня'))).toBe(true);
     });
 
@@ -100,14 +106,14 @@ describe('реестр событий', () => {
     it('обработчик кастомного события вызывается по controller.eventType', () => {
         const { bot } = makeLabBot();
         let fired = 0;
-        bot.addEvent('lab.reaction', () => {
+        bot.addEvent(LAB_EVENT, () => {
             fired += 1;
             return false; // перехватываем: команды не выполняются
         });
         // Тот же контекст, что и у бота: адаптер выставляет eventType,
         // конвейер вызывает зарегистрированный обработчик.
-        const controller = new BotController(bot.getAppContext());
-        controller.eventType = 'lab.reaction';
+        const controller = new BaseBotController(bot.getAppContext());
+        controller.eventType = LAB_EVENT;
         controller.userCommand = 'реакция';
         controller.run();
         expect(fired).toBe(1);

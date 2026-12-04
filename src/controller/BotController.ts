@@ -2491,7 +2491,7 @@ export abstract class BotController<
             if (!handler) {
                 continue;
             }
-            let res: void | string | Promise<void | string> | false;
+            let res: void | false | string | Promise<void | false | string>;
             try {
                 res = handler(this);
             } catch (error) {

@@ -195,7 +195,13 @@ describe('bot.defineAction', () => {
             action: 'vote',
             n: 3,
         });
-        expect(await answer(bot, press(vote.payload({ command: 'menu', n: 3 })))).toBe('voted');
+        // Данные без action намеренно: маршрут действия подставляет сам payload.
+        const spoofed = { command: 'menu', n: 3 } as unknown as {
+            command: string;
+            action: string;
+            n: number;
+        };
+        expect(await answer(bot, press(vote.payload(spoofed)))).toBe('voted');
         expect(received).toEqual({ n: 3 });
         expect(menuRan).toBe(false);
         expect(warns.some((w) => w.includes('"command"') && w.includes('vote'))).toBe(true);

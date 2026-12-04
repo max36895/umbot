@@ -4,7 +4,7 @@
  * который адаптер извлекает из ответа API (getSentMessageId); неподдерживаемая
  * операция бросает BotUnsupportedError — молчаливого успеха нет.
  */
-import { Bot, BaseBotController, BotController, BotUnsupportedError } from '../../src';
+import { Bot, BaseBotController, BotController, BotUnsupportedError, IImageType } from '../../src';
 import { MarusiaAdapter, T_MARUSIA, T_TELEGRAM, TelegramAdapter } from '../../src/plugins';
 import { getMessageAddressParams } from '../../src/plugins/platforms/Telegram/utils';
 
@@ -85,8 +85,8 @@ describe('bot.sendTo(): Telegram', () => {
         bot.use(new TelegramAdapter('1:t'));
         const ref = await bot.sendTo({ platform: T_TELEGRAM, chatId: -1001 }, 'Напоминание');
         expect(ref).toEqual({ platform: T_TELEGRAM, chatId: -1001, messageId: 777 });
-        const body = JSON.parse(calls[0].body) as { chat_id: number; text: string };
-        expect(calls[0].url).toContain('/sendMessage');
+        const body = JSON.parse(calls[0]!.body) as { chat_id: number; text: string };
+        expect(calls[0]!.url).toContain('/sendMessage');
         expect(body.chat_id).toBe(-1001);
         expect(body.text).toBe('Напоминание');
     });
@@ -99,7 +99,7 @@ describe('bot.sendTo(): Telegram', () => {
                 { platform: T_TELEGRAM, chatId: -1001, threadId },
                 'В тему',
             );
-            expect(JSON.parse(calls[0].body)).toMatchObject({
+            expect(JSON.parse(calls[0]!.body)).toMatchObject({
                 chat_id: -1001,
                 message_thread_id: 55,
             });
@@ -117,7 +117,7 @@ describe('bot.sendTo(): Telegram', () => {
         controller.threadId = 55;
         try {
             const ref = await bot.sendTo({ platform: T_TELEGRAM, chatId: -1002 }, controller);
-            expect(JSON.parse(calls[0].body)).not.toHaveProperty('message_thread_id');
+            expect(JSON.parse(calls[0]!.body)).not.toHaveProperty('message_thread_id');
             expect(ref).not.toHaveProperty('threadId');
         } finally {
             await bot.close();
@@ -130,7 +130,11 @@ describe('bot.sendTo(): Telegram', () => {
         const controller = new BaseBotController(bot.getAppContext());
         controller.text = 'Фото в тему';
         for (let i = 0; i < count; i++) {
-            controller.card.images.push({ imageToken: `cached_photo_${i}`, desc: 'Фото' });
+            // imageDir не задан намеренно: адаптер использует imageToken.
+            controller.card.images.push({
+                imageToken: `cached_photo_${i}`,
+                desc: 'Фото',
+            } as unknown as IImageType);
         }
         controller.card.isOne = count === 1;
         try {
@@ -157,12 +161,16 @@ describe('bot.sendTo(): Telegram', () => {
         const { bot, calls } = makeBot(json(tgSendMessageResult));
         bot.use(new TelegramAdapter('fake'));
         const controller = new BaseBotController(bot.getAppContext());
-        controller.card.images.push({ imageToken: 'cached_photo', desc: 'Фото' });
+        // imageDir не задан намеренно: адаптер использует imageToken.
+        controller.card.images.push({
+            imageToken: 'cached_photo',
+            desc: 'Фото',
+        } as unknown as IImageType);
         try {
             expect(
                 await bot.sendTo({ platform: T_TELEGRAM, userId: 42, chatId: -1001 }, controller),
             ).toMatchObject({ messageId: 777, chatId: -1001 });
-            expect(JSON.parse(calls[0].body).chat_id).toBe(-1001);
+            expect(JSON.parse(calls[0]!.body).chat_id).toBe(-1001);
         } finally {
             await bot.close();
         }
@@ -205,7 +213,7 @@ describe('bot.sendTo(): Telegram', () => {
             'В группу',
         );
         expect(ref?.chatId).toBe(-1001);
-        const body = JSON.parse(calls[0].body) as { chat_id: number };
+        const body = JSON.parse(calls[0]!.body) as { chat_id: number };
         expect(body.chat_id).toBe(-1001);
     });
 
@@ -215,7 +223,7 @@ describe('bot.sendTo(): Telegram', () => {
         const source = { platform: T_TELEGRAM, chatId: -1001, messageId: 42 } as const;
         const ref = await bot.replyTo(source, 'Ответ в тред');
         expect(ref?.messageId).toBe(777);
-        const body = JSON.parse(calls[0].body) as { reply_parameters: string };
+        const body = JSON.parse(calls[0]!.body) as { reply_parameters: string };
         expect(JSON.parse(body.reply_parameters)).toEqual({ message_id: 42 });
     });
 
@@ -227,7 +235,7 @@ describe('bot.sendTo(): Telegram', () => {
             { text: 'Меню', buttons: ['Открыть'] },
         );
         expect(ref?.messageId).toBe(777);
-        const body = JSON.parse(calls[0].body) as { text: string; reply_markup: string };
+        const body = JSON.parse(calls[0]!.body) as { text: string; reply_markup: string };
         expect(body.text).toBe('Меню');
         expect(body.reply_markup).toContain('Открыть');
     });
@@ -251,13 +259,13 @@ describe('bot.editMessage(): Telegram', () => {
             { text: 'Готово', buttons: ['Заново'] },
         );
         expect(ref?.messageId).toBe(42);
-        const body = JSON.parse(calls[0].body) as {
+        const body = JSON.parse(calls[0]!.body) as {
             text: string;
             message_id: number;
             chat_id: number;
             reply_markup: string;
         };
-        expect(calls[0].url).toContain('/editMessageText');
+        expect(calls[0]!.url).toContain('/editMessageText');
         expect(body.chat_id).toBe(-1001);
         expect(body.message_id).toBe(42);
         expect(body.text).toBe('Готово');
@@ -282,8 +290,8 @@ describe('bot.deleteMessage(): Telegram', () => {
         await expect(
             bot.deleteMessage({ platform: T_TELEGRAM, chatId: -1001, messageId: 42 }),
         ).resolves.toBe(true);
-        const body = JSON.parse(calls[0].body) as { message_id: number; chat_id: number };
-        expect(calls[0].url).toContain('/deleteMessage');
+        const body = JSON.parse(calls[0]!.body) as { message_id: number; chat_id: number };
+        expect(calls[0]!.url).toContain('/deleteMessage');
         expect(body.chat_id).toBe(-1001);
         expect(body.message_id).toBe(42);
     });

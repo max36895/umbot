@@ -227,7 +227,7 @@ describe('VkRequest', () => {
     });
 
     it('should return null if no token', async () => {
-        appContext.appConfig.tokens.vk = { token: undefined };
+        appContext.appConfig.tokens.vk = {};
         const localVk = new VkRequest(appContext);
         const result = await localVk.messagesSend(12345, 'Hi');
         expect(result).toBeNull();

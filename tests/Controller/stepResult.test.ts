@@ -7,8 +7,8 @@
  * 2. Если шагу соответствовало несколько NLU-интентов, выбирался последний
  *    совпавший шаг; теперь — первый.
  */
-import { Bot, BaseBotController, T_ALISA } from '../../src';
-import { AlisaAdapter, IAlisaWebhookResponse } from '../../src/plugins';
+import { Bot, BaseBotController } from '../../src';
+import { AlisaAdapter, IAlisaWebhookResponse, T_ALISA } from '../../src/plugins';
 
 const request = (intents?: Record<string, unknown>, stateStep?: string): string =>
     JSON.stringify({

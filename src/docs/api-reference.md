@@ -145,7 +145,7 @@ Slack и подобных) обрабатывается только ingress-п�
 `(controller, commandName) => boolean | Promise<boolean>` и возвращает `() => void` для отписки.
 Команда определяется один раз; проверка предшествует callback и `action()`.
 Отказ или ошибка останавливают обработку без fallback. Синхронная проверка не создаёт промис.
-Полный контракт и готовая политика `commandPermissionGuard` — [middleware](middleware.md#проверки-перед-командами-beforecommand).
+Полный контракт и готовая политика `commandPermissionGuard` — [middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware#проверки-перед-командами-beforecommand).
 
 #### Хуки вокруг turn: `onTurn`
 
@@ -168,7 +168,7 @@ const off = bot.onTurn({
 `beforeTurn → afterHandler(skipped) → afterResponse('ok') → afterSave(skipped)`.
 
 Контекст содержит `stage`, `controller`, `platform`, `conversationKey` и `durationMs`; поля `outcome`, `error`,
-`content` зависят от стадии. Подробное описание гарантий и порядка — в [middleware.md](middleware.md#хуки-вокруг-всего-turn).
+`content` зависят от стадии. Подробное описание гарантий и порядка — в [middleware.md](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware#хуки-вокруг-всего-turn).
 
 #### Сообщения вне ответа: `send`, `broadcast`, `connect`
 
@@ -1811,7 +1811,7 @@ interface IPluginFn {
 `downloadAttachmentFile(appContext, url, options?, requestInit?)` использует ту же политику:
 исходный host:port по умолчанию, явный список целей CDN, не более трёх переходов, общий
 тайм-аут, без понижения HTTPS. Telegram-файлы и URL исходящих документов не следуют
-редиректам. [Полный контракт](http-client.md#редиректы-при-загрузке-вложений).
+редиректам. [Полный контракт](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/http-client#редиректы-при-загрузке-вложений).
 
 ## Диагностика
 
@@ -1822,7 +1822,7 @@ interface IPluginFn {
 
 `BotController.diagnostics: IRequestDiagnostics | null` — безопасный снимок;
 `traceId: string | null` — ленивый ID. Снимок содержит `toLogMeta()` и
-`reportError(stage, error)`. Типы событий и полный контракт — [Диагностика](diagnostics.md).
+`reportError(stage, error)`. Типы событий и полный контракт — [Диагностика](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/diagnostics).
 
 ## Метрики
 

@@ -16,10 +16,18 @@ function createContext(): AppContext {
     return context;
 }
 
+/**
+ * Частичная кнопка: buttonProcessing читает только заданные поля,
+ * отсутствующие type/payload/hide остаются undefined, как и в рантайме.
+ */
+function asButton(button: Partial<IButtonType>): IButtonType {
+    return button as IButtonType;
+}
+
 describe('Viber buttonProcessing: кнопка без options', () => {
     it('собирает reply-кнопку без options корректно', () => {
         const context = createContext();
-        const manualButton = { title: 'Продолжить' } as IButtonType;
+        const manualButton = asButton({ title: 'Продолжить' });
 
         const keyboard = buttonProcessing([manualButton], context);
 
@@ -32,10 +40,10 @@ describe('Viber buttonProcessing: кнопка без options', () => {
 
     it('link-кнопка без options не падает и открывает url', () => {
         const context = createContext();
-        const manualButton = {
+        const manualButton = asButton({
             title: 'Открыть сайт',
             url: 'https://example.com',
-        } as IButtonType;
+        });
 
         const keyboard = buttonProcessing([manualButton], context);
 
@@ -47,10 +55,10 @@ describe('Viber buttonProcessing: кнопка без options', () => {
 
     it('request_contact из options по-прежнему работает', () => {
         const context = createContext();
-        const button = {
+        const button = asButton({
             title: 'Поделиться телефоном',
             options: { request_contact: true },
-        } as IButtonType;
+        });
 
         const keyboard = buttonProcessing([button], context);
 
@@ -60,10 +68,10 @@ describe('Viber buttonProcessing: кнопка без options', () => {
 
     it('options с platform-полями (Columns/TextSize) переносятся как раньше', () => {
         const context = createContext();
-        const button = {
+        const button = asButton({
             title: 'Стилизованная',
             options: { Columns: 3, TextSize: 'large' },
-        } as IButtonType;
+        });
 
         const keyboard = buttonProcessing([button], context);
 

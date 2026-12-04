@@ -16,12 +16,11 @@ import {
     IQuery,
     ImageTokens,
     SoundTokens,
-    T_ALISA,
     UsersData,
 } from '../../src';
 import { DocumentTokens } from '../../src/models/DocumentTokens';
 import { MESSAGE_HISTORY_TABLE } from '../../src/extPlugins';
-import { AlisaAdapter, FileAdapter, MongoAdapter } from '../../src/plugins';
+import { AlisaAdapter, FileAdapter, MongoAdapter, T_ALISA } from '../../src/plugins';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
 const request = (id: number): string =>
@@ -71,14 +70,17 @@ describe('Bot: ensureSchema после подключения', () => {
         public calls = 0;
         public result: boolean | Error = true;
 
-        async ensureSchema(tables: readonly IDbTableSchema[]): Promise<boolean> {
+        /**
+         * FileAdapter объявляет ensureSchema синхронным, а тест проверяет
+         * асинхронную подготовку схемы: промис возвращаем приведением типа.
+         */
+        ensureSchema(tables: readonly IDbTableSchema[]): boolean {
             this.calls++;
             this.received = tables;
-            await Promise.resolve();
             if (this.result instanceof Error) {
-                throw this.result;
+                return Promise.reject(this.result) as unknown as boolean;
             }
-            return this.result;
+            return Promise.resolve(this.result) as unknown as boolean;
         }
     }
 
@@ -145,11 +147,12 @@ describe('Bot: ensureSchema после подключения', () => {
             return originalSelect(...args);
         };
         const originalEnsure = adapter.ensureSchema.bind(adapter);
-        adapter.ensureSchema = async (tables): Promise<boolean> => {
+        /** Задержка нужна, чтобы второй запрос гарантированно ждал схему. */
+        adapter.ensureSchema = (async (tables: readonly IDbTableSchema[]): Promise<boolean> => {
             await new Promise((resolve) => setTimeout(resolve, 10));
             order.push('schema');
             return originalEnsure(tables);
-        };
+        }) as unknown as typeof adapter.ensureSchema;
         const { bot } = makeBot(adapter);
         await Promise.all([bot.run(T_ALISA, request(1)), bot.run(T_ALISA, request(2))]);
         expect(order[0]).toBe('schema');

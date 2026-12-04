@@ -1,4 +1,10 @@
-import { AppContext, BotController, BotPlatformError, IDatabaseInfo } from 'umbot';
+import {
+    AppContext,
+    BotController,
+    BotPlatformError,
+    IDatabaseInfo,
+    platformErrorFromRequest,
+} from 'umbot';
 import { BasePlatformAdapter, TContent } from 'umbot/plugins';
 
 /**
@@ -52,27 +58,46 @@ export class DemoAdapter extends BasePlatformAdapter<IDemoQuery> {
 
     getContent(controller: BotController): TContent {
         const text = controller.text ?? '';
-        if (text.includes('лимит')) {
-            // Превышен лимит запросов: платформа сообщила паузу повтора.
-            throw new BotPlatformError('demo_err sendMessage: Too Many Requests', {
-                kind: 'rate_limit',
-                platform: 'demo_err',
-                action: 'sendMessage',
-                nativeCode: 429,
-                retryAfterMs: 2000,
-            });
+        const messageId = ++this.#nextMessageId;
+        console.log(`  [демо-платформа] отправлено сообщение #${messageId}: «${text}»`);
+        const result = { ok: true, message_id: messageId };
+        // Без checkSendResult bot.sendTo() не соберёт IMessageRef (getSentMessageId).
+        this.checkSendResult(controller, result);
+        return result;
+    }
+
+    /**
+     * Проактивная отправка (`bot.sendTo`/`bot.replyTo`): только здесь «API»
+     * платформы отказывает. Обычный ответ на входящий запрос идёт через
+     * `getContent` и не должен падать из-за текста приветствия.
+     */
+    send(userId: string | number, controllerOrText: BotController | string): TContent | boolean {
+        const text =
+            typeof controllerOrText === 'string' ? controllerOrText : controllerOrText.text;
+        if (text.includes('тест лимит')) {
+            // Обычный HTTP-отказ: помощник сам классифицирует статус 429 и
+            // возьмёт паузу повтора из заголовка Retry-After или тела ответа.
+            throw platformErrorFromRequest(
+                {
+                    status: false,
+                    data: null,
+                    err: 'Too Many Requests',
+                    httpStatus: 429,
+                    errorBody: '{"error":"Too Many Requests"}',
+                    headers: { 'retry-after': '2' },
+                },
+                { platform: 'demo_err', action: 'sendMessage', nativeCode: 429 },
+            );
         }
-        if (text.includes('сеть')) {
-            // Ответа нет вовсе: тайм-аут или обрыв соединения.
+        if (text.includes('тест сеть')) {
+            // Ответа не было: сетевая ошибка, повтор имеет смысл.
             throw new BotPlatformError('demo_err sendMessage: ECONNRESET', {
                 kind: 'network',
                 platform: 'demo_err',
                 action: 'sendMessage',
             });
         }
-        const messageId = ++this.#nextMessageId;
-        console.log(`  [демо-платформа] отправлено сообщение #${messageId}: «${text}»`);
-        return { ok: true, message_id: messageId };
+        return super.send(userId, controllerOrText);
     }
 
     getSentMessageId(result: unknown): string | number | null {

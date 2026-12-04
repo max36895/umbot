@@ -4,7 +4,7 @@
  * затрагивается: проверяется, что приоритет первой зарегистрированной
  * сохраняется при регистрации схемных команд.
  */
-import { Bot, BotController } from '../../src';
+import { BaseBotController, Bot } from '../../src';
 import { defineCommand } from '../../src/components/command/defineCommand';
 
 const weather = defineCommand({
@@ -200,20 +200,20 @@ describe('defineCommand: поиск команд не меняется', () => {
             const warn = jest.fn();
             const bot = new Bot();
             bot.setLogger({ error: jest.fn(), warn });
-            bot.initBotController(BotController);
+            bot.initBotController(BaseBotController);
             const slotsShort = withSchema
                 ? defineCommand({ name: 'short', slots: ['погода'] }).slots
                 : ['погода'];
             const slotsLong = withSchema
                 ? defineCommand({ name: 'long', slots: ['погода москва'] }).slots
                 : ['погода москва'];
-            bot.addCommand('short', slotsShort, (_, ctx) => {
+            bot.addCommand('short', [...slotsShort], (_, ctx) => {
                 ctx.text = 'short';
             });
-            bot.addCommand('long', slotsLong, (_, ctx) => {
+            bot.addCommand('long', [...slotsLong], (_, ctx) => {
                 ctx.text = 'long';
             });
-            const controller = new BotController(bot.getAppContext());
+            const controller = new BaseBotController(bot.getAppContext());
             controller.userCommand = 'погода москва';
             controller.run();
             return controller.text;
@@ -228,8 +228,8 @@ describe('defineCommand: поиск команд не меняется', () => {
         const warn = jest.fn();
         const bot = new Bot();
         bot.setLogger({ error: jest.fn(), warn });
-        bot.initBotController(BotController);
-        bot.addCommand('weather', weather.slots, (_, ctx) => {
+        bot.initBotController(BaseBotController);
+        bot.addCommand('weather', [...weather.slots], (_, ctx) => {
             const parsed = weather.parse(ctx.userCommand ?? '');
             if (!parsed.ok) {
                 ctx.text = parsed.error;
@@ -238,7 +238,7 @@ describe('defineCommand: поиск команд не меняется', () => {
             ctx.text = `${String(parsed.args.city)} ${String(parsed.args.days)} ${String(parsed.args.hourly)}`;
         });
 
-        const controller = new BotController(bot.getAppContext());
+        const controller = new BaseBotController(bot.getAppContext());
         controller.userCommand = 'погода казань 9 --hourly';
         controller.run();
         expect(controller.text).toBe('казань 9 true');

@@ -243,6 +243,7 @@ describe('Служебные события платформ', () => {
         expect(middleware).not.toHaveBeenCalled();
 
         const onEdit = jest.fn(async (): Promise<false> => false);
+        // async-фильтр возвращает false: событие не перехвачено, команда не выполняется.
         bot.addEvent('message_edited', onEdit);
         await expect(bot.run(T_MAX_APP, edit)).resolves.toBe('ok');
         expect(onEdit).toHaveBeenCalledTimes(1);

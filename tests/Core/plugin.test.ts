@@ -28,9 +28,11 @@ describe('createPlugin', () => {
         });
 
         bot.use(plugin);
-        expect(calledWith).not.toBeNull();
-        expect(calledWith?.ctx).toBe(bot.getAppContext());
-        expect(calledWith?.bot).toBe(bot);
+        // Присвоение внутри колбэка не сужает поток в analysis: читаем через явный тип.
+        const result = calledWith as { ctx: AppContext; bot: Bot } | null;
+        expect(result).not.toBeNull();
+        expect(result?.ctx).toBe(bot.getAppContext());
+        expect(result?.bot).toBe(bot);
     });
 
     it('функция без createPlugin не вызывается при use() (становится middleware)', () => {

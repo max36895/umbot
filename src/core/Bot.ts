@@ -1671,7 +1671,11 @@ export class Bot<
      * - тексты ответов по умолчанию (`welcome_text`, `help_text`, `empty_text`),
      * - другие настройки, не зависящие от конкретной платформы
      *
-     * @param {IAppParam} params - Параметры платформы
+     * @param {Partial<IAppParam>} params - Параметры платформы; недостающие поля остаются прежними
+     *
+     * @remarks
+     * Переданный массив `intents` **заменяет** встроенные `welcome`/`help`: либо перечислите
+     * их в своём списке, либо не передавайте `intents` вовсе.
      *
      * @example
      * ```ts
@@ -1688,7 +1692,7 @@ export class Bot<
      * ```
      * @returns {this} Текущий экземпляр Bot для цепочки вызовов
      */
-    public setPlatformParams(params: IAppParam): this {
+    public setPlatformParams(params: Partial<IAppParam>): this {
         if (params) {
             this.#appContext.setPlatformParams(params);
         }

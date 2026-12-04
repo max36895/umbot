@@ -27,7 +27,7 @@ function update(id = 1): object {
     };
 }
 
-function createBot(controller = CountingController): Bot {
+function createBot(controller: Parameters<Bot['initBotController']>[0] = CountingController): Bot {
     const bot = new Bot().use(new TelegramAdapter('test-token'));
     bot.setLogger({ error: () => {}, warn: () => {} });
     bot.setAppConfig({ isLocalStorage: true });

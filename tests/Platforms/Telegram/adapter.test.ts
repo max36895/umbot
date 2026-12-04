@@ -600,7 +600,8 @@ describe('TelegramAdapter', () => {
         it('не отправляет пустой sendMessage перед карточкой', async () => {
             controller.text = '';
             controller.card.addImage('photo1', 'Первая');
-            jest.spyOn(controller.card, 'getCards').mockResolvedValue(null);
+            // Card.getCards в моке типизируется как never: тесту нужен именно null.
+            jest.spyOn(controller.card, 'getCards').mockResolvedValue(null as unknown as never);
             const sendMessage = jest
                 .spyOn(TelegramRequest.prototype, 'sendMessage')
                 .mockResolvedValue({ ok: true, result: null });
@@ -732,7 +733,7 @@ describe('TelegramAdapter', () => {
                 result: null,
             });
 
-            controller.sound.sounds = [{ key: '#test#', path: '', sounds: [] }];
+            controller.sound.sounds = [{ key: '#test#', sounds: [] }];
 
             await adapter.getContent(controller);
 
@@ -743,7 +744,7 @@ describe('TelegramAdapter', () => {
             // Ответ без текста и карточек — только звук: без отметки sendFailed
             // send()/broadcast() считали бы недоставленный звук доставленным
             controller.text = '';
-            controller.sound.sounds = [{ key: '#test#', path: '', sounds: [] }];
+            controller.sound.sounds = [{ key: '#test#', sounds: [] }];
             jest.spyOn(controller.sound, 'getSounds').mockRejectedValue(new Error('db down'));
 
             const result = await adapter.getContent(controller);
@@ -755,7 +756,7 @@ describe('TelegramAdapter', () => {
 
         it('sound-only ответ при успешной отправке не отмечает sendFailed', async () => {
             controller.text = '';
-            controller.sound.sounds = [{ key: '#test#', path: '', sounds: [] }];
+            controller.sound.sounds = [{ key: '#test#', sounds: [] }];
             jest.spyOn(controller.sound, 'getSounds').mockResolvedValue('');
 
             await adapter.getContent(controller);

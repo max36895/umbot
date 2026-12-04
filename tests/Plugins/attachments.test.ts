@@ -3,7 +3,7 @@
  * photo/voice/document по payload платформ, ленивая загрузка с пределом
  * размера и тайм-аутом, отказ загрузки без токена или без прямой ссылки.
  */
-import { AppContext, Bot, BotController } from '../../src';
+import { AppContext, BaseBotController, Bot, BotController, type IAppConfig } from '../../src';
 import {
     AlisaAdapter,
     asNumber,
@@ -38,7 +38,7 @@ function makeController(
     }
     const ctx = bot.getAppContext();
     ctx.setAppConfig({ tokens: { telegram: { token: 'test-token' } } });
-    const controller = new BotController(ctx);
+    const controller = new BaseBotController(ctx);
     controller.appType = platform;
     controller.requestObject = query;
     return { controller, ctx };
@@ -198,7 +198,9 @@ describe('getAttachments: Telegram', () => {
             message: { document: { file_id: 'doc-id' } },
         });
         // setAppConfig мержит токены по платформам — перезаписываем на undefined.
-        ctx.setAppConfig({ tokens: { telegram: { token: undefined } } });
+        ctx.setAppConfig({
+            tokens: { telegram: { token: undefined } },
+        } as unknown as Partial<IAppConfig>);
         ctx.httpClient = httpClient as unknown as typeof fetch;
 
         const [document] = getAttachments(controller);
@@ -508,7 +510,7 @@ describe('getAttachments: MAX и остальные', () => {
     it('запрос без requestObject и без платформы — пустой список', () => {
         const bot = new Bot();
         bot.setLogger({ error: jest.fn(), warn: jest.fn() });
-        const controller = new BotController(bot.getAppContext());
+        const controller = new BaseBotController(bot.getAppContext());
         controller.appType = 'telegram';
         expect(getAttachments(controller)).toEqual([]);
         controller.requestObject = { message: { photo: [] } };

@@ -2,6 +2,7 @@ import {
     Bot,
     BotController,
     Request,
+    type IPlatformAdapter,
     type IRequestDiagnostics,
     type ISafeDiagnosticEvent,
     type IErrorReport,
@@ -226,7 +227,7 @@ describe('диагностика конвейера', () => {
         const onSlow = jest.fn();
         bot.onSlowRequest(onSlow);
         bot.setAppConfig({ diagnostics: { slowRequestMs: 0.000001 } });
-        bot.addCommand('hello', ['hello'], (ctx) => {
+        bot.addCommand('hello', ['hello'], (_text, ctx) => {
             ctx.text = 'hello';
             ctx.skipAutoReply = true;
         });
@@ -511,9 +512,8 @@ describe('диагностика конвейера', () => {
     it('агрегатные метрики маскируют строки даже без подписчиков событий', () => {
         const bot = new Bot();
         const metric = jest.fn();
-        bot.setLogger({ metric });
+        bot.setLogger({ metric, maskSecrets: false });
         bot.setAppConfig({
-            maskSecrets: false,
             tokens: { telegram: { token: 'local-secret' } },
             diagnostics: { enabled: true },
         });
@@ -547,7 +547,7 @@ describe('диагностика конвейера', () => {
                 tokens: { telegram: { token: 'short-secret' } },
                 diagnostics: { enabled: true },
             });
-            bot.addCommand('short-secret', ['hello'], (ctx) => {
+            bot.addCommand('short-secret', ['hello'], (_text, ctx) => {
                 ctx.text = 'ok';
                 ctx.skipAutoReply = true;
             });
@@ -820,7 +820,8 @@ describe('диагностика конвейера', () => {
     });
 
     it('время подписчика пустого ответа не превращает быстрый запрос в медленный', () => {
-        const adapter = new TelegramAdapter();
+        /** Контракта адаптера достаточно: важны только события диагностики. */
+        const adapter = new TelegramAdapter() as unknown as IPlatformAdapter;
         const bot = new Bot().use(adapter);
         bot.setLogger({ error: jest.fn(), warn: jest.fn(), log: jest.fn() });
         bot.setAppConfig({ diagnostics: { enabled: true, trace: false, slowRequestMs: 100 } });
@@ -886,17 +887,21 @@ describe('диагностика конвейера', () => {
             diagnostics: { enabled: true, slowRequestMs: 0, timings: 'off' },
         });
         const events: ISafeDiagnosticEvent[] = [];
-        bot.onDiagnostic((event) => events.push(event));
+        bot.onDiagnostic((event) => {
+            events.push(event);
+        });
         await bot.run('telegram', update());
         await bot.close();
 
-        expect(actionSnapshot).not.toBeNull();
-        if (actionSnapshot === null) {
+        // Присвоение в action() не сужает поток в analysis: читаем через явный тип.
+        const snapshot = actionSnapshot as IRequestDiagnostics | null;
+        expect(snapshot).not.toBeNull();
+        if (snapshot === null) {
             throw new Error('снимок контекста не создан');
         }
-        expect(actionSnapshot.timings).toEqual({});
-        expect(actionSnapshot.stage).toBe('action');
-        expect(typeof actionSnapshot.durationMs).toBe('number');
+        expect(snapshot.timings).toEqual({});
+        expect(snapshot.stage).toBe('action');
+        expect(typeof snapshot.durationMs).toBe('number');
 
         const end = events.find((event) => event.name === 'request.end');
         expect(end?.trace.timings).toEqual({});

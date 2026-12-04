@@ -11,6 +11,16 @@ interface IDemoQuery {
     messageCount: number;
 }
 
+/** Подписи кнопок ответа — чтобы в консоли было видно, что ушло вместе с текстом. */
+function buttonTitles(controller: BotController): string[] {
+    const titles = controller.buttons.getButtons((buttons) =>
+        buttons
+            .map((button) => button.title)
+            .filter((title): title is string => typeof title === 'string' && title.length > 0),
+    );
+    return titles ?? [];
+}
+
 /**
  * Демо-платформа с полным набором адресации: идентификатор отправленного
  * сообщения (`getSentMessageId`), правка (`editMessage`) и удаление
@@ -61,8 +71,12 @@ export class DemoAdapter extends BasePlatformAdapter<IDemoQuery> {
             return 'ok';
         }
         const messageId = ++this.#nextMessageId;
+        const replyTo = controller.platformOptions.replyToMessageId;
+        const reply = replyTo === undefined ? '' : `в ответ на #${String(replyTo)} `;
+        const buttons = buttonTitles(controller);
+        const withButtons = buttons.length ? `, кнопки: ${buttons.join(', ')}` : '';
         console.log(
-            `  [демо-платформа] отправлено сообщение #${messageId} в чат ${String(controller.platformOptions.chatId ?? controller.userId)}: «${text}»`,
+            `  [демо-платформа] отправлено ${reply}сообщение #${messageId} в чат ${String(controller.platformOptions.chatId ?? controller.userId)}: «${text}»${withButtons}`,
         );
         const result = { ok: true, message_id: messageId };
         // Контракт отправки: без checkSendResult bot.sendTo не вернёт IMessageRef.
@@ -77,8 +91,10 @@ export class DemoAdapter extends BasePlatformAdapter<IDemoQuery> {
     }
 
     editMessage(ref: IMessageRef, controller: BotController): IMessageRef {
+        const buttons = buttonTitles(controller);
+        const withButtons = buttons.length ? `, кнопки: ${buttons.join(', ')}` : '';
         console.log(
-            `  [демо-платформа] правка сообщения #${String(ref.messageId)}: «${controller.text}»`,
+            `  [демо-платформа] правка сообщения #${String(ref.messageId)}: «${controller.text}»${withButtons}`,
         );
         return ref;
     }

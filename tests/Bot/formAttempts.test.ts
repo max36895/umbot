@@ -1,4 +1,4 @@
-import { Bot, BotController } from '../../src';
+import { BaseBotController, Bot, BotController } from '../../src';
 
 /**
  * Предел попыток ввода maxAttempts и ветка отказа onExhausted.
@@ -13,7 +13,7 @@ describe('Bot.addForm: предел попыток ввода', () => {
     }
 
     function makeCtx(bot: Bot): BotController {
-        return new BotController(bot.getAppContext());
+        return new BaseBotController(bot.getAppContext());
     }
 
     /** Отвечает на текущий шаг формы и ждёт обработки. */

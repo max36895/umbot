@@ -333,8 +333,11 @@ export interface IEventParam<TBotController extends BotController = BotControlle
      * Функция-обработчик события. Вызывается до поиска шагов и команд.
      *
      * Как и обработчик команды, может вернуть строку — она станет текстом ответа.
+     * `false` (в том числе `Promise<false>` из async-обработчика) означает «событие
+     * не моё»: перебор продолжится со следующего обработчика, а после исчерпания —
+     * обычный конвейер (шаг → команда → интент → fallback).
      */
-    cb: (botController: TBotController) => void | string | Promise<void | string> | false;
+    cb: (botController: TBotController) => void | false | string | Promise<void | false | string>;
 }
 
 /**

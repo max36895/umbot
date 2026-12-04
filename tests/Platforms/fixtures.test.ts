@@ -30,6 +30,7 @@ import { MaxRequest } from '../../src/plugins/platforms/API/MaxRequest';
 import { TelegramRequest } from '../../src/plugins/platforms/API/TelegramRequest';
 import { ViberRequest } from '../../src/plugins/platforms/API/ViberRequest';
 import { VkRequest } from '../../src/plugins/platforms/API/VkRequest';
+import type { IMaxMessage, IVKSendMessage } from '../../src/plugins';
 
 const FIXTURES_DIR = join(__dirname, 'fixtures');
 
@@ -107,12 +108,12 @@ describe('Telegram: фикстуры', () => {
 
         expect(await adapter.getContent(controller)).toBe('ok');
 
-        const options = sendMessage.mock.calls[0][2] as { reply_markup: string };
+        const options = sendMessage.mock.calls[0]![2] as { reply_markup: string };
         const markup = JSON.parse(options.reply_markup) as {
             inline_keyboard: { text: string; callback_data: string }[][];
         };
-        expect(markup.inline_keyboard[0][0].text).toBe('Купить');
-        expect(markup.inline_keyboard[0][0].callback_data).toBe('{"command":"buy"}');
+        expect(markup.inline_keyboard[0]![0]!.text).toBe('Купить');
+        expect(markup.inline_keyboard[0]![0]!.callback_data).toBe('{"command":"buy"}');
     });
 });
 
@@ -164,16 +165,19 @@ describe('VK: фикстуры', () => {
         await adapter.setQueryData(fixture('vk', 'text-message') as never, controller);
         controller.text = 'Выберите товар';
         controller.buttons.addBtn('Купить', null, { command: 'buy' });
-        const messagesSend = jest.spyOn(VkRequest.prototype, 'messagesSend').mockResolvedValue(1);
+        // Ответ мока не используется: тест проверяет аргументы messages.send.
+        const messagesSend = jest
+            .spyOn(VkRequest.prototype, 'messagesSend')
+            .mockResolvedValue(1 as unknown as IVKSendMessage);
 
         expect(await adapter.getContent(controller)).toBe('ok');
 
-        const params = messagesSend.mock.calls[0][2] as { keyboard: string };
+        const params = messagesSend.mock.calls[0]![2] as { keyboard: string };
         const keyboard = JSON.parse(params.keyboard) as {
             buttons: { action: { label: string; payload: string } }[][];
         };
-        expect(keyboard.buttons[0][0].action.label).toBe('Купить');
-        expect(JSON.parse(keyboard.buttons[0][0].action.payload)).toEqual({ command: 'buy' });
+        expect(keyboard.buttons[0]![0]!.action.label).toBe('Купить');
+        expect(JSON.parse(keyboard.buttons[0]![0]!.action.payload)).toEqual({ command: 'buy' });
     });
 });
 
@@ -226,18 +230,20 @@ describe('MAX: фикстуры', () => {
         await adapter.setQueryData(fixture('max', 'text-message') as never, controller);
         controller.text = 'Выберите товар';
         controller.buttons.addBtn('Купить', null, { command: 'buy' });
-        const messagesSend = jest
-            .spyOn(MaxRequest.prototype, 'messagesSend')
-            .mockResolvedValue({ success: true, message: {} });
+        const messagesSend = jest.spyOn(MaxRequest.prototype, 'messagesSend').mockResolvedValue({
+            success: true,
+            // Тело ответа не используется: тест проверяет аргументы messages.send.
+            message: {} as unknown as IMaxMessage,
+        });
 
         expect(await adapter.getContent(controller)).toBe('ok');
 
-        const params = messagesSend.mock.calls[0][2] as {
+        const params = messagesSend.mock.calls[0]![2] as {
             keyboard: { buttons: { type: string; text: string; payload: string }[][] };
         };
-        expect(params.keyboard.buttons[0][0].text).toBe('Купить');
-        expect(params.keyboard.buttons[0][0].type).toBe('callback');
-        expect(JSON.parse(params.keyboard.buttons[0][0].payload)).toEqual({ command: 'buy' });
+        expect(params.keyboard.buttons[0]![0]!.text).toBe('Купить');
+        expect(params.keyboard.buttons[0]![0]!.type).toBe('callback');
+        expect(JSON.parse(params.keyboard.buttons[0]![0]!.payload)).toEqual({ command: 'buy' });
     });
 });
 
@@ -296,11 +302,11 @@ describe('Viber: фикстуры', () => {
 
         expect(await adapter.getContent(controller)).toBe('ok');
 
-        const params = sendMessage.mock.calls[0][3] as {
+        const params = sendMessage.mock.calls[0]![3] as {
             keyboard: { Type: string; Buttons: { Text: string }[] };
         };
         expect(params.keyboard.Type).toBe('keyboard');
-        expect(params.keyboard.Buttons[0].Text).toBe('Купить');
+        expect(params.keyboard.Buttons[0]!.Text).toBe('Купить');
     });
 });
 
@@ -362,8 +368,8 @@ describe('Alisa: фикстуры', () => {
         };
         expect(content.version).toBe('1.0');
         expect(content.response.text).toBe('Выберите товар');
-        expect(content.response.buttons[0].title).toBe('Купить');
-        expect(content.response.buttons[0].payload).toEqual({ command: 'buy' });
+        expect(content.response.buttons[0]!.title).toBe('Купить');
+        expect(content.response.buttons[0]!.payload).toEqual({ command: 'buy' });
     });
 });
 
@@ -412,8 +418,8 @@ describe('Marusia: фикстуры', () => {
             response: { text: string; buttons: { title: string; payload: unknown }[] };
         };
         expect(content.response.text).toBe('Выберите товар');
-        expect(content.response.buttons[0].title).toBe('Купить');
-        expect(content.response.buttons[0].payload).toEqual({ command: 'buy' });
+        expect(content.response.buttons[0]!.title).toBe('Купить');
+        expect(content.response.buttons[0]!.payload).toEqual({ command: 'buy' });
     });
 });
 
@@ -474,6 +480,6 @@ describe('SmartApp: фикстуры', () => {
         };
         expect(content.messageName).toBe('ANSWER_TO_USER');
         expect(content.payload.items.length).toBeGreaterThan(0);
-        expect(content.payload.suggestions?.buttons[0].title).toBe('Купить');
+        expect(content.payload.suggestions?.buttons[0]!.title).toBe('Купить');
     });
 });

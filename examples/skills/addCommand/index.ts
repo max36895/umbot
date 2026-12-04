@@ -24,7 +24,10 @@ bot.addCommand('list', ['список', 'галер'], (_, botController) => {
     botController.card.button.addBtn('Текст в footer');
 });
 // Добавляем команду для обработки сохранения
-bot.addCommand('save', ['сохрани', 'save'], () => {
+bot.addCommand('save', ['сохрани', 'save'], (userCommand, bController) => {
+    // Пишем в userData (FileAdapter подключён выше): в консоли видно,
+    // что данные действительно сохраняются.
+    bController.userData.saved = userCommand;
     return 'Сохранил!';
 });
 

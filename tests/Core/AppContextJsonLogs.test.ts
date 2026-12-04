@@ -75,11 +75,11 @@ describe('AppContext: JSON-логи (logFormat: json)', () => {
         // В dev #saveLog печатает содержимое обоих файлов логов (warn.log + error.log).
         expect(consoleError).toHaveBeenCalledTimes(2);
 
-        const logRecord = JSON.parse(consoleLog.mock.calls[0][0] as string) as Record<
+        const logRecord = JSON.parse(consoleLog.mock.calls[0]![0] as string) as Record<
             string,
             unknown
         >;
-        const warnRecord = JSON.parse(consoleWarn.mock.calls[0][0] as string) as Record<
+        const warnRecord = JSON.parse(consoleWarn.mock.calls[0]![0] as string) as Record<
             string,
             unknown
         >;
@@ -121,12 +121,12 @@ describe('AppContext: JSON-логи (logFormat: json)', () => {
         const warns = readJsonRecords(dir, 'warn.log');
 
         expect(errors).toHaveLength(2);
-        expect(errors[0]).toMatchObject({ level: 'error', msg: 'первая ошибка' });
-        expect(errors[0].meta).toEqual({ userId: 'u1' });
-        expect(errors[1]).toMatchObject({ level: 'error', msg: 'вторая ошибка' });
-        expect(errors[1].meta).toBeUndefined();
+        expect(errors[0]!).toMatchObject({ level: 'error', msg: 'первая ошибка' });
+        expect(errors[0]!.meta).toEqual({ userId: 'u1' });
+        expect(errors[1]!).toMatchObject({ level: 'error', msg: 'вторая ошибка' });
+        expect(errors[1]!.meta).toBeUndefined();
         expect(warns).toHaveLength(2);
-        expect(warns[1]).toMatchObject({ level: 'warn', msg: 'второе предупреждение' });
+        expect(warns[1]!).toMatchObject({ level: 'warn', msg: 'второе предупреждение' });
     });
 
     it('дубликация в stderr вне dev — та же JSON-строка', async () => {
@@ -141,8 +141,11 @@ describe('AppContext: JSON-логи (logFormat: json)', () => {
 
         const lines = stderrLines(stderr);
         expect(lines).toHaveLength(2);
-        expect(JSON.parse(lines[0])).toMatchObject({ level: 'error', msg: 'упало' });
-        expect(JSON.parse(lines[1])).toMatchObject({ level: 'warn', msg: 'важное предупреждение' });
+        expect(JSON.parse(lines[0]!)).toMatchObject({ level: 'error', msg: 'упало' });
+        expect(JSON.parse(lines[1]!)).toMatchObject({
+            level: 'warn',
+            msg: 'важное предупреждение',
+        });
     });
 
     it('маскирование секретов работает в JSON-режиме', async () => {
@@ -188,7 +191,7 @@ describe('AppContext: JSON-логи (logFormat: json)', () => {
         // Во время паузы записи отбрасываются, сообщение — человекочитаемое.
         ctx.logError('запись отброшена');
         const lines = stderrLines(stderr);
-        const pausedLine = lines[lines.length - 1];
+        const pausedLine = lines[lines.length - 1]!;
         expect(pausedLine.startsWith('[umbot] ')).toBe(true);
         expect(pausedLine).toContain('запись отброшена');
     });

@@ -604,8 +604,9 @@ bot.addCommand('about', ['о нас'], (_, bc) => {
 
 - **`setAppConfig(IAppConfig)`** — инфраструктура: папки логов и данных, подключение к БД, локальное хранилище,
   путь к `.env`, токены платформ.
-- **`setPlatformParams(IAppParam)`** — бизнес-параметры: тексты приветствия, помощи и «не поняла», интенты. Поле
-  `intents` обязательно, даже пустое: `intents: []`.
+- **`setPlatformParams(Partial<IAppParam>)`** — бизнес-параметры: тексты приветствия, помощи и «не поняла», интенты.
+  Недостающие поля остаются прежними: без `intents` работают встроенные `welcome`/`help`, а переданный массив
+  заменяет их целиком.
 
 ```ts
 bot.setAppMode('strict_prod'); // режим — до регистрации интентов и команд
@@ -720,6 +721,7 @@ bot.addCommand('weather', [...weather.slots], (_, ctx) => {
 
 Сигнатуры и правила разбора — в
 [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#аргументы-команды-definecommand).
+Запускаемый пример — `examples/skills/commandArgs` (`npm run command-args`).
 
 ### Fallback-команда
 
@@ -1669,6 +1671,9 @@ bot.setAppConfig({ nluTimeoutMs: 1500 }); // 0 — без таймаута
 - Асинхронный вызов добавляет свою задержку к **каждому** turn: держите внешний NLU быстрым и задавайте
   `nluTimeoutMs` под бюджет ответа платформы.
 
+Запускаемый пример (провайдер, стадии `onTurn` и диагностика) — `examples/skills/pipeline`
+(`npm run pipeline`).
+
 ### Navigation — пагинация
 
 ```ts
@@ -1736,6 +1741,10 @@ class ShopController extends BotController {
 | `getMaxPage(elements)`                  | Количество страниц                                                                                                                                        |
 | `numberPage(text)`                      | Распознать указание страницы вида `"2 страница"` / `"N страни…"` (цифра обязательна) и перейти. Отрицательные значения молча приводятся к странице 0      |
 
+Запускаемый пример каталога с карточками и выбором товара — `examples/skills/navigation`
+(`npm run navigation`). `numberPage()` проверяет страницу по текущему `elements`: задайте
+список (`getPageElements` или `nav.elements`) до вызова, иначе страница сбросится в 0.
+
 > **Важно:** `Navigation` — чисто in-memory. Сохраняйте `thisPage` (и при необходимости список элементов) в `userData`
 > между запросами.
 
@@ -1760,7 +1769,8 @@ bot.addCommand('menu', ['меню', '/start'], (_, ctx) => menu.show(ctx));
 не нужны. Экран может быть динамическим (`text: (ctx) => ...`), показывать карточки или список (`onShow`), вести в
 действие `defineAction`. Параметры — в
 [справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#меню-из-экранов-definemenu), полный
-пример — [рецепт «Меню из экранов»](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/recipes#рецепт-20-меню-из-экранов).
+пример — [рецепт «Меню из экранов»](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/recipes#рецепт-20-меню-из-экранов),
+запускаемый — `examples/skills/menu` (`npm run menu`).
 
 ### Перевод на несколько языков — плагин `createI18n`
 
@@ -1814,6 +1824,7 @@ bot.addCommand('menu', ['меню', 'menu'], (_, ctx) => {
 Полное решение с формами множественного числа —
 [рецепт 23](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/recipes#рецепт-23-локализация-на-несколько-языков-плагин-createi18n);
 низкоуровневый слот `plugins.i18n` и его ограничения — [рецепт 16](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/recipes#рецепт-16-i18n-плагин).
+Запускаемый пример — `examples/skills/i18n` (`npm run i18n`).
 
 ### История сообщений и LLM-агент — `umbot/extPlugins`
 
@@ -1832,10 +1843,10 @@ bot.addCommand('ask', ['спроси'], async (_, ctx) => {
 ```
 
 - **История** — запись входящих/ответов, пагинация (`list/latest`), retention, правки, память или БД; разговоры
-  не смешиваются, `userData` не раздувается. Подробности — [message-history.md](message-history.md).
+  не смешиваются, `userData` не раздувается. Подробности — [message-history.md](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/message-history).
 - **LLM-коннектор** — контекст из истории, tool-цикл с защитой от дублей, общий дедлайн, отмена, повторы и
   `LlmError`. Провайдер — ваш тонкий адаптер к OpenAI/Anthropic/YandexGPT; AI SDK не требуется. Подробности —
-  [llm.md](llm.md).
+  [llm.md](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/llm).
 
 Ядро от `umbot/extPlugins` не зависит: без `bot.use` поведение `Bot` не меняется.
 
@@ -1894,7 +1905,8 @@ bot.addEvent('photo', async (ctx) => {
 
 Возможности по платформам (Telegram — через getFile, VK/Viber/MAX — прямые ссылки из payload) и нативный
 доступ — в [platform-integration.md](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration),
-раздел «Входящие вложения».
+раздел «Входящие вложения». Запускаемый пример вложений и `sendDocument` (Telegram-update + мок HTTP,
+без сети) — `examples/skills/attachments` (`npm run attachments`).
 
 ### Исходящие документы — `sendDocument`
 
@@ -1934,6 +1946,9 @@ bot.addCommand('отчёт', ['отчёт'], async (_, ctx) => {
   предпочтителен `path`.
 - Матрица загрузки по платформам — в
   [platform-integration.md](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration).
+
+Запускаемый пример обоих направлений (входящее вложение → `sendDocument`) — `examples/skills/attachments`
+(`npm run attachments`).
 
 ---
 
@@ -2105,6 +2120,8 @@ bot.use(rateLimiter());
 
 Встроенные middleware (`rateLimiter`, `authGuard`, `permissionGuard`, `commandPermissionGuard`, `requestId`, `maintenance`, `ipFilter`), их опции и правила
 написания своих — в [Middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware).
+Запускаемый пример `authGuard`/`maintenance`/`ipFilter`/`requestId` на `webhookEvent` —
+`examples/skills/middleware` (`npm run middleware`).
 
 ---
 
@@ -2153,6 +2170,8 @@ const res = await bot.simulate('привет', { platform: 'alisa' });
 ```
 
 Параметры `test()`, `simulate()`, тесты через `run()`, моки HTTP-клиента и БД — в [Тестировании](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing).
+Запускаемый пример `replayConversation` и `runAdapterConformance` — `examples/skills/testing`
+(`npm run testing`).
 
 ---
 
@@ -2165,6 +2184,7 @@ const res = await bot.simulate('привет', { platform: 'alisa' });
 - **Serverless** (Yandex Cloud Functions) — `bot.webhookEvent(body, headers, clientIp, { method, url })`
   возвращает готовый `{ statusCode, body, headers? }`; с опциями работают form-urlencoded и GET-challenge
   через `handleIngress`. Проект с обработчиком генерирует `npx umbot create from-flow flow.json --usecloud`.
+  Запускаемый пример вызова — `examples/skills/webhook` (`npm run webhook`).
 - **Long polling** (Telegram, VK, MAX) — `bot.startPolling()`, публичный адрес не нужен.
 
 HTTPS и nginx, Docker, PM2, CI/CD, несколько процессов, координация между инстансами и чеклист перед запуском —
@@ -2207,6 +2227,10 @@ console.log(`Доставлено ${sent.length}, не доставлено ${fa
 - При flood control и сетевых сбоях отправку можно повторять автоматически: плагин `outboundRetry` дождётся паузы,
   которую назвала платформа, и повторит в пределах бюджета попыток. Опционально и выключено по умолчанию —
   [Кастомизация HTTP-слоя](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/http-client#готовый-плагин-outboundretry).
+
+Запускаемый пример `send`/`broadcast`/`ephemeral` (с демо-адаптером, без токенов) —
+`examples/skills/broadcast` (`npm run broadcast`); повтор 429 — `examples/skills/retry`
+(`npm run retry`).
 
 Ссылки-приглашения (`t.me/<бот>?start=<код>`) приходят событием `start` с кодом в `ctx.payload` — см.
 [справочник API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#ссылка-приглашение-событие-start).
@@ -2280,9 +2304,10 @@ systemd timer или таймер-триггер облака — отдельн
     - ❌ `delete this.userData.tempData`
     - ✅ `this.userData.tempData = null`
 
-6. **Забывать `intents` в `setPlatformParams`** — поле обязательное.
-    - ❌ `bot.setPlatformParams({ welcome_text: 'Привет' })`
-    - ✅ `bot.setPlatformParams({ welcome_text: 'Привет', intents: [] })`
+6. **Передавать `intents: []`, чтобы «оставить умолчания»** — пустой массив очищает встроенные `welcome`/`help`.
+    - ❌ `bot.setPlatformParams({ intents: [] })`
+    - ✅ `bot.setPlatformParams({ welcome_text: 'Привет' })` — умолчания остаются; свой список перечисляйте
+      вместе с `welcome`/`help`.
 
 7. **Логировать секреты** — маскировка секретов в логах работает во всех режимах (`dev`, `prod`, `strict_prod`),
    но не логируйте чувствительные данные намеренно. Отключить маскировку можно только явно, передав кастомный
@@ -2530,10 +2555,10 @@ bot.setLogger({
 
 Для связи ошибок с запросом и командой рекомендуем явно включить диагностику.
 По умолчанию она выключена, как необязательные middleware. Начните с минимального
-режима; примеры подписок и ограничения — [Диагностика](diagnostics.md).
+режима; примеры подписок и ограничения — [Диагностика](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/diagnostics).
 
 ## Доступ к выбранной команде
 
 Проверку, зависящую от имени команды, подключайте через `bot.beforeCommand(...)`: она
 выполняется после поиска и до бизнес-логики. Для прав используйте `commandPermissionGuard`
-с `permissionMap`; контракт и пример подключения — [middleware](middleware.md#права-на-запрос-и-выбранную-команду).
+с `permissionMap`; контракт и пример подключения — [middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware#права-на-запрос-и-выбранную-команду).

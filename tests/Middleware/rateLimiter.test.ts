@@ -15,7 +15,7 @@ describe('rateLimiter middleware', () => {
         ctx.appContext.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
         new TelegramAdapter().init(ctx.appContext);
         // Эмулируем ограничение в 2 запроса в минуту
-        ctx.appContext.platforms[T_TELEGRAM].limit = 2;
+        ctx.appContext.platforms[T_TELEGRAM]!.limit = 2;
         ctx.appType = T_TELEGRAM;
         ctx.userId = 'user123';
         next = jest.fn().mockResolvedValue(undefined);
@@ -184,7 +184,7 @@ describe('rateLimiter middleware', () => {
     });
 
     it('destroyRateLimiter очищает все инстансы, а не только последний', async () => {
-        ctx.appContext.platforms[T_TELEGRAM].limit = 1;
+        ctx.appContext.platforms[T_TELEGRAM]!.limit = 1;
         const limiter1 = rateLimiter(10);
         const limiter2 = rateLimiter(10);
 

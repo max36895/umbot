@@ -3,8 +3,8 @@
  * DM: `sendTo({ userId })` открывает канал `D…`). Ядро сливает уточнение с
  * адресом `sendTo()` и возвращает ссылку, по которой работает `editMessage`.
  */
-import { Bot, BotController, IMessageDestination, IMessageRef } from '../../src';
-import { BasePlatformAdapter, TEventType } from '../../src/plugins';
+import { Bot, BotController, IMessageDestination, IMessageRef, TEventType } from '../../src';
+import { BasePlatformAdapter } from '../../src/plugins';
 
 interface IChannelQuery {
     userId?: string;

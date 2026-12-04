@@ -67,10 +67,9 @@ const llm = createLlmConnector({
 });
 bot.use(llm.plugin);
 
-bot.addCommand('привет', ['привет'], (_, ctx) => {
-    ctx.text = 'Команды: "спроси <текст>", "погода", "история".';
-});
-
+// Специфичные команды регистрируем раньше общего «привет»: побеждает
+// команда, зарегистрированная первой, поэтому «спроси привет» уйдёт в
+// «спроси», а не в welcome по слову «привет».
 bot.addCommand('спроси', ['спроси'], async (_, ctx) => {
     ctx.text = await llm.reply(ctx);
 });
@@ -84,6 +83,10 @@ bot.addCommand('история', ['история'], async (_, ctx) => {
     ctx.text =
         page.messages.map((message) => `${message.role}: ${message.text}`).join('\n') ||
         'История пока пуста.';
+});
+
+bot.addCommand('привет', ['привет'], (_, ctx) => {
+    ctx.text = 'Команды: "спроси <текст>", "погода", "история".';
 });
 
 bot.addCommand('exit', ['пока'], (_, ctx) => {

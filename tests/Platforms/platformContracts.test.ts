@@ -22,6 +22,7 @@ import {
     VkButton,
     VkRequest,
 } from '../../src/plugins';
+import type { ISberSmartAppResponsePayload } from '../../src/plugins';
 
 class TestController extends BotController {
     action(): void {
@@ -329,7 +330,7 @@ describe('Контракты платформ', () => {
             const context = createContext();
             context.appConfig.tokens[T_MAX_APP] = { token: 'max-token' };
             const errorLog = jest.spyOn(context, 'logError');
-            const fetch = jest.fn(async (input: string) => {
+            const fetch = jest.fn(async (input: URL | RequestInfo) => {
                 const isAnswer = String(input).includes('/answers');
                 return new Response(
                     JSON.stringify(
@@ -485,7 +486,9 @@ describe('Контракты платформ', () => {
         controller.text = 'Привет';
         // Достаточно обратиться к геттеру, чтобы isButtonsInit() стал true.
         controller.buttons.clear();
-        const sendMessage = jest.spyOn(MaxRequest.prototype, 'messagesSend').mockResolvedValue({});
+        const sendMessage = jest
+            .spyOn(MaxRequest.prototype, 'messagesSend')
+            .mockResolvedValue({} as never);
 
         await adapter.getContent(controller);
 
@@ -507,7 +510,9 @@ describe('Контракты платформ', () => {
         };
         controller.text = 'Привет';
 
-        expect(adapter.getContent(controller).payload?.intent).toBe('');
+        // payload объявлен как object | ISberSmartAppResponsePayload — сужаем тип.
+        const payload = adapter.getContent(controller).payload as ISberSmartAppResponsePayload;
+        expect(payload.intent).toBe('');
     });
 
     it('оставляет элементы карточки Алисы без image_id', async () => {
@@ -549,7 +554,7 @@ describe('Контракты платформ', () => {
         untouched.text = 'Привет';
         untouched.buttons.clear();
         await telegram.getContent(untouched);
-        expect(sendMessage.mock.calls[0][2]).not.toHaveProperty('reply_markup');
+        expect(sendMessage.mock.calls[0]![2]).not.toHaveProperty('reply_markup');
 
         // Явный remove() снимает клавиатуру
         const removed = new TestController(context);
@@ -557,10 +562,10 @@ describe('Контракты платформ', () => {
         removed.text = 'Готово';
         removed.buttons.remove();
         await telegram.getContent(removed);
-        expect(sendMessage.mock.calls[1][2]?.reply_markup).toBe('{"remove_keyboard":true}');
+        expect(sendMessage.mock.calls[1]![2]?.reply_markup).toBe('{"remove_keyboard":true}');
 
         await vk.getContent(removed);
-        expect(vkSend.mock.calls[0][2]?.keyboard).toBe('{"one_time":false,"buttons":[]}');
+        expect(vkSend.mock.calls[0]![2]?.keyboard).toBe('{"one_time":false,"buttons":[]}');
     });
 
     it('отправляет tts как текст, если text пуст, на чат-платформах', async () => {

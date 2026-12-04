@@ -470,7 +470,7 @@ describe('MaxRequest', () => {
     });
 
     it('should return null if no token', async () => {
-        appContext.appConfig.tokens.max_app = { token: undefined };
+        appContext.appConfig.tokens.max_app = {};
         const localMax = new MaxRequest(appContext);
         const result = await localMax.messagesSend(12345, 'Hi');
         expect(result).toBeNull();

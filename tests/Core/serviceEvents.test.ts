@@ -3,8 +3,8 @@
  * Событие без обработчиков подтверждается до middleware/команд, с обработчиком —
  * доходит только до `addEvent` и не запускает команды/fallback.
  */
-import { Bot, BotController } from '../../src';
-import { BasePlatformAdapter, FileAdapter, TEventType } from '../../src/plugins';
+import { Bot, BotController, TEventType } from '../../src';
+import { BasePlatformAdapter, FileAdapter } from '../../src/plugins';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
 interface IServiceQuery {
@@ -125,10 +125,18 @@ describe('eventHandlersOnly: служебные события', () => {
         bot.addCommand('edited_command', ['edited text'], command);
         const stages: string[] = [];
         bot.onTurn({
-            beforeTurn: () => stages.push('before'),
-            afterHandler: (ctx) => stages.push(`handler:${ctx.outcome}`),
-            afterResponse: (ctx) => stages.push(`response:${ctx.outcome}`),
-            afterSave: (ctx) => stages.push(`save:${ctx.outcome}`),
+            beforeTurn: () => {
+                stages.push('before');
+            },
+            afterHandler: (ctx) => {
+                stages.push(`handler:${ctx.outcome}`);
+            },
+            afterResponse: (ctx) => {
+                stages.push(`response:${ctx.outcome}`);
+            },
+            afterSave: (ctx) => {
+                stages.push(`save:${ctx.outcome}`);
+            },
         });
         try {
             await bot.connect();

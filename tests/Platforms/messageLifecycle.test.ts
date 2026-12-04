@@ -1,4 +1,4 @@
-import { BaseBotController, Bot } from '../../src';
+import { BaseBotController, Bot, IImageType } from '../../src';
 import {
     MaxAdapter,
     TelegramAdapter,
@@ -233,8 +233,10 @@ describe('MAX: явный результат операции', () => {
         bot.use(new MaxAdapter('fake'));
         const controller = new BaseBotController(bot.getAppContext());
         controller.text = 'Новый текст';
-        controller.card.images.push({ imageDir: '/failed-image.png' });
-        jest.spyOn(controller.card, 'getCards').mockResolvedValue([]);
+        // imageDir без остальных полей намеренно: проверяется сбой подготовки.
+        controller.card.images.push({ imageDir: '/failed-image.png' } as unknown as IImageType);
+        // getCards — generic-метод: spy выводит never, приводим значение мока.
+        jest.spyOn(controller.card, 'getCards').mockResolvedValue([] as unknown as never);
         try {
             expect(
                 await bot.editMessage(
@@ -334,7 +336,7 @@ describe('MAX: индикатор «печатает»', () => {
         bot.use(new MaxAdapter('fake'));
         const controller = new BaseBotController(bot.getAppContext());
         controller.chatId = 909_001;
-        const adapter = bot.getAppContext().platforms[T_MAX_APP];
+        const adapter = bot.getAppContext().platforms[T_MAX_APP]!;
         try {
             expect(await adapter.sendTyping!(controller)).toBe(true);
             expect(calls[0]?.url).toBe('https://platform-api2.max.ru/chats/909001/actions');
@@ -349,7 +351,7 @@ describe('MAX: индикатор «печатает»', () => {
         bot.use(new MaxAdapter('fake'));
         const controller = new BaseBotController(bot.getAppContext());
         controller.userId = 42;
-        const adapter = bot.getAppContext().platforms[T_MAX_APP];
+        const adapter = bot.getAppContext().platforms[T_MAX_APP]!;
         try {
             expect(await adapter.sendTyping!(controller)).toBe(false);
             expect(calls).toHaveLength(0);

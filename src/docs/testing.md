@@ -484,4 +484,4 @@ Live smoke запускается отдельно с тестовым workspace
 
 Диагностика выключена и в BotTest. Включите `diagnostics.enabled:true`, подпишитесь
 через `onDiagnostic` / `onError`; `requestIdFactory` задаёт детерминированные ID.
-Перед проверкой асинхронных хуков дождитесь `close()`. Подробности — [Диагностика](diagnostics.md).
+Перед проверкой асинхронных хуков дождитесь `close()`. Подробности — [Диагностика](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/diagnostics).

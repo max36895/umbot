@@ -53,19 +53,30 @@ function createMockReq(body: string): IncomingMessage {
     return req;
 }
 
-function createMockRes(): ServerResponse & { ends: number[]; writableEnded: boolean } {
+function createMockRes(): ServerResponse & {
+    ends: number[];
+    writableEnded: boolean;
+    headersSent: boolean;
+} {
     const res = {
         statusCode: 0,
         headersSent: false,
         writableEnded: false,
         setHeader: (): void => {},
         ends: [],
-        end(this: { ends: number[]; writableEnded: boolean }, body?: unknown): void {
+        end(
+            this: { ends: number[]; writableEnded: boolean; headersSent: boolean },
+            body?: unknown,
+        ): void {
             this.headersSent = true;
             this.writableEnded = true;
             this.ends.push(typeof body === 'string' ? body.length : -1);
         },
-    } as unknown as ServerResponse & { ends: number[]; writableEnded: boolean };
+    } as unknown as ServerResponse & {
+        ends: number[];
+        writableEnded: boolean;
+        headersSent: boolean;
+    };
     return res;
 }
 

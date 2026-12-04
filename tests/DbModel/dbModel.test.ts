@@ -184,11 +184,11 @@ describe('Db file connect', () => {
     it('Where one', async () => {
         let query = '`userId`="userId1"';
         expect(await userData.whereOne(query)).toBe(true);
-        expect(userData.data).toEqual(data.userId1.data);
+        expect(userData.data).toEqual(data.userId1!.data);
 
         query = '`userId`="userId13" AND `meta`="user meta 1"';
         expect(await userData.whereOne(query)).toBe(true);
-        expect(userData.data).toEqual(data.userId13.data);
+        expect(userData.data).toEqual(data.userId13!.data);
 
         query = '`userId`="NotFound"';
         expect(await userData.whereOne(query)).toBe(false);
@@ -198,14 +198,14 @@ describe('Db file connect', () => {
             userId: 'userId1',
         };
         expect(await userData.whereOne(query)).toBe(true);
-        expect(userData.data).toEqual(data.userId1.data);
+        expect(userData.data).toEqual(data.userId1!.data);
 
         query = {
             userId: 'userId13',
             meta: 'user meta 1',
         };
         expect(await userData.whereOne(query)).toBe(true);
-        expect(userData.data).toEqual(data.userId13.data);
+        expect(userData.data).toEqual(data.userId13!.data);
 
         query = {
             userId: 'NotFound',

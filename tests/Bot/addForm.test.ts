@@ -1,4 +1,10 @@
-import { Bot, BotController, type TFormParseResult, type TFormValidatorName } from '../../src';
+import {
+    BaseBotController,
+    Bot,
+    BotController,
+    type TFormParseResult,
+    type TFormValidatorName,
+} from '../../src';
 
 /**
  * Тесты для addForm — многошаговой формы, добавленной в Bot.
@@ -14,7 +20,7 @@ describe('Bot.addForm', () => {
     }
 
     function makeCtx(bot: Bot): BotController {
-        return new BotController(bot.getAppContext());
+        return new BaseBotController(bot.getAppContext());
     }
 
     it('регистрируется по одному шагу на каждое поле формы', () => {
@@ -398,7 +404,7 @@ describe('Bot.startForm и расширенные поля формы', () => {
                 completed = { answers, context };
             },
         });
-        const ctx = new BotController(bot.getAppContext());
+        const ctx = new BaseBotController(bot.getAppContext());
         expect(bot.startForm(ctx, 'join', { roomId: 'K7' })).toBe(true);
         expect(ctx.text).toBe('Комната K7. Имя?');
         expect(ctx.thisIntentName).toBe('__form_join_0');
@@ -413,7 +419,7 @@ describe('Bot.startForm и расширенные поля формы', () => {
 
     it('startForm неизвестной формы — false', () => {
         const bot = makeBot();
-        expect(bot.startForm(new BotController(bot.getAppContext()), 'nope')).toBe(false);
+        expect(bot.startForm(new BaseBotController(bot.getAppContext()), 'nope')).toBe(false);
     });
 
     it('options: кнопки вариантов, ответ без учёта регистра, неверный вариант — повтор', async () => {
@@ -425,7 +431,7 @@ describe('Bot.startForm и расширенные поля формы', () => {
                 completed = answers;
             },
         });
-        const ctx = new BotController(bot.getAppContext());
+        const ctx = new BaseBotController(bot.getAppContext());
         bot.startForm(ctx, 'slot');
         expect(titles(ctx)).toEqual(['Утро', 'Вечер']);
 
@@ -447,7 +453,7 @@ describe('Bot.startForm и расширенные поля формы', () => {
                 completed = answers;
             },
         });
-        const ctx = new BotController(bot.getAppContext());
+        const ctx = new BaseBotController(bot.getAppContext());
         bot.startForm(ctx, 'slot2');
         // Как у Алисы: command без знаков препинания, original_utterance — с ними.
         ctx.oldIntentName = ctx.thisIntentName;
@@ -472,7 +478,7 @@ describe('Bot.startForm и расширенные поля формы', () => {
                 completed = answers;
             },
         });
-        const ctx = new BotController(bot.getAppContext());
+        const ctx = new BaseBotController(bot.getAppContext());
         bot.startForm(ctx, 'profile');
         expect(titles(ctx)).toEqual(['Пропустить']);
         await reply(bot, ctx, 'Пропустить');
@@ -490,7 +496,7 @@ describe('Bot.startForm и расширенные поля формы', () => {
                 {
                     name: 'time',
                     prompt: 'Когда?',
-                    next: (answer: string): string => {
+                    next: (answer): string => {
                         return answer === 'сегодня' ? 'today' : 'date';
                     },
                 },
@@ -501,7 +507,7 @@ describe('Bot.startForm и расширенные поля формы', () => {
                 _completed = answers;
             },
         });
-        let ctx = new BotController(bot.getAppContext());
+        let ctx = new BaseBotController(bot.getAppContext());
         bot.startForm(ctx, 'slot');
 
         await reply(bot, ctx, 'сегодня');
@@ -513,7 +519,7 @@ describe('Bot.startForm и расширенные поля формы', () => {
                 {
                     name: 'time',
                     prompt: 'Когда?',
-                    next: (answer: string): string => {
+                    next: (answer): string => {
                         return answer === 'сегодня' ? 'today' : 'date';
                     },
                 },
@@ -524,7 +530,7 @@ describe('Bot.startForm и расширенные поля формы', () => {
                 _completed = answers;
             },
         });
-        ctx = new BotController(bot.getAppContext());
+        ctx = new BaseBotController(bot.getAppContext());
         bot.startForm(ctx, 'slot');
 
         await reply(bot, ctx, 'завтра');
@@ -545,7 +551,7 @@ describe('Bot.startForm и расширенные поля формы', () => {
                 _completed = answers;
             },
         });
-        ctx = new BotController(bot.getAppContext());
+        ctx = new BaseBotController(bot.getAppContext());
         bot.startForm(ctx, 'slot');
 
         await reply(bot, ctx, 'сегодня');
@@ -568,7 +574,7 @@ describe('Bot.startForm и расширенные поля формы', () => {
             onComplete: () => {},
         });
 
-        const ctx = new BotController(bot.getAppContext());
+        const ctx = new BaseBotController(bot.getAppContext());
         bot.startForm(ctx, 'user_data');
         await reply(bot, ctx, 'значение');
 
@@ -594,7 +600,7 @@ describe('Bot.startForm и расширенные поля формы', () => {
         // Ошибка конфигурации обнаруживается при регистрации формы
         expect(logError.mock.calls[0]?.[0]).toContain('несуществующее поле "missing"');
 
-        const ctx = new BotController(bot.getAppContext());
+        const ctx = new BaseBotController(bot.getAppContext());
         bot.startForm(ctx, 'slot');
         await reply(bot, ctx, 'завтра');
         // Форма не зависает: переход на следующее поле по порядку
@@ -615,7 +621,7 @@ describe('Bot.startForm и расширенные поля формы', () => {
                 completed = answers;
             },
         });
-        const ctx = new BotController(bot.getAppContext());
+        const ctx = new BaseBotController(bot.getAppContext());
         bot.startForm(ctx, 'slot');
         await reply(bot, ctx, 'раз');
         expect(ctx.text).toBe('Второй?');
@@ -636,7 +642,7 @@ describe('Bot.startForm и расширенные поля формы', () => {
                 completed = answers;
             },
         });
-        const ctx = new BotController(bot.getAppContext());
+        const ctx = new BaseBotController(bot.getAppContext());
         bot.startForm(ctx, 'branch');
         await reply(bot, ctx, 'Да');
         expect(ctx.text).toBe('Почему?');
@@ -660,7 +666,7 @@ describe('Bot.startForm и расширенные поля формы', () => {
                 completed = answers;
             },
         });
-        const ctx = new BotController(bot.getAppContext());
+        const ctx = new BaseBotController(bot.getAppContext());
         bot.startForm(ctx, 'contact');
 
         await reply(bot, ctx, 'позвони мне');
@@ -681,7 +687,7 @@ describe('Bot.startForm и расширенные поля формы', () => {
                 completed = answers;
             },
         });
-        const ctx = new BotController(bot.getAppContext());
+        const ctx = new BaseBotController(bot.getAppContext());
         bot.startForm(ctx, 'booking');
 
         await reply(bot, ctx, 'abc');
@@ -710,7 +716,7 @@ describe('Bot.startForm и расширенные поля формы', () => {
                 completed = answers;
             },
         });
-        const ctx = new BotController(bot.getAppContext());
+        const ctx = new BaseBotController(bot.getAppContext());
         bot.startForm(ctx, 'slot');
         // Правило разрешается лениво, при первом ответе на поле
         await reply(bot, ctx, 'что-то');
@@ -736,7 +742,7 @@ describe('Bot.startForm и расширенные поля формы', () => {
                 completed = answers;
             },
         });
-        const ctx = new BotController(bot.getAppContext());
+        const ctx = new BaseBotController(bot.getAppContext());
         bot.startForm(ctx, 'slot');
         await reply(bot, ctx, 'обычный');
         expect(ctx.text).toBe('Второй?');
@@ -758,7 +764,7 @@ describe('Bot.startForm и расширенные поля формы', () => {
                 completed = answers;
             },
         });
-        const ctx = new BotController(bot.getAppContext());
+        const ctx = new BaseBotController(bot.getAppContext());
         bot.startForm(ctx, 'signup');
         // Кнопка «Назад» добавляется к каждому вопросу
         expect(titles(ctx)).toEqual(['Назад']);
@@ -789,7 +795,7 @@ describe('Bot.startForm и расширенные поля формы', () => {
             back: { command: 'назад' },
             onComplete: () => undefined,
         });
-        const ctx = new BotController(bot.getAppContext());
+        const ctx = new BaseBotController(bot.getAppContext());
         bot.startForm(ctx, 'signup');
         await reply(bot, ctx, 'Иван');
         // У «старого» пользователя история указывает на удалённое поле (индекс 5):
@@ -822,7 +828,7 @@ describe('Bot.startForm и расширенные поля формы', () => {
                 completed = answers;
             },
         });
-        const ctx = new BotController(bot.getAppContext());
+        const ctx = new BaseBotController(bot.getAppContext());
         bot.startForm(ctx, 'branch');
         await reply(bot, ctx, 'Да'); // next уводит на 'final', поле skipped не спрашивается
         await reply(bot, ctx, 'солнце');
@@ -857,7 +863,7 @@ describe('Bot.startForm и расширенные поля формы', () => {
                 completed = answers;
             },
         });
-        const ctx = new BotController(bot.getAppContext());
+        const ctx = new BaseBotController(bot.getAppContext());
         bot.startForm(ctx, 'signup');
 
         await reply(bot, ctx, 'назад');
@@ -879,7 +885,7 @@ describe('Bot.startForm и расширенные поля формы', () => {
                 completed = answers;
             },
         });
-        const ctx = new BotController(bot.getAppContext());
+        const ctx = new BaseBotController(bot.getAppContext());
         bot.startForm(ctx, 'signup');
         expect(titles(ctx)).toEqual(['← Шаг назад']);
 
@@ -907,7 +913,7 @@ describe('Bot.startForm и расширенные поля формы', () => {
                 completed = answers;
             },
         });
-        const ctx = new BotController(bot.getAppContext());
+        const ctx = new BaseBotController(bot.getAppContext());
         bot.startForm(ctx, 'booking');
         await reply(bot, ctx, 'много');
         expect(ctx.text).toBe('Нужно число\nСколько гостей?');
@@ -923,7 +929,7 @@ describe('Bot.startForm и расширенные поля формы', () => {
             fields: [{ name: 'answer', prompt: 'Ответ?', options: ['Да', 'Нет'] }],
             onComplete: () => {},
         });
-        const ctx = new BotController(bot.getAppContext());
+        const ctx = new BaseBotController(bot.getAppContext());
         bot.startForm(ctx, 'survey');
         expect(await reply(bot, ctx, 'Меню')).toBe(false);
         expect(ctx.thisIntentName).toBeNull();
@@ -947,7 +953,7 @@ describe('Bot.startForm и расширенные поля формы', () => {
                 completed = answers;
             },
         });
-        const ctx = new BotController(bot.getAppContext());
+        const ctx = new BaseBotController(bot.getAppContext());
         bot.startForm(ctx, 'survey2');
         await reply(bot, ctx, 'Меню');
         expect(completed).toEqual({ answer: 'Меню' });
@@ -957,17 +963,17 @@ describe('Bot.startForm и расширенные поля формы', () => {
         const bot = makeBot();
         bot.addForm('tmp', { fields: [{ name: 'a', prompt: 'A?' }], onComplete: () => {} });
         bot.removeForm('tmp');
-        expect(bot.startForm(new BotController(bot.getAppContext()), 'tmp')).toBe(false);
+        expect(bot.startForm(new BaseBotController(bot.getAppContext()), 'tmp')).toBe(false);
     });
 
     it('clearSteps чистит и реестр форм: startForm возвращает false, а не сломанный вопрос', () => {
         const bot = makeBot();
         bot.addForm('tmp', { fields: [{ name: 'a', prompt: 'A?' }], onComplete: () => {} });
-        expect(bot.startForm(new BotController(bot.getAppContext()), 'tmp')).toBe(true);
+        expect(bot.startForm(new BaseBotController(bot.getAppContext()), 'tmp')).toBe(true);
         bot.clearSteps();
         expect(bot.getAppContext().command.steps.has('__form_tmp_0')).toBe(false);
         // Реестр форм очищен вместе со шагами: иначе startForm вернул бы true,
         // задал первый вопрос, а ответ пользователя ушёл бы обычным командам.
-        expect(bot.startForm(new BotController(bot.getAppContext()), 'tmp')).toBe(false);
+        expect(bot.startForm(new BaseBotController(bot.getAppContext()), 'tmp')).toBe(false);
     });
 });

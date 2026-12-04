@@ -133,7 +133,7 @@ describe('BotTest.simulate: captureOutgoing', () => {
         expect(details.result).toBe('ok');
         expect(details.text).toBe('Ответ');
         expect(details.outgoing).toHaveLength(1);
-        const [request] = details.outgoing;
+        const request = details.outgoing[0]!;
         expect(request.url).toContain('api.telegram.org');
         expect(request.url).toContain('sendMessage');
         expect(request.method).toBe('POST');

@@ -4,6 +4,21 @@ import { spawnSync } from 'child_process';
 import { computeLogStats, generateEnv, main } from '../../cli/controllers/ConsoleController.js';
 
 /**
+ * main() в CLI не типизирован (JS): TS вывел param из значения по умолчанию,
+ * где command/appName равны null. Обёртка описывает фактический контракт вызова.
+ */
+type CliMainParams = {
+    command?: string | null;
+    appName?: string | null;
+    mode?: string;
+    hostname?: string;
+    port?: number;
+    params?: Record<string, unknown>;
+};
+
+const runMain = main as (params: CliMainParams, argv: string[]) => Promise<void>;
+
+/**
  * Читает сгенерированный файл конфигурации проекта, сверяя имя с учётом регистра.
  * На Windows/macOS ФС регистронезависима, и неверный регистр в пути проходил
  * локально, но падал в CI на Linux — проверка через readdirSync ловит это везде.
@@ -107,7 +122,7 @@ describe('CLI stats (computeLogStats)', () => {
             params: { path: projectDir },
         };
 
-        await main(createArgs, ['node', 'umbot', 'create', 'env_template_bot']);
+        await runMain(createArgs, ['node', 'umbot', 'create', 'env_template_bot']);
 
         const envPath = path.join(projectDir, '.env');
         expect(fs.readFileSync(envPath, 'utf8')).toMatch(/^TELEGRAM_TOKEN=$/m);
@@ -118,7 +133,7 @@ describe('CLI stats (computeLogStats)', () => {
         );
 
         fs.writeFileSync(envPath, 'TELEGRAM_TOKEN=real-token\n');
-        await main(createArgs, ['node', 'umbot', 'create', 'env_template_bot', '--force']);
+        await runMain(createArgs, ['node', 'umbot', 'create', 'env_template_bot', '--force']);
         expect(fs.readFileSync(envPath, 'utf8')).toBe('TELEGRAM_TOKEN=real-token\n');
 
         logSpy.mockRestore();
@@ -130,7 +145,7 @@ describe('CLI stats (computeLogStats)', () => {
         const logSpy = jest.spyOn(console, 'log').mockImplementation();
         const warnSpy = jest.spyOn(console, 'warn').mockImplementation();
 
-        await main(
+        await runMain(
             {
                 command: 'create',
                 appName: 'leak_bot',
@@ -186,7 +201,7 @@ describe('CLI stats (computeLogStats)', () => {
         const logSpy = jest.spyOn(console, 'log').mockImplementation();
         const warnSpy = jest.spyOn(console, 'warn').mockImplementation();
 
-        await main(
+        await runMain(
             {
                 command: 'create',
                 appName: 'tokens_leak_bot',
@@ -234,7 +249,7 @@ describe('CLI stats (computeLogStats)', () => {
         const logSpy = jest.spyOn(console, 'log').mockImplementation();
         const warnSpy = jest.spyOn(console, 'warn').mockImplementation();
 
-        await main(
+        await runMain(
             {
                 command: 'create',
                 appName: 'tokens_noenv_bot',
@@ -283,7 +298,7 @@ describe('CLI stats (computeLogStats)', () => {
         const logSpy = jest.spyOn(console, 'log').mockImplementation();
         const warnSpy = jest.spyOn(console, 'warn').mockImplementation();
 
-        await main(
+        await runMain(
             {
                 command: 'create',
                 appName: 'flat_noenv_bot',
@@ -333,7 +348,7 @@ describe('CLI stats (computeLogStats)', () => {
         const logSpy = jest.spyOn(console, 'log').mockImplementation();
         const warnSpy = jest.spyOn(console, 'warn').mockImplementation();
 
-        await main(
+        await runMain(
             {
                 command: 'create',
                 appName: 'tokens_envname_bot',
@@ -370,7 +385,7 @@ describe('CLI stats (computeLogStats)', () => {
         const logSpy = jest.spyOn(console, 'log').mockImplementation();
         const warnSpy = jest.spyOn(console, 'warn').mockImplementation();
 
-        await main(
+        await runMain(
             {
                 command: 'create',
                 appName: 'env_inject_bot',
@@ -405,7 +420,7 @@ describe('CLI stats (computeLogStats)', () => {
         const originalExitCode = process.exitCode;
         process.exitCode = undefined;
 
-        await main(
+        await runMain(
             { command: 'create', appName: null, mode: 'prod', hostname: '0.0.0.0', port: 3000 },
             ['node', 'umbot', 'create', 'from-flow', path.join(tmpDir, 'missing-flow.json')],
         );
@@ -446,7 +461,7 @@ describe('CLI stats (computeLogStats)', () => {
         const originalExitCode = process.exitCode;
         process.exitCode = undefined;
 
-        await main(
+        await runMain(
             { command: 'create', appName: null, mode: 'prod', hostname: '0.0.0.0', port: 3000 },
             ['node', 'umbot', 'create', 'from-flow', '--output', outputDir, flowPath],
         );

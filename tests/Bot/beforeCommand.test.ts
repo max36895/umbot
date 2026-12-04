@@ -1,6 +1,6 @@
 import { AppContext, BaseBotController, Bot, BotController, FALLBACK_COMMAND } from '../../src';
 import type { TBeforeCommandCb } from '../../src';
-import { AlisaAdapter } from '../../src/plugins';
+import { AlisaAdapter, type IAlisaWebhookResponse } from '../../src/plugins';
 import { commandPermissionGuard, permissionGuard, permissionMap } from '../../src/middleware';
 
 /** Изолирует транспорт, сохраняя настоящий поиск и запуск команд. */
@@ -17,8 +17,9 @@ class EchoAdapter extends AlisaAdapter {
         return true;
     }
 
-    getContent(ctx: BotController): string {
-        return ctx.text;
+    /** Транспорт Алисы не нужен: тест проверяет выбранную команду, а не формат ответа. */
+    async getContent(ctx: BotController): Promise<IAlisaWebhookResponse> {
+        return ctx.text as unknown as IAlisaWebhookResponse;
     }
 }
 

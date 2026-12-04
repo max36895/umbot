@@ -818,7 +818,7 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
 
     /**
      * Устанавливает параметры приложения
-     * @param {IAppParam} params - Пользовательские параметры
+     * @param {Partial<IAppParam>} params - Пользовательские параметры; недостающие поля остаются прежними
      * @returns {void}
      *
      * @example
@@ -826,7 +826,7 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      * ctx.setPlatformParams({ welcome_text: 'Привет!', help_text: 'Список команд…' });
      * ```
      */
-    public setPlatformParams(params: IAppParam): void {
+    public setPlatformParams(params: Partial<IAppParam>): void {
         this.platformParams = { ...this.platformParams, ...params };
         if (this.platformParams.intents) {
             this.platformParams.intents = this.platformParams.intents.map((intent) => ({

@@ -316,9 +316,7 @@ describe('AlisaAdapter', () => {
             controller.sound.sounds = [
                 {
                     key: 'S_AUDIO_GAME_WIN',
-                    path: '',
                     sounds: [],
-                    isStandard: true,
                 },
             ];
 
@@ -338,9 +336,7 @@ describe('AlisaAdapter', () => {
             controller.sound.sounds = [
                 {
                     key: '#sound#',
-                    path: '',
                     sounds: [],
-                    isStandard: true,
                 },
             ];
             const speaker = '<speaker audio="alice-sounds-game-win-1.opus">';

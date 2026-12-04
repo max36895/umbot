@@ -3,6 +3,7 @@
 .mimocode/*
 .vscode/*
 .zcode/*
+.serena/*
 /repos/*
 .idea/*
 /logs/*
@@ -20,7 +21,7 @@ benchmark/comparison/baseline.json
 # Временные песочницы аудита/профилировки: сгенерированные CLI-проекты и
 # отладочные скрипты — не исходники umbot (lint их не проверяет).
 /audit/*
-/tmp-surgery/*
+/server/*
 
 # Артефакты тестов (FileAdapter-таблицы, логи) — см. tests/helpers/tmpDir.ts
 /tests/.tmp/

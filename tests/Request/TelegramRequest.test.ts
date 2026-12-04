@@ -176,7 +176,7 @@ describe('TelegramRequest', () => {
 
         const body = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body as string) as {
             question: string;
-            options: Array<{ text: string }>;
+            options: string;
         };
         expect(body.question).toHaveLength(300);
         const options = JSON.parse(body.options);
@@ -315,7 +315,7 @@ describe('TelegramRequest', () => {
     });
 
     it('should return null if no token provided', async () => {
-        appContext.appConfig.tokens.telegram = { token: undefined };
+        appContext.appConfig.tokens.telegram = {};
         const localTelegram = new TelegramRequest(appContext);
         const result = await localTelegram.sendMessage(12345, 'Hi');
         expect(result).toBeNull();

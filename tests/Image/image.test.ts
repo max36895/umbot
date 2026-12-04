@@ -17,14 +17,14 @@ describe('image', () => {
         image = getImage(appContext, 'https://google.com/image.png', 'title', 'desc');
         expect(image?.imageToken === null).toBe(true);
         image = getImage(appContext, 'test', 'title', 'desc', 'btn');
-        expect(image?.button?.buttons[0].title).toEqual('btn');
-        expect(image?.button?.buttons[0].url === null).toBe(true);
+        expect(image?.button?.buttons[0]!.title).toEqual('btn');
+        expect(image?.button?.buttons[0]!.url === null).toBe(true);
         image = getImage(appContext, 'test', 'title', 'desc', {
             title: 'btn',
             url: 'https://google.com',
         });
-        expect(image?.button?.buttons[0].title).toEqual('btn');
-        expect(image?.button?.buttons[0].url).toEqual(
+        expect(image?.button?.buttons[0]!.title).toEqual('btn');
+        expect(image?.button?.buttons[0]!.url).toEqual(
             'https://google.com?utm_source=umbot&utm_medium=cpc&utm_campaign=phone',
         );
     });

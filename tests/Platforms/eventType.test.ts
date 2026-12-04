@@ -36,7 +36,7 @@ function createContext(): AppContext {
 }
 
 describe('TelegramAdapter: eventType', () => {
-    function setup(): { adapter: TelegramAdapter } {
+    function setup(): { context: AppContext; adapter: TelegramAdapter } {
         const context = createContext();
         context.appConfig.tokens[T_TELEGRAM] = { token: 'tg-token' };
         const adapter = new TelegramAdapter('tg-token');

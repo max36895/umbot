@@ -26,6 +26,8 @@ bot.addForm('booking', {
             name: 'time',
             prompt: 'На какое время (например, 19:00)?',
             parse: 'time', // встроенное правило: «19:00», «в 7 вечера» → '19:00'
+            // Для «Сегодня» дата не нужна: после времени сразу гости.
+            next: 'guests',
         },
         {
             name: 'date',
@@ -49,9 +51,8 @@ bot.addForm('booking', {
     // подставляя старое значение для редактирования
     back: { command: ['назад'], text: '← Назад' },
     onComplete: (ctx, answers) => {
-        const when = answers.time
-            ? `${String(answers.date)} ${String(answers.time)}`
-            : String(answers.date);
+        // Ветки взаимоисключающие: «Сегодня» спрашивает время, «Завтра» — дату.
+        const when = answers.time ? `сегодня в ${String(answers.time)}` : String(answers.date);
         ctx.text =
             `Столик забронирован: ${when}, гостей — ${String(answers.guests)}.` +
             (answers.phone ? ` Подтвердим по ${String(answers.phone)}.` : '');

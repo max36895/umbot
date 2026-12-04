@@ -11,7 +11,7 @@ const API_REFERENCE = resolve(__dirname, '../../src/docs/api-reference.md');
 function documentedMetrics(): string[] {
     const markdown = readFileSync(API_REFERENCE, 'utf8');
     const section = markdown.split('## Метрики')[1]?.split('## Модели')[0] ?? '';
-    return [...section.matchAll(/`EMetric\.([A-Z_]+)`/gu)].map((match) => match[1]);
+    return [...section.matchAll(/`EMetric\.([A-Z_]+)`/gu)].map((match) => match[1]!);
 }
 
 describe('документация метрик', () => {

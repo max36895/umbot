@@ -1,4 +1,4 @@
-import { Buttons, Card, AppContext, BaseBotController } from '../../src';
+import { Buttons, Card, AppContext, BaseBotController, IImageType } from '../../src';
 import {
     T_ALISA,
     T_MAX_APP,
@@ -463,22 +463,22 @@ describe('Card test', () => {
         );
 
         defaultCard.isOne = true;
-        viberCard[0].Columns = 6;
+        viberCard[0]!.Columns = 6;
         expect(await defaultCard.getCards(ViberCard.cardProcessing, botController)).toEqual(
             viberCard[0],
         );
 
-        viberCard[0].ActionType = ViberButton.T_REPLY;
-        viberCard[0].ActionBody = '1';
+        viberCard[0]!.ActionType = ViberButton.T_REPLY;
+        viberCard[0]!.ActionBody = '1';
         const buttons = new Buttons(appContext);
         buttons.addBtn('1');
-        defaultCard.images[0].button = buttons;
+        defaultCard.images[0]!.button = buttons;
         expect(await defaultCard.getCards(ViberCard.cardProcessing, botController)).toEqual(
             viberCard[0],
         );
 
         defaultCard.isOne = false;
-        viberCard[0].Columns = 2;
+        viberCard[0]!.Columns = 2;
         expect(await defaultCard.getCards(ViberCard.cardProcessing, botController)).toEqual(
             viberCard,
         );
@@ -517,7 +517,7 @@ describe('Card test', () => {
         defaultCard.isOne = false;
         const buttons = new Buttons(appContext);
         buttons.addBtn('1');
-        defaultCard.images[0].button = buttons;
+        defaultCard.images[0]!.button = buttons;
         expect(await defaultCard.getCards(VkCard.cardProcessing, botController)).toEqual(vkCard);
     });
 
@@ -528,6 +528,8 @@ describe('Card test', () => {
         // отклонял всю карусель. Кнопка не влияет на проверяемые лимиты текста.
         const vkButtons = new Buttons(appContext);
         vkButtons.addBtn('Открыть');
+        // imageDir не задан намеренно: адаптер использует imageToken,
+        // runtime-значение поля остаётся undefined.
         defaultCard.images = [
             {
                 imageToken: 'photo1_1',
@@ -543,7 +545,7 @@ describe('Card test', () => {
                 button: vkButtons,
                 params: {},
             },
-        ];
+        ] as unknown as IImageType[];
         defaultCard.isUsedGallery = true;
 
         const result = (await defaultCard.getCards(
@@ -551,8 +553,8 @@ describe('Card test', () => {
             botController,
         )) as IVkCard;
 
-        expect(result.elements[0].title).toHaveLength(80);
-        expect(result.elements[0].description).toHaveLength(80);
+        expect(result.elements[0]!.title).toHaveLength(80);
+        expect(result.elements[0]!.description).toHaveLength(80);
     });
 
     it('Get MAX card', async () => {
@@ -619,6 +621,8 @@ describe('Card test', () => {
         botController.appType = T_VK;
         const vkButtons = new Buttons(appContext);
         vkButtons.addBtn('Открыть');
+        // imageDir не задан намеренно: адаптер использует imageToken,
+        // runtime-значение поля остаётся undefined.
         defaultCard.images = [
             {
                 imageToken: 'photo1_1',
@@ -634,7 +638,7 @@ describe('Card test', () => {
                 button: new Buttons(appContext),
                 params: {},
             },
-        ];
+        ] as unknown as IImageType[];
         defaultCard.isUsedGallery = true;
 
         const result = (await defaultCard.getCards(
@@ -645,7 +649,7 @@ describe('Card test', () => {
         // Элемент без кнопки не попал в карусель, валидный — остался.
         expect(result.type).toBe('carousel');
         expect(result.elements).toHaveLength(1);
-        expect(result.elements[0].title).toBe('С кнопкой');
+        expect(result.elements[0]!.title).toBe('С кнопкой');
         // Пропуск сопровождается warn — разработчик видит причину.
         expect(warnSpy).toHaveBeenCalledWith(
             expect.stringContaining('без валидной кнопки — пропущен'),
@@ -665,10 +669,12 @@ describe('Card test', () => {
         twoButtons.addBtn('Подробнее');
         const oneButton = new Buttons(appContext);
         oneButton.addBtn('Подробнее');
+        // imageDir не задан намеренно: адаптер использует imageToken,
+        // runtime-значение поля остаётся undefined.
         defaultCard.images = [
             { imageToken: 'photo1_1', title: 'A', desc: 'a', button: twoButtons, params: {} },
             { imageToken: 'photo1_2', title: 'B', desc: 'b', button: oneButton, params: {} },
-        ];
+        ] as unknown as IImageType[];
         defaultCard.isUsedGallery = true;
 
         const result = (await defaultCard.getCards(

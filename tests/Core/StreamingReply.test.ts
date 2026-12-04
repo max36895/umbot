@@ -21,7 +21,19 @@ interface ISentRecord {
 
 /**
  * Платформа-заглушка с настраиваемыми capabilities: send/edit/typing пишут
- * вызовы в массивы — движок проверяется без сети.
+ * вызовы в массивы — движок проверяется без сети. Здесь же память вызовов
+ * и счётчик сообщений, по которым тест проверяет результат.
+ */
+type TStreamingTestAdapter = IPlatformAdapter & {
+    sent: ISentRecord[];
+    edits: string[];
+    typings: (string | number | null)[];
+    nextMessageId: number;
+};
+
+/**
+ * Создаёт платформу-заглушку с указанными capabilities.
+ * @param options Возможности (edit/typing) и готовые ответы send/edit
  */
 function makeAdapter(options: {
     name: string;
@@ -29,13 +41,8 @@ function makeAdapter(options: {
     canTyping?: boolean;
     editResult?: () => IMessageAdapterLike | null;
     sendResult?: () => boolean;
-}): IPlatformAdapter & {
-    sent: ISentRecord[];
-    edits: string[];
-    typings: (string | number | null)[];
-    nextMessageId: number;
-} {
-    const adapter = {
+}): TStreamingTestAdapter {
+    const adapter: TStreamingTestAdapter = {
         platformName: options.name,
         isVoice: false,
         limit: null,
@@ -71,7 +78,7 @@ function makeAdapter(options: {
             adapter.sent.push({ text: String(text), chatId: userId });
             return 'ok';
         },
-    } as unknown as IPlatformAdapter & typeof adapter;
+    } as unknown as TStreamingTestAdapter;
     if (options.canEdit) {
         (adapter as unknown as { editMessage: unknown }).editMessage = async (
             ref: IMessageAdapterLike,

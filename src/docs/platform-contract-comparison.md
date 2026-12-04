@@ -361,7 +361,7 @@ API ✅). Фреймворк: `ViberRequest.call()` — успех `data.status 
 
 ## Диагностические события
 
-Явно включаемая [диагностика](diagnostics.md) унифицирует ошибки и медленные ответы.
+Явно включаемая [диагностика](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/diagnostics) унифицирует ошибки и медленные ответы.
 `responseSent` отмечает успешную отправку, `emptyResponse` — отсутствие содержимого;
 оба поля опциональны и не меняют контракт сторонних адаптеров.
 
@@ -370,9 +370,9 @@ API ✅). Фреймворк: `ViberRequest.call()` — успех `data.status 
 Публичные медиа VK/MAX/Viber допускают только проверенные переходы в пределах
 исходного host:port; другие CDN требуют `allowRedirectHosts` в параметрах `download`.
 Telegram-файлы с токеном не следуют редиректам. Единый контракт и пример —
-[загрузка вложений](http-client.md#редиректы-при-загрузке-вложений).
+[загрузка вложений](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/http-client#редиректы-при-загрузке-вложений).
 
 ### Идентификаторы MAX
 
 Правки и callback MAX сохраняют `messageRef`, если есть `body.mid`; `seq` не служит ID сообщения.
-Подробнее — [интеграция MAX](platform-integration.md#идентификаторы-сообщений-max).
+Подробнее — [интеграция MAX](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration#идентификаторы-сообщений-max).

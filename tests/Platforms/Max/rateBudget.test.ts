@@ -62,7 +62,10 @@ describe('Лимит отправки MAX учитывает загрузку м
 
     it('карточка с незакэшированной картинкой занимает дополнительный слот', async () => {
         const { bot, messageTimes } = makeBot();
-        jest.spyOn(MaxRequest.prototype, 'upload').mockResolvedValue({ token: 'img-token' });
+        jest.spyOn(MaxRequest.prototype, 'upload').mockResolvedValue({
+            url: 'https://upload.example',
+            token: 'img-token',
+        });
 
         const withCard = new BaseBotController(bot.getAppContext());
         withCard.text = 'Смотрите';
@@ -82,7 +85,10 @@ describe('Лимит отправки MAX учитывает загрузку м
 
     it('загрузка аудио занимает дополнительный слот', async () => {
         const { bot, messageTimes } = makeBot();
-        jest.spyOn(MaxRequest.prototype, 'upload').mockResolvedValue({ token: 'audio-token' });
+        jest.spyOn(MaxRequest.prototype, 'upload').mockResolvedValue({
+            url: 'https://upload.example',
+            token: 'audio-token',
+        });
 
         await sendWithTime(bot, 1, 'первая');
         const ctx = new BaseBotController(bot.getAppContext());
@@ -90,7 +96,7 @@ describe('Лимит отправки MAX учитывает загрузку м
         const soundInfo: ISoundInfo = {
             usedStandardSound: false,
             text: '',
-            sounds: [{ key: '#sound1#', path: '', sounds: ['/a.mp3'] }],
+            sounds: [{ key: '#sound1#', sounds: ['/a.mp3'] }],
         };
         await MaxSound.soundProcessing(soundInfo, ctx);
         await sendWithTime(bot, 3, 'вторая');

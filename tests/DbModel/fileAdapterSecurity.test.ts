@@ -36,6 +36,8 @@ describe('FileAdapter: безопасность записи', () => {
             tableName: 'UsersData',
             primaryKeyName: 'userId',
             uniqueKeys: ['platform'],
+            query: null,
+            data: null,
             rules: [{ name: ['userId', 'data'], type: 'string', max: 250 }],
         };
         const huge = 'x'.repeat(1000 * 1000);
@@ -56,6 +58,8 @@ describe('FileAdapter: безопасность записи', () => {
         const query: IQuery = {
             tableName: 'UsersData',
             primaryKeyName: 'userId',
+            query: null,
+            data: null,
             rules: [{ name: ['data'], type: 'string', max: 250 }],
         };
         adapter._insert({
@@ -79,6 +83,8 @@ describe('FileAdapter: безопасность записи', () => {
         const query: IQuery = {
             tableName: 'UsersData',
             primaryKeyName: 'userId',
+            query: null,
+            data: null,
             rules: [{ name: ['userId'], type: 'string', max: 250 }],
         };
         const found = adapter._select({ ...query }, { userId: longId }, true);
@@ -98,6 +104,8 @@ describe('FileAdapter: безопасность записи', () => {
         const query: IQuery = {
             tableName: 'UsersData',
             primaryKeyName: 'userId',
+            query: null,
+            data: null,
             rules: [{ name: ['userId', 'data'], type: 'string', max: 250 }],
         };
         adapter._insert({
@@ -111,7 +119,7 @@ describe('FileAdapter: безопасность записи', () => {
             data: { userId: 'z'.repeat(300), data: '{"v":"2"}' },
         });
         expect(updated).toBe(false);
-        const row = adapter.getFileData('UsersData')['u2'];
+        const row = adapter.getFileData('UsersData')['u2']!;
         expect(row.userId).toBe('u2');
         expect(row.data).toBe('{"v":"1"}');
     });
@@ -122,6 +130,7 @@ describe('FileAdapter: безопасность записи', () => {
             primaryKeyName: 'userId',
             query: { userId: '42' },
             data: { userId: '42', data: '{"score":1}' },
+            rules: [],
         });
         const data = adapter.getFileData('UsersData');
         const row = data['42'];
@@ -131,8 +140,9 @@ describe('FileAdapter: безопасность записи', () => {
             primaryKeyName: 'userId',
             query: { userId: '42' },
             data: { data: '{"isAdmin":true}', __proto__: { isAdmin: true } } as never,
+            rules: [],
         });
-        const updated = data['42'];
+        const updated = data['42']!;
         expect(Object.getPrototypeOf(updated)).toBe(protoBefore);
         expect(updated.data).toBe('{"isAdmin":true}');
     });
@@ -162,12 +172,19 @@ describe('FileAdapter: безопасность записи', () => {
                 primaryKeyName: 'userId',
                 query: { userId: '7' },
                 data: { data: '{"step":2}' },
+                rules: [],
             },
             true,
         );
         expect(saved).toBe(true);
         const res = raced._select(
-            { tableName: 'UsersData', primaryKeyName: 'userId' },
+            {
+                tableName: 'UsersData',
+                primaryKeyName: 'userId',
+                query: null,
+                data: null,
+                rules: [],
+            },
             { userId: '7' },
             true,
         );

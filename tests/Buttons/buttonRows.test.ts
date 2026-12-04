@@ -6,7 +6,13 @@
  * завершает ряд, а адаптеры выводят кнопки одного ряда в одну строку.
  */
 import { AppContext, Buttons } from '../../src';
-import { MaxButton, TelegramButton, ViberButton, VkButton } from '../../src/plugins';
+import {
+    MaxButton,
+    TelegramButton,
+    ViberButton,
+    VkButton,
+    type IMaxButton,
+} from '../../src/plugins';
 import { layoutButtonRows } from '../../src/plugins/platforms/Base/utils';
 
 let appContext: AppContext;
@@ -66,7 +72,10 @@ describe('ряды на платформах', () => {
 
     it('MAX', () => {
         const max = buttons.getButtons((b) => MaxButton.buttonProcessing(b, appContext));
-        expect(max?.buttons.map((row) => row.map((b) => b.text))).toEqual([['1', '2', '3'], ['4']]);
+        expect((max?.buttons as IMaxButton[][]).map((row) => row.map((b) => b.text))).toEqual([
+            ['1', '2', '3'],
+            ['4'],
+        ]);
     });
 
     it('VK', () => {
@@ -115,7 +124,7 @@ describe('layoutButtonRows: лимиты платформ', () => {
         buttons.clear();
         buttons.addBtn('1').addBtn('2').addBtn('3').addLink('Сайт', 'https://example.com').row();
         const max = buttons.getButtons((b) => MaxButton.buttonProcessing(b, appContext));
-        expect(max?.buttons.map((row) => row.length)).toEqual([3, 1]);
+        expect((max?.buttons as IMaxButton[][]).map((row) => row.length)).toEqual([3, 1]);
     });
 
     it('Viber: 4 кнопки в ряду занимают всю строку (2+2+1+1)', () => {

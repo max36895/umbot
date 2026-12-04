@@ -829,7 +829,7 @@ payload к общему `IAttachment`, а сетевой запрос остав
 без него `downloadAttachmentFile` разрешает только исходный хост и порт, максимум
 три редиректа в пределах одного тайм-аута. Секретные URL следует загружать с
 `requestInit: { redirect: 'error' }`, как Telegram. Явный `follow` не отключает
-проверку хостов; детали — [HTTP-клиент](../http-client.md#редиректы-при-загрузке-вложений).
+проверку хостов; детали — [HTTP-клиент](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/http-client#редиректы-при-загрузке-вложений).
 
 ## API-фасад платформы (`createApi`)
 
@@ -1488,7 +1488,7 @@ batch и `splitDelivery` в `webhookEvent` не выполняются — по�
 Встроенный `checkSendResult` отмечает успешную отправку в `platformOptions.responseSent`.
 При явной ветке «нечего отправлять» адаптер может выставить опциональный
 `platformOptions.emptyResponse`; это отличается от отказа API (`sendFailed`).
-Политика идентификаторов, minimal/trace и доверенная ошибка — [Диагностика](../diagnostics.md).
+Политика идентификаторов, minimal/trace и доверенная ошибка — [Диагностика](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/diagnostics).
 
 ## Примеры адресации в каркасе CLI
 

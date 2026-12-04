@@ -587,6 +587,7 @@ describe('createI18n: локаль запроса (getLocale)', () => {
         const bot = new Bot();
         bot.setLogger({ error: jest.fn(), warn: jest.fn() });
         bot.use(new AlisaAdapter());
+        // Задаём только текст: недостающие параметры остаются дефолтными.
         bot.setPlatformParams({ empty_text: '' });
         bot.use(
             createI18n({

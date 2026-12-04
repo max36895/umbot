@@ -135,6 +135,32 @@ export class UserAdapter extends BasePlatformAdapter<IUserResponse> {
     }
 
     /**
+     * Платформа умеет хранить состояние между запросами: демо возвращает его
+     * в поле `store` ответа, а клиент присылает обратно в следующем запросе.
+     */
+    isLocalStorage(): boolean {
+        return true;
+    }
+
+    /**
+     * Читает состояние из запроса. Ядро вызывает метод после `setQueryData`,
+     * поэтому `requestObject` уже заполнен.
+     * @param controller Контроллер приложения
+     */
+    getLocalStorage<TStorageResult = unknown>(controller: BotController): TStorageResult {
+        const query = controller.requestObject as IUserResponse | null;
+        return (query?.store ?? {}) as TStorageResult;
+    }
+
+    /**
+     * Сохранять отдельно не нужно: `getContent` кладёт `userData` в `store`
+     * ответа, и платформа вернёт его следующим запросом.
+     */
+    setLocalStorage(): void {
+        // Состояние уезжает клиенту в ответе (поле store).
+    }
+
+    /**
      * Возвращает результат, который будет отправлен платформе.
      * @param controller
      */

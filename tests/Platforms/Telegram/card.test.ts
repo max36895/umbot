@@ -1,6 +1,14 @@
-import { BotController, ICardInfo } from '../../../src';
-import { TelegramCard, TelegramRequest } from '../../../src/plugins';
+import { BotController, ICardInfo, type IImageType } from '../../../src';
+import { TelegramCard, TelegramRequest, type ITelegramResultContent } from '../../../src/plugins';
 import { getPlatformRequestData } from '../../../src/plugins/platforms/Base/utils';
+
+/**
+ * Частичные изображения: cardProcessing читает только заданные поля,
+ * отсутствующие imageToken/imageDir остаются undefined, как и в рантайме.
+ */
+function partialImages(images: Partial<IImageType>[]): IImageType[] {
+    return images as IImageType[];
+}
 
 // Мокаем утилиты isFile для getImageInDB
 jest.mock('../../../src/utils/standard/util', () => ({
@@ -68,7 +76,7 @@ describe('Telegram Card', () => {
 
             const cardInfo: ICardInfo = {
                 usedGallery: false,
-                images: [{ imageToken: 'cached_photo_id', desc: 'Одно фото' }],
+                images: partialImages([{ imageToken: 'cached_photo_id', desc: 'Одно фото' }]),
                 buttons: controller.buttons,
                 title: null,
                 description: null,
@@ -91,7 +99,7 @@ describe('Telegram Card', () => {
             await TelegramCard.cardProcessing(
                 {
                     usedGallery: false,
-                    images: [{ imageToken: 'cached_photo_id', desc: 'Фото' }],
+                    images: partialImages([{ imageToken: 'cached_photo_id', desc: 'Фото' }]),
                     buttons: controller.buttons,
                     title: null,
                     description: null,
@@ -112,7 +120,7 @@ describe('Telegram Card', () => {
             await TelegramCard.cardProcessing(
                 {
                     usedGallery: false,
-                    images: [{ imageToken: 'cached_photo_id', desc: 'Фото' }],
+                    images: partialImages([{ imageToken: 'cached_photo_id', desc: 'Фото' }]),
                     buttons: controller.buttons,
                     title: null,
                     description: null,
@@ -140,7 +148,9 @@ describe('Telegram Card', () => {
             await TelegramCard.cardProcessing(
                 {
                     usedGallery: false,
-                    images: [{ imageDir: 'https://example.com/pic.jpg', desc: 'Фото' }],
+                    images: partialImages([
+                        { imageDir: 'https://example.com/pic.jpg', desc: 'Фото' },
+                    ]),
                     buttons: controller.buttons,
                     title: null,
                     description: null,
@@ -159,11 +169,11 @@ describe('Telegram Card', () => {
         it('возвращает массив ITelegramMedia для нескольких изображений', async () => {
             const cardInfo: ICardInfo = {
                 usedGallery: true,
-                images: [
+                images: partialImages([
                     { imageToken: 'file_id_1', desc: 'Фото 1' },
                     { imageToken: 'file_id_2', desc: 'Фото 2' },
                     { imageToken: 'file_id_3', desc: 'Фото 3' },
-                ],
+                ]),
                 buttons: controller.buttons,
                 title: 'Галерея',
                 description: 'Описание галереи',
@@ -193,7 +203,7 @@ describe('Telegram Card', () => {
 
             const cardInfo: ICardInfo = {
                 usedGallery: true,
-                images,
+                images: partialImages(images),
                 buttons: controller.buttons,
                 title: null,
                 description: null,
@@ -209,10 +219,10 @@ describe('Telegram Card', () => {
             const longDesc = 'a'.repeat(2000);
             const cardInfo: ICardInfo = {
                 usedGallery: true,
-                images: [
+                images: partialImages([
                     { imageToken: 'file_id_1', desc: longDesc },
                     { imageToken: 'file_id_2', desc: 'Короткое описание' },
-                ],
+                ]),
                 buttons: controller.buttons,
                 title: null,
                 description: null,
@@ -223,18 +233,18 @@ describe('Telegram Card', () => {
             expect(result).not.toBeNull();
             expect(result).toHaveLength(2);
             // Text.resize(longDesc, 1024) = 1021 символ + «...».
-            expect(result![0].caption).toBe(`${'a'.repeat(1021)}...`);
-            expect(result![0].caption).toHaveLength(1024);
+            expect(result![0]!.caption).toBe(`${'a'.repeat(1021)}...`);
+            expect(result![0]!.caption).toHaveLength(1024);
         });
 
         it('обрабатывает изображения с imageDir (attach://)', async () => {
             const cardInfo: ICardInfo = {
                 usedGallery: true,
-                images: [
+                images: partialImages([
                     { imageDir: '/local/path/img.jpg', desc: 'Локальное фото' },
                     { imageToken: 'file_id_remote', desc: 'Удалённое фото' },
                     { imageToken: 'file_id_3', desc: 'Ещё фото' },
-                ],
+                ]),
                 buttons: controller.buttons,
                 title: null,
                 description: null,
@@ -244,19 +254,19 @@ describe('Telegram Card', () => {
 
             expect(result).not.toBeNull();
             expect(result).toHaveLength(3);
-            expect(result![0].media).toBe('attach:///local/path/img.jpg');
-            expect(result![1].media).toBe('file_id_remote');
-            expect(result![2].media).toBe('file_id_3');
+            expect(result![0]!.media).toBe('attach:///local/path/img.jpg');
+            expect(result![1]!.media).toBe('file_id_remote');
+            expect(result![2]!.media).toBe('file_id_3');
         });
 
         it('использует URL из imageDir напрямую в media group', async () => {
             const result = await TelegramCard.cardProcessing(
                 {
                     usedGallery: true,
-                    images: [
+                    images: partialImages([
                         { imageDir: 'https://example.com/one.jpg', desc: 'One' },
                         { imageDir: 'https://example.com/two.jpg', desc: 'Two' },
-                    ],
+                    ]),
                     buttons: controller.buttons,
                     title: null,
                     description: null,
@@ -274,11 +284,11 @@ describe('Telegram Card', () => {
         it('пропускает изображения без imageDir и imageToken (если осталось >= 2)', async () => {
             const cardInfo: ICardInfo = {
                 usedGallery: true,
-                images: [
-                    {} as never,
+                images: partialImages([
+                    {},
                     { imageToken: 'valid_id_1', desc: 'Валидное 1' },
                     { imageToken: 'valid_id_2', desc: 'Валидное 2' },
-                ],
+                ]),
                 buttons: controller.buttons,
                 title: null,
                 description: null,
@@ -288,8 +298,8 @@ describe('Telegram Card', () => {
 
             expect(result).not.toBeNull();
             expect(result).toHaveLength(2);
-            expect(result![0].media).toBe('valid_id_1');
-            expect(result![1].media).toBe('valid_id_2');
+            expect(result![0]!.media).toBe('valid_id_1');
+            expect(result![1]!.media).toBe('valid_id_2');
         });
 
         it('снимает префикс attach:// при отправке единственного локального файла через sendPhoto', async () => {
@@ -298,10 +308,17 @@ describe('Telegram Card', () => {
             // как file_id и отбивал запрос, картинка терялась.
             const sendPhotoSpy = jest
                 .spyOn(TelegramRequest.prototype, 'sendPhoto')
-                .mockResolvedValue({ ok: true, result: {} });
+                .mockResolvedValue({
+                    ok: true,
+                    // Тело ответа не используется: тест проверяет аргументы sendPhoto.
+                    result: {} as unknown as ITelegramResultContent,
+                });
             const cardInfo: ICardInfo = {
                 usedGallery: true,
-                images: [{} as never, { imageDir: '/local/path/img.jpg', desc: 'Локальное фото' }],
+                images: partialImages([
+                    {} as never,
+                    { imageDir: '/local/path/img.jpg', desc: 'Локальное фото' },
+                ]),
                 buttons: controller.buttons,
                 title: null,
                 description: null,

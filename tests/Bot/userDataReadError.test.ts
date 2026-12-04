@@ -2,8 +2,8 @@
  * Ошибка чтения userData из БД не должна превращать пользователя в нового:
  * иначе запрос с пустыми данными вставлял бы дубль записи (или затирал её).
  */
-import { Bot, BotController, IModelRes, T_ALISA } from '../../src';
-import { AlisaAdapter, FileAdapter } from '../../src/plugins';
+import { Bot, BotController, IModelRes } from '../../src';
+import { AlisaAdapter, FileAdapter, T_ALISA } from '../../src/plugins';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
 class FlakyAdapter extends FileAdapter {
