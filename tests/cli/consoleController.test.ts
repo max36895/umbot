@@ -1,7 +1,12 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { spawnSync } from 'child_process';
-import { computeLogStats, generateEnv, main } from '../../cli/controllers/ConsoleController.js';
+import {
+    computeLogStats,
+    generateEnv,
+    getDefaultOutputDir,
+    main,
+} from '../../cli/controllers/ConsoleController.js';
 
 /**
  * main() в CLI не типизирован (JS): TS вывел param из значения по умолчанию,
@@ -518,5 +523,57 @@ describe('CLI umbot.js: разбор аргументов', () => {
         expect(result.status).toBe(1);
         expect(result.stderr).toContain('Не указано имя проекта');
         expect(fs.existsSync(path.join(tmpDir, '__minimal'))).toBe(false);
+    });
+});
+
+describe('CLI from-flow: безопасное авто-имя выходной папки', () => {
+    it.each([
+        ['...json', './my-bot'],
+        ['..json', './my-bot'],
+        ['flow.json', './flow'],
+        [path.join('some', 'my.flow.json'), './my.flow'],
+    ])('%s → %s', (file, expected) => {
+        expect(getDefaultOutputDir(file)).toBe(expected);
+    });
+
+    it('...json не пишет проект в родительский каталог', async () => {
+        const root = path.join(__dirname, '__flow_output_tmp__');
+        const child = path.join(root, 'child');
+        fs.rmSync(root, { recursive: true, force: true });
+        fs.mkdirSync(child, { recursive: true });
+        fs.writeFileSync(
+            path.join(child, '...json'),
+            JSON.stringify({
+                name: 'safe-output',
+                nodes: [],
+                edges: [],
+                fallback: { text: 'no' },
+                welcome: { text: 'hi' },
+                database: { type: 'none', config: {} },
+                isLocalStorage: true,
+            }),
+        );
+        const cwd = process.cwd();
+        const logSpy = jest.spyOn(console, 'log').mockImplementation();
+        const warnSpy = jest.spyOn(console, 'warn').mockImplementation();
+        const errorSpy = jest.spyOn(console, 'error').mockImplementation();
+        const originalExitCode = process.exitCode;
+        process.exitCode = undefined;
+        try {
+            process.chdir(child);
+            await runMain(
+                { command: 'create', appName: null, mode: 'prod', hostname: '0.0.0.0', port: 3000 },
+                ['node', 'umbot', 'create', 'from-flow', '...json', '--force'],
+            );
+            expect(fs.existsSync(path.join(root, 'src'))).toBe(false);
+            expect(fs.existsSync(path.join(child, 'my-bot', 'src', 'index.ts'))).toBe(true);
+        } finally {
+            process.chdir(cwd);
+            process.exitCode = originalExitCode;
+            logSpy.mockRestore();
+            warnSpy.mockRestore();
+            errorSpy.mockRestore();
+            fs.rmSync(root, { recursive: true, force: true });
+        }
     });
 });

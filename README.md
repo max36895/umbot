@@ -176,6 +176,8 @@ Adding an adapter connects another platform; platform-specific features can stil
 
 Telegram, VK, and MAX support both webhooks and long polling. The other built-in adapters use webhooks.
 For webhook applications, use `bot.start()` instead of `bot.startPolling()`.
+Register only the adapters you use. Each webhook secret verifies deliveries for its own platform, including on a shared URL.
+See [webhook setup](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/configuration) before exposing private data or privileged actions.
 You can test conversation logic offline with `BotTest`.
 
 **The shared API covers common conversation features.** Polls, payments, message editing, and other platform-specific

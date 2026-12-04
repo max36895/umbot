@@ -6,14 +6,16 @@
  * VK (поле secret в теле), MAX (заголовок x-max-bot-api-secret), Viber
  * (x-viber-content-signature, HMAC от токена) и Маруся
  * (x-marusia-signature, opt-in через marusia_verify_signature).
- * Алиса и SmartApp механизма подписи не имеют — они проверяют идентификатор
- * навыка/приложения (alisa_skill_id / smartapp_application_id), покрытие в bot.test.ts.
+ * Для Алисы и SmartApp проверка идентификатора навыка или приложения
+ * не заменяет проверку источника вебхука.
  */
 import { createHmac } from 'node:crypto';
 import { Bot, BotController } from '../../src';
 import {
+    AlisaAdapter,
     MarusiaAdapter,
     MaxAdapter,
+    SmartAppAdapter,
     TelegramAdapter,
     ViberAdapter,
     VkAdapter,
@@ -23,6 +25,7 @@ function createBotWithWarnings(): { bot: Bot; warnings: string[] } {
     const warnings: string[] = [];
     const bot = new Bot();
     bot.setLogger({
+        log: () => {},
         error: () => {},
         warn: (msg: string) => warnings.push(msg),
     });
@@ -39,6 +42,22 @@ async function startAndClose(bot: Bot): Promise<void> {
 }
 
 describe('Предупреждение о вебхуке без подписи', () => {
+    it('предупреждает об Алисе и SmartApp даже при настроенном секрете Telegram и проверке ID', async () => {
+        const { bot, warnings } = createBotWithWarnings();
+        bot.setAppMode('strict_prod');
+        bot.setAppConfig({ tokens: { telegram: { webhookSecret: 'tg-secret' } } });
+        bot.use(new TelegramAdapter());
+        bot.use(new AlisaAdapter(undefined, { alisa_skill_id: 'skill-id' }));
+        bot.use(new SmartAppAdapter(undefined, { smartapp_application_id: 'app-id' }));
+
+        await startAndClose(bot);
+
+        const warning = warnings.find((msg) => msg.includes('встроенной проверки источника'));
+        expect(warning).toContain('[alisa, smart_app]');
+        expect(warning).toContain('Секрет одной платформы защищает только её запросы');
+        expect(warnings.join('\n')).not.toContain('БЕЗ проверки подписи');
+    });
+
     it('Маруся без marusia_verify_signature → warning; с опцией и секретом → молчание', async () => {
         const insecure = createBotWithWarnings();
         insecure.bot.use(new MarusiaAdapter());

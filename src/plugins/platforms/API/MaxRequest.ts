@@ -2,7 +2,7 @@ import { IMaxSendMessage, IMaxParams, IMaxAppApi } from './interfaces';
 import { IMaxUploadFile, TMaxUploadFile } from './interfaces/IMaxAppApi';
 import { AppContext, Request, Text } from '../../../index';
 import { T_MAX_APP } from '../Max/constants';
-import { getErrorMsg, getErrorToken } from './constants';
+import { getApiErrorLogMeta, getErrorMsg, getErrorToken } from './constants';
 
 /**
  * Базовый URL для всех методов Max API
@@ -605,7 +605,8 @@ export class MaxRequest {
             this.#appContext.diagnostics?.apiError(error);
         }
         this.#appContext.logError(getErrorMsg(error, 'MaxRequest', this.#request.url), {
-            error: this.#error,
+            error,
+            ...getApiErrorLogMeta(this.#error),
         });
     }
 }

@@ -164,7 +164,9 @@ export class Nlu {
 
     /**
      * Регулярное выражение для поиска email адресов.
-     * Поддерживает стандартный формат email.
+     * Квантификаторы ограничены лимитами RFC 5321: локальная часть — 64 символа,
+     * домен — 255, TLD — 63. Без верхних границ откат на строке из символов
+     * класса квадратичен и блокирует event loop.
      *
      * @example
      * ```ts
@@ -174,7 +176,7 @@ export class Nlu {
      * // user-name@domain.com
      * ```
      */
-    private static readonly EMAIL_REGEX = /\b[\w._+-]+@[\w._+-]+\.[a-zA-Z]{2,}\b/gi;
+    private static readonly EMAIL_REGEX = /\b[\w._+-]{1,64}@[\w._+-]{1,255}\.[a-zA-Z]{2,63}\b/gi;
 
     /**
      * Регулярное выражение для поиска телефонных номеров.
@@ -800,6 +802,10 @@ export class Nlu {
      * ```
      */
     public static getEMail(query: string): INluResult<string[]> {
+        // Без '@' совпадения невозможны: не запускаем регулярку на длинном тексте.
+        if (!query.includes('@')) {
+            return Nlu.#getNluResult(false, []);
+        }
         const matches: string[] = [];
         for (const m of query.matchAll(Nlu.EMAIL_REGEX)) {
             matches.push(m[0]);

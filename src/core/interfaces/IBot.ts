@@ -334,9 +334,8 @@ export interface IPlatformAdapter<TQuery = unknown> extends IPlugin {
     /**
      * Умеет ли платформа подписывать вебхук (секрет в заголовке или в теле).
      *
-     * Ядро предупреждает при старте о вебхуке без проверки подписи только для
-     * таких платформ: если протокол не предоставляет подпись, предупреждение
-     * бессмысленно. `BasePlatform` отвечает `true`, если задан `signatureName`
+     * `bot.start()` различает выключенную проверку подписи и отсутствие
+     * заявленной проверки источника. `BasePlatform` отвечает `true`, если задан `signatureName`
      * или переопределён `isSignatureCheckEnabled`. Без метода (прямая реализация
      * интерфейса) ядро судит по тем же признакам.
      *
@@ -345,7 +344,7 @@ export interface IPlatformAdapter<TQuery = unknown> extends IPlugin {
      * @example
      * ```ts
      * class MyAdapter extends BasePlatformAdapter {
-     *     // Подписи у платформы нет — предупреждение при старте не нужно
+     *     // Протокол платформы принимает вебхуки без подписи.
      *     isSignatureSupported(): boolean {
      *         return false;
      *     }

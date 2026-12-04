@@ -198,6 +198,29 @@ describe('middleware', () => {
             expect(ctx.text).toBe('No');
         });
 
+        it('пустой whitelist блокирует всех: это настроенный фильтр, а не его отсутствие', async () => {
+            const ctx = makeCtxWithIp('8.8.8.8');
+            const next = makeNext();
+            await ipFilter({ whitelist: [], deniedText: 'No' })(ctx as never, next.fn);
+            expect(next.called).toBe(false);
+            expect(ctx.text).toBe('No');
+        });
+
+        it('whitelist из пустой строки блокирует всех', async () => {
+            const ctx = makeCtxWithIp('8.8.8.8');
+            const next = makeNext();
+            await ipFilter({ whitelist: [''], deniedText: 'No' })(ctx as never, next.fn);
+            expect(next.called).toBe(false);
+            expect(ctx.text).toBe('No');
+        });
+
+        it('whitelist: undefined не включает фильтр', async () => {
+            const ctx = makeCtxWithIp('8.8.8.8');
+            const next = makeNext();
+            await ipFilter({ whitelist: undefined })(ctx as never, next.fn);
+            expect(next.called).toBe(true);
+        });
+
         it('blacklist: блокирует IP из списка', async () => {
             const ctx = makeCtxWithIp('1.2.3.4');
             const next = makeNext();

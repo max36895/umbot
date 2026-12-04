@@ -8,7 +8,7 @@ import {
 } from './interfaces';
 import { AppContext } from '../../../index';
 import { T_MARUSIA } from '../Marusia/constants';
-import { getErrorMsg } from './constants';
+import { getApiErrorLogMeta, getErrorMsg } from './constants';
 
 /**
  * Класс для взаимодействия с API голосового помощника Маруся.
@@ -276,7 +276,8 @@ export class MarusiaRequest extends VkRequest {
      */
     protected _log(error: Error | string = ''): void {
         this._appContext.logError(getErrorMsg(error, 'MarusiaRequest', this._request.url), {
-            error: this._error,
+            error,
+            ...getApiErrorLogMeta(this._error),
         });
     }
 }

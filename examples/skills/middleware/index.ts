@@ -77,9 +77,10 @@ async function call(
 }
 
 async function main(): Promise<void> {
-    // ===== authGuard: пропускает только разрешённых пользователей =====
+    // ===== authGuard: проверка прав на синтетических запросах =====
     {
         const bot = makeBot();
+        // Запросы формирует демо. На публичном вебхуке ID из тела требует подтверждения личности.
         bot.use(
             authGuard((ctx) => ctx.userId === 'admin', {
                 deniedText: 'Нет доступа: authGuard.',

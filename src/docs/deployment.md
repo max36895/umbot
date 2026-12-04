@@ -345,14 +345,16 @@ FileAdapter не сохраняет userData и шаги между экземп
 `package.json` и `package-lock.json` при его наличии. `mongodb` и нативный `re2` загружаются
 как внешние зависимости, если установлены. Настройки бандла находятся в `scripts/bundle-cloud.js`.
 
-Ручная настройка Cloud Function:
+Ручная настройка Cloud Function на примере Telegram. До открытия HTTP-входа задайте
+`TELEGRAM_TOKEN` и `TELEGRAM_WEBHOOK_SECRET` в окружении функции и зарегистрируйте вебхук
+с этим секретом. Подключайте только адаптеры, которые должны принимать запросы на этом входе.
 
 ```ts
 import { Bot } from 'umbot';
-import { fullPlatforms } from 'umbot/plugins';
+import { TelegramAdapter } from 'umbot/plugins';
 
 const bot = new Bot();
-bot.use(fullPlatforms);
+bot.use(new TelegramAdapter());
 bot.setAppConfig({ isLocalStorage: true });
 
 // Экспорт функции для Яндекс Cloud Functions

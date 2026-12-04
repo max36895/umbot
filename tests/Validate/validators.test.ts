@@ -51,6 +51,21 @@ describe('validators: email', () => {
             error: 'Похоже, в адресе опечатка. Пример: name@example.com',
         });
     });
+
+    it('длинный адрес в пределах RFC принимается, сверх 254 символов — отклоняется', () => {
+        const { validate, parse } = validators.email();
+        const longEmail = `${'a'.repeat(64)}@${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(50)}.com`;
+        expect(longEmail.length).toBeLessThanOrEqual(254);
+        expect(validate(longEmail)).toBe(true);
+        expect(parse(longEmail, fakeCtx)).toEqual({ value: longEmail });
+
+        const tooLong = `${'a'.repeat(64)}@${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(63)}.com`;
+        expect(tooLong.length).toBeGreaterThan(254);
+        expect(validate(tooLong)).toBe('Похоже, в адресе опечатка. Пример: name@example.com');
+        expect(parse(tooLong, fakeCtx)).toEqual({
+            error: 'Похоже, в адресе опечатка. Пример: name@example.com',
+        });
+    });
 });
 
 describe('validators: phone', () => {

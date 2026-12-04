@@ -115,6 +115,23 @@ function generateEnv(force = false, fileName = '.env') {
 }
 
 /**
+ * Авто-имя папки проекта из имени flow.json.
+ *
+ * `basename('...json', '.json')` даёт `..`, а `basename('..json', '.json')` — `.`;
+ * такой вывод писал бы файлы в родительский или текущий каталог. Для обычных
+ * имён поведение прежнее.
+ * @param {string} flowJsonPath Путь к flow.json
+ * @returns {string} Безопасный относительный путь для генерации
+ */
+function getDefaultOutputDir(flowJsonPath) {
+    const base = path.basename(flowJsonPath, path.extname(flowJsonPath));
+    if (!base || base === '.' || base === '..') {
+        return './my-bot';
+    }
+    return `./${base}`;
+}
+
+/**
  * Консольный контроллер CLI: маршрутизирует команды create (в т.ч. from-flow), validate,
  * stats, doctor, webhook, generateEnv, add (docker, deploy, env, platform, db, middleware) и version.
  * @param param
@@ -179,8 +196,7 @@ async function main(
                     }
                     // Ищем флаги
                     const outputIdx = argv.indexOf('--output');
-                    let outputPath =
-                        './' + (require('path').basename(flowJsonPath, '.json') || 'my-bot');
+                    let outputPath = getDefaultOutputDir(flowJsonPath);
                     if (outputIdx !== -1 && argv[outputIdx + 1]) {
                         outputPath = argv[outputIdx + 1];
                     }
@@ -599,3 +615,4 @@ function printStats(logPath, stats) {
 exports.main = main;
 exports.computeLogStats = computeLogStats;
 exports.generateEnv = generateEnv;
+exports.getDefaultOutputDir = getDefaultOutputDir;

@@ -195,8 +195,6 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
             return true;
         }
         const body = (parsedQuery ?? query) as IAlisaWebhookRequest;
-        // Сравнение за постоянное время: skill_id — это секрет, отсекающий чужой
-        // трафик, и plain-сравнение теоретически позволяет его подобрать по времени.
         return (
             typeof body === 'object' &&
             body !== null &&

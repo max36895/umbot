@@ -229,6 +229,9 @@ Cloud-режим `from-flow --usecloud` оставляет обычную сбо
   Тест «секрет во фрагменте URL без query» ассертит полный URL в `fetchWithTimeout`.
 - **serverless.yml** — хранит ссылки вида `${env:TOKEN_NAME}`, а не значения токенов.
 - **outputPath** — непустая папка защищена от случайной перезаписи без `force`.
+- **outputPath из имени файла** — `basename('...json', '.json')` давал `..`, и проект писался в родительский
+  каталог. Авто-имя строит `getDefaultOutputDir`: `.`/`..`/пустое заменяются на `my-bot`; явный `--output`
+  не ограничивается.
 - **Dockerfile** — builder устанавливает devDependencies перед `npm run build`.
 - **isNotEmpty** — добавлен case в switch.
 - **needsText** — убрана проверка кнопок, проверяет только isSay\*/isUrl.

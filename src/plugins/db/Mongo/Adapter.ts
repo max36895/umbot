@@ -440,6 +440,13 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
         if (this._appContext.database.databaseInfo) {
             update = this.validate(updateData, update);
             select = this.validate(updateData, select);
+            const oversized = this.#findOversizedKeyField(updateData, update);
+            if (oversized) {
+                this._appContext.logWarn(
+                    `MongoAdapter: значение ключевого поля "${oversized}" превышает max правил модели — обновление отклонено.`,
+                );
+                return false;
+            }
             // Драйвер не отклоняет $-операторы сам: $set с инъекцией 'a.b' расползается
             // по вложенным путям, а $ne в where разворачивает фильтр. Отказ до запроса.
             if (
@@ -489,6 +496,13 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
         let insert = insertData.data;
         if (this._appContext.database.databaseInfo) {
             insert = this.validate(insertData, insert);
+            const oversized = this.#findOversizedKeyField(insertData, insert);
+            if (oversized) {
+                this._appContext.logWarn(
+                    `MongoAdapter: значение ключевого поля "${oversized}" превышает max правил модели — вставка отклонена.`,
+                );
+                return false;
+            }
             // $-ключи и ключи прототипа — защита от NoSQL-инъекции в драйвер
             if (!this.#isSafeMongoQuery(insert, 'data')) {
                 return false;
@@ -589,9 +603,56 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
     }
 
     /**
+     * Проверяет, входит ли поле в первичный или составной ключ запроса.
+     * @param query Запрос с описанием ключей
+     * @param field Имя проверяемого поля
+     * @returns true, если поле ключевое
+     */
+    #isKeyField(query: IQuery, field: string): boolean {
+        return field === query.primaryKeyName || (query.uniqueKeys ?? []).includes(field);
+    }
+
+    /**
+     * Ищет ключевое поле длиннее max. Запись с таким ключом отклоняется:
+     * обрезка сделала бы её недоступной для select по исходному значению,
+     * а два ключа с общим префиксом столкнулись бы в одной строке.
+     * @param query Запрос: источник правил валидации
+     * @param element Проверяемый элемент
+     * @returns Имя превышающего лимит поля или null
+     */
+    #findOversizedKeyField(query: IQuery, element: IQueryData | null): string | null {
+        if (!element) {
+            return null;
+        }
+        for (const rule of query.rules ?? []) {
+            if (rule.max === undefined) {
+                continue;
+            }
+            if (rule.type !== 'string' && rule.type !== 'text') {
+                continue;
+            }
+            for (const field of rule.name) {
+                if (!this.#isKeyField(query, field)) {
+                    continue;
+                }
+                const value = element[field];
+                if (typeof value === 'string' && value.length > rule.max) {
+                    return field;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
      * Валидация запросов.
      * Правила валидации (query.rules) применяются к element — метод мутирует
      * и возвращает его. При element === null возвращается {}.
+     *
+     * Ключевые поля (`primaryKeyName`, `uniqueKeys`) не преобразуются: select
+     * ищет по исходному значению, поэтому обрезка или приведение типа сделали
+     * бы запись недоступной, а общий префикс длинных ключей — одну строку на
+     * двух пользователей. Запись с ключом длиннее max отклоняет адаптер.
      *
      * Строковые правила (`string`/`text`) применяются только к строкам:
      * число, boolean или объект адаптер хранит как есть (как FileAdapter).
@@ -622,6 +683,9 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
                         break;
                 }
                 rule.name.forEach((data) => {
+                    if (this.#isKeyField(query, data)) {
+                        return;
+                    }
                     const value = element[data];
                     if (value === undefined || value === null) {
                         return;

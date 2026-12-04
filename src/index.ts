@@ -23,10 +23,10 @@
  * ```ts
  * // Минимальный пример работы
  * import { Bot, BotController, FALLBACK_COMMAND, HELP_INTENT_NAME, WELCOME_INTENT_NAME } from 'umbot';
- * import { fullPlatforms } from 'umbot/plugins';
+ * import { AlisaAdapter } from 'umbot/plugins';
  *
  * const bot = new Bot()
- *     .use(fullPlatforms) // Подключаем все доступные платформы
+ *     .use(new AlisaAdapter()) // Для этого публичного навыка достаточно Алисы
  *     .setAppConfig({ json: './data', isLocalStorage: true }) // Директория для данных и локальное хранилище
  *     .addCommand(WELCOME_INTENT_NAME, ['привет'], (_: string, bc: BotController) => {
  *         bc.text = 'Привет! Я новый навык.';

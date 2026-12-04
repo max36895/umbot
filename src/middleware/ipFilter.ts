@@ -263,16 +263,17 @@ function parseIpRules(list: string[]): IParsedRule[] {
 export function ipFilter(
     options: IIpFilterOptions,
 ): (ctx: BotController, next: MiddlewareNext) => Promise<void> {
-    const whitelist = options.whitelist ?? null;
     const blacklist = options.blacklist ?? null;
     const deniedText = options.deniedText ?? '';
     const rejectWithoutIp = options.rejectWithoutIp === true;
     // Предупреждение о пропуске запросов без IP достаточно вывести один раз
     // на инстанс middleware — иначе консольные приложения замусорят лог.
     let warnedNoIp = false;
-    // Признак «whitelist настроен» отделяём от «есть валидные правила»: если все
-    // записи не прошли парсинг, фильтр обязан блокировать всех (fail-closed).
-    const whitelistRules = whitelist && whitelist.length ? parseIpRules(whitelist) : null;
+    let warnedEmptyWhitelist = false;
+    // Пустой массив — это явно настроенный whitelist, а не его отсутствие: иначе
+    // опечатка в env отключала бы фильтр целиком (fail-open).
+    const whitelistConfigured = options.whitelist !== undefined && options.whitelist !== null;
+    const whitelistRules = whitelistConfigured ? parseIpRules(options.whitelist ?? []) : null;
     const blacklistRules = blacklist ? parseIpRules(blacklist) : null;
 
     return async (ctx: BotController, next: MiddlewareNext): Promise<void> => {
@@ -313,9 +314,12 @@ export function ipFilter(
             // Все записи whitelist невалидны: молча пропустить значило бы открыть
             // доступ каждому IP из-за опечатки в конфиге — блокируем всех.
             if (!whitelistRules.length) {
-                ctx.appContext.logWarn(
-                    'ipFilter: whitelist задан, но не содержит валидных CIDR — все запросы блокированы.',
-                );
+                if (!warnedEmptyWhitelist) {
+                    warnedEmptyWhitelist = true;
+                    ctx.appContext.logWarn(
+                        'ipFilter: whitelist задан, но не содержит валидных CIDR — все запросы блокированы.',
+                    );
+                }
                 ctx.text = deniedText;
                 return;
             }

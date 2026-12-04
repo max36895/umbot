@@ -48,6 +48,8 @@ export interface IDateOptions {
 
 const PHONE_ERROR = 'Не понял номер. Пример: +7 900 123-45-67';
 const EMAIL_ERROR = 'Похоже, в адресе опечатка. Пример: name@example.com';
+// RFC 5321: адрес электронной почты не может быть длиннее 254 символов.
+const EMAIL_MAX_LENGTH = 254;
 const LINK_ERROR = 'Нужна ссылка вида https://example.com';
 const YESNO_ERROR = 'Ответьте «да» или «нет»';
 const EMPTY_TEXT_ERROR = 'Напишите, пожалуйста, текстом';
@@ -216,16 +218,22 @@ export const validators: IValidators = {
         };
     },
 
-    email: (): Rule<string> => ({
-        validate: (value: string): true | string => Nlu.getEMail(value).status || EMAIL_ERROR,
-        parse: (value: string): TFormParseResult<string> => {
-            const emailResult = Nlu.getEMail(value);
-            if (emailResult.status) {
-                return { value: emailResult.result[0] as string };
+    email: (): Rule<string> => {
+        const findEmail = (value: string): string | null => {
+            if (value.length > EMAIL_MAX_LENGTH) {
+                return null;
             }
-            return { error: EMAIL_ERROR };
-        },
-    }),
+            const result = Nlu.getEMail(value);
+            return result.status ? (result.result[0] ?? null) : null;
+        };
+        return {
+            validate: (value: string): true | string => (findEmail(value) ? true : EMAIL_ERROR),
+            parse: (value: string): TFormParseResult<string> => {
+                const email = findEmail(value);
+                return email ? { value: email } : { error: EMAIL_ERROR };
+            },
+        };
+    },
 
     phone: (): Rule<string> => ({
         validate: (value: string): true | string => Nlu.getPhone(value).status || PHONE_ERROR,

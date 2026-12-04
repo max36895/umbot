@@ -10,9 +10,18 @@ import { platformErrorFromRequest } from './PlatformError';
  * Предоставляет функционал для работы с различными типами запросов и ответов
  */
 import { fread, httpBuildQuery, IGetParams, isFile } from '../../utils';
+import { redactUrl, redactUrlsInText } from '../../utils/standard/redact';
 import { AppContext, EMetric, THttpClient } from '../../core';
 import { IRequestSend } from '../interfaces/IRequest';
 import { basename } from 'path';
+
+/** Заголовки ответа, которые не нужны для повтора и не должны попадать в логи. */
+const SENSITIVE_RESPONSE_HEADERS = new Set([
+    'set-cookie',
+    'cookie',
+    'authorization',
+    'proxy-authorization',
+]);
 
 /**
  * Класс для отправки HTTP-запросов к API различных платформ. Используется внутри адаптеров для взаимодействия с внешними сервисами.
@@ -330,7 +339,9 @@ export class Request {
                     this.#appContext?.logMetric(EMetric.REQUEST, performance.now() - start, {
                         // Токен бота из URL в метрики не уходит: кастомный sink
                         // метрик не применяет маскирование текстовых логов.
-                        url: this.#redactToken(this.url, this.#telegramTokenInUrl(this.url)),
+                        url: redactUrl(
+                            this.#redactToken(this.url, this.#telegramTokenInUrl(this.url)),
+                        ),
                         method: this.customRequest || 'POST',
                         status: response.status || 0,
                     });
@@ -351,8 +362,9 @@ export class Request {
                 this.#responseHeaders = this.#collectResponseHeaders(response);
                 const token = this.#telegramTokenInUrl(this.url);
                 this.#errorBody = await this.#readErrorBody(response, token);
+                const safeUrl = redactUrl(this.#redactToken(this.url, token));
                 this.#error =
-                    `Не удалось получить данные с "${this.#redactToken(this.url, token)}". ` +
+                    `Не удалось получить данные с "${safeUrl}". ` +
                     `Статус: ${response.status}. Ответ: ${this.#errorBody}`;
             } catch (e) {
                 this.#error = this.#normalizeClientError(e, this.#telegramTokenInUrl(this.url));
@@ -512,12 +524,16 @@ export class Request {
         const result: Record<string, string> = {};
         if (typeof headers.forEach === 'function') {
             headers.forEach((value, name) => {
-                result[name.toLowerCase()] = value;
+                const lower = name.toLowerCase();
+                if (!SENSITIVE_RESPONSE_HEADERS.has(lower)) {
+                    result[lower] = value;
+                }
             });
         } else {
             for (const [name, value] of Object.entries(headers)) {
-                if (value !== undefined) {
-                    result[name.toLowerCase()] = String(value);
+                const lower = name.toLowerCase();
+                if (value !== undefined && !SENSITIVE_RESPONSE_HEADERS.has(lower)) {
+                    result[lower] = String(value);
                 }
             }
         }
@@ -536,15 +552,23 @@ export class Request {
         return token ? text.replaceAll(token, '***') : text;
     }
 
-    /** Сохраняет тип исключения и удаляет токен из диагностического сообщения. */
+    /** Сохраняет тип исключения и убирает из сообщения и стека URL с учётными данными. */
     #normalizeClientError(error: unknown, token: string | undefined): Error | string {
         if (!(error instanceof Error)) {
-            return this.#redactToken(String(error), token);
+            return redactUrlsInText(this.#redactToken(String(error), token));
         }
-        const message = this.#redactToken(error.message, token);
-        return message === error.message && (!token || !error.stack?.includes(token))
-            ? error
-            : new Error(message);
+        const message = redactUrlsInText(this.#redactToken(error.message, token));
+        const stack = error.stack
+            ? redactUrlsInText(this.#redactToken(error.stack, token))
+            : undefined;
+        if (message === error.message && stack === error.stack) {
+            return error;
+        }
+        const safe = new Error(message);
+        if (stack !== undefined) {
+            safe.stack = stack;
+        }
+        return safe;
     }
 
     /**
@@ -557,7 +581,7 @@ export class Request {
      */
     async #readErrorBody(response: Response, token: string | undefined): Promise<string> {
         try {
-            const body = this.#redactToken(await response.text(), token);
+            const body = redactUrlsInText(this.#redactToken(await response.text(), token));
             if (!body) {
                 return '<пустое тело>';
             }

@@ -67,8 +67,8 @@ export interface IPermissionGuardOptions {
  *
  * Область действия (workspace) не теряется: разрешения — строки с областью
  * в имени (`'ws-a:admin'`), а `getPermissions` получает `ctx` и сам решает,
- * разрешения какого чата/команды вернуть. Сами роли берите из доверенного
- * источника — `payload` и `user_id` в запросе платформы подделываются.
+ * разрешения какого чата/команды вернуть. Роли загружайте по подтверждённой учётной записи
+ * из доверенного источника приложения. Для платформенного ID учитывайте также платформу.
  *
  * Для команд используйте {@link commandPermissionGuard} и {@link permissionMap}:
  * middleware выполняется до выбора команды и не знает её имени.
@@ -81,10 +81,11 @@ export interface IPermissionGuardOptions {
  * import { permissionGuard } from 'umbot/middleware';
  *
  * bot.use(permissionGuard({
- *     // Роли пользователя в workspace этого чата — из своей БД, не из payload
+ *     // Вход проверяет секрет вебхука Telegram. Роли и workspace хранятся в БД приложения.
  *     getPermissions: async (ctx) => {
- *         const workspace = await workspaces.of(ctx.userId, ctx.chatId);
- *         return rolesOf(ctx.userId).in(workspace);
+ *         if (ctx.appType !== 'telegram') return [];
+ *         const workspace = await workspaces.of('telegram', ctx.chatId);
+ *         return rolesOf('telegram', ctx.userId).in(workspace);
  *     },
  *     required: () => 'workspace:read',
  *     deniedText: 'Команда доступна не всем.',
@@ -112,7 +113,8 @@ export function permissionGuard(
  * @example
  * ```ts
  * bot.beforeCommand(commandPermissionGuard({
- *     getPermissions: (ctx) => rolesOf(ctx.userId),
+ *     // Вход проверяет секрет вебхука Telegram.
+ *     getPermissions: (ctx) => ctx.appType === 'telegram' ? rolesOf('telegram', ctx.userId) : [],
  *     required: permissionMap({ admin: 'admin' }),
  * }));
  * ```
@@ -214,7 +216,8 @@ function denyError(ctx: BotController, deniedText: string, error: unknown): fals
  * @example
  * ```ts
  * bot.beforeCommand(commandPermissionGuard({
- *     getPermissions: (ctx) => rolesOf(ctx.userId),
+ *     // Вход проверяет секрет вебхука Telegram.
+ *     getPermissions: (ctx) => ctx.appType === 'telegram' ? rolesOf('telegram', ctx.userId) : [],
  *     required: permissionMap({ stats: 'stats:read', admin: 'admin' }),
  * }));
  * ```

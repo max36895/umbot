@@ -7,7 +7,7 @@ import {
 import { AppContext, IRequestSend, isFile, Request, Text, stripTags } from '../../../index';
 import { extractRetryAfterSeconds } from '../../../api/request/PlatformError';
 import { T_TELEGRAM } from '../Telegram/constants';
-import { getErrorMsg, getErrorToken } from './constants';
+import { getApiErrorLogMeta, getErrorMsg, getErrorToken } from './constants';
 
 /**
  * Базовый URL для всех методов Telegram API
@@ -868,7 +868,8 @@ export class TelegramRequest {
             this.#appContext.diagnostics?.apiError(error);
         }
         this.#appContext.logError(getErrorMsg(error, 'TelegramRequest', this.#request.url), {
-            error: this.#error,
+            error,
+            ...getApiErrorLogMeta(this.#error),
         });
     }
 }

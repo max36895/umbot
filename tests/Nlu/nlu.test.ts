@@ -112,6 +112,31 @@ describe('Nlu test', () => {
         expect(Nlu.getEMail('test').status).toBe(false);
     });
 
+    it('Find e-mail: без @ регулярка не запускается, с @ поиск линеен', () => {
+        // Без '@' совпадений быть не может: длинный текст отсекается одним indexOf.
+        const withoutAt = 'a.'.repeat(30_000);
+        const startedWithoutAt = performance.now();
+        expect(Nlu.getEMail(withoutAt).status).toBe(false);
+        expect(performance.now() - startedWithoutAt).toBeLessThan(1000);
+
+        // '@' в конце не спасает от отката без верхних границ квантификаторов.
+        const withAt = 'a.'.repeat(10_000) + '@';
+        const startedWithAt = performance.now();
+        expect(Nlu.getEMail(withAt).status).toBe(false);
+        expect(performance.now() - startedWithAt).toBeLessThan(1000);
+    });
+
+    it('Find e-mail: длинные адреса в пределах RFC находятся, сверх лимитов — нет', () => {
+        const local = 'a'.repeat(64);
+        const domain = `${'b'.repeat(63)}.${'c'.repeat(63)}.com`;
+        const longEmail = `${local}@${domain}`;
+        expect(longEmail.length).toBeLessThanOrEqual(254);
+        expect(Nlu.getEMail(longEmail).result).toEqual([longEmail]);
+
+        expect(Nlu.getEMail(`${'a'.repeat(65)}@example.com`).status).toBe(false);
+        expect(Nlu.getEMail(`user@${'d'.repeat(300)}.com`).status).toBe(false);
+    });
+
     it('Find link', () => {
         expect(Nlu.getLink('https://test.ru').status).toBe(true);
         expect(Nlu.getLink('https://test.test').status).toBe(true);

@@ -622,11 +622,11 @@ if (res.status) {
 
 Работают с произвольным текстом и не требуют данных от платформы:
 
-| Метод        | Параметры     | Возвращаемое значение  | Описание                      |
-| ------------ | ------------- | ---------------------- | ----------------------------- |
-| Nlu.getLink  | query: string | INluResult\<string[]\> | Извлечение ссылок из текста   |
-| Nlu.getPhone | query: string | INluResult\<string[]\> | Извлечение телефонных номеров |
-| Nlu.getEMail | query: string | INluResult\<string[]\> | Извлечение email-адресов      |
+| Метод        | Параметры     | Возвращаемое значение  | Описание                                     |
+| ------------ | ------------- | ---------------------- | -------------------------------------------- |
+| Nlu.getLink  | query: string | INluResult\<string[]\> | Извлечение ссылок из текста                  |
+| Nlu.getPhone | query: string | INluResult\<string[]\> | Извлечение телефонных номеров                |
+| Nlu.getEMail | query: string | INluResult\<string[]\> | Извлечение email-адресов в пределах RFC 5321 |
 
 ```ts
 const fio = this.nlu.getFio();

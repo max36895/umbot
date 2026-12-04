@@ -14,7 +14,7 @@ import {
 } from './interfaces';
 import { AppContext, Request, Text, httpBuildQuery, keysCount } from '../../../index';
 import { T_VK } from '../VK/constants';
-import { getErrorMsg, getErrorToken } from './constants';
+import { getApiErrorLogMeta, getErrorMsg, getErrorToken } from './constants';
 
 /**
  * Версия VK API по умолчанию
@@ -738,7 +738,8 @@ export class VkRequest {
             this._appContext.diagnostics?.apiError(error);
         }
         this._appContext.logError(getErrorMsg(error, 'VkRequest', this._request.url), {
-            error: this._error,
+            error,
+            ...getApiErrorLogMeta(this._error),
         });
     }
 }

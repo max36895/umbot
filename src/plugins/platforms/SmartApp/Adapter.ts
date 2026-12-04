@@ -6,6 +6,7 @@ import { normalizeActionPayload, verifyPlainSecret } from '../Base/utils';
 import { soundProcessing } from './Sound';
 import { cardProcessing } from './Card';
 import { T_SMART_APP, DEVICE, ANNOTATIONS, SMART_APP_STORAGE_URL } from './constants';
+import { getApiErrorLogMeta } from '../API/constants';
 import {
     ISberSmartAppWebhookRequest,
     ISberSmartAppWebhookResponse,
@@ -137,9 +138,6 @@ export class SmartAppAdapter extends BasePlatform<string | ISberSmartAppWebhookR
             return true;
         }
         const body = (parsedQuery ?? query) as ISberSmartAppWebhookRequest;
-        // Сравнение за постоянное время: application_id — секрет, отсекающий
-        // чужой трафик; plain-сравнение теоретически позволяет подобрать его
-        // по времени отклика.
         return (
             typeof body === 'object' &&
             body !== null &&
@@ -494,7 +492,7 @@ export class SmartAppAdapter extends BasePlatform<string | ISberSmartAppWebhookR
         if (!String(result.err ?? '').includes('Статус: 404')) {
             controller.appContext.logError(
                 'SmartAppAdapter._getUserData(): не удалось получить данные пользователя из хранилища.',
-                { error: result.err },
+                getApiErrorLogMeta(result),
             );
         }
         return {};
@@ -530,7 +528,7 @@ export class SmartAppAdapter extends BasePlatform<string | ISberSmartAppWebhookR
         if (!result.status) {
             controller.appContext.logError(
                 'SmartAppAdapter.setLocalStorage(): не удалось сохранить данные пользователя.',
-                { error: result.err },
+                getApiErrorLogMeta(result),
             );
         }
     }

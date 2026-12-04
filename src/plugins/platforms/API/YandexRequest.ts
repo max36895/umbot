@@ -1,7 +1,7 @@
 import { IYandexApi } from './interfaces';
 import { AppContext, Request, IRequestSend } from '../../../index';
 import { T_ALISA } from '../Alisa/constants';
-import { getErrorMsg } from './constants';
+import { getApiErrorLogMeta, getErrorMsg } from './constants';
 
 /**
  * @class YandexRequest
@@ -216,7 +216,8 @@ export class YandexRequest {
      */
     protected _log(error: Error | string = ''): void {
         this._appContext.logError(getErrorMsg(error, 'YandexRequest', this._request.url), {
-            error: this.#error,
+            error,
+            ...getApiErrorLogMeta(this.#error),
         });
     }
 }

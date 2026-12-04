@@ -459,12 +459,9 @@ describe('MaxRequest', () => {
         expect(result).toBeNull();
         expect(appContext.logError).toHaveBeenCalledWith(
             expect.stringContaining('Network error'),
-            // Метаданные несут конверт запроса с исходной ошибкой, а не только текст.
+            // В метаданные попадает только ошибка, без конверта ответа с URL и заголовками.
             expect.objectContaining({
-                error: expect.objectContaining({
-                    status: false,
-                    err: expect.objectContaining({ message: 'Network error' }),
-                }),
+                error: expect.objectContaining({ message: 'Network error' }),
             }),
         );
     });

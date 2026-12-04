@@ -1086,7 +1086,6 @@ describe('Bot', () => {
             });
             // Telegram без webhookSecret — подпись не проверяется
             bot.use(new TelegramAdapter('test-token'));
-            // Алиса — signatureName не задан, предупреждения о подписи быть не должно
             bot.use(new AlisaAdapter());
 
             const server = bot.start('0.0.0.0', 0);
@@ -1102,8 +1101,12 @@ describe('Bot', () => {
             const noSignWarn = warnings.find((w) => w.includes('БЕЗ проверки подписи'));
             expect(noSignWarn).toBeDefined();
             expect(noSignWarn).toContain('telegram');
-            // У Алисы подписи нет — советовать задать секрет бессмысленно
             expect(noSignWarn).not.toContain('alisa');
+            expect(warnings).toContainEqual(
+                expect.stringContaining(
+                    '[alisa] не заявляют встроенной проверки источника вебхука',
+                ),
+            );
 
             const ifaceWarn = warnings.find((w) => w.includes('0.0.0.0'));
             expect(ifaceWarn).toBeDefined();
@@ -1131,6 +1134,7 @@ describe('Bot', () => {
             bot.close();
 
             expect(warnings.find((w) => w.includes('БЕЗ проверки подписи'))).toBeUndefined();
+            expect(warnings).toEqual([]);
             expect(warnings.find((w) => w.includes('режиме dev'))).toBeUndefined();
         });
 

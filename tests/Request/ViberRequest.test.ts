@@ -332,11 +332,7 @@ describe('ViberRequest', () => {
         expect(result).toBeNull();
         expect(appContext.logError).toHaveBeenCalledWith(
             expect.stringContaining('Not subscribed'),
-            expect.objectContaining({
-                error: expect.objectContaining({
-                    data: expect.objectContaining({ status: 6, status_message: 'Not subscribed' }),
-                }),
-            }),
+            expect.objectContaining({ error: 'Not subscribed' }),
         );
     });
 

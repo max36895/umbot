@@ -10,7 +10,7 @@ import { IViberButton } from '../Viber/interfaces/IViberPlatform';
 
 import { AppContext, Request, Text } from '../../../index';
 import { T_VIBER, VIBER_DEFAULT_API_VERSION } from '../Viber/constants';
-import { getErrorMsg, getErrorToken } from './constants';
+import { getApiErrorLogMeta, getErrorMsg, getErrorToken } from './constants';
 
 /**
  * Базовый URL для всех методов Viber API
@@ -498,7 +498,8 @@ export class ViberRequest {
             this.#appContext.diagnostics?.apiError(error);
         }
         this.#appContext.logError(getErrorMsg(error, 'ViberRequest', this.#request.url), {
-            error: this.#error,
+            error,
+            ...getApiErrorLogMeta(this.#error),
         });
     }
 }

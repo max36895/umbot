@@ -195,26 +195,32 @@ bot.use(rateLimiter(100, 60_000, (ctx) => ctx.appType ?? ''));
 
 ## Встроенные middleware: authGuard
 
-Проверяет, имеет ли пользователь право продолжить диалог.
+Проверяет, имеет ли пользователь право продолжить диалог. Подлинность доставки проверяйте до запуска
+middleware, на входе вебхука. В примерах ниже права выдаются только пользователям Telegram, для которого
+настроена проверка секрета. Пара `(платформа, userId)` учитывает, что ID могут совпасть у разных людей
+в разных каналах. Для входа без проверки источника используйте подтверждённую учётную запись приложения.
 
 ```ts
 import { authGuard } from 'umbot/middleware';
 
-// Белый список ID пользователей
-const ADMIN_IDS = ['12345', '67890'];
+const telegramAdminIds = new Set(['12345', '67890']);
 
 bot.use(
-    authGuard((ctx) => ADMIN_IDS.includes(String(ctx.userId)), {
+    authGuard((ctx) => ctx.appType === 'telegram' && telegramAdminIds.has(String(ctx.userId)), {
         deniedText: 'Команда доступна только администраторам',
     }),
 );
+```
 
-// Асинхронная проверка — например, через БД
+Вместо списка можно проверять права асинхронно, например через БД приложения:
+
+```ts
 bot.use(
     authGuard(async (ctx) => {
         // userRepository — ваш слой доступа к данным; у фреймворка нет
         // встроенной схемы пользователей, только адаптер БД
-        const user = await userRepository.findById(ctx.userId);
+        if (ctx.appType !== 'telegram') return false;
+        const user = await userRepository.findByPlatformId('telegram', ctx.userId);
         return !!user?.isActive;
     }),
 );
@@ -246,7 +252,9 @@ import { commandPermissionGuard, permissionMap } from 'umbot/middleware';
 
 const off = bot.beforeCommand(
     commandPermissionGuard({
-        getPermissions: (ctx) => rolesOf(ctx.userId), // доверенный источник приложения
+        // Вход проверяет секрет вебхука Telegram. Роли берутся из БД приложения.
+        getPermissions: (ctx) =>
+            ctx.appType === 'telegram' ? rolesOf('telegram', ctx.userId) : [],
         required: permissionMap({
             stats: 'stats:read',
             billing: ['billing:read', 'billing:write'],
@@ -385,8 +393,9 @@ bot.use(
 **Поведение:**
 
 - Поддерживает как прямые IP (`'192.168.1.10'`), так и CIDR (`'10.0.0.0/8'`).
-- **Whitelist работает по fail-closed:** если задан непустой `whitelist`, запросы проходят только с совпавших IP.
-  Если ни одна запись whitelist не является валидным CIDR (опечатка во всех записях), фильтр блокирует все запросы
+- **Whitelist работает по fail-closed:** если `whitelist` задан (в том числе пустым массивом), запросы проходят только с совпавших IP.
+  Пустой массив — это настроенный фильтр, а не его отсутствие: все запросы блокируются. Если ни одна запись
+  whitelist не является валидным CIDR (опечатка во всех записях), фильтр тоже блокирует все запросы
   и пишет предупреждение — ошибка конфигурации не должна молча открывать доступ.
 - IPv6-mapped адреса автоматически нормализуются в IPv4 (`::ffff:127.0.0.1` → `127.0.0.1`).
 - IP берётся из `ctx.platformOptions.clientIp`. В `bot.start()`/`webhookHandle()` фреймворк заполняет его из
