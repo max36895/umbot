@@ -122,6 +122,11 @@ describe('Отклонение запроса с неверной подпись
             tokens: { telegram: { webhookSecret: 'tg-secret' } },
         });
         bot.use(new TelegramAdapter('tg-token'));
+        const handle = jest.fn();
+        bot.addCommand('hello', ['привет'], (_, ctx) => {
+            handle();
+            ctx.skipAutoReply = true;
+        });
 
         const update = JSON.stringify({
             update_id: 1,
@@ -137,11 +142,13 @@ describe('Отклонение запроса с неверной подпись
             'x-telegram-bot-api-secret-token': 'wrong',
         });
         expect(rejected.statusCode).toBe(401);
+        expect(handle).not.toHaveBeenCalled();
 
         const accepted = await bot.webhookEvent(update, {
             'x-telegram-bot-api-secret-token': 'tg-secret',
         });
         expect(accepted.statusCode).toBe(200);
+        expect(handle).toHaveBeenCalledTimes(1);
     });
 
     it('VK: неверный secret в теле → 401', async () => {

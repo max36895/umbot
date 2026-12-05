@@ -24,6 +24,33 @@ describe('DeliveryDedup: ожидания и протокольный ack', () =
         dedup.finish(delivery, true);
     });
 
+    it('при переполнении не подтверждает доставку и позволяет повторить её после ошибки', async () => {
+        const dedup = new DeliveryDedup();
+        const adapter = new AckTestAdapter();
+        const body = ackUpdate(1);
+        const event: unknown = JSON.parse(body);
+        const delivery = await dedup.accept(adapter, event, body);
+        if (!delivery || 'duplicate' in delivery) {
+            throw new Error('первая доставка не принята');
+        }
+
+        const clients = Array.from({ length: 16 }, () => new AbortController());
+        const waits = clients.map(({ signal }) => dedup.accept(adapter, event, body, signal));
+
+        const overflow = await dedup.accept(adapter, event, body);
+        clients.forEach((client) => client.abort());
+        await Promise.all(waits);
+        dedup.finish(delivery, false);
+
+        expect(overflow).toEqual({
+            duplicate: true,
+            respond: { statusCode: 503, body: 'Service Unavailable' },
+        });
+        const retry = await dedup.accept(adapter, event, body);
+        expect(retry).toHaveProperty('key', delivery.key);
+        expect(retry).not.toHaveProperty('duplicate');
+    });
+
     it('повтор сохраняет тело и заголовки раннего ack без ожидания handler', async () => {
         const dedup = new DeliveryDedup();
         const adapter = new AckTestAdapter();

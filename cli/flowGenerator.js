@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const packageJson = require('../package.json');
 const utils = require(__dirname + '/utils.js').utils;
+const { KNOWN_ENV_NAMES } = require('./envTemplate.js');
 
 /** Версия umbot, частью которого является этот CLI. */
 const UMBOT_VERSION = `^${packageJson.version}`;
@@ -2958,36 +2959,40 @@ function generateFromFlow(flowJsonPath, outputPath, options = {}) {
     }
 
     const srcDir = path.join(outputPath, 'src');
-    fs.mkdirSync(srcDir, { recursive: true });
+    utils.ensureDir(outputPath, srcDir);
 
-    fs.writeFileSync(
+    utils.writeProjectFile(
+        outputPath,
         path.join(srcDir, 'index.ts'),
         generateIndexTs(doc, options.useCloud, outputPath),
-        'utf8',
     );
-    fs.writeFileSync(
+    utils.writeProjectFile(
+        outputPath,
         path.join(srcDir, 'utils.ts'),
         generateUtils({ needsEnv: httpEnv.envNames.length > 0 }),
-        'utf8',
     );
-    fs.writeFileSync(
+    utils.writeProjectFile(
+        outputPath,
         path.join(outputPath, 'package.json'),
         generatePackageJson(doc, !!options.useCloud),
-        'utf8',
     );
-    fs.writeFileSync(path.join(outputPath, 'tsconfig.json'), generateTsConfig(), 'utf8');
-    fs.writeFileSync(path.join(outputPath, '.gitignore'), generateGitIgnore(), 'utf8');
+    utils.writeProjectFile(outputPath, path.join(outputPath, 'tsconfig.json'), generateTsConfig());
+    utils.writeProjectFile(outputPath, path.join(outputPath, '.gitignore'), generateGitIgnore());
     // Облачный проект собирает бандл только при деплое (scripts/bundle-cloud.js),
     // обычный — сразу в npm run build: dist/index.js после сборки — один файл.
     if (!options.useCloud) {
         const scriptsDir = path.join(outputPath, 'scripts');
-        fs.mkdirSync(scriptsDir, { recursive: true });
-        fs.writeFileSync(path.join(scriptsDir, 'bundle.js'), generateBundleScript(), 'utf8');
+        utils.ensureDir(outputPath, scriptsDir);
+        utils.writeProjectFile(
+            outputPath,
+            path.join(scriptsDir, 'bundle.js'),
+            generateBundleScript(),
+        );
     }
-    fs.writeFileSync(
+    utils.writeProjectFile(
+        outputPath,
         path.join(outputPath, 'README.md'),
         generateReadme(doc, !!options.useCloud, httpEnv.envNames),
-        'utf8',
     );
 
     // Генерация .env файла если есть токены
@@ -3061,6 +3066,18 @@ function generateFromFlow(flowJsonPath, outputPath, options = {}) {
     // Генерация для Yandex Cloud Functions
     if (options.useCloud) {
         const cloudFunctionName = getCloudFunctionName(doc.name);
+        // Функция получает только имена, которые читает приложение: весь .env
+        // в версии функции хранится открытым текстом. Своё имя добавляется
+        // в extraEnv сгенерированного scripts/deploy.js.
+        const cloudEnvList = [
+            ...new Set([
+                ...KNOWN_ENV_NAMES,
+                ...tokenEntries.map((entry) => entry.envName),
+                ...platformEntries.map((entry) => entry.envName),
+                ...httpEnv.secrets.map((entry) => entry.envName),
+                ...httpEnv.envNames,
+            ]),
+        ];
         const serverlessYml = `# СПРАВОЧНЫЙ ФАЙЛ: описывает целевую конфигурацию функции в Yandex Cloud.
 # Деплой выполняется командой 'npm run deploy' (scripts/deploy.js через yc CLI),
 # которая собирает аргументы сама и НЕ читает этот файл. Правки сюда эффекта
@@ -3073,30 +3090,25 @@ functions:
     entrypoint: ${CLOUD_ENTRY}.handler
     memory: 128m
     environment:
-${
-    tokenEntries.length > 0
-        ? tokenEntries
-              .map((entry) => `      ${entry.envName}: "\${env:${entry.envName}}"`)
-              .join('\n')
-        : '      # Добавьте переменные окружения здесь'
-}
-# scripts/deploy.js передаёт значения из .env в --environment: они хранятся в версии
-# функции открытым текстом и видны всем с доступом к функции в консоли облака.
+${cloudEnvList.map((envName) => `      ${envName}: "\${env:${envName}}"`).join('\n')}
+# scripts/deploy.js передаёт в --environment только перечисленные выше имена:
+# остальные переменные .env в версию функции не попадают. Значения хранятся
+# открытым текстом и видны всем с доступом к функции в консоли облака.
 # Для продакшена храните токены в Yandex Lockbox и подключите секрет к функции
 # (yc serverless function version create ... --secret ...), убрав их из .env.
 `;
-        fs.writeFileSync(path.join(outputPath, 'serverless.yml'), serverlessYml, 'utf8');
+        utils.writeProjectFile(outputPath, path.join(outputPath, 'serverless.yml'), serverlessYml);
         console.log('  serverless.yml');
 
         // Архив функции формируется из отдельной staging-папки, поэтому .env, исходники,
         // node_modules и история Git физически не могут попасть в версию функции.
-        fs.writeFileSync(
+        utils.writeProjectFile(
+            outputPath,
             path.join(outputPath, '.ymlignore'),
             '.env\nnode_modules\n.git\n.github\ntests\nsrc\n*.log\n',
-            'utf8',
         );
         const scriptsDir = path.join(outputPath, 'scripts');
-        fs.mkdirSync(scriptsDir, { recursive: true });
+        utils.ensureDir(outputPath, scriptsDir);
         const bundleScript = `'use strict';
 const path = require('node:path');
 const { buildSync } = require('esbuild');
@@ -3116,7 +3128,7 @@ buildSync({
     external: ['mongodb', 're2'],
 });
 `;
-        fs.writeFileSync(path.join(scriptsDir, 'bundle-cloud.js'), bundleScript, 'utf8');
+        utils.writeProjectFile(outputPath, path.join(scriptsDir, 'bundle-cloud.js'), bundleScript);
         // deployScript — template literal: escape-последовательности в регулярках
         // генерата пишутся с двойным обратным слешем, иначе `\n` станет настоящим
         // переводом строки внутри регулярки и deploy.js упадёт с SyntaxError.
@@ -3159,6 +3171,12 @@ const parseEnvValue = (rawValue) => {
     }
     return value.replace(/^["']|["']$/g, '');
 };
+// Имена, которые получает версия функции. Список собран генератором: токены
+// платформ, секреты http_request и известные переменные umbot. Передавать весь
+// .env нельзя — в версии функции значения хранятся открытым текстом.
+const allowedEnv = new Set(${JSON.stringify(cloudEnvList)});
+// Свою переменную, не попавшую в список, добавьте сюда: например ['MY_API_KEY'].
+const extraEnv = new Set([]);
 const environment = fs.existsSync(envPath)
     ? fs.readFileSync(envPath, 'utf8').split(/\\r?\\n/).map((line) => line.trim())
           .filter((line) => line && !line.startsWith('#')).map((line) => {
@@ -3176,6 +3194,11 @@ const environment = fs.existsSync(envPath)
               const raw = parseEnvValue(line.slice(eq + 1));
               // Пустое значение фреймворк при чтении .env тоже пропускает.
               if (!raw) return null;
+              if (!allowedEnv.has(name) && !extraEnv.has(name)) {
+                  console.warn('[deploy] ' + name + ': переменная не входит в список функции — ' +
+                      'не передана (добавьте её в extraEnv в scripts/deploy.js).');
+                  return null;
+              }
               const sanitized = sanitizeEnvValue(raw);
               if (sanitized !== raw) {
                   console.warn('[deploy] ' + name + ': вырезаны символы, ' +
@@ -3228,7 +3251,7 @@ try {
     fs.rmSync(stage, { recursive: true, force: true });
 }
 `;
-        fs.writeFileSync(path.join(scriptsDir, 'deploy.js'), deployScript, 'utf8');
+        utils.writeProjectFile(outputPath, path.join(scriptsDir, 'deploy.js'), deployScript);
     }
 
     console.log(`Проект успешно создан в / Project created successfully at: ${outputPath}`);

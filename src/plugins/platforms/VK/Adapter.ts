@@ -281,6 +281,11 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
     sendLimit = 20;
 
     /**
+     * Предупреждение о выдаче confirmation_token без secret_key показывается один раз.
+     */
+    #warnedConfirmationWithoutSecret = false;
+
+    /**
      * Сервер Bots Long Poll текущей сессии; `null` — запросить заново перед следующим опросом.
      */
     #longPoll: IVkLongPollServer | null = null;
@@ -842,8 +847,7 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
                     controller.platformOptions.sendInInit = 'ok';
                     return true;
                 }
-                controller.platformOptions.sendInInit = String(confirmToken);
-                return true;
+                return this.#confirmWebhook(controller, confirmToken);
             }
 
             case 'message_new':
@@ -871,6 +875,33 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
                 );
                 return true;
         }
+    }
+
+    /**
+     * Отвечает VK токеном подтверждения вебхука.
+     *
+     * Без `secret_key` токен получит любой, кто знает URL, поэтому адаптер
+     * предупреждает об этом один раз; возвращать `ok` вместо токена нельзя —
+     * VK не подтвердит Callback-сервер.
+     * @param controller Контроллер текущего запроса
+     * @param confirmToken Токен подтверждения из опций или конфигурации
+     * @returns Всегда true: подтверждение не проходит бизнес-логику
+     */
+    #confirmWebhook(controller: BotController, confirmToken: unknown): true {
+        const secretConfigured = Boolean(
+            this._platformOptions?.vk_secret_key ||
+            this.appContext!.appConfig.tokens?.[this.platformName]?.secret_key,
+        );
+        if (!secretConfigured && !this.#warnedConfirmationWithoutSecret) {
+            this.#warnedConfirmationWithoutSecret = true;
+            this.appContext!.logWarn(
+                'VkAdapter.setQueryData(): confirmation_token выдан без проверки secret_key — ' +
+                    'любой, кто знает URL вебхука, получит токен. Задайте vk_secret_key в опциях, ' +
+                    'tokens.vk.secret_key или VK_SECRET_KEY в окружении.',
+            );
+        }
+        controller.platformOptions.sendInInit = String(confirmToken);
+        return true;
     }
 
     /**

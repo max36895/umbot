@@ -314,4 +314,35 @@ describe('CLI security: симлинк/junction в params.path', () => {
         // И сгенерированный проект не попал в жертву через ссылку
         expect(fs.existsSync(path.join(victimDir, 'package.json'))).toBe(false);
     });
+
+    it('create --force не пишет через junction src наружу', async () => {
+        const victimDir = path.join(tmpDir, 'victim-src');
+        fs.mkdirSync(victimDir);
+        fs.writeFileSync(path.join(victimDir, 'keep.txt'), 'KEEP');
+
+        const projectDir = path.join(tmpDir, 'project-with-src-link');
+        fs.mkdirSync(projectDir);
+        fs.symlinkSync(
+            victimDir,
+            path.join(projectDir, 'src'),
+            process.platform === 'win32' ? 'junction' : 'dir',
+        );
+
+        await expect(
+            runMain(
+                {
+                    command: 'create',
+                    appName: 'linked_src_bot',
+                    mode: 'prod',
+                    hostname: '0.0.0.0',
+                    port: 3000,
+                    params: { path: projectDir },
+                },
+                ['node', 'umbot', 'create', 'linked_src_bot', '--force'],
+            ),
+        ).rejects.toThrow(/ссылк|за пределы/);
+
+        expect(fs.readFileSync(path.join(victimDir, 'keep.txt'), 'utf8')).toBe('KEEP');
+        expect(fs.existsSync(path.join(victimDir, 'index.ts'))).toBe(false);
+    });
 });

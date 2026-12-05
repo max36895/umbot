@@ -25,6 +25,13 @@ const DELIVERY_CACHE_MAX_SIZE = 1_000_000;
 const DELIVERY_CACHE_TTL = 60 * 60 * 1000;
 
 /**
+ * Предел повторов одной доставки, ожидающих исхода. Исходный handler может
+ * зависнуть, а удерживаемые клиентом повторы — накапливаться. Сверх предела
+ * повтор получает временный отказ без постановки в очередь.
+ */
+const MAX_DELIVERY_WAITERS = 16;
+
+/**
  * Принятая доставка вебхука (см. {@link DeliveryDedup.accept}).
  *
  * Внутреннее состояние in-memory реализации: `waiters` и `ackEarly` не входят
@@ -310,6 +317,13 @@ export class DeliveryDedup implements IDeliveryDedup {
                 // здесь он задан.
                 return { duplicate: true, respond: this.#ackResponse(current.ackEarly!) };
             }
+            if (processed === 'overflow') {
+                // Сохраняем платформе возможность повтора, пока исход неизвестен.
+                return {
+                    duplicate: true,
+                    respond: { statusCode: 503, body: 'Service Unavailable' },
+                };
+            }
             if (!processed) {
                 // Исходный запрос упал. Повторов могло прийти несколько: обработку
                 // берёт первый, остальные снова ждут — уже его.
@@ -338,12 +352,15 @@ export class DeliveryDedup implements IDeliveryDedup {
     #awaitOutcome(
         delivery: IDelivery,
         signal?: AbortSignal,
-    ): Promise<TDeliveryOutcome | 'aborted'> {
+    ): Promise<TDeliveryOutcome | 'aborted' | 'overflow'> {
         if (signal?.aborted) {
             return Promise.resolve('aborted');
         }
         if (delivery.outcome !== undefined) {
             return Promise.resolve(delivery.outcome);
+        }
+        if ((delivery.waiters?.size ?? 0) >= MAX_DELIVERY_WAITERS) {
+            return Promise.resolve('overflow');
         }
         return new Promise((resolve) => {
             const finish = (outcome: TDeliveryOutcome | 'aborted'): void => {

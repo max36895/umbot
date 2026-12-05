@@ -214,10 +214,10 @@ describe('middleware', () => {
             expect(ctx.text).toBe('No');
         });
 
-        it('whitelist: undefined не включает фильтр', async () => {
+        it('без whitelist фильтр не включается', async () => {
             const ctx = makeCtxWithIp('8.8.8.8');
             const next = makeNext();
-            await ipFilter({ whitelist: undefined })(ctx as never, next.fn);
+            await ipFilter({})(ctx as never, next.fn);
             expect(next.called).toBe(true);
         });
 
@@ -356,6 +356,56 @@ describe('middleware', () => {
             );
             expect(next.called).toBe(false);
             expect(ctx.text).toBe('Blocked');
+        });
+
+        it.each(['::10.1.2.3', '::a01:203'])(
+            'IPv4-compatible %s проверяется по IPv4',
+            async (ip) => {
+                const ctx = makeCtxWithIp(ip);
+                const next = makeNext();
+                await ipFilter({ blacklist: ['10.0.0.0/8'], deniedText: 'Blocked' })(
+                    ctx as never,
+                    next.fn,
+                );
+                expect(next.called).toBe(false);
+                expect(ctx.text).toBe('Blocked');
+            },
+        );
+
+        it('применяет существующее IPv6 CIDR к адресу с IPv4-хвостом', async () => {
+            const ctx = makeCtxWithIp('::192.0.2.42');
+            const next = makeNext();
+            await ipFilter({ blacklist: ['::192.0.2.0/120'], deniedText: 'Blocked' })(
+                ctx as never,
+                next.fn,
+            );
+            expect(next.called).toBe(false);
+            expect(ctx.text).toBe('Blocked');
+        });
+
+        it('IPv4-mapped ::ffff:10.1.2.3 блокируется IPv4-правилом', async () => {
+            const ctx = makeCtxWithIp('::ffff:10.1.2.3');
+            const next = makeNext();
+            await ipFilter({ blacklist: ['10.0.0.0/8'], deniedText: 'Blocked' })(
+                ctx as never,
+                next.fn,
+            );
+            expect(next.called).toBe(false);
+            expect(ctx.text).toBe('Blocked');
+        });
+
+        it('обычный IPv6 с dotted-tail не приводится к IPv4', async () => {
+            const ctx = makeCtxWithIp('64:ff9b::10.1.2.3');
+            const next = makeNext();
+            await ipFilter({ blacklist: ['10.0.0.0/8'] })(ctx as never, next.fn);
+            expect(next.called).toBe(true);
+        });
+
+        it.each(['::1', '::0.0.0.1'])('IPv6 loopback %s проходит whitelist ::1', async (ip) => {
+            const ctx = makeCtxWithIp(ip);
+            const next = makeNext();
+            await ipFilter({ whitelist: ['::1'] })(ctx as never, next.fn);
+            expect(next.called).toBe(true);
         });
 
         it('IPv4-адрес выше 127.255.x.x корректно сравнивается по маске', async () => {

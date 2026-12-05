@@ -228,6 +228,8 @@ describe('Bot', () => {
                 autoTyping: false,
                 // Предел ожидания асинхронного NLU по умолчанию — 5000 мс
                 nluTimeoutMs: 5000,
+                // Предел graceful shutdown по умолчанию — 10 000 мс
+                shutdownTimeoutMs: 10_000,
             });
         });
     });

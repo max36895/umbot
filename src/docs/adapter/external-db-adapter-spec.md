@@ -28,7 +28,7 @@ import { BaseDbAdapter } from 'umbot/plugins';
 - готовую логику `save()` (insert-or-update) и `selectOne()`;
 - управление жизненным циклом (`init`, `connect`, `destroy`, `close`).
 
-**Правило:** наследуйтесь от `BaseDbAdapter` и переопределяйте только методы с подчёркиванием (`_select`, `_insert`, ...). Не переопределяйте публичные `select/insert/update/remove` — иначе сломаете метрики и переподключение.
+**Правило:** наследуйтесь от `BaseDbAdapter` и переопределяйте только методы с подчёркиванием (`_select`, `_insert`, ...). Не переопределяйте публичные `select/insert/update/remove` — иначе сломаете метрики.
 
 ### 2.2 Контракт, который нужно реализовать
 
@@ -45,11 +45,11 @@ import { BaseDbAdapter } from 'umbot/plugins';
 
 Опционально:
 
-| Метод          | Когда переопределять                                                                                  |
-| -------------- | ----------------------------------------------------------------------------------------------------- |
-| `_query`       | Если хотите поддержать `model.query(callback)` — произвольный запрос. По умолчанию возвращает `null`. |
-| `escapeString` | Для SQL-баз **обязательно** переопределить: базовая реализация просто приводит к строке.              |
-| `ensureSchema` | Для баз со схемой (SQL) **обязательно**: создать таблицы и индексы. См. раздел ниже.                  |
+| Метод          | Когда переопределять                                                                                      |
+| -------------- | --------------------------------------------------------------------------------------------------------- |
+| `_query`       | Если хотите поддержать `model.query(callback)` — произвольный запрос. По умолчанию возвращает `null`.     |
+| `escapeString` | Для SQL-баз **обязательно** переопределить: базовая реализация просто приводит к строке.                  |
+| `ensureSchema` | Для баз со схемой (SQL) **обязательно**: создать недостающие таблицы, колонки и индексы. См. раздел ниже. |
 
 ### Подготовка схемы: `ensureSchema`
 
@@ -59,55 +59,208 @@ import { BaseDbAdapter } from 'umbot/plugins';
 - **Базы со схемой** (PostgreSQL, MySQL, SQLite и т.д.) — **адаптер**. Без этого первый же запрос упадёт с ошибкой
   «таблица не существует».
 
-Для этого у адаптера есть метод `ensureSchema(tables)`. Фреймворк вызывает его **после каждого успешного `connect()`** и **до первого запроса к базе** (параллельные запросы ждут его завершения) и передаёт описание таблиц —
-`DB_TABLES_SCHEMA` (экспортируется из `umbot`) и таблицы приложения из `appConfig.dbTables`, если они заданы
-(поэтому не рассчитывайте на фиксированный список имён): имя таблицы, первичный ключ, `uniqueKeys`, поля с типами
-(`string` с `maxLength` / `text`), наборы полей для индексов и необязательный `ttl` (поле-время и задержка в
-секундах; `0` — поле хранит момент удаления). Для SQL-базы создайте по `ttl` задание очистки или
-партиционирование: фреймворк сам удаляет такие строки только в MongoDB и FileAdapter. Базовая реализация
+Для этого у адаптера есть метод `ensureSchema(tables)`. Фреймворк вызывает его **после каждого успешного `connect()`** и
+**до первого запроса к базе** (параллельные запросы ждут его завершения). Само подключение ленивое: его запускает
+первый запрос после запуска или явный `bot.connect()` — `bot.start()` базу не подключает.
+
+В метод приходят описания таблиц: встроенные `DB_TABLES_SCHEMA` (экспортируется из `umbot`) и таблицы приложения из
+`appConfig.dbTables`, если они заданы, — поэтому не рассчитывайте на фиксированный список имён. Описание таблицы: имя,
+первичный ключ, `uniqueKeys`, поля с типами (`string` с `maxLength` / `text`), наборы полей для индексов и необязательный
+`ttl` (поле-время и задержка в секундах; `0` — поле хранит момент удаления). Для SQL-базы создайте по `ttl` задание
+очистки или партиционирование: фреймворк сам удаляет такие строки только в MongoDB и FileAdapter. Базовая реализация
 ничего не делает и возвращает `true`.
+
+#### Что метод делает с базой
+
+| Состояние базы                                  | Действие адаптера                                                                                                              |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Таблицы нет                                     | Создать: колонки из `fields`, `PRIMARY KEY (primaryKeyName, ...uniqueKeys)` с `NOT NULL` у колонок ключа, индексы из `indexes` |
+| Таблица есть, части полей из `fields` в ней нет | Добавить только недостающие колонки (`ALTER TABLE ... ADD COLUMN`)                                                             |
+| Всё уже есть                                    | Ничего не менять                                                                                                               |
 
 Требования:
 
-- метод идемпотентный — таблицы и индексы, которые уже есть, не пересоздаются (`CREATE TABLE IF NOT EXISTS`,
-  `CREATE INDEX IF NOT EXISTS`);
-- повторный вызов с подмножеством таблиц (например, store истории передаёт только свою таблицу) не сбрасывает
-  подготовленное для остальных: TTL-политики и индексы таблиц вне аргумента сохраняются;
-- при сбое (нет прав на DDL) вернуть `false` или бросить исключение — фреймворк запишет ошибку в лог и продолжит работу;
-- новые колонки в будущих версиях umbot появятся в `DB_TABLES_SCHEMA` — добавляйте недостающие (`ALTER TABLE ... ADD
-COLUMN`), а не только создавайте таблицу.
+- **Идемпотентность.** Повторный вызов ничего не пересоздаёт (`CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`):
+  метод выполняется в каждом новом процессе, а в serverless — на каждом холодном старте.
+- **Параллельный старт.** Перед созданием таблицы сериализуйте DDL для неё и повторно проверьте наличие таблицы.
+  Если два инстанса добавляют одну колонку к существующей таблице, второй может получить «колонка уже существует».
+  Обработайте этот исход или используйте `ADD COLUMN IF NOT EXISTS`, если СУБД его поддерживает.
+- **Только добавление.** Существующие колонки, ключи и индексы метод не переименовывает, не удаляет и не меняет, данные
+  не перезаписывает: он выполняется без человека при каждом старте, и разрушительное DDL здесь небезопасно. Такие
+  изменения — миграция приложения.
+- **Вызов с подмножеством таблиц** (например, store истории передаёт только свою таблицу) не сбрасывает подготовленное
+  для остальных: TTL-политики и индексы таблиц вне аргумента сохраняются.
+- **Индексы существующей таблицы.** Индексы создаваемой таблицы — обязательны. Добавлять недостающие индексы к уже
+  существующей таблице адаптер решает сам: в PostgreSQL это блокирует запись, и делать это при старте небезопасно.
+  `umbot-ydb-adapter` индексы добавляет, `umbot-knex-adapter` — нет: новый индекс для существующей таблицы создаёт
+  миграция.
+- **Сбой** (нет прав на DDL): вернуть `false` или бросить исключение — фреймворк запишет ошибку в лог и продолжит работу.
 
-Фрагмент: показан только `ensureSchema`; остальные методы контракта (`_select`, `_insert`, `_update`,
-`_remove`, `isConnected`) обязательны и опущены.
+`MongoAdapter` в `ensureSchema` создаёт индексы из `indexes` и TTL-индексы по `table.ttl`; коллекции MongoDB создаёт сама.
+
+#### Пример для PostgreSQL
+
+Адаптер сначала читает список колонок. Новую таблицу он создаёт вместе с первичным ключом и индексами в одной транзакции.
+Если создание индекса завершится ошибкой, транзакция откатит и таблицу, поэтому следующий запуск повторит всё создание.
+Блокировка `pg_advisory_xact_lock` действует до конца транзакции. Инстанс, получивший блокировку, повторяет проверку
+на том же соединении и создаёт таблицу, только если она ещё отсутствует. В существующей таблице адаптер добавляет
+только недостающие колонки. [Транзакции node-postgres](https://node-postgres.com/features/transactions) ·
+[Блокировки PostgreSQL](https://www.postgresql.org/docs/18/functions-admin.html#FUNCTIONS-ADVISORY-LOCKS)
+
+Показаны `ensureSchema` и тип `databaseInfo`, поэтому класс объявлен `abstract`. Остальные методы контракта (`_select`,
+`_insert`, `_update`, `_remove`, `isConnected`) обязательны и опущены. Пул создаётся в `connect()` с таймаутами
+(раздел 4) и сохраняется в `this._appContext.database.databaseInfo`.
 
 ```ts
+import { createHash } from 'node:crypto';
+import { DatabaseError, Pool } from 'pg';
+import type { PoolClient } from 'pg';
 import { BaseDbAdapter } from 'umbot/plugins';
-import type { IDbTableSchema } from 'umbot';
+import type { IDatabaseInfo, IDbFieldSchema, IDbTableSchema } from 'umbot';
 
-class PgAdapter extends BaseDbAdapter {
+/** Пул соединений: создаётся в connect() и хранится в databaseInfo. */
+interface IPgDbInfo extends IDatabaseInfo {
+    pool: Pool | null;
+}
+
+/** Колонки таблицы: дешёвая проверка вместо DDL — метод выполняется при каждом холодном старте. */
+const SELECT_COLUMNS =
+    'SELECT column_name FROM information_schema.columns ' +
+    'WHERE table_schema = current_schema() AND table_name = $1';
+
+/** Сериализация создания таблицы между инстансами, работающими с одной схемой. */
+const LOCK_TABLE_CREATION =
+    'SELECT pg_advisory_xact_lock(hashtext(current_schema()::text), hashtext($1))';
+
+/** Идентификатор в кавычках: кавычка внутри имени не ломает запрос. */
+const quoteIdent = (name: string): string => `"${name.replaceAll('"', '""')}"`;
+
+/** Тип колонки PostgreSQL по описанию поля umbot. */
+const columnType = (field: IDbFieldSchema): string =>
+    field.type === 'text' ? 'TEXT' : `VARCHAR(${field.maxLength ?? 255})`;
+
+/** Код ошибки PostgreSQL «колонка уже существует». */
+const DUPLICATE_COLUMN = '42701';
+
+export abstract class PgAdapter extends BaseDbAdapter<IPgDbInfo> {
+    /**
+     * Создаёт недостающие таблицы и индексы, добавляет недостающие колонки.
+     * @param tables Описания таблиц от umbot
+     * @returns true, если схема готова; false, если нет пула. Ошибка DDL уйдёт фреймворку —
+     *   тот запишет её в лог и продолжит работу
+     */
     async ensureSchema(tables: readonly IDbTableSchema[]): Promise<boolean> {
+        const pool = this._appContext.database.databaseInfo?.pool;
+        if (!pool) {
+            return false;
+        }
         for (const table of tables) {
-            const columns = Object.entries(table.fields).map(
-                ([name, field]) =>
-                    `"${name}" ${field.type === 'text' ? 'TEXT' : `VARCHAR(${field.maxLength ?? 255})`}`,
-            );
-            await this.#pool.query(
-                `CREATE TABLE IF NOT EXISTS "${table.tableName}" (${columns.join(', ')})`,
-            );
-            for (const fields of table.indexes) {
-                const name = `umbot_${table.tableName}_${fields.join('_')}`;
-                const list = fields.map((field) => `"${field}"`).join(', ');
-                await this.#pool.query(
-                    `CREATE INDEX IF NOT EXISTS "${name}" ON "${table.tableName}" (${list})`,
-                );
+            let existing = await this.#readColumns(pool, table.tableName);
+            if (existing.size === 0) {
+                existing = await this.#createTableIfMissing(pool, table);
+            }
+            if (existing.size > 0) {
+                await this.#addMissingColumns(pool, table, existing);
             }
         }
         return true;
     }
+
+    /** Читает колонки через пул или через соединение активной транзакции. */
+    async #readColumns(db: Pool | PoolClient, tableName: string): Promise<Set<string>> {
+        const { rows } = await db.query<{ column_name: string }>(SELECT_COLUMNS, [tableName]);
+        return new Set(rows.map((row) => row.column_name));
+    }
+
+    /** Создаёт новую таблицу и индексы либо возвращает колонки уже созданной таблицы. */
+    async #createTableIfMissing(pool: Pool, table: IDbTableSchema): Promise<Set<string>> {
+        const client = await pool.connect();
+        let discard = false;
+        try {
+            await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+            await client.query(LOCK_TABLE_CREATION, [table.tableName]);
+            const existing = await this.#readColumns(client, table.tableName);
+            if (existing.size === 0) {
+                await this.#createTable(client, table);
+            }
+            await client.query('COMMIT');
+            return existing;
+        } catch (error) {
+            try {
+                await client.query('ROLLBACK');
+            } catch {
+                // После сбоя отката соединение нельзя отдавать следующей операции.
+                discard = true;
+            }
+            throw error;
+        } finally {
+            client.release(discard);
+        }
+    }
+
+    /** Новая таблица: колонки, первичный ключ и индексы. */
+    async #createTable(client: PoolClient, table: IDbTableSchema): Promise<void> {
+        const key = [table.primaryKeyName, ...table.uniqueKeys];
+        const columns = Object.entries(table.fields).map(
+            ([name, field]) =>
+                `${quoteIdent(name)} ${columnType(field)}${key.includes(name) ? ' NOT NULL' : ''}`,
+        );
+        await client.query(
+            `CREATE TABLE IF NOT EXISTS ${quoteIdent(table.tableName)} ` +
+                `(${columns.join(', ')}, PRIMARY KEY (${key.map(quoteIdent).join(', ')}))`,
+        );
+        for (const fields of table.indexes) {
+            // Индекс по началу первичного ключа дублировал бы сам ключ
+            if (fields.every((field, i) => key[i] === field)) {
+                continue;
+            }
+            // Хэш сохраняет уникальность индексов при одинаковых префиксах длинных имён.
+            const hash = createHash('sha256')
+                .update(JSON.stringify([table.tableName, fields]))
+                .digest('hex')
+                .slice(0, 32);
+            const name = `umbot_${hash}`;
+            await client.query(
+                `CREATE INDEX IF NOT EXISTS ${quoteIdent(name)} ` +
+                    `ON ${quoteIdent(table.tableName)} (${fields.map(quoteIdent).join(', ')})`,
+            );
+        }
+    }
+
+    /**
+     * Существующая таблица: добавляются только колонки, которых в ней нет.
+     * Индексы не создаются: на существующей таблице это блокирует запись.
+     */
+    async #addMissingColumns(
+        pool: Pool,
+        table: IDbTableSchema,
+        existing: ReadonlySet<string>,
+    ): Promise<void> {
+        for (const [name, field] of Object.entries(table.fields)) {
+            if (existing.has(name)) {
+                continue;
+            }
+            try {
+                await pool.query(
+                    `ALTER TABLE ${quoteIdent(table.tableName)} ` +
+                        `ADD COLUMN ${quoteIdent(name)} ${columnType(field)}`,
+                );
+            } catch (error) {
+                // Параллельный старт инстансов: колонку уже добавил другой
+                if (!(error instanceof DatabaseError) || error.code !== DUPLICATE_COLUMN) {
+                    throw error;
+                }
+            }
+        }
+    }
 }
 ```
 
-`MongoAdapter` в `ensureSchema` создаёт индексы из `indexes` (коллекции MongoDB создаёт сама).
+Имена таблиц и колонок приходят из кода — встроенные таблицы и `appConfig.dbTables`, — а не от пользователей бота. Но
+в DDL они вставляются только через `quoteIdent`: параметризовать идентификаторы нельзя. Для другой СУБД замените запрос
+к `information_schema` и код ошибки «колонка уже существует» на свои. Готовые реализации —
+[umbot-knex-adapter](https://github.com/max36895/umbot-knex-adapter) и
+[umbot-ydb-adapter](https://github.com/max36895/umbot-ydb-adapter).
 
 ### 2.3 Форматы данных
 
@@ -351,8 +504,9 @@ const bot = new Bot()
 
 - [ ] Наследуется от `BaseDbAdapter`, переопределены только `_`-методы.
 - [ ] `connect`/`isConnected`/`destroy`/`close` реализованы и безопасны к повторному вызову.
-- [ ] Для баз со схемой: `ensureSchema` создаёт недостающие таблицы и индексы и безопасен к повторному вызову,
-      в том числе с подмножеством таблиц (TTL-политики и индексы остальных таблиц не сбрасываются).
+- [ ] Для баз со схемой: `ensureSchema` создаёт недостающие таблицы и колонки, индексы новых таблиц; безопасен к
+      повторному вызову и к параллельному старту инстансов, в том числе с подмножеством таблиц (TTL-политики и
+      индексы остальных таблиц не сбрасываются).
 - [ ] `_update` не перезаписывает поля со значением `undefined` (незаданные поля модели): иначе частичный
       `model.update()` стирает сохранённые данные.
 - [ ] `_insert` с занятым ключом возвращает `false` и не перезаписывает запись — как `FileAdapter`, SQL (`INSERT`) и
@@ -374,7 +528,8 @@ const bot = new Bot()
 
 - **`ensureSchema` на каждом холодном старте.** Фреймворк вызывает метод после каждого `connect()`, а в serverless
   (Cloud Functions) это каждый новый экземпляр функции. Сначала проверьте схему одним дешёвым запросом (например,
-  `SELECT <все колонки> FROM <таблица> LIMIT 0`) и выполняйте DDL, только если он упал.
+  `SELECT <все колонки> FROM <таблица> LIMIT 0`) и выполняйте DDL, только если он упал, — как пример в разделе
+  «Подготовка схемы».
 - **Колонки ключа приходят и в данных `UPDATE`.** `Model.update()` и `save()` убирают из `data` только
   `primaryKeyName`, поля `uniqueKeys` (`platform` у `UsersData`) остаются и в `data`, и в `query`. Если база не
   разрешает менять колонки первичного ключа (YDB), уберите их из `SET`.

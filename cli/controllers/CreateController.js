@@ -22,6 +22,12 @@ class CreateController {
     #path;
     #name;
     /**
+     * Файлы, записанные генератором: prettier форматирует только их, а не весь
+     * каталог — при `--force` в существующем проекте пользовательские файлы
+     * остаются нетронутыми.
+     */
+    #writtenFiles = new Set();
+    /**
      * Параметры для создания приложения
      */
     params;
@@ -135,10 +141,11 @@ class CreateController {
      * Генерирует файл из шаблона
      * @param {string} templateContent Содержимое шаблона
      * @param {string} fileName Имя файла для создания
+     * @param {string} [root] Корень проекта, если файл добавляется отдельной командой
      * @returns {string} Путь к созданному файлу
      * @private
      */
-    _generateFile(templateContent, fileName) {
+    _generateFile(templateContent, fileName, root = this.#path) {
         const find = [
             '{{date}}',
             '{{time}}',
@@ -168,7 +175,8 @@ class CreateController {
         const replace = [date, time, rawName, name, name, imageName, '', hostname, port];
         fileName = this._replace(find, replace, fileName);
         const content = this._replace(find, replace, templateContent);
-        utils.write(fileName, content);
+        utils.writeProjectFile(root, fileName, content);
+        this.#writtenFiles.add(path.resolve(fileName));
         return fileName;
     }
 
@@ -212,30 +220,29 @@ class CreateController {
     createDockerFile(dirPath) {
         const standardPath = path.join(__dirname, '..', 'template');
         const dockerFile = `${dirPath}/Dockerfile`;
-        this.#assertFileCanBeWritten(dockerFile);
-        const dockerContent = this._getFileContent(`${standardPath}/docker/DockerFile.text`);
-        this._generateFile(dockerContent, dockerFile);
-        console.log('Создан файл Dockerfile / Created Dockerfile');
-
         // .dockerignore не даёт секретам (.env), логам и node_modules попасть
         // в слои образа при COPY . . на этапе сборки.
         const dockerIgnoreFile = `${dirPath}/.dockerignore`;
-        this.#assertFileCanBeWritten(dockerIgnoreFile);
+        // Оба файла проверяются до первой записи: иначе существующий
+        // .dockerignore оставлял бы частично перезаписанный Dockerfile.
+        this.#assertFileCanBeWritten(dockerFile, dirPath);
+        this.#assertFileCanBeWritten(dockerIgnoreFile, dirPath);
+        const dockerContent = this._getFileContent(`${standardPath}/docker/DockerFile.text`);
         const dockerIgnoreContent = this._getFileContent(
             `${standardPath}/docker/.dockerignore.text`,
         );
-        this._generateFile(dockerIgnoreContent, dockerIgnoreFile);
+        this._generateFile(dockerContent, dockerFile, dirPath);
+        this._generateFile(dockerIgnoreContent, dockerIgnoreFile, dirPath);
+        console.log('Создан файл Dockerfile / Created Dockerfile');
         console.log('Создан файл .dockerignore / Created .dockerignore');
     }
 
     createDeployFile(dirPath) {
         const standardPath = path.join(__dirname, '..', 'template');
         const deployFile = `${dirPath}/.github/workflows/deploy.yml`;
-        this.#assertFileCanBeWritten(deployFile);
-        fs.mkdirSync(`${dirPath}/.github`, { recursive: true });
-        fs.mkdirSync(`${dirPath}/.github/workflows`, { recursive: true });
+        this.#assertFileCanBeWritten(deployFile, dirPath);
         const deployContent = this._getFileContent(`${standardPath}/github/deploy.yml`);
-        this._generateFile(deployContent, deployFile);
+        this._generateFile(deployContent, deployFile, dirPath);
         console.log('Создан файл deploy.yml / Created deploy.yml');
     }
 
@@ -252,13 +259,9 @@ class CreateController {
         } else {
             const standardPath = path.join(__dirname, '..', 'template');
             const srcPath = `${this.#path}/src`;
-            if (!utils.isDir(srcPath)) {
-                fs.mkdirSync(srcPath);
-            }
+            utils.ensureDir(this.#path, srcPath);
             const configFile = `${srcPath}/config`;
-            if (!utils.isDir(configFile)) {
-                fs.mkdirSync(configFile);
-            }
+            utils.ensureDir(this.#path, configFile);
             const typeToLower = type.toLowerCase();
 
             this._getConfigFile(standardPath);
@@ -266,9 +269,7 @@ class CreateController {
 
             if (!(this.flags.includes('--minimal') && type === CreateController.T_DEFAULT)) {
                 let controllerFile = `${srcPath}/controller`;
-                if (!utils.isDir(controllerFile)) {
-                    fs.mkdirSync(controllerFile);
-                }
+                utils.ensureDir(this.#path, controllerFile);
                 controllerFile += '/{{className}}Controller.ts';
                 const controllerContent = this._getFileContent(
                     `${standardPath}/controller/${type}Controller.ts.text`,
@@ -307,9 +308,7 @@ class CreateController {
             // package.json собирает бандл (build = tsc && node ./scripts/bundle.js):
             // без этого файла сборка проекта падала бы на отсутствующем скрипте.
             const scriptsDir = `${this.#path}/scripts`;
-            if (!utils.isDir(scriptsDir)) {
-                fs.mkdirSync(scriptsDir, { recursive: true });
-            }
+            utils.ensureDir(this.#path, scriptsDir);
             const bundleContent = this._getFileContent(`${standardPath}/scripts/bundle.js.text`);
             if (!bundleContent) {
                 throw new Error(
@@ -348,7 +347,9 @@ class CreateController {
      * @param content
      */
     generateFile(fileName, content) {
-        utils.write(`${this.#path}/${fileName}`, content);
+        const filePath = path.resolve(this.#path, fileName);
+        utils.writeProjectFile(this.#path, filePath, content);
+        this.#writtenFiles.add(filePath);
         console.log(`Создан файл ${fileName} / File created: ${fileName}`);
     }
 
@@ -378,11 +379,19 @@ class CreateController {
         if (!prettierBin) {
             return;
         }
+        // Только файлы генератора: при `--force` в существующем проекте каталог
+        // содержит пользовательский код, который prettier менять не должен.
+        const files = [...this.#writtenFiles].filter((file) =>
+            /\.(?:[cm]?[jt]s|json|md|ya?ml)$/i.test(file),
+        );
+        if (files.length === 0) {
+            return;
+        }
         try {
             // Запуск через process.execPath вместо имени команды, чтобы не зависеть
             // от PATH и не упираться в запрет Node на запуск .cmd файлов без shell.
             // timeout защищает CLI от зависания, если prettier впадёт в deadlock/бесконечный цикл
-            execFileSync(process.execPath, [prettierBin, '--write', this.#path], {
+            execFileSync(process.execPath, [prettierBin, '--write', ...files], {
                 stdio: 'ignore',
                 timeout: 30000,
             });
@@ -412,10 +421,16 @@ class CreateController {
     /**
      * Не даёт служебным командам случайно заменить пользовательский файл.
      * @param {string} filePath — путь к создаваемому файлу
+     * @param {string} [root] Корень проекта
      * @private
      */
-    #assertFileCanBeWritten(filePath) {
-        if (utils.isFile(filePath) && !this.flags.includes('--force')) {
+    #assertFileCanBeWritten(filePath, root = this.#path) {
+        utils.assertSafeTarget(root, filePath);
+        const stat = fs.lstatSync(filePath, { throwIfNoEntry: false });
+        if (stat && !stat.isFile()) {
+            throw new Error(`Путь "${filePath}" должен указывать на обычный файл.`);
+        }
+        if (stat && !this.flags.includes('--force')) {
             throw new Error(
                 `Файл уже существует: ${filePath}. Укажите --force, чтобы перезаписать его.`,
             );
@@ -438,6 +453,7 @@ class CreateController {
         }
         if (correctName) {
             this.#name = correctName;
+            this.#writtenFiles.clear();
             if (this.params && this.params.path) {
                 const projectPath = path.resolve(this.params.path);
                 const relative = path.relative(process.cwd(), projectPath);

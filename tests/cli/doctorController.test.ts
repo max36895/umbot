@@ -75,6 +75,27 @@ describe('umbot doctor', () => {
         return { output: lines.join('\n'), result };
     }
 
+    it('экранирует управляющие символы и маскирует секрет в URL', async () => {
+        const { output } = await doctor(`TELEGRAM_TOKEN=${TG_TOKEN}\n`, async (url) => {
+            if (url.endsWith('/getMe')) {
+                return json({ ok: true, result: { username: 'my_bot' } });
+            }
+            return json({
+                ok: true,
+                result: {
+                    url: 'https://bot.example.com/hook?token=leak',
+                    last_error_message: 'bad\n\u001b[31mfake line',
+                },
+            });
+        });
+
+        expect(output).not.toContain('\u001b');
+        expect(output).not.toContain('\nfake line');
+        expect(output).toContain('\\u000a');
+        expect(output).toContain('token=***');
+        expect(output).not.toContain('token=leak');
+    });
+
     it('проверяет токен и вебхук Telegram, не выводя токен', async () => {
         const urls: string[] = [];
         const { output, result } = await doctor(`TELEGRAM_TOKEN=${TG_TOKEN}\n`, async (url) => {

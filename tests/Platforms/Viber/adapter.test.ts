@@ -247,6 +247,19 @@ describe('ViberAdapter', () => {
             expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('отписался от бота'));
         });
 
+        it('экранирует управляющие символы из id при логировании подписки', async () => {
+            const logSpy = jest.spyOn(appContext, 'log');
+            const query = makeSubscribed({
+                user: { id: 'user\n[2026-12-04]: fake', name: 'Подписчик', api_version: 8 },
+            });
+
+            await adapter.setQueryData(query, controller);
+
+            const [message] = logSpy.mock.calls[0] as [string];
+            expect(message).toContain('user\\u000a[2026-12-04]: fake');
+            expect(message).not.toContain('\n[2026-12-04]');
+        });
+
         it('подтверждает получение delivered без бизнес-логики', async () => {
             const result = await adapter.setQueryData(makeDelivered(), controller);
             expect(result).toBe(true);

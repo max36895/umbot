@@ -55,7 +55,11 @@ import {
     type IWebhookEventOptions,
     type IWebhookEventResult,
 } from './utils/WebhookDelivery';
-import { ShutdownSignals } from './utils/ShutdownSignals';
+import {
+    DEFAULT_SHUTDOWN_TIMEOUT_MS,
+    MAX_SHUTDOWN_TIMEOUT_MS,
+    ShutdownSignals,
+} from './utils/ShutdownSignals';
 import { FormWizard } from './utils/FormWizard';
 import { MenuFactory } from './utils/menu';
 import { ActionFactory } from './utils/actions';
@@ -356,7 +360,11 @@ export class Bot<
      */
     get #shutdownSignals(): ShutdownSignals {
         if (!this.#_shutdownSignals) {
-            this.#_shutdownSignals = new ShutdownSignals(() => void this.#gracefulShutdown());
+            this.#_shutdownSignals = new ShutdownSignals(() => {
+                this.#gracefulShutdown().catch(() => {
+                    process.stderr.write('[umbot] Ошибка при завершении работы бота.\n');
+                });
+            });
         }
         return this.#_shutdownSignals;
     }
@@ -556,6 +564,7 @@ export class Bot<
     #turnQueueUsed = false;
     readonly #operations = new PendingOperations();
     #closePromise: Promise<void> | null = null;
+    #signalShutdownActive = false;
 
     /**
      * Получение корректного контроллера
@@ -4039,33 +4048,51 @@ export class Bot<
         await this.#pollingRunner?.stop();
     }
 
+    /** Предел graceful shutdown в диапазоне таймера Node. */
+    #shutdownTimeoutMs(): number {
+        const configured = this.#appContext.appConfig.shutdownTimeoutMs;
+        return Number.isInteger(configured) &&
+            configured > 0 &&
+            configured <= MAX_SHUTDOWN_TIMEOUT_MS
+            ? configured
+            : DEFAULT_SHUTDOWN_TIMEOUT_MS;
+    }
+
     async #gracefulShutdown(): Promise<void> {
-        this.#appContext.log('Получен сигнал завершения. Выполняется graceful shutdown...');
+        if (this.#signalShutdownActive) {
+            return;
+        }
+        this.#signalShutdownActive = true;
+        const timeout = this.#shutdownTimeoutMs();
+        const deadline = performance.now() + timeout;
+        this.#shutdownSignals.armForceExit(timeout);
 
         try {
-            await this.close();
-        } catch (err) {
-            // Если БД-адаптер или плагин не смог закрыться, это не должно блокировать выход.
-            // Иначе процесс зависнет и не ответит на SIGTERM (например, в Docker).
-            this.#appContext.logError('Ошибка при graceful shutdown (close):', {
-                error: err as Error,
-            });
+            try {
+                try {
+                    this.#appContext.log(
+                        'Получен сигнал завершения. Выполняется graceful shutdown...',
+                    );
+                } finally {
+                    await this.close();
+                }
+            } catch (error) {
+                this.#appContext.logError('Ошибка при graceful shutdown:', { error });
+            }
+            try {
+                this.#appContext.command.clearCommands();
+                this.#appContext.command.clearSteps();
+                Text.clearCache();
+            } catch (error) {
+                this.#appContext.logError('Ошибка при graceful shutdown (cleanup):', { error });
+            }
+            this.#appContext.log('Graceful shutdown завершён.');
+        } finally {
+            this.#signalShutdownActive = false;
+            // Дескрипторы зависимостей получают только оставшееся время остановки.
+            const remaining = Math.max(1, Math.ceil(deadline - performance.now()));
+            this.#shutdownSignals.armForceExit(Math.min(remaining, GRACEFUL_FORCE_EXIT_TIMEOUT));
         }
-        try {
-            this.#appContext.command.clearCommands();
-            this.#appContext.command.clearSteps();
-            Text.clearCache();
-        } catch (err) {
-            this.#appContext.logError('Ошибка при graceful shutdown (cleanup):', {
-                error: err as Error,
-            });
-        }
-
-        this.#appContext.log('Graceful shutdown завершён.');
-        // Принудительный выход — только страховка на случай, если event loop продолжают
-        // держать чужие дескрипторы (плагины, БД-драйверы): при чистом цикле процесс
-        // завершится сам, не дожидаясь таймаута (таймер unref'нут).
-        this.#shutdownSignals.armForceExit(GRACEFUL_FORCE_EXIT_TIMEOUT);
     }
 
     /**
@@ -4115,8 +4142,8 @@ export class Bot<
      * 6. очищаются memory-сессии и закрывается БД (`destroy()` DB-адаптера).
      *
      * Асинхронный `destroy()` плагина, который никогда не завершится, удержит и `close()`:
-     * встроенного предела ожидания нет. Страховочный таймер graceful shutdown включается
-     * только после завершения очистки и не ограничивает время выполнения `destroy()`.
+     * программный вызов не ограничивает время очистки. При получении SIGTERM/SIGINT
+     * общий предел очистки задаёт `appConfig.shutdownTimeoutMs`.
      *
      * Метод безопасен для повторного вызова: `destroy()` каждого плагина вызывается не более одного раза.
      *
@@ -4133,11 +4160,13 @@ export class Bot<
      */
     public close(): Promise<void> {
         if (this.#closePromise) {
-            // Graceful shutdown может взвести страховку выхода после drain.
-            this.#shutdownSignals.remove();
+            if (!this.#signalShutdownActive) {
+                this.#_shutdownSignals?.cancelForceExit();
+            }
             return this.#closePromise;
         }
-        return (this.#closePromise ??= this.#closeImpl());
+        this.#closePromise = this.#closeImpl().finally(() => this.#_shutdownSignals?.remove());
+        return this.#closePromise;
     }
 
     async #closeImpl(): Promise<void> {
@@ -4167,8 +4196,6 @@ export class Bot<
         // Провайдеры координации освобождаются до clearUse и закрытия БД:
         // внешняя реализация может пользоваться тем же DB-адаптером.
         await this.#destroyCoordination();
-        // Удаляем обработчики сигналов
-        this.#shutdownSignals.remove();
         // Также необходимо почистить все подключенные плагины.
         this.clearUse();
         // Дожидаемся запущенных destroy: transport может закрывать сокеты и

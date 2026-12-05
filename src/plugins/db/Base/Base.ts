@@ -98,24 +98,30 @@ export abstract class Base<TDbInfo extends IDatabaseInfo = IDatabaseInfo>
     }
 
     /**
-     * Подготавливает хранилище под встроенные таблицы umbot (см. `DB_TABLES_SCHEMA`).
-     * Фреймворк вызывает метод после каждого успешного `connect()`, до первого запроса.
+     * Подготавливает хранилище под таблицы umbot: встроенные (`DB_TABLES_SCHEMA`) и
+     * таблицы приложения (`appConfig.dbTables`). Фреймворк вызывает метод один раз после
+     * каждого успешного `connect()`, до первого запроса.
      *
      * Базовая реализация ничего не делает — так работают хранилища без схемы.
-     * Переопределите метод, если базе нужны таблицы или индексы: создайте
-     * недостающее («CREATE TABLE IF NOT EXISTS», createIndex) — повторный вызов
-     * не должен ничего ломать.
+     * Переопределите метод, если базе нужны таблицы или индексы: создайте недостающее —
+     * таблицы, колонки в существующих таблицах, индексы. Повторный вызов не должен ничего
+     * ломать. Существующие колонки, ключи и индексы метод не переименовывает, не удаляет
+     * и не меняет: такие изменения выполняет миграция приложения.
      *
-     * @param _tables Описание встроенных таблиц
+     * @param _tables Описания таблиц: имя, первичный ключ, поля, индексы
      * @returns true, если схема готова; false — фреймворк запишет ошибку в лог
      *   и продолжит работу
      *
      * @example
      * ```ts
+     * // Полная реализация для PostgreSQL — в спецификации внешних адаптеров,
+     * // раздел «Подготовка схемы» (src/docs/adapter/external-db-adapter-spec.md)
      * class PgAdapter extends BaseDbAdapter {
      *     async ensureSchema(tables: readonly IDbTableSchema[]): Promise<boolean> {
      *         for (const table of tables) {
-     *             await this.#pool.query(`CREATE TABLE IF NOT EXISTS "${table.tableName}" (...)`);
+     *             await this.#createTable(table); // CREATE TABLE IF NOT EXISTS
+     *             await this.#addMissingColumns(table); // ALTER TABLE ... ADD COLUMN
+     *             await this.#createIndexes(table); // CREATE INDEX IF NOT EXISTS
      *         }
      *         return true;
      *     }

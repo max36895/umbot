@@ -3,6 +3,7 @@
  * выходить сам (event loop освобождён), а принудительный `process.exit` —
  * только страховка на случай, если цикл продолжают держать чужие дескрипторы.
  */
+import { once } from 'node:events';
 import { Bot } from '../../src';
 import { ShutdownSignals } from '../../src/core/utils/ShutdownSignals';
 
@@ -28,11 +29,8 @@ describe('Bot: graceful shutdown', () => {
     });
 
     it('не завершает процесс принудительно после чистого shutdown', async () => {
-        const server = bot.start('localhost', 3123);
-        await new Promise<void>((resolve) => {
-            server.on('listening', resolve);
-            server.on('error', resolve);
-        });
+        const server = bot.start('127.0.0.1', 0);
+        await once(server, 'listening');
 
         process.emit('SIGTERM');
 
@@ -46,6 +44,53 @@ describe('Bot: graceful shutdown', () => {
         await new Promise((resolve) => setTimeout(resolve, 600));
         expect(exitSpy).not.toHaveBeenCalled();
     }, 15000);
+
+    it.each([
+        [1000, 1000, false],
+        [2_147_483_648, 10_000, true],
+    ])(
+        'сохраняет страховку во время destroy (%i мс → %i мс, с начатым close: %s)',
+        async (timeout, expected, closeStarted) => {
+            let release!: () => void;
+            const hung = new Promise<void>((resolve) => {
+                release = resolve;
+            });
+            let notifyDestroy!: () => void;
+            const destroying = new Promise<void>((resolve) => {
+                notifyDestroy = resolve;
+            });
+            bot.setAppConfig({ shutdownTimeoutMs: timeout });
+            bot.use({
+                init: () => {},
+                destroy: () => {
+                    notifyDestroy();
+                    return hung;
+                },
+            });
+            await once(bot.start('127.0.0.1', 0), 'listening');
+
+            jest.useFakeTimers({ doNotFake: ['nextTick'] });
+            try {
+                const manualClose = closeStarted ? bot.close() : null;
+                process.emit('SIGTERM');
+                await destroying;
+                const closing = bot.close();
+                if (manualClose) {
+                    expect(closing).toBe(manualClose);
+                }
+                jest.advanceTimersByTime(expected - 1);
+                expect(exitSpy).not.toHaveBeenCalled();
+                jest.advanceTimersByTime(1);
+                expect(exitSpy).toHaveBeenCalledWith(0);
+                release();
+                await closing;
+            } finally {
+                release();
+                await bot.close();
+                jest.useRealTimers();
+            }
+        },
+    );
 });
 
 describe('ShutdownSignals: страховка принудительного выхода', () => {
@@ -57,11 +102,12 @@ describe('ShutdownSignals: страховка принудительного в�
         jest.useRealTimers();
     });
 
-    it('armForceExit вызывает process.exit по таймауту, remove() отменяет страховку', () => {
+    it('снятие подписок сохраняет таймер, явная отмена снимает страховку', () => {
         const exitSpy = mockExit();
         const signals = new ShutdownSignals(() => {});
 
         signals.armForceExit(5000);
+        signals.remove();
         jest.advanceTimersByTime(4999);
         expect(exitSpy).not.toHaveBeenCalled();
         jest.advanceTimersByTime(1);
@@ -69,7 +115,7 @@ describe('ShutdownSignals: страховка принудительного в�
 
         exitSpy.mockClear();
         signals.armForceExit(5000);
-        signals.remove();
+        signals.cancelForceExit();
         jest.advanceTimersByTime(5000);
         expect(exitSpy).not.toHaveBeenCalled();
 

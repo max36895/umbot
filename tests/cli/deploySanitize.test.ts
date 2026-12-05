@@ -157,6 +157,7 @@ describe('deploy.js: разбор .env как у фреймворка', () => {
                 "VK_TOKEN='quoted value'",
                 'DB_PASSWORD=pass#word',
                 'EMPTY_VALUE=',
+                'THIRD_PARTY_KEY=leak',
             ].join('\n'),
         );
         expect(deployScript).toContain('const parseEnvValue');
@@ -195,7 +196,8 @@ fs.writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify({
                 encoding: 'utf8',
             },
         );
-        expect(result.stderr).toBe('');
+        expect(result.stderr).toContain('THIRD_PARTY_KEY');
+        expect(result.stderr).toContain('не входит в список функции');
         expect(result.status).toBe(0);
 
         const { args, files } = JSON.parse(fs.readFileSync(argsFile, 'utf8')) as {
@@ -212,5 +214,17 @@ fs.writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify({
         // Решётка без пробела перед ней — часть значения (как в loadEnvFile)
         expect(pairs).toContain('DB_PASSWORD=pass#word');
         expect(pairs.some((pair) => pair.startsWith('EMPTY_VALUE'))).toBe(false);
+        // Сторонний секрет не нужен функции: в версию не передаётся.
+        expect(pairs.some((pair) => pair.startsWith('THIRD_PARTY_KEY'))).toBe(false);
+    });
+
+    it('serverless.yml перечисляет allowlist, но не значения', () => {
+        generateDeployScript('plain-token');
+        const yml = fs.readFileSync(path.join(TEST_DIR, 'sanitize', 'serverless.yml'), 'utf8');
+
+        expect(yml).toContain('TELEGRAM_TOKEN: "${env:TELEGRAM_TOKEN}"');
+        expect(yml).toContain('DB_PASSWORD: "${env:DB_PASSWORD}"');
+        expect(yml).toContain('SPEECH_KIT_TOKEN: "${env:SPEECH_KIT_TOKEN}"');
+        expect(yml).not.toContain('plain-token');
     });
 });

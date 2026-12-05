@@ -1,4 +1,13 @@
 /**
+ * Предельное время graceful shutdown по умолчанию, мс.
+ * @internal
+ */
+export const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000;
+
+/** Node заменяет задержки больше этого значения на 1 мс. @internal */
+export const MAX_SHUTDOWN_TIMEOUT_MS = 2_147_483_647;
+
+/**
  * Подписки на SIGTERM/SIGINT для graceful shutdown.
  *
  * Механизм общий для HTTP-сервера и long polling: оба вызывают {@link ensure}
@@ -53,9 +62,7 @@ export class ShutdownSignals {
      * @param ms Через сколько миллисекунд принудительно выйти
      */
     armForceExit(ms: number): void {
-        if (this.#forceExitTimer) {
-            clearTimeout(this.#forceExitTimer);
-        }
+        this.cancelForceExit();
         this.#forceExitTimer = setTimeout(() => {
             this.#forceExitTimer = null;
             process.exit(0);
@@ -64,7 +71,7 @@ export class ShutdownSignals {
     }
 
     /**
-     * Снимает подписки на SIGTERM/SIGINT и страховку выхода. Без подписок ничего не делает.
+     * Снимает подписки на SIGTERM/SIGINT. Таймер действует до конца остановки.
      */
     remove(): void {
         if (this.#sigtermHandler) {
@@ -75,6 +82,10 @@ export class ShutdownSignals {
             process.removeListener('SIGINT', this.#sigintHandler);
             this.#sigintHandler = null;
         }
+    }
+
+    /** Отменяет страховку выхода, если она ещё действует. */
+    cancelForceExit(): void {
         if (this.#forceExitTimer) {
             clearTimeout(this.#forceExitTimer);
             this.#forceExitTimer = null;

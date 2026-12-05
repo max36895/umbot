@@ -4,8 +4,17 @@
 // направьте тесты на тестовую базу: они должны остаться зелёными.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { IQuery } from 'umbot';
+import { DB_TABLES_SCHEMA, IDbTableSchema, IQuery } from 'umbot';
 import { {{Name}}DbAdapter } from './{{Name}}DbAdapter';
+
+/** Описание таблицы в формате `appConfig.dbTables`: одно такое передаёт store истории. */
+const NOTES_TABLE: IDbTableSchema = {
+    tableName: 'Notes',
+    primaryKeyName: 'id',
+    uniqueKeys: [],
+    fields: { id: { type: 'string', maxLength: 32 }, data: { type: 'text' } },
+    indexes: [],
+};
 
 /**
  * Запрос к таблице пользователей в том виде, в каком его строит модель UsersData.
@@ -94,4 +103,13 @@ test('{{Name}}DbAdapter: удалённая запись больше не на�
     await db.insert(usersQuery(null, { ...key, data: 'x' }));
     assert.equal(await db.remove(usersQuery(key)), true);
     assert.equal((await db.select(usersQuery(null), key, true)).status, false);
+});
+
+test('{{Name}}DbAdapter: ensureSchema выдерживает повторный вызов и вызов с частью таблиц', async () => {
+    const db = new {{Name}}DbAdapter();
+    // Фреймворк вызывает ensureSchema после подключения, store истории — с одной своей таблицей.
+    // Контракт допускает и синхронный, и асинхронный метод, поэтому результат ждём через await.
+    assert.equal(await db.ensureSchema(DB_TABLES_SCHEMA), true);
+    assert.equal(await db.ensureSchema(DB_TABLES_SCHEMA), true);
+    assert.equal(await db.ensureSchema([NOTES_TABLE]), true);
 });

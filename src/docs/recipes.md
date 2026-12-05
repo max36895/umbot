@@ -520,13 +520,15 @@ const ROOMS_TABLE: IDbTableSchema = {
 bot.setAppConfig({ dbTables: [ROOMS_TABLE] });
 ```
 
-`ensureSchema()` вызывается после каждого успешного подключения (и после переподключения к упавшей базе), поэтому
-он должен быть идемпотентным — встроенные адаптеры, `umbot-knex-adapter` и `umbot-ydb-adapter` это соблюдают
-(у YDB-адаптера все колонки таблиц из `dbTables` — `Utf8`; типы колонок задаются его опцией `tables`). Если таблицу создать не
-удалось, ошибка пишется в лог, а бот продолжает работать.
+`ensureSchema()` выполняется один раз после успешного подключения, поэтому идемпотентность обязательна — встроенные
+адаптеры, `umbot-knex-adapter` и `umbot-ydb-adapter` её соблюдают (у YDB-адаптера все колонки таблиц из `dbTables` —
+`Utf8`; типы колонок задаются его опцией `tables`). Если таблицу создать не удалось, ошибка пишется в лог, а бот
+продолжает работать.
 
-Вне запросов — в задаче cron, скрипте миграции, рассылке из отдельного процесса — таблицы создаёт `bot.connect()`:
-это тот же путь, что ядро проходит на первом запросе. Пример скрипта — в рецепте 19.
+Подключение ленивое: таблицы создаются при первом обращении к базе — на первом запросе после запуска или при явном
+`bot.connect()` (задача cron, скрипт миграции, рассылка из отдельного процесса — пример в рецепте 19).
+Добавили поле в модель или обновили umbot — что применится к базе само, а что нуждается в миграции, описывает
+[рецепт 25](#рецепт-25-обновление-схемы-базы-данных).
 
 ### Рецепт 19: Рассылка по расписанию
 
@@ -1260,3 +1262,195 @@ bot.addCommand('history', ['история'], async (_, ctx) => {
 - Retrieval не встроен: найденные документы подмешивайте в `system` или сообщения контекста.
 
 Подробности — [История сообщений](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/message-history) и [LLM-коннектор](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/llm).
+
+### Рецепт 25: Обновление схемы базы данных
+
+Схему с базой сверяет адаптер, а не разработчик. После подключения фреймворк передаёт ему описания таблиц — встроенные
+(`DB_TABLES_SCHEMA`) и ваши из `appConfig.dbTables` ([рецепт 18](#рецепт-18-свои-таблицы-приложения)), — и адаптер
+создаёт то, чего в базе ещё нет. Отдельной команды нет: изменили описание — перезапустили бот. Схема применяется при
+первом обращении к базе: на первом запросе после запуска или в `bot.connect()`.
+
+| Что изменилось                                             | FileAdapter, MongoAdapter                       | SQL-адаптер                                                                                      |
+| ---------------------------------------------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Новая таблица — своя или встроенная после обновления umbot | файл или коллекция появляется при первой записи | таблица создаётся                                                                                |
+| Новое поле модели                                          | ничего делать не нужно                          | колонка добавляется                                                                              |
+| Новый индекс существующей таблицы                          | MongoDB создаёт индекс                          | зависит от адаптера: `umbot-ydb-adapter` добавит, `umbot-knex-adapter` — нет, создайте миграцией |
+| Смена типа или ключа, переименование или удаление колонки  | схемы нет — не применимо                        | не применяется: нужна миграция                                                                   |
+| Изменение данных (переименовать ключ в `userData`)         | нужен скрипт                                    | нужен скрипт                                                                                     |
+
+SQL-адаптеры — внешние пакеты [umbot-knex-adapter](https://github.com/max36895/umbot-knex-adapter) и
+[umbot-ydb-adapter](https://github.com/max36895/umbot-ydb-adapter). Что `ensureSchema()` обязан делать, а что нет,
+описано в [спецификации внешних адаптеров](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/external-db-adapter-spec).
+
+**Добавили поле.** Описание таблицы и модель не связаны автоматически — правьте оба места: поле появляется в
+`attributeLabels()` и `rules()` модели и в `fields` описания. Лимит длины задают `max` правила и `maxLength` описания —
+держите их равными.
+
+```ts
+// src/models/RoomModel.ts
+import { AppContext, IModelRules, IModelState, Model } from 'umbot';
+
+interface IRoomState extends IModelState {
+    roomId: string;
+    ownerId: string;
+    title: string | null; // новое поле
+    data: string | null;
+}
+
+export class RoomModel extends Model<IRoomState> {
+    constructor(appContext: AppContext) {
+        super(appContext);
+        this.state = { roomId: '', ownerId: '', title: null, data: null };
+    }
+
+    rules(): IModelRules[] {
+        return [
+            { name: ['roomId'], type: 'string', max: 32 },
+            { name: ['ownerId'], type: 'string', max: 250 },
+            { name: ['title'], type: 'string', max: 200 }, // новое поле
+        ];
+    }
+
+    attributeLabels(): IRoomState {
+        return { roomId: 'ID', ownerId: 'Владелец', title: 'Название', data: 'Данные' };
+    }
+
+    tableName(): string {
+        return 'Rooms';
+    }
+}
+```
+
+```ts
+// src/setup.ts — описание той же таблицы для адаптера
+import type { IDbTableSchema } from 'umbot';
+
+const ROOMS_TABLE: IDbTableSchema = {
+    tableName: 'Rooms', // то же имя, что возвращает tableName() модели
+    primaryKeyName: 'roomId',
+    uniqueKeys: [],
+    fields: {
+        roomId: { type: 'string', maxLength: 32 },
+        ownerId: { type: 'string', maxLength: 250 },
+        title: { type: 'string', maxLength: 200 }, // новое поле
+        data: { type: 'text' },
+    },
+    indexes: [['ownerId']],
+};
+```
+
+После деплоя первый запрос вызовет `ensureSchema()`, и SQL-адаптер добавит колонку `title`. Если поле добавить только
+в модель, на FileAdapter и MongoDB всё заработает, а на SQL-базе запись не сохранится — причину адаптер напишет в лог.
+В описании есть только строковые типы (`string`, `text`): число в такой колонке хранится строкой. Типизированные
+колонки задаются опциями адаптера (например, `tables` у `umbot-ydb-adapter`) или миграцией.
+
+**Изменение, которое адаптер не применит.** Смену типа или ключа, переименование и удаление колонки, перезапись данных
+`ensureSchema()` не выполняет — он только добавляет недостающее. Такие изменения делает разовый скрипт на том же боте:
+`createBot()` из [рецепта 19](#рецепт-19-рассылка-по-расписанию), `bot.connect()`, работа с моделями, `bot.close()`.
+DDL своей базы выполняют через `model.query()` — callback получает клиент адаптера (раздел «Произвольные запросы» в
+[руководстве по адаптеру БД](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter)). Данные меняют
+моделями: `where()` выбирает записи, `init()` загружает запись в модель, `update()` сохраняет.
+
+```ts
+// src/jobs/migrate.ts — разовый скрипт: userData.phone → userData.phones
+import { UsersData } from 'umbot';
+import { createBot } from '../setup';
+
+async function main(): Promise<void> {
+    const bot = createBot();
+    try {
+        if (!(await bot.connect())) {
+            throw new Error('Нет подключения к БД');
+        }
+        const users = new UsersData(bot.getAppContext());
+        const res = await users.where(); // все записи UsersData
+        const rows = res.status && Array.isArray(res.data) ? res.data : [];
+        let migrated = 0;
+        for (const row of rows) {
+            users.init(row); // data из JSON-строки становится объектом
+            const data = users.data;
+            // У обновлённой записи поля phone уже нет — повторный запуск ничего не меняет
+            if (typeof data !== 'object' || data === null || !('phone' in data)) {
+                continue;
+            }
+            const { phone, ...rest } = data;
+            users.data = { ...rest, phones: [phone] };
+            if (await users.update()) {
+                migrated++;
+            }
+        }
+        console.log(`Обновлено записей: ${migrated}`);
+    } finally {
+        await bot.close(); // закрывает БД — без него открытый пул держал бы процесс
+    }
+}
+
+main().catch((error: unknown) => {
+    console.error(error);
+    process.exitCode = 1;
+});
+```
+
+Запуск — как у задач из рецепта 19: `npm run build && node dist/jobs/migrate.js`, один раз при деплое. Для большой базы
+выбирайте записи порциями на стороне БД.
+
+**Схема должна быть готова до первого запроса.** Так бывает, когда у аккаунта приложения нет прав на DDL или реплик
+несколько и DDL должен отработать один раз, до трафика. Шаг деплоя вызывает `ensureSchema()` напрямую и проверяет
+его результат. `bot.connect()` сообщает о подключении к БД, а сбой подготовки схемы пишет в лог.
+
+```ts
+// src/jobs/db-schema.ts — шаг деплоя: выполняется до запуска новой версии бота
+import { DB_TABLES_SCHEMA } from 'umbot';
+import { createBot } from '../setup';
+
+async function main(): Promise<void> {
+    const bot = createBot();
+    try {
+        const { database, appConfig } = bot.getAppContext();
+        const adapter = database.adapter;
+        if (!adapter?.ensureSchema) {
+            throw new Error('В createBot() нужен адаптер с поддержкой ensureSchema()');
+        }
+        try {
+            if (!(await adapter.connect())) {
+                throw new Error('Не удалось подключиться к БД');
+            }
+            const tables = [...DB_TABLES_SCHEMA, ...appConfig.dbTables];
+            if (!(await adapter.ensureSchema(tables))) {
+                throw new Error('Адаптер не подготовил схему БД');
+            }
+        } finally {
+            // Подключение открыл сам скрипт, поэтому он закрывает его напрямую.
+            await adapter.destroy();
+        }
+    } finally {
+        await bot.close();
+    }
+}
+
+main().catch((error: unknown) => {
+    console.error(error);
+    process.exitCode = 1;
+});
+```
+
+```bash
+npm pkg set scripts.db:schema="node dist/jobs/db-schema.js"
+npm run build && npm run db:schema # затем перезапуск бота
+```
+
+Если у аккаунта приложения нет прав на DDL, отключите в адаптере подготовку схемы (у `umbot-knex-adapter` и
+`umbot-ydb-adapter` — `ensureSchema: false` в опциях адаптера): иначе каждый процесс будет писать в лог ошибку. Скрипт
+при этом запускайте под аккаунтом с правами на DDL — сам флаг `ensureSchema` в `createBot()` читайте из переменной
+окружения, как токены платформ.
+
+**Обновили umbot.** Новые встроенные таблицы и колонки появляются в `DB_TABLES_SCHEMA` — адаптер создаст их сам после
+обновления пакета. Смену ключа или типа у существующей таблицы адаптер не применит: о таких изменениях читайте в
+CHANGELOG релиза (блок «Миграция»), SQL для своей базы — в README адаптера. Пример — составной ключ `UsersData` из
+3.1.4: SQL для PostgreSQL и MySQL приведён в README `umbot-knex-adapter`. Таблица истории `MessageHistory` создаётся
+лениво при первой записи; если схему в вашей базе создаёт миграция, её описание экспортируется как
+`MESSAGE_HISTORY_TABLE` ([История сообщений](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/message-history)).
+
+Сбой подготовки схемы бот не останавливает: ошибка пишется в `error.log`, а запросы к отсутствующим таблицам
+завершаются ошибкой базы — данные пользователя не сохраняются. Поэтому после деплоя проверяйте `error.log` или
+применяйте схему шагом деплоя.

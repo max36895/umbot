@@ -348,6 +348,31 @@ describe('VkAdapter', () => {
             expect(controller.platformOptions.sendInInit).toBe('env-confirm-456');
         });
 
+        it('предупреждает один раз, что confirmation_token выдан без secret_key', async () => {
+            const logWarn = jest.spyOn(appContext, 'logWarn');
+            const adapter = new VkAdapter('test-token', { vk_confirmation_token: 'confirm-123' });
+            adapter.init(appContext);
+
+            await adapter.setQueryData({ type: 'confirmation', group_id: '1' }, controller);
+            await adapter.setQueryData({ type: 'confirmation', group_id: '1' }, controller);
+
+            expect(logWarn).toHaveBeenCalledTimes(1);
+            expect(logWarn).toHaveBeenCalledWith(expect.stringContaining('secret_key'));
+        });
+
+        it('не предупреждает, если secret_key настроен', async () => {
+            const logWarn = jest.spyOn(appContext, 'logWarn');
+            const adapter = new VkAdapter('test-token', {
+                vk_confirmation_token: 'confirm-123',
+                vk_secret_key: 'secret-123',
+            });
+            adapter.init(appContext);
+
+            await adapter.setQueryData({ type: 'confirmation', group_id: '1' }, controller);
+
+            expect(logWarn).not.toHaveBeenCalled();
+        });
+
         it('confirmation без токена: не запускает обработку и объясняет причину в логе', async () => {
             // Регресс: sendInInit был null, и запрос подтверждения уходил в обычную
             // обработку (middleware, fallback, messages.send с пустым адресатом).

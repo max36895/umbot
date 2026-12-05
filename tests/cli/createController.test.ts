@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { execFileSync } from 'node:child_process';
 import { expectProjectToTypeCheck } from '../helpers/typecheck';
 
 const CreateController = require('../../cli/controllers/CreateController.js').create;
@@ -425,7 +426,67 @@ describe('CreateController', () => {
         });
     });
 
+    describe('createDockerFile()', () => {
+        it('проверяет оба файла до записи: занятый .dockerignore не оставляет Dockerfile', async () => {
+            const projectDir = path.join(TEST_DIR, 'docker-precheck');
+            const ctrl = new CreateController();
+            ctrl.params = { path: projectDir };
+            ctrl.flags = ['--force', '--prod'];
+            await ctrl.init('docker_precheck', CreateController.T_DEFAULT);
+            fs.rmSync(path.join(projectDir, 'Dockerfile'), { force: true });
+
+            ctrl.flags = [];
+            expect(() => ctrl.createDockerFile(projectDir)).toThrow(/существует|--force/);
+            expect(fs.existsSync(path.join(projectDir, 'Dockerfile'))).toBe(false);
+        });
+
+        it('оставляет существующий Dockerfile, когда второй путь занят каталогом', () => {
+            const ctrl = new CreateController();
+            ctrl.flags = ['--force'];
+            const dockerFile = path.join(TEST_DIR, 'Dockerfile');
+            fs.writeFileSync(dockerFile, 'FROM scratch\n');
+            fs.mkdirSync(path.join(TEST_DIR, '.dockerignore'));
+
+            expect(() => ctrl.createDockerFile(TEST_DIR)).toThrow('обычный файл');
+            expect(fs.readFileSync(dockerFile, 'utf8')).toBe('FROM scratch\n');
+        });
+    });
+
+    it.each([
+        ['docker', ['Dockerfile', '.dockerignore']],
+        ['deploy', ['.github/workflows/deploy.yml']],
+    ])('add %s создаёт файлы в текущем проекте', (command, files) => {
+        execFileSync(
+            process.execPath,
+            [path.resolve(__dirname, '../../cli/umbot.js'), 'add', command],
+            {
+                cwd: TEST_DIR,
+            },
+        );
+        for (const file of files) {
+            expect(fs.statSync(path.join(TEST_DIR, file)).size).toBeGreaterThan(0);
+        }
+    });
+
     describe('format()', () => {
+        it('при --force не форматирует пользовательские файлы', async () => {
+            const projectDir = path.join(TEST_DIR, 'keep-user-files');
+            fs.mkdirSync(projectDir);
+            const userFile = path.join(projectDir, 'user.ts');
+            const userContent = 'const x=1\n';
+            fs.writeFileSync(userFile, userContent);
+
+            const ctrl = new CreateController();
+            ctrl.params = { path: projectDir };
+            ctrl.flags = ['--force'];
+            await ctrl.init('keep_user_files', CreateController.T_DEFAULT);
+
+            ctrl.format();
+
+            // prettier по каталогу переформатировал бы и этот файл.
+            expect(fs.readFileSync(userFile, 'utf8')).toBe(userContent);
+        });
+
         it('форматирует проект без предупреждений, когда prettier установлен', async () => {
             const projectDir = path.join(TEST_DIR, 'formatted');
             const ctrl = new CreateController();

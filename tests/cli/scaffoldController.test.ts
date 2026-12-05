@@ -6,7 +6,7 @@
  * Изменился контракт адаптера или middleware, а шаблон нет — падает здесь, а не у пользователя.
  */
 import { execFileSync } from 'node:child_process';
-import {
+import fs, {
     copyFileSync,
     existsSync,
     mkdirSync,
@@ -189,6 +189,16 @@ describe('umbot add: файлы проекта', () => {
         ]);
     });
 
+    it('каркас БД содержит ensureSchema — для баз со схемой это обязательный метод контракта', () => {
+        addScaffold('db', 'Postgres', { cwd: dir });
+        const adapter = readFileSync(join(dir, 'src/db/PostgresDbAdapter.ts'), 'utf8');
+        // Базовая реализация — no-op с true: без заглушки тесты каркаса не заметят,
+        // что автор SQL-адаптера не реализовал создание таблиц.
+        expect(adapter).toMatch(/^ {4}ensureSchema\(/m);
+        const test = readFileSync(join(dir, 'src/db/PostgresDbAdapter.test.ts'), 'utf8');
+        expect(test).toContain('db.ensureSchema(DB_TABLES_SCHEMA)');
+    });
+
     it('не перезаписывает файлы без force и не пишет вторую половину пары', () => {
         const adapterPath = join(dir, 'src/platforms/DiscordAdapter.ts');
         mkdirSync(join(dir, 'src/platforms'));
@@ -208,6 +218,124 @@ describe('umbot add: файлы проекта', () => {
         expect(readFileSync(join(dir, 'src/platforms/DiscordAdapter.ts'), 'utf8')).toContain(
             'class DiscordAdapter',
         );
+    });
+
+    it('восстанавливает первый файл, если перезапись второго с force прервалась', () => {
+        const dbDir = join(dir, 'src/db');
+        mkdirSync(dbDir);
+        const adapter = join(dbDir, 'DemoDbAdapter.ts');
+        const target = join(dbDir, 'DemoDbAdapter.test.ts');
+        writeFileSync(adapter, '// старый адаптер');
+        writeFileSync(target, '// старый тест');
+        const rename = fs.renameSync;
+        const renameSpy = jest.spyOn(fs, 'renameSync').mockImplementation((source, dest) => {
+            if (dest === target) {
+                throw new Error('test file locked');
+            }
+            return rename(source, dest);
+        });
+        try {
+            expect(() => addScaffold('db', 'demo', { cwd: dir, force: true })).toThrow(
+                'test file locked',
+            );
+            expect(readFileSync(adapter, 'utf8')).toBe('// старый адаптер');
+            expect(readFileSync(target, 'utf8')).toBe('// старый тест');
+            expect(fs.readdirSync(dbDir).sort()).toEqual([
+                'DemoDbAdapter.test.ts',
+                'DemoDbAdapter.ts',
+            ]);
+        } finally {
+            renameSpy.mockRestore();
+        }
+    });
+
+    it('сохраняет резервную копию, когда файловая система отклоняет откат', () => {
+        const dbDir = join(dir, 'src/db');
+        mkdirSync(dbDir);
+        const adapter = join(dbDir, 'DemoDbAdapter.ts');
+        const target = join(dbDir, 'DemoDbAdapter.test.ts');
+        writeFileSync(adapter, '// старый адаптер');
+        writeFileSync(target, '// старый тест');
+        const rename = fs.renameSync;
+        const renameSpy = jest.spyOn(fs, 'renameSync').mockImplementation((source, dest) => {
+            if (dest === target || String(source).endsWith('.old')) {
+                throw new Error('file locked');
+            }
+            return rename(source, dest);
+        });
+        try {
+            expect(() => addScaffold('db', 'demo', { cwd: dir, force: true })).toThrow(
+                /Временные файлы сохранены/,
+            );
+            const stage = fs.readdirSync(dbDir).find((name) => name.startsWith('.umbot-scaffold-'));
+            expect(stage).toBeDefined();
+            expect(readFileSync(join(dbDir, stage!, '0.old'), 'utf8')).toBe('// старый адаптер');
+            expect(readFileSync(target, 'utf8')).toBe('// старый тест');
+        } finally {
+            renameSpy.mockRestore();
+        }
+    });
+
+    it.each([false, true])(
+        'отклоняет занятый каталогом путь теста до записи каркаса (force: %s)',
+        (force) => {
+            const dbDir = join(dir, 'src/db');
+            const target = join(dbDir, 'DemoDbAdapter.test.ts');
+            mkdirSync(target, { recursive: true });
+            const adapter = join(dbDir, 'DemoDbAdapter.ts');
+            if (force) {
+                writeFileSync(adapter, '// код пользователя');
+            }
+
+            expect(() => addScaffold('db', 'demo', { cwd: dir, force })).toThrow(/обычный файл/);
+            if (force) {
+                expect(readFileSync(adapter, 'utf8')).toBe('// код пользователя');
+            } else {
+                expect(existsSync(adapter)).toBe(false);
+            }
+            expect(fs.statSync(target).isDirectory()).toBe(true);
+        },
+    );
+
+    it('не публикует каркас, если подготовка второго файла прервалась', () => {
+        const dbDir = join(dir, 'src/db');
+        const target = join(dbDir, 'DemoDbAdapter.test.ts');
+        const adapter = join(dbDir, 'DemoDbAdapter.ts');
+        const write = fs.writeFileSync;
+        const writeSpy = jest.spyOn(fs, 'writeFileSync').mockImplementation((file, ...args) => {
+            if (String(file).endsWith('1.new')) {
+                write(file, 'partial data');
+                throw new Error('ENOSPC');
+            }
+            return write(file, ...args);
+        });
+        try {
+            expect(() => addScaffold('db', 'demo', { cwd: dir })).toThrow('ENOSPC');
+            expect(existsSync(adapter)).toBe(false);
+            expect(existsSync(target)).toBe(false);
+            expect(fs.readdirSync(dbDir)).toEqual([]);
+        } finally {
+            writeSpy.mockRestore();
+        }
+    });
+
+    it('откатывает свой файл, сохраняя второй файл, созданный другим процессом', () => {
+        const dbDir = join(dir, 'src/db');
+        const target = join(dbDir, 'DemoDbAdapter.test.ts');
+        const copy = fs.copyFileSync;
+        const copySpy = jest.spyOn(fs, 'copyFileSync').mockImplementation((source, dest, mode) => {
+            if (dest === target && mode === fs.constants.COPYFILE_EXCL) {
+                writeFileSync(target, '// параллельная запись');
+            }
+            return copy(source, dest, mode);
+        });
+        try {
+            expect(() => addScaffold('db', 'demo', { cwd: dir })).toThrow('EEXIST');
+            expect(existsSync(join(dbDir, 'DemoDbAdapter.ts'))).toBe(false);
+            expect(readFileSync(target, 'utf8')).toBe('// параллельная запись');
+        } finally {
+            copySpy.mockRestore();
+        }
     });
 
     it('предупреждает о совпадении со встроенной платформой', () => {

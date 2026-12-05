@@ -69,6 +69,8 @@ import {
 
 import { CommandReg, ICommandParam, IGroupData, IStepParam } from './utils/CommandReg';
 import { DELIVERY_CACHE_SIZE } from './utils/DeliveryDedup';
+import { escapeLogText } from './utils/logText';
+import { DEFAULT_SHUTDOWN_TIMEOUT_MS } from './utils/ShutdownSignals';
 import { IEnvConfig, loadEnvFile } from '../utils/EnvConfig';
 import { saveData, safeStringify } from '../utils';
 import {
@@ -417,6 +419,7 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
         {
             // 0 — deadline-подтверждение вебхука невозможно (поведение прежних версий)
             webhookAckTimeout: 0,
+            shutdownTimeoutMs: DEFAULT_SHUTDOWN_TIMEOUT_MS,
             // 10 000 — окно дедупликации не меньше минуты примерно до 165 запросов/с
             deliveryDedupSize: DELIVERY_CACHE_SIZE,
             // 'text' — человекочитаемый вывод прежних версий; 'json' — для агрегаторов
@@ -920,17 +923,20 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      * ```
      */
     public logError(str: string, meta?: Record<string, unknown>): void {
+        // Управляющие символы из payload/ошибок платформ не должны делить запись
+        // на строки: иначе внешнее значение подделывает error.log и stderr.
+        const safeStr = escapeLogText(str);
         if (
             this.#logStoragePausedUntil &&
             !this.#logger?.error &&
             Date.now() < this.#logStoragePausedUntil
         ) {
             if (this.appMode !== 'dev') {
-                process.stderr.write(`[umbot] ${this.#maskSecrets(str)}\n`);
+                process.stderr.write(`[umbot] ${this.#maskSecrets(safeStr)}\n`);
             }
             return;
         }
-        const [maskedText, maskedMeta] = this.#maskLogData(str, meta);
+        const [maskedText, maskedMeta] = this.#maskLogData(safeStr, meta);
         if (this.#logger?.error) {
             try {
                 this.#logger.error(maskedText, maskedMeta);
@@ -1133,17 +1139,19 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
         meta?: Record<string, unknown>,
         options?: { stderr?: boolean },
     ): void {
+        // Как в logError: внешние значения не должны добавлять строки в журнал.
+        const safeStr = escapeLogText(str);
         const filePaused =
             this.#logStoragePausedUntil !== 0 &&
             !this.#logger?.warn &&
             Date.now() < this.#logStoragePausedUntil;
         if (filePaused && this.appMode !== 'dev') {
             if (options?.stderr) {
-                process.stderr.write(`[umbot] ${this.#maskSecrets(str)}\n`);
+                process.stderr.write(`[umbot] ${this.#maskSecrets(safeStr)}\n`);
             }
             return;
         }
-        const [maskedText, maskedMeta] = this.#maskLogData(str, meta);
+        const [maskedText, maskedMeta] = this.#maskLogData(safeStr, meta);
         if (this.#logger?.warn) {
             try {
                 this.#logger.warn(maskedText, maskedMeta);

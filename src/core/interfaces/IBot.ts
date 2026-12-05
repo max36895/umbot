@@ -1066,33 +1066,37 @@ export interface IDatabaseAdapter extends IPlugin {
     connect: () => Promise<boolean> | boolean;
 
     /**
-     * Подготавливает хранилище под встроенные таблицы umbot: создаёт недостающие
-     * таблицы, колонки или индексы. Фреймворк вызывает метод один раз после каждого
+     * Подготавливает хранилище под таблицы umbot: создаёт недостающие таблицы, колонки
+     * в существующих таблицах и индексы. Фреймворк вызывает метод один раз после каждого
      * успешного подключения (connect), до первого запроса к базе. Метод обязан быть
      * идемпотентным: таблицы и индексы, которые уже есть, не пересоздаются.
+     *
+     * Метод только добавляет недостающее. Существующие колонки, ключи и индексы он не
+     * переименовывает, не удаляет и не меняет: метод выполняется без человека при каждом
+     * старте, поэтому такие изменения делает миграция приложения.
      *
      * Повторный вызов с подмножеством таблиц не сбрасывает подготовленное для
      * остальных: TTL-политики и индексы таблиц вне аргумента сохраняются. Так
      * `DbMessageHistoryStore` добавляет свою таблицу, не ломая TTL `DocumentTokens`.
      *
      * Необязательный: адаптер без метода (или базовый адаптер) ничего не готовит —
-     * так работают хранилища без схемы (FileAdapter). SQL-адаптер должен создать
-     * таблицы, иначе первый же запрос упадёт с «таблица не существует».
+     * так работают хранилища без схемы (FileAdapter). SQL-адаптер без метода падает
+     * на первом же запросе с «таблица не существует».
      *
-     * @param tables Описание встроенных таблиц (`DB_TABLES_SCHEMA`)
+     * @param tables Описания таблиц: встроенные (`DB_TABLES_SCHEMA`) и таблицы приложения
+     *   (`appConfig.dbTables`)
      * @returns false (или Promise<false>), если подготовить схему не удалось —
      *   фреймворк запишет ошибку в лог и продолжит работу с базой
      *
      * @example
      * ```ts
+     * // Полная реализация для PostgreSQL — в спецификации внешних адаптеров,
+     * // раздел «Подготовка схемы» (src/docs/adapter/external-db-adapter-spec.md)
      * async ensureSchema(tables: readonly IDbTableSchema[]): Promise<boolean> {
      *     for (const table of tables) {
-     *         const columns = Object.entries(table.fields).map(([name, field]) =>
-     *             `"${name}" ${field.type === 'text' ? 'TEXT' : 'VARCHAR(255)'}`,
-     *         );
-     *         await this.#pool.query(
-     *             `CREATE TABLE IF NOT EXISTS "${table.tableName}" (${columns.join(', ')})`,
-     *         );
+     *         await createTableIfMissing(table); // CREATE TABLE IF NOT EXISTS
+     *         await addMissingColumns(table); // ALTER TABLE ... ADD COLUMN
+     *         await createMissingIndexes(table); // CREATE INDEX IF NOT EXISTS
      *     }
      *     return true;
      * }

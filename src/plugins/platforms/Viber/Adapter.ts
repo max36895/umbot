@@ -13,6 +13,7 @@ import { makeViberApi } from './apiFacade';
 import { viberAttachments } from './attachments';
 import type { IAttachment } from '../../../core/interfaces/IAttachment';
 import { getChatText, setThisUserToNlu, tryParse, viberMessageEvent } from '../Base/utils';
+import { escapeLogText } from '../../../core/utils/logText';
 
 /**
  * Адаптер, обеспечивающий поддержку платформы Viber. Позволяет разрабатывать чат-ботов для Viber на TypeScript с использованием кросс-платформенного функционала: обработка текстовых запросов, работа с карточками и кнопками.
@@ -213,7 +214,9 @@ export class ViberAdapter extends BasePlatform<IViberContent | string> {
             controller.messageId = 0;
             const action =
                 query.event === 'subscribed' ? 'подписался на бота' : 'отписался от бота';
-            this.appContext!.log(`ViberAdapter: пользователь ${query.user.id} ${action}`);
+            this.appContext!.log(
+                `ViberAdapter: пользователь ${escapeLogText(query.user.id)} ${action}`,
+            );
         }
         // Отписавшемуся пользователю отправить сообщение нельзя — Viber API отклоняет
         // send_message. Без skipAutoReply пайплайн прогонял fallback и получал

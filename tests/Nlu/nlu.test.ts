@@ -131,7 +131,12 @@ describe('Nlu test', () => {
         const domain = `${'b'.repeat(63)}.${'c'.repeat(63)}.com`;
         const longEmail = `${local}@${domain}`;
         expect(longEmail.length).toBeLessThanOrEqual(254);
-        expect(Nlu.getEMail(longEmail).result).toEqual([longEmail]);
+        const found = Nlu.getEMail(longEmail);
+        expect(found.status).toBe(true);
+        if (!found.status) {
+            throw new Error('длинный e-mail в пределах RFC не найден');
+        }
+        expect(found.result).toEqual([longEmail]);
 
         expect(Nlu.getEMail(`${'a'.repeat(65)}@example.com`).status).toBe(false);
         expect(Nlu.getEMail(`user@${'d'.repeat(300)}.com`).status).toBe(false);

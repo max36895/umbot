@@ -7,6 +7,7 @@ const { setupWebhook } = require(path.join(__dirname, 'WebhookController.js'));
 const { runDoctor } = require(path.join(__dirname, 'DoctorController.js'));
 const { runAddScaffold } = require(path.join(__dirname, 'ScaffoldController.js'));
 const fs = require('node:fs');
+const { ENV_TEMPLATE } = require(path.join(__dirname, '..', 'envTemplate.js'));
 
 const VERSION = require(path.join(__dirname, '..', '..', 'package.json')).version;
 
@@ -22,50 +23,6 @@ const FLAT_TOKEN_KEYS = [
     'marusia_token',
     'max_token',
 ];
-
-/**
- * Шаблон .env проекта. Значения пустые: фреймворк пропускает пустые переменные, а заглушка
- * вида `your-token` стала бы настоящим значением — `VK_SECRET_KEY` с ней отклонял бы все запросы VK.
- */
-const ENV_TEMPLATE = `# Файл читает приложение (env: './.env' в конфигурации), в git он не попадает.
-# Заполните переменные платформ, которые используете; пустые значения игнорируются.
-# The app reads this file (env: './.env' in the config); it is not committed to git.
-# Fill in the platform variables you use; empty values are ignored.
-
-# Telegram
-TELEGRAM_TOKEN=
-# Секрет вебхука: создаётся командой \`npx umbot webhook telegram <https-url>\`
-# Webhook secret: created by \`npx umbot webhook telegram <https-url>\`
-TELEGRAM_WEBHOOK_SECRET=
-
-# VK
-VK_TOKEN=
-VK_CONFIRMATION_TOKEN=
-VK_SECRET_KEY=
-
-# MAX
-MAX_TOKEN=
-# Секрет вебхука: создаётся командой \`npx umbot webhook max <https-url>\`
-# Webhook secret: created by \`npx umbot webhook max <https-url>\`
-MAX_WEBHOOK_SECRET=
-
-# Viber
-VIBER_TOKEN=
-
-# Алиса и Сбер Салют / Yandex Alice and Sber Salute
-ALISA_TOKEN=
-SMARTAPP_TOKEN=
-
-# Маруся (только существующие навыки) / Marusia (existing skills only)
-MARUSIA_TOKEN=
-
-# MongoDB (нужны только с MongoAdapter или другой базой данных)
-# MongoDB (only needed with MongoAdapter or another database)
-DB_HOST=
-DB_USER=
-DB_PASSWORD=
-DB_NAME=
-`;
 
 /**
  * Собирает .env по шаблону {@link ENV_TEMPLATE}, подставляя известные значения.

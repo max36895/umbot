@@ -11,8 +11,7 @@ export interface IIpFilterOptions {
      * Поддерживаются IPv4 и IPv6.
      * Примеры: `'10.0.0.1'`, `'192.168.0.0/24'`, `'127.0.0.1'`, `'2001:db8::/32'`, `'::1'`.
      *
-     * Правила сравниваются по версии адреса: если заданы только IPv4-правила,
-     * IPv6-клиенты под whitelist не попадут и будут заблокированы.
+     * Клиенты с обычными IPv6-адресами блокируются, если в списке только IPv4-правила.
      */
     whitelist?: string[];
 
@@ -21,8 +20,7 @@ export interface IIpFilterOptions {
      * Поддерживаются IPv4 и IPv6.
      * Игнорируется, если задан `whitelist`.
      *
-     * Правила сравниваются по версии адреса: если заданы только IPv4-правила,
-     * IPv6-клиенты под blacklist не попадут — добавляйте IPv6-правила явно.
+     * Для блокировки обычных IPv6-адресов укажите IPv6-правила явно.
      */
     blacklist?: string[];
 
@@ -57,6 +55,9 @@ interface IParsedIp {
     version: 4 | 6;
     value: bigint;
 }
+
+const IPV4_MAX_VALUE = 0xffffffffn;
+const IPV4_MAPPED_PREFIX = '::ffff:';
 
 /**
  * Разбирает dotted-quad IPv4 в число. Возвращает null для некорректных строк.
@@ -147,17 +148,25 @@ function parseIpv6(ip: string): bigint | null {
 
 /**
  * Разбирает IP-адрес любой версии.
- * IPv4-mapped IPv6 (`::ffff:a.b.c.d`) приводится к IPv4, чтобы правила
- * для IPv4 применялись и к mapped-адресам dual-stack хостов.
+ * IPv4-mapped адреса приводятся к IPv4. Остальные IPv6-адреса сохраняют
+ * исходную версию, чтобы при разборе CIDR использовать 128-битную маску.
  */
 function parseIp(ip: string): IParsedIp | null {
     if (ip.includes(':')) {
+        // Dual-stack сокет обычно отдаёт IPv4 в этой форме. Полный разбор IPv6
+        // нужен для hex-формы, скобок и зоны интерфейса.
+        if (ip.startsWith(IPV4_MAPPED_PREFIX) && ip.includes('.', IPV4_MAPPED_PREFIX.length)) {
+            const ipv4 = parseIpv4(ip.slice(IPV4_MAPPED_PREFIX.length));
+            if (ipv4 !== null) {
+                return { version: 4, value: ipv4 };
+            }
+        }
         const value = parseIpv6(ip);
         if (value === null) {
             return null;
         }
         if (value >> 32n === 0xffffn) {
-            return { version: 4, value: value & 0xffffffffn };
+            return { version: 4, value: value & IPV4_MAX_VALUE };
         }
         return { version: 6, value };
     }
@@ -203,10 +212,14 @@ interface IParsedRule {
     mask: bigint;
 }
 
-/** Проверяет разобранный IP по предпарсенным правилам: только совпадающая версия адреса. */
+/** IPv4-compatible клиент проверяется по обеим версиям правил. */
 function ipInRules(ip: IParsedIp, rules: IParsedRule[]): boolean {
+    // :: и ::1 остаются IPv6 при любой записи адреса.
+    const compatible = ip.version === 6 && ip.value > 1n && ip.value <= IPV4_MAX_VALUE;
     return rules.some(
-        (rule) => rule.version === ip.version && (ip.value & rule.mask) === rule.value,
+        (rule) =>
+            (rule.version === ip.version || (compatible && rule.version === 4)) &&
+            (ip.value & rule.mask) === rule.value,
     );
 }
 
@@ -230,6 +243,9 @@ function parseIpRules(list: string[]): IParsedRule[] {
 
 /**
  * Middleware для фильтрации входящих запросов по IP-адресу клиента.
+ *
+ * IPv4-mapped адреса проверяются по IPv4. Для IPv4-compatible адресов
+ * действуют и IPv6-правила, и правила для вложенного IPv4-адреса.
  *
  * IP клиента фреймворк берёт из сокета в `bot.start()` / `bot.webhookHandle()`.
  * В serverless его нужно передать явно: `bot.webhookEvent(body, headers, clientIp)`
@@ -303,12 +319,6 @@ export function ipFilter(
             return;
         }
 
-        // Нормализация IPv4-mapped IPv6: "::ffff:127.0.0.1" → "127.0.0.1".
-        const ip =
-            remoteIp.startsWith('::ffff:') && remoteIp.slice(7).includes('.')
-                ? remoteIp.slice(7)
-                : remoteIp;
-
         // Если задан whitelist — должен быть match
         if (whitelistRules) {
             // Все записи whitelist невалидны: молча пропустить значило бы открыть
@@ -323,10 +333,10 @@ export function ipFilter(
                 ctx.text = deniedText;
                 return;
             }
-            const ipParsed = parseIp(ip);
+            const ipParsed = parseIp(remoteIp);
             const matched = ipParsed !== null && ipInRules(ipParsed, whitelistRules);
             if (!matched) {
-                ctx.appContext.logWarn(`ipFilter: блокирован запрос с небелого IP=${ip}`);
+                ctx.appContext.logWarn(`ipFilter: блокирован запрос с небелого IP=${remoteIp}`);
                 ctx.text = deniedText;
                 return;
             }
@@ -336,9 +346,9 @@ export function ipFilter(
 
         // Если задан blacklist — должен НЕ быть match
         if (blacklistRules && blacklistRules.length) {
-            const ipParsed = parseIp(ip);
+            const ipParsed = parseIp(remoteIp);
             if (ipParsed !== null && ipInRules(ipParsed, blacklistRules)) {
-                ctx.appContext.logWarn(`ipFilter: блокирован запрос с чёрного IP=${ip}`);
+                ctx.appContext.logWarn(`ipFilter: блокирован запрос с чёрного IP=${remoteIp}`);
                 ctx.text = deniedText;
                 return;
             }
