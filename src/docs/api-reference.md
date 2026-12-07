@@ -350,16 +350,20 @@ const ref = await stream.finish(); // финальный текст; ошибк�
 
 - `StreamingReply`: `append(chunk)` добавляет текст, `update(text)` заменяет целиком
   (прогресс «шаг 2 из 5»), `finish()` доставляет последний текст и возвращает `IMessageRef`,
-  `stop()` останавливает без финальной отправки. Каждому токену своё сообщение не отправляется
-  сознательно — это спам и мгновенный rate limit платформы.
-- Платформа без capability `editMessage` (Viber, голосовые) работает в buffered fallback:
+  если платформа вернула ID сообщения, `stop()` останавливает без финальной отправки.
+  Каждому токену своё сообщение не отправляется сознательно — это спам и мгновенный rate limit платформы.
+- Чат-платформа без capability `editMessage` (например, Viber) работает в buffered fallback:
   текст копится и уходит одним сообщением в `finish()`; индикатор «печатает» работает, если у
   адаптера есть `sendTyping`.
+- Для Алисы, Маруси и SmartApp вызовите `bot.streaming(ctx)` и дождитесь `finish()` до конца
+  обработчика. Буфер становится `ctx.text` текущего ответа, адаптер формирует озвучку штатным
+  способом. Ссылки на сообщение у такого ответа нет, поэтому `finish()` возвращает `null`.
+  У стороннего адаптера с capability `editMessage` действует режим отправки с правками.
 - Отмена (`signal`/`stop()`) гасит «печатает» и прекращает новые эффекты; уже доставленный текст
   остаётся у платформы. Промежуточный отказ правки (в том числе rate limit) пишется в лог и не
   роняет поток — полный текст уйдёт позже.
-- `typing`/`streaming` требуют capability `sendTyping` у адаптера (Telegram, VK и MAX — из
-  коробки); эффекты недолговечны (~5 с), поэтому `streaming` обновляет индикатор сам.
+- Индикатор `typing` и индикатор внутри `streaming` используют capability `sendTyping`
+  (Telegram, VK и MAX). Эффект недолговечен (~5 с), поэтому `streaming` обновляет его сам.
 - Чтобы «печатает» показывалось само на каждом запросе, включите `autoTyping: true` в
   конфигурации: ядро показывает индикатор при приёме запроса в обработку — до middleware и
   бизнес-логики. Без опции «печатает» — только руками разработчика (`bot.typing`/`bot.streaming`).
@@ -1553,19 +1557,20 @@ class RatingController extends BotController {
 
 #### Основные свойства
 
-| Свойство         | Тип                                                                               | Описание                                                                                                                                                                                            |
-| ---------------- | --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `appConfig`      | `Required<IAppConfig>`                                                            | Текущая конфигурация (со всеми дефолтами)                                                                                                                                                           |
-| `platformParams` | `IAppParam`                                                                       | Параметры платформы                                                                                                                                                                                 |
-| `platforms`      | `Record<TAppType, IPlatformAdapter>`                                              | Реестр подключенных платформ                                                                                                                                                                        |
-| `database`       | `{ adapter?: IDatabaseAdapter, databaseInfo?: unknown, isSendConnect?: boolean }` | Подключенный DB-адаптер и информация о подключении                                                                                                                                                  |
-| `command`        | `CommandReg`                                                                      | Реестр команд (основной доступ; ниже — удобные геттеры)                                                                                                                                             |
-| `commands`       | `Map<string, ICommandParam>`                                                      | Все зарегистрированные команды (геттер поверх `command`)                                                                                                                                            |
-| `steps`          | `Map<string, IStepParam>`                                                         | Все зарегистрированные шаги (геттер поверх `command`)                                                                                                                                               |
-| `regexpGroup`    | `Map<string, IGroupData>`                                                         | Группы regex-команд (геттер поверх `command`)                                                                                                                                                       |
-| `httpClient`     | `THttpClient`                                                                     | HTTP-клиент (публичное поле, можно переопределить)                                                                                                                                                  |
-| `lastRequestId`  | `string \| undefined`                                                             | Идентификатор последнего запроса от middleware `requestId()` — для связывания логов, записанных вне обработки запроса (см. [middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware)) |
-| `plugins`        | `TAppPlugin`                                                                      | Реестр плагинов (слоты `i18n`, `nlu`, `regExp` + ваши)                                                                                                                                              |
+| Свойство               | Тип                                                                               | Описание                                                                                                                                                                                            |
+| ---------------------- | --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `appConfig`            | `Required<IAppConfig>`                                                            | Текущая конфигурация (со всеми дефолтами)                                                                                                                                                           |
+| `platformParams`       | `IAppParam`                                                                       | Параметры платформы                                                                                                                                                                                 |
+| `platforms`            | `Record<TAppType, IPlatformAdapter>`                                              | Реестр подключенных платформ                                                                                                                                                                        |
+| `database`             | `{ adapter?: IDatabaseAdapter, databaseInfo?: unknown, isSendConnect?: boolean }` | Подключенный DB-адаптер и информация о подключении                                                                                                                                                  |
+| `command`              | `CommandReg`                                                                      | Реестр команд (основной доступ; ниже — удобные геттеры)                                                                                                                                             |
+| `commands`             | `Map<string, ICommandParam>`                                                      | Все зарегистрированные команды (геттер поверх `command`)                                                                                                                                            |
+| `steps`                | `Map<string, IStepParam>`                                                         | Все зарегистрированные шаги (геттер поверх `command`)                                                                                                                                               |
+| `regexpGroup`          | `Map<string, IGroupData>`                                                         | Группы regex-команд (геттер поверх `command`)                                                                                                                                                       |
+| `httpClient`           | `THttpClient`                                                                     | HTTP-клиент (публичное поле, можно переопределить)                                                                                                                                                  |
+| `attachmentHttpClient` | `THttpClient \| undefined`                                                        | Транспорт загрузки вложений и документов по URL (публичное поле, можно переопределить); по умолчанию встроенный с проверкой адреса соединения                                                       |
+| `lastRequestId`        | `string \| undefined`                                                             | Идентификатор последнего запроса от middleware `requestId()` — для связывания логов, записанных вне обработки запроса (см. [middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware)) |
+| `plugins`              | `TAppPlugin`                                                                      | Реестр плагинов (слоты `i18n`, `nlu`, `regExp` + ваши)                                                                                                                                              |
 
 #### Методы
 
@@ -1805,9 +1810,9 @@ interface IPluginFn {
 
 `IAttachment.download(options?: IAttachmentDownloadOptions): Promise<Buffer | null>`
 принимает `maxBytes`, `timeoutMs`, `allowRedirectHosts?: readonly string[]` и
-`allowPrivateHosts?: boolean`. По умолчанию загрузка с приватных и зарезервированных
-адресов запрещена (SSRF: ссылка приходит из payload вебхука); `allowPrivateHosts: true`
-разрешает внутренний файловый сервис. Экспортируемый
+`allowPrivateHosts?: boolean`. Встроенный транспорт проверяет IP назначения при каждом
+новом соединении, включая разрешённые редиректы. `allowPrivateHosts: true` отключает
+эту защиту для доверенного внутреннего файлового сервиса. Экспортируемый
 `downloadAttachmentFile(appContext, url, options?, requestInit?)` использует ту же политику:
 исходный host:port по умолчанию, явный список целей CDN, не более трёх переходов, общий
 тайм-аут, без понижения HTTPS. Telegram-файлы и URL исходящих документов не следуют

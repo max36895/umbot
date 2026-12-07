@@ -142,8 +142,7 @@ describe('getAttachments: Telegram', () => {
     });
 
     it('загрузка: getFile → файл; в getFile уходит file_id, файл читается по file_path', async () => {
-        // Request внутри downloadTelegramFile использует тот же httpClient:
-        // первый вызов — getFile (JSON), второй — файл. Различаем по URL.
+        // Первый вызов идёт через HTTP-клиент API, второй — через транспорт вложений.
         const getFileResponse = new Response(
             JSON.stringify({ ok: true, result: { file_path: 'documents/a.txt' } }),
             { status: 200 },
@@ -156,6 +155,7 @@ describe('getAttachments: Telegram', () => {
             message: { document: { file_id: 'doc-id', file_name: 'a.txt' } },
         });
         ctx.httpClient = httpClient as unknown as typeof fetch;
+        ctx.attachmentHttpClient = ctx.httpClient;
 
         const [document] = getAttachments(controller);
         const file = await (document as NonNullable<typeof document>).download();
@@ -184,6 +184,7 @@ describe('getAttachments: Telegram', () => {
                 new Response(null, { status: 302, headers: { location: '/another-file' } }),
             );
         ctx.httpClient = client;
+        ctx.attachmentHttpClient = ctx.httpClient;
         const [file] = getAttachments(controller);
         await expect(
             file!.download({ allowRedirectHosts: ['api.telegram.org'] }),
@@ -202,6 +203,7 @@ describe('getAttachments: Telegram', () => {
             tokens: { telegram: { token: undefined } },
         } as unknown as Partial<IAppConfig>);
         ctx.httpClient = httpClient as unknown as typeof fetch;
+        ctx.attachmentHttpClient = ctx.httpClient;
 
         const [document] = getAttachments(controller);
         const file = await (document as NonNullable<typeof document>).download();
@@ -223,6 +225,7 @@ describe('getAttachments: Telegram', () => {
             message: { document: { file_id: 'doc-id' } },
         });
         ctx.httpClient = httpClient as unknown as typeof fetch;
+        ctx.attachmentHttpClient = ctx.httpClient;
         const warns = jest.fn();
         ctx.setLogger({ error: jest.fn(), warn: warns });
 
@@ -247,6 +250,7 @@ describe('getAttachments: Telegram', () => {
             message: { document: { file_id: 'doc-id' } },
         });
         ctx.httpClient = httpClient as unknown as typeof fetch;
+        ctx.attachmentHttpClient = ctx.httpClient;
 
         const [document] = getAttachments(controller);
         const file = await (document as NonNullable<typeof document>).download({ maxBytes: 0 });
@@ -264,6 +268,7 @@ describe('getAttachments: Telegram', () => {
             message: { document: { file_id: 'doc-id' } },
         });
         ctx.httpClient = httpClient as unknown as typeof fetch;
+        ctx.attachmentHttpClient = ctx.httpClient;
         const warns = jest.fn();
         ctx.setLogger({ error: jest.fn(), warn: warns });
 
@@ -295,7 +300,7 @@ describe('getAttachments: VK', () => {
                 },
             },
         });
-        ctx.httpClient = httpClient as unknown as typeof fetch;
+        ctx.attachmentHttpClient = httpClient as unknown as typeof fetch;
 
         const [photo] = getAttachments(controller);
         expect(photo?.url).toBe('https://vk-cdn.example/large.jpg');
@@ -318,7 +323,7 @@ describe('getAttachments: VK', () => {
                 },
             },
         });
-        ctx.httpClient = httpClient as unknown as typeof fetch;
+        ctx.attachmentHttpClient = httpClient as unknown as typeof fetch;
         const warns = jest.fn();
         ctx.setLogger({ error: jest.fn(), warn: warns });
 
@@ -392,7 +397,7 @@ describe('getAttachments: Viber', () => {
         const { controller, ctx } = makeController('viber', {
             message: { type: 'picture', media: 'https://viber-cdn.example/cat.jpg' },
         });
-        ctx.httpClient = httpClient as unknown as typeof fetch;
+        ctx.attachmentHttpClient = httpClient as unknown as typeof fetch;
 
         const [photo] = getAttachments(controller);
         expect(photo?.kind).toBe('photo');
@@ -438,7 +443,7 @@ describe('getAttachments: MAX и остальные', () => {
                 },
             },
         });
-        ctx.httpClient = httpClient as unknown as typeof fetch;
+        ctx.attachmentHttpClient = httpClient as unknown as typeof fetch;
 
         const adapter = ctx.platforms.max_app!;
         expect(adapter.setQueryData(controller.requestObject, controller)).toBe(true);
@@ -562,7 +567,7 @@ describe('downloadAttachmentFile', () => {
         async (options) => {
             const { ctx } = makeController('custom', {});
             const httpClient = jest.fn();
-            ctx.httpClient = httpClient;
+            ctx.attachmentHttpClient = httpClient;
 
             await expect(
                 downloadAttachmentFile(ctx, 'https://cdn.example/file', options),
@@ -576,7 +581,7 @@ describe('downloadAttachmentFile', () => {
         const url = 'https://cdn.example/file?signature=private-value';
         const warn = jest.fn();
         ctx.setLogger({ warn });
-        ctx.httpClient = jest.fn().mockRejectedValue(new Error(`Cannot fetch ${url}`));
+        ctx.attachmentHttpClient = jest.fn().mockRejectedValue(new Error(`Cannot fetch ${url}`));
 
         await expect(downloadAttachmentFile(ctx, url)).resolves.toBeNull();
         expect(warn).toHaveBeenCalled();
@@ -592,6 +597,7 @@ describe('downloadAttachmentFile: приватные хосты (SSRF)', () => {
         'http://192.168.1.1/file',
         'http://172.16.0.9/file',
         'http://100.64.0.1/file',
+        'http://192.0.0.170/file',
         'http://0177.0.0.1/file',
         'http://localhost/file',
         'http://service.internal/file',
@@ -611,7 +617,7 @@ describe('downloadAttachmentFile: приватные хосты (SSRF)', () => {
         const warn = jest.fn();
         ctx.setLogger({ warn });
         const httpClient = jest.fn();
-        ctx.httpClient = httpClient;
+        ctx.attachmentHttpClient = httpClient;
 
         await expect(downloadAttachmentFile(ctx, url)).resolves.toBeNull();
         expect(httpClient).not.toHaveBeenCalled();
@@ -626,7 +632,7 @@ describe('downloadAttachmentFile: приватные хосты (SSRF)', () => {
     ])('публичный хост %s загружается как раньше', async (url) => {
         const { ctx } = makeController('custom', {});
         const httpClient = jest.fn().mockResolvedValue(binaryResponse(4));
-        ctx.httpClient = httpClient;
+        ctx.attachmentHttpClient = httpClient;
 
         const downloaded = await downloadAttachmentFile(ctx, url);
         expect(downloaded).toBeInstanceOf(Buffer);

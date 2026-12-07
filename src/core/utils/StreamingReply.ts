@@ -9,6 +9,7 @@
  */
 import type { AppContext } from '../AppContext';
 import type { IMessageDestination, IMessageRef } from '../interfaces/IBot';
+import type { BotController } from '../../controller/BotController';
 import type { OutboundSender } from './outbound';
 
 /** Интервал обновления по умолчанию, мс: Telegram ограничивает частоту правок (~1/с на чат). */
@@ -49,10 +50,11 @@ export interface IStreamingReplyOptions {
  * - платформа умеет редактировать (`editMessage`, Telegram/VK/MAX) — первое
  *   append отправляет сообщение, дальнейшие обновляют его не чаще
  *   `updateIntervalMs`;
- * - редактирования нет (Viber, голосовые) — buffered fallback: индикатор
+ * - редактирования нет (например, Viber) — buffered fallback: индикатор
  *   «печатает» (если есть `sendTyping`), текст уходит одним сообщением в
- *   `finish()`. Отправлять каждый токен отдельным сообщением движок не умеет
- *   сознательно: это спам и мгновенный rate limit.
+ *   `finish()`;
+ * - для голосового `bot.streaming(ctx)` метод `finish()` записывает текст
+ *   в текущий ответ и возвращает `null`.
  *
  * Вызовы `append`/`update` синхронны и не бросают: отказ API промежуточной
  * правки пишется в лог, поток продолжается, полный текст уйдёт позже.
@@ -80,6 +82,7 @@ export class StreamingReply {
     readonly #outbound: OutboundSender;
     readonly #appContext: AppContext;
     readonly #destination: IMessageDestination;
+    #turnController: BotController | undefined;
     readonly #updateIntervalMs: number;
     readonly #typingEnabled: boolean;
     /** Внешний сигнал отмены — слушатель снимается при закрытии потока. */
@@ -117,11 +120,29 @@ export class StreamingReply {
         outbound: OutboundSender,
         appContext: AppContext,
         destination: IMessageDestination,
+        options?: IStreamingReplyOptions,
+    );
+
+    /** @internal */
+    constructor(
+        outbound: OutboundSender,
+        appContext: AppContext,
+        destination: IMessageDestination,
+        options: IStreamingReplyOptions,
+        turnController: BotController | undefined,
+    );
+
+    constructor(
+        outbound: OutboundSender,
+        appContext: AppContext,
+        destination: IMessageDestination,
         options: IStreamingReplyOptions = {},
+        turnController?: BotController,
     ) {
         this.#outbound = outbound;
         this.#appContext = appContext;
         this.#destination = destination;
+        this.#turnController = turnController;
         this.#updateIntervalMs = Math.max(
             0,
             options.updateIntervalMs ?? DEFAULT_UPDATE_INTERVAL_MS,
@@ -136,7 +157,7 @@ export class StreamingReply {
                 options.signal.addEventListener('abort', this.#onAbort, { once: true });
             }
         }
-        if (!this.#aborted) {
+        if (!this.#aborted && !this.#turnController) {
             // «Печатает» идёт с создания потока: до первого append обычно идёт
             // подготовка (подключение к LLM), и пользователь уже ждёт ответа.
             this.#startTyping();
@@ -207,7 +228,8 @@ export class StreamingReply {
      * Отменённый поток (`stop()` или AbortSignal) новых эффектов не выполняет:
      * возвращается ссылка на то, что платформа уже видит.
      *
-     * @returns Ссылка на доставленное сообщение или `null`, если отправить не удалось
+     * @returns Ссылка на исходящее сообщение при наличии ID, иначе `null`.
+     *   У ответа текущего голосового запроса ссылки нет.
      */
     async finish(): Promise<IMessageRef | null> {
         if (this.#finished) {
@@ -235,7 +257,11 @@ export class StreamingReply {
             return this.#postedRef;
         }
         try {
-            await this.#deliver(this.#buffer, true);
+            if (this.#turnController) {
+                this.#turnController.text = this.#buffer;
+            } else {
+                await this.#deliver(this.#buffer, true);
+            }
         } finally {
             this.#cleanup();
         }
@@ -244,7 +270,7 @@ export class StreamingReply {
 
     /** Ставит обновление в очередь эффектов: одновременно правки не пересекаются. */
     #scheduleUpdate(): void {
-        if (this.#effectQueued) {
+        if (this.#effectQueued || this.#turnController) {
             return;
         }
         this.#effectQueued = true;
@@ -395,6 +421,7 @@ export class StreamingReply {
 
     /** Снимает таймеры и слушатель сигнала: они могут пережить сам поток. */
     #cleanup(): void {
+        this.#turnController = undefined;
         this.#stopTyping();
         if (this.#deferredTimer !== null) {
             clearTimeout(this.#deferredTimer);

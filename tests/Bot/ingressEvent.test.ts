@@ -2,7 +2,7 @@
  * webhookEvent: ingress для serverless-событий — form-urlencoded, GET-challenge,
  * подпись по исходным байтам. Без options работает прежний JSON-путь.
  */
-import type { IIngressRequest, IIngressResult } from '../../src';
+import { Bot, type IIngressRequest, type IIngressResult } from '../../src';
 import {
     createTransportBot,
     IngressTestAdapter,
@@ -12,6 +12,30 @@ import {
 } from '../helpers/transportAdapters';
 
 describe('webhookEvent: ingress', () => {
+    it('использует ingress-адаптер, добавленный после обычного JSON POST', async () => {
+        const bot = new Bot().setLogger({ error: jest.fn(), log: jest.fn(), warn: jest.fn() });
+        const options = { method: 'POST', url: '/webhook' };
+        const adapter = new IngressTestAdapter();
+        try {
+            await bot.webhookEvent('{}', {}, undefined, options);
+            bot.use(adapter);
+
+            const body = Buffer.from('{"legacy":true,"message":{"text":"байты","chat":{"id":42}}}');
+            const result = await bot.webhookEvent(
+                body,
+                { 'x-test-ingress': '1' },
+                undefined,
+                options,
+            );
+
+            expect(result.statusCode).toBe(200);
+            expect(adapter.ingressCalls).toHaveLength(1);
+            expect(adapter.ingressCalls[0]?.rawBodyBuffer).toBe(body);
+        } finally {
+            await bot.close();
+        }
+    });
+
     it('GET-challenge без тела проходит ingress, пустой JSON POST отклоняется', async () => {
         const adapter = new IngressTestAdapter();
         const bot = createTransportBot(adapter, TraceController);

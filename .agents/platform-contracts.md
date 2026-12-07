@@ -227,6 +227,6 @@ checkSendResult отмечает responseSent; ветка без содержи�
 
 ## Редиректы загрузки вложений
 
-downloadAttachmentFile проверяет каждый Location общей политикой Request: host:port, без userinfo и понижения HTTPS, максимум три перехода с одним сигналом тайм-аута. По умолчанию допустим исходный хост; дополнительные цели задаёт IAttachmentDownloadOptions.allowRedirectHosts. На другой origin снимаются Authorization, Cookie, Proxy-Authorization и Referer. Telegram-файлы и URL исходящих документов используют redirect:error и не переходят даже на allowlist-хост. Это политика umbot; CDN других платформ не получают неограниченный follow.
+downloadAttachmentFile проверяет каждый Location общей политикой Request: host:port, без userinfo и понижения HTTPS, максимум три перехода с одним сигналом тайм-аута. По умолчанию допустим исходный хост; дополнительные цели задаёт IAttachmentDownloadOptions.allowRedirectHosts. На другой origin снимаются Authorization, Cookie, Proxy-Authorization и Referer. Встроенный транспорт дополнительно проверяет адреса, полученные из DNS, перед каждым соединением, включая разрешённые редиректы. Telegram-файлы и URL исходящих документов используют redirect:error и не переходят даже на allowlist-хост. Это политика umbot; CDN других платформ не получают неограниченный follow.
 
 - **MAX message identity** — `message_edited` reads sender, recipient and body from `message`, as `message_created` does. Callbacks retain `message.body.mid`; missing mid means null, never seq or zero.

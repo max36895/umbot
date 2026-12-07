@@ -143,6 +143,7 @@ export class WebhookDelivery {
     readonly #runTurn: TRunTurn;
     readonly #webhookResponses = new WeakSet<ServerResponse>();
     #deliveryDedup: IDeliveryDedup;
+    #usesBuiltInDedup = true;
     #dedupUsed = false;
 
     constructor(
@@ -165,6 +166,7 @@ export class WebhookDelivery {
     /** Подменяет провайдер до запуска обработки. */
     setDedup(dedup: IDeliveryDedup | null): void {
         this.#deliveryDedup = dedup ?? new DeliveryDedup(this.#appContext);
+        this.#usesBuiltInDedup = dedup === null;
     }
 
     /** Освобождает ресурсы провайдера после завершения доставок. */
@@ -185,39 +187,48 @@ export class WebhookDelivery {
     }
 
     /** Обрабатывает серверлесс-доставку и возвращает ответ для хоста. */
-    event(
+    async event(
         data: string | Buffer | object | null,
         headers: Record<string, unknown> = {},
         clientIp?: string,
         options?: IWebhookEventOptions,
     ): Promise<IWebhookEventResult> {
         if (this.#operations.closing) {
-            return Promise.resolve({ statusCode: 503, body: 'Service Unavailable' });
+            return { statusCode: 503, body: 'Service Unavailable' };
         }
         this.#operations.start();
-        let result: Promise<IWebhookEventResult>;
         try {
-            // JSON-путь обходится без промежуточных обёрток тела и запроса.
-            result =
-                options === undefined
-                    ? this.#webhookEventJson(data, headers, clientIp)
-                    : this.#webhookEventImpl(data, headers, clientIp, options);
+            if (
+                options &&
+                (data === null ||
+                    (options.method ?? 'POST') !== 'POST' ||
+                    this.#hasIngressAdapter())
+            ) {
+                return await this.#webhookEventIngress(data ?? '', headers, clientIp, options);
+            }
+            if (data === null) {
+                return {
+                    statusCode: 400,
+                    body: options === undefined ? 'Empty request' : 'Invalid JSON',
+                };
+            }
+            const body = Buffer.isBuffer(data) ? data.toString('utf8') : data;
+            return await this.#webhookEventJson(
+                body,
+                normalizeWebhookHeaders(headers),
+                clientIp,
+                undefined,
+                options !== undefined,
+            );
         } catch (error) {
-            // Синхронное исключение JSON-пути обязано стать ответом 500,
-            // а не броском из cloud-функции.
-            result = Promise.reject(error);
-        }
-        // Cloud-функция обязана вернуть HTTP-ответ: неожиданное исключение
-        // (например, circular-объект в data) не должно стать unhandled rejection.
-        const promise = result.catch((error: unknown) => {
             this.#appContext.logError(
                 'Bot:webhookEvent(): необработанная ошибка подготовки ответа.',
                 { error },
             );
             return { statusCode: 500, body: 'Internal Server Error' };
-        });
-        void promise.then(this.#operations.finish, this.#operations.finish);
-        return promise;
+        } finally {
+            this.#operations.finish();
+        }
     }
 
     /**
@@ -624,7 +635,6 @@ export class WebhookDelivery {
             `Bot:webhookHandle(): Для платформы "${appType}", пришел запрос с неверным токеном. Дальнейшая обработка запроса остановлена.`,
             {
                 method: req.method,
-                url: req.url,
                 remoteAddress: req.socket?.remoteAddress,
                 userAgent: req.headers?.['user-agent'],
             },
@@ -995,121 +1005,113 @@ export class WebhookDelivery {
         return retryable;
     }
 
+    /** Адаптеры могут регистрироваться во время работы бота. */
+    #hasIngressAdapter(): boolean {
+        const platforms = this.#appContext.platforms;
+        for (const appType in platforms) {
+            if (platforms[appType]?.handleIngress) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
-     * JSON-путь serverless-события без ingress: разбирает тело и сразу отдаёт
-     * turn общему обработчику. Обёртки `{body, text, buffer}` и `{query}`
-     * нужны только ingress-пути, где байты проверяет подпись.
-     *
-     * @param data Тело события: строка, `Buffer` или готовый объект
-     * @param headers Заголовки запроса
+     * Разбирает JSON-вебхук после нормализации заголовков.
+     * @param body Текст запроса или разобранный объект
+     * @param headers Нормализованные заголовки
      * @param clientIp IP клиента
+     * @param bodyText Сериализация объекта, если её уже подготовил ingress
+     * @param requireBodyText Тело с HTTP-метаданными должно быть представимо в JSON
      * @returns HTTP-результат для cloud-функции
      */
     #webhookEventJson(
-        data: string | Buffer | object | null,
+        body: string | object,
         headers: Record<string, unknown>,
         clientIp: string | undefined,
+        bodyText?: string,
+        requireBodyText = false,
     ): Promise<IWebhookEventResult> {
-        if (data === null) {
-            return Promise.resolve({ statusCode: 400, body: 'Empty request' });
-        }
-        const normalizedHeaders = normalizeWebhookHeaders(headers);
-        let query: string | object | null;
-        let body: string | object;
-        if (typeof data === 'string' || Buffer.isBuffer(data)) {
-            body = typeof data === 'string' ? data : data.toString('utf8');
+        let query: string | object | null = body;
+        let serializedBody: string | undefined;
+        if (typeof body === 'string') {
             try {
                 query = JSON.parse(body) as string | object | null;
-            } catch (error) {
+            } catch {
+                // Сообщение JSON.parse может включать часть тела запроса.
                 this.#appContext.logError(
-                    `Bot:webhookEvent(): Невозможно распарсить тело запроса как JSON: ${
-                        error instanceof Error ? error.message : String(error)
-                    }`,
+                    'Bot:webhookEvent(): Невозможно распарсить тело запроса как JSON.',
                     { file: 'Bot:webhookEvent()' },
                 );
-                // 400, как и webhookHandle: некорректный запрос — не ошибка сервера.
                 return Promise.resolve({ statusCode: 400, body: 'Invalid JSON' });
             }
             if (!query) {
                 return Promise.resolve({ statusCode: 400, body: 'Empty request' });
             }
         } else {
-            // JSON.stringify сохраняет контракт: circular-объект даёт 500,
-            // как и в общем ingress-пути.
-            JSON.stringify(data);
-            query = data;
-            body = data;
+            serializedBody = bodyText ?? JSON.stringify(body);
+            if (serializedBody === undefined && requireBodyText) {
+                throw new TypeError('Тело события вебхука не имеет представления в JSON.');
+            }
         }
-        const auth = getBearerToken(normalizedHeaders.authorization);
-        const appType = this.#detectPlatform(query, normalizedHeaders);
+        const auth = getBearerToken(headers.authorization);
+        const appType = this.#detectPlatform(query, headers);
         const adapter = appType ? this.#appContext.platforms[appType] : undefined;
         return this.#runWebhookEventTurn({
             appType,
             adapter,
             query,
             body,
+            bodyText: serializedBody,
             auth,
             clientIp,
             verified: false,
-            headers: normalizedHeaders,
+            headers,
         });
     }
 
     /**
-     * Реализация {@link event}: ingress-путь при переданных `options`,
-     * иначе разбор тела как JSON. Тело приводится к строке и точным байтам:
-     * подпись ingress-хука считается от байтов, JSON — от строки.
+     * Передаёт HTTP-метаданные и исходные байты ingress-адаптерам.
+     * Если ни один адаптер не принял запрос, разбирает его как обычный JSON.
      */
-    async #webhookEventImpl(
-        data: string | Buffer | object | null,
-        headers: Record<string, unknown> = {},
-        clientIp?: string,
-        options?: IWebhookEventOptions,
+    async #webhookEventIngress(
+        data: string | Buffer | object,
+        headers: Record<string, unknown>,
+        clientIp: string | undefined,
+        options: IWebhookEventOptions,
     ): Promise<IWebhookEventResult> {
-        // Байты нужны только ingress-пути: JSON-вход не платит за копию тела.
-        const input = this.#readWebhookEventBody(
-            options !== undefined && data === null ? '' : data,
-            options !== undefined,
-        );
-        if (input === null) {
-            return { statusCode: 400, body: 'Empty request' };
-        }
+        const input = this.#readWebhookEventBody(data);
         const normalizedHeaders = normalizeWebhookHeaders(headers);
-        let ingress: Awaited<ReturnType<typeof routeIngress>> = null;
-        if (options) {
-            try {
-                const routed = this.#routeEventIngress(input, normalizedHeaders, options);
-                const result = isPromise(routed) ? await routed : routed;
-                if ('response' in result) {
-                    return result.response;
-                }
-                ingress = result.ingress;
-            } catch (error) {
-                // Исключение/отказ handleIngress не должны оставлять cloud-функцию
-                // без ответа: платформа получит 500 и повторит доставку.
-                this.#appContext.logError('Bot:webhookEvent(): ingress-хук завершился ошибкой.', {
-                    error,
-                });
-                return { statusCode: 500, body: 'Internal Server Error' };
-            }
+        let result: TWebhookEventIngressResult;
+        try {
+            const routed = this.#routeEventIngress(input, normalizedHeaders, options);
+            result = isPromise(routed) ? await routed : routed;
+        } catch (error) {
+            this.#appContext.logError('Bot:webhookEvent(): ingress-хук завершился ошибкой.', {
+                error,
+            });
+            return { statusCode: 500, body: 'Internal Server Error' };
         }
-        const resolved = this.#resolveWebhookEventQuery(input, ingress);
-        if ('response' in resolved) {
-            return resolved.response;
+        if ('response' in result) {
+            return result.response;
         }
-        const query = resolved.query;
-        const auth = getBearerToken(normalizedHeaders.authorization);
-        const appType = ingress?.appType ?? this.#detectPlatform(query, normalizedHeaders);
-        const adapter =
-            ingress?.adapter ?? (appType ? this.#appContext.platforms[appType] : undefined);
+        const ingress = result.ingress;
+        if (!ingress) {
+            return this.#webhookEventJson(input.body, normalizedHeaders, clientIp, input.text);
+        }
+        const query = ingress.result.query;
+        if (!query) {
+            return { statusCode: 400, body: 'Bad Request' };
+        }
         return this.#runWebhookEventTurn({
-            appType,
-            adapter,
+            appType: ingress.appType,
+            adapter: ingress.adapter,
             query,
             body: input.body,
-            auth,
+            bodyText: input.text,
+            auth: getBearerToken(normalizedHeaders.authorization),
             clientIp,
-            verified: ingress !== null,
+            verified: true,
             headers: normalizedHeaders,
         });
     }
@@ -1122,7 +1124,7 @@ export class WebhookDelivery {
      * @returns Либо готовый ответ (ack/404), либо найденный ingress
      */
     #routeEventIngress(
-        input: { text: string; buffer: Buffer | null },
+        input: IRequestData,
         headers: Record<string, unknown>,
         options: IWebhookEventOptions,
     ): TWebhookEventIngressResult | Promise<TWebhookEventIngressResult> {
@@ -1133,7 +1135,7 @@ export class WebhookDelivery {
                 url: options.url ?? '/',
                 headers: this.#toIngressHeaders(headers),
             },
-            { buffer: input.buffer ?? Buffer.from(input.text, 'utf8'), text: input.text },
+            input,
         );
         return isPromise(routed)
             ? routed.then((ingress) => this.#eventIngressResult(ingress, options))
@@ -1168,76 +1170,60 @@ export class WebhookDelivery {
     }
 
     /**
-     * Достаёт разобранный запрос из ingress или JSON-тела.
-     * @param input Тело события
-     * @param ingress Найденный ingress или `null`
-     * @returns Запрос либо готовый ответ об ошибке разбора
-     */
-    #resolveWebhookEventQuery(
-        input: { body: string | object },
-        ingress: Awaited<ReturnType<typeof routeIngress>>,
-    ): { query: string | object } | { response: IWebhookEventResult } {
-        if (ingress) {
-            const ingressQuery = ingress.result.query;
-            return ingressQuery
-                ? { query: ingressQuery }
-                : { response: { statusCode: 400, body: 'Bad Request' } };
-        }
-        if (typeof input.body === 'string') {
-            try {
-                const query = JSON.parse(input.body) as string | object | null;
-                return query ? { query } : { response: { statusCode: 400, body: 'Empty request' } };
-            } catch (error) {
-                this.#appContext.logError(
-                    `Bot:webhookEvent(): Невозможно распарсить тело запроса как JSON: ${
-                        error instanceof Error ? error.message : String(error)
-                    }`,
-                    { file: 'Bot:webhookEvent()' },
-                );
-                // 400, как и webhookHandle: некорректный запрос — не ошибка сервера.
-                return { response: { statusCode: 400, body: 'Invalid JSON' } };
-            }
-        }
-        return { query: input.body };
-    }
-
-    /**
      * Выполняет turn serverless-запроса: проверка подписи JSON-пути,
      * дедупликация доставки и обработка с ответом платформе.
      * @param params Параметры запроса и найденный адаптер
      * @returns HTTP-результат для cloud-функции
      */
-    async #runWebhookEventTurn(params: {
+    #runWebhookEventTurn(params: {
         appType: string | null;
         adapter: IPlatformAdapter | undefined;
         query: string | object;
         body: string | object;
+        bodyText: string | undefined;
         auth: TBotAuth;
         clientIp?: string | undefined;
         verified: boolean;
         headers: Record<string, unknown>;
     }): Promise<IWebhookEventResult> {
-        const { appType, adapter, query, body, auth, clientIp, verified, headers } = params;
-        let delivery: IDeliveryHandle | null = null;
-        if (adapter) {
-            // Ingress уже проверил подпись; повторная проверка нужна только JSON-пути.
-            if (!verified && !adapter.isCorrectQuery(body, headers, query)) {
-                // Логируем только мета-информацию, не всё тело запроса.
-                this.#appContext.logError(
-                    `Bot:webhookEvent(): Для платформы "${appType}" пришёл запрос с неверным токеном. Дальнейшая обработка остановлена.`,
-                    { userAgent: headers['user-agent'] },
-                );
-                return { statusCode: 401, body: 'Unauthorized' };
-            }
-            const accepted = await this.#acceptDelivery(adapter, query, body);
-            if (accepted && 'duplicate' in accepted) {
-                // Повтор доставки: подтверждение протокола или ответ-отказ
-                // (предел ожидания истёк без разрешения раннего ack).
-                return accepted.respond ?? { statusCode: 200, body: 'ok' };
-            }
-            delivery = accepted;
+        const { appType, adapter, query, body, bodyText, auth, clientIp, verified, headers } =
+            params;
+        if (!adapter) {
+            return this.#runAcceptedWebhookEvent(appType, query, auth, clientIp, null);
         }
+        // Ingress уже проверил подпись; повторная проверка нужна только JSON-пути.
+        if (!verified && !adapter.isCorrectQuery(body, headers, query)) {
+            this.#appContext.logError(
+                `Bot:webhookEvent(): Для платформы "${appType}" пришёл запрос с неверным токеном. Дальнейшая обработка остановлена.`,
+                { userAgent: headers['user-agent'] },
+            );
+            return Promise.resolve({ statusCode: 401, body: 'Unauthorized' });
+        }
+        const builtIn = this.#usesBuiltInDedup;
+        const acceptance = this.#acceptDelivery(
+            adapter,
+            query,
+            builtIn ? (bodyText ?? body) : body,
+        );
+        // Сериализованное тело нужно только для принятия доставки, до выполнения turn.
+        return builtIn && !isPromise(acceptance)
+            ? this.#runAcceptedWebhookEvent(appType, query, auth, clientIp, acceptance)
+            : Promise.resolve(acceptance).then((accepted) =>
+                  this.#runAcceptedWebhookEvent(appType, query, auth, clientIp, accepted),
+              );
+    }
 
+    /** Выполняет принятую доставку и сообщает её исход дедупликатору. */
+    async #runAcceptedWebhookEvent(
+        appType: TAppType | null,
+        query: string | object,
+        auth: TBotAuth,
+        clientIp: string | undefined,
+        delivery: TDeliveryAcceptance,
+    ): Promise<IWebhookEventResult> {
+        if (delivery && 'duplicate' in delivery) {
+            return delivery.respond ?? { statusCode: 200, body: 'ok' };
+        }
         let serverError = false;
         try {
             const result = await this.#runTurn(appType, query, auth, clientIp);
@@ -1267,20 +1253,16 @@ export class WebhookDelivery {
      * Приводит тело serverless-события к строке и исходным байтам.
      *
      * @param data Строка, `Buffer` или уже разобранный объект
-     * @returns Тело для JSON/подписи; `null` — тело отсутствует
+     * @returns Тело для JSON и подписи
      */
     #readWebhookEventBody(
-        data: string | Buffer | object | null,
-        needBuffer: boolean,
-    ): { body: string | object; text: string; buffer: Buffer | null } | null {
-        if (data === null) {
-            return null;
-        }
+        data: string | Buffer | object,
+    ): IRequestData & { body: string | object } {
         if (typeof data === 'string') {
             return {
                 body: data,
                 text: data,
-                buffer: needBuffer ? Buffer.from(data, 'utf8') : null,
+                buffer: Buffer.from(data, 'utf8'),
             };
         }
         if (Buffer.isBuffer(data)) {
@@ -1291,7 +1273,7 @@ export class WebhookDelivery {
         return {
             body: data,
             text,
-            buffer: needBuffer ? Buffer.from(text, 'utf8') : null,
+            buffer: Buffer.from(text, 'utf8'),
         };
     }
 

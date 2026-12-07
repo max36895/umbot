@@ -26,7 +26,8 @@ const crypto = require('node:crypto');
 const ROOT = process.env.UMBOT_I18N_ROOT ?? path.resolve(__dirname, '..');
 const FENCE_RE = /^\s*(```|~~~)/;
 const CYRILLIC_RE = /[А-Яа-яЁё]/;
-const GUIDES_URL = 'https://www.maxim-m.ru/docs/umbot/v-3.1/guides/';
+/** Версия сайта: должна совпадать с релизной веткой, иначе ссылки между страницами не переписываются. */
+const GUIDES_URL = 'https://www.maxim-m.ru/docs/umbot/v-3.2/guides/';
 /** Начало разделителя блока в pending.md и файлах переводов. */
 const BLOCK_MARK = '<!-- block ';
 

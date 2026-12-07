@@ -67,6 +67,29 @@ describe('webhookEvent: JSON-путь', () => {
         expect(CountingController.calls).toBe(0);
     });
 
+    it('с HTTP-метаданными отличает пустой POST от запроса чужим методом', async () => {
+        const bot = createBot();
+        const emptyPost = await bot.webhookEvent(null, {}, undefined, { method: 'POST' });
+        const get = await bot.webhookEvent(null, {}, undefined, { method: 'GET' });
+        await bot.close();
+
+        expect(emptyPost).toEqual({ statusCode: 400, body: 'Invalid JSON' });
+        expect(get).toEqual({ statusCode: 404, body: 'Not Found' });
+        expect(CountingController.calls).toBe(0);
+    });
+
+    it('не включает фрагмент невалидного JSON в ошибку логгера', async () => {
+        const bot = createBot();
+        const error = jest.fn();
+        bot.setLogger({ error, warn: jest.fn() });
+        const result = await bot.webhookEvent('private-value', {}, undefined, { method: 'POST' });
+        await bot.close();
+
+        expect(result).toEqual({ statusCode: 400, body: 'Invalid JSON' });
+        expect(error).toHaveBeenCalledTimes(1);
+        expect(JSON.stringify(error.mock.calls)).not.toContain('private-value');
+    });
+
     it('circular-объект остаётся ошибкой 500 и не бросает синхронно', async () => {
         const bot = createBot();
         const circular: Record<string, unknown> = {};
@@ -80,6 +103,16 @@ describe('webhookEvent: JSON-путь', () => {
         await bot.close();
 
         expect(result).toEqual({ statusCode: 500, body: 'Internal Server Error' });
+    });
+
+    it('POST с HTTP-метаданными отклоняет объект, toJSON которого не возвращает тело', async () => {
+        const bot = createBot();
+        const data = { ...update(3), toJSON: (): undefined => undefined };
+        const result = await bot.webhookEvent(data, {}, undefined, { method: 'POST' });
+        await bot.close();
+
+        expect(result).toEqual({ statusCode: 500, body: 'Internal Server Error' });
+        expect(CountingController.calls).toBe(0);
     });
 
     it('исключение при чтении заголовков становится ответом 500', async () => {
@@ -112,6 +145,44 @@ describe('webhookEvent: JSON-путь', () => {
 
         expect([first.statusCode, retry.statusCode]).toEqual([200, 200]);
         expect(CountingController.calls).toBe(1);
+    });
+
+    it.each([
+        ['JSON', undefined],
+        ['POST с HTTP-метаданными', { method: 'POST', url: '/webhook' }],
+    ])('считает объект и текст одного JSON повторами (%s)', async (_name, options) => {
+        const bot = createBot();
+        const data = update(11);
+        // Повторная сериализация дала бы другой ключ доставки.
+        const toJSON = jest.fn().mockReturnValueOnce(data).mockReturnValue(update(12));
+        const first = await bot.webhookEvent({ ...data, toJSON }, {}, undefined, options);
+        const retry = await bot.webhookEvent(JSON.stringify(data), {}, undefined, options);
+        await bot.close();
+
+        expect(first.statusCode).toBe(200);
+        expect(retry.statusCode).toBe(200);
+        expect(CountingController.calls).toBe(1);
+        expect(toJSON).toHaveBeenCalledTimes(1);
+    });
+
+    it('передаёт внешнему дедупликатору исходный объект', async () => {
+        const bot = createBot();
+        const accept = jest.fn().mockReturnValue(null);
+        bot.setCoordination({
+            deliveryDedup: {
+                accept,
+                acceptEvent: () => null,
+                setDeliveryAck: () => {},
+                finish: () => {},
+            },
+        });
+        const body = update(12);
+        const result = await bot.webhookEvent(body, {}, undefined, { method: 'POST' });
+        await bot.close();
+
+        expect(result.statusCode).toBe(200);
+        expect(accept).toHaveBeenCalledTimes(1);
+        expect(accept.mock.calls[0]?.[2]).toBe(body);
     });
 
     it('close ждёт обработку, начатую до закрытия', async () => {
@@ -173,5 +244,28 @@ describe('webhookEvent: JSON-путь', () => {
 
         expect(result.statusCode).toBe(200);
         expect(closed).toBe(true);
+    });
+
+    it('освобождает принятую операцию после отказа внешней дедупликации', async () => {
+        const bot = createBot();
+        let rejectAcceptance!: (error: Error) => void;
+        const pending = new Promise<null>((_resolve, reject) => {
+            rejectAcceptance = reject;
+        });
+        bot.setCoordination({
+            deliveryDedup: {
+                accept: () => pending,
+                acceptEvent: () => null,
+                setDeliveryAck: () => {},
+                finish: () => {},
+            },
+        });
+        const event = bot.webhookEvent(update(31));
+        const closing = bot.close();
+        rejectAcceptance(new Error('Провайдер недоступен'));
+
+        await expect(event).resolves.toEqual({ statusCode: 500, body: 'Internal Server Error' });
+        await expect(closing).resolves.toBeUndefined();
+        expect(CountingController.calls).toBe(0);
     });
 });

@@ -1,3 +1,10 @@
+import { lookup } from 'node:dns';
+import { Agent as HttpAgent, get as httpGet, type IncomingMessage } from 'node:http';
+import { Agent as HttpsAgent, get as httpsGet } from 'node:https';
+import { isIP, type LookupFunction } from 'node:net';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import {
     MAX_REDIRECTS,
     REDIRECT_STATUSES,
@@ -16,6 +23,150 @@ import type {
 const DEFAULT_MAX_BYTES = 20 * 1024 * 1024;
 /** Тайм-аут загрузки по умолчанию. */
 const DEFAULT_TIMEOUT_MS = 30_000;
+/** Предел числа декодеров для одного HTTP-ответа. */
+const MAX_CONTENT_ENCODINGS = 5;
+
+const contentDecoders = new Map([
+    ['br', createBrotliDecompress],
+    ['gzip', createGunzip],
+    ['x-gzip', createGunzip],
+    ['deflate', createInflate],
+]);
+
+type TAttachmentReader = Pick<ReadableStreamDefaultReader<Uint8Array>, 'read' | 'cancel'>;
+
+/** Части Fetch-ответа, которые читает загрузчик. */
+interface IAttachmentResponse {
+    readonly ok: boolean;
+    readonly status: number;
+    readonly headers: Pick<Headers, 'get'>;
+    readonly body: {
+        cancel(): Promise<void>;
+        getReader(): TAttachmentReader;
+    } | null;
+}
+
+type TAttachmentClient = (url: string, init: RequestInit) => Promise<IAttachmentResponse>;
+
+/** Возвращает сетевому клиенту только адреса из проверенного результата DNS. */
+const lookupPublicAddresses: LookupFunction = (hostname, options, callback) => {
+    lookup(hostname, { all: true }, (error, addresses) => {
+        if (error) {
+            callback(error, '');
+            return;
+        }
+        if (addresses.some(({ address }) => isPrivateOrReservedHost(address))) {
+            callback(new Error('Адрес назначения запрещён политикой загрузки.'), '');
+            return;
+        }
+        const family = options.family;
+        const candidates = family
+            ? addresses.filter((entry) => entry.family === family)
+            : addresses;
+        const first = candidates[0];
+        if (!first) {
+            callback(new Error('Нет подходящего адреса назначения.'), '');
+            return;
+        }
+        if (options.all) {
+            callback(null, candidates);
+        } else {
+            callback(null, first.address, first.family);
+        }
+    });
+};
+
+/** Декодирует тело потоком, чтобы ограничение размера учитывало распакованные байты. */
+function attachmentBodyReader(
+    response: IncomingMessage,
+    signal: AbortSignal | undefined,
+): TAttachmentReader {
+    const encodings = response.headers['content-encoding']?.toLowerCase().split(',') ?? [];
+    if (encodings.length > MAX_CONTENT_ENCODINGS) {
+        response.destroy();
+        throw new Error('Слишком много кодировок тела файла.');
+    }
+    const decoders = encodings.map((encoding) => contentDecoders.get(encoding.trim())).reverse();
+    const transforms = decoders.every((decode) => decode !== undefined)
+        ? decoders.map((decode) => decode())
+        : [];
+    const body = transforms.at(-1) ?? response;
+    if (transforms.length > 0) {
+        // pipeline передаёт ошибку читающему потоку и закрывает всю цепочку при отмене.
+        pipeline([response, ...transforms], { signal }).catch(() => undefined);
+    }
+    return Readable.toWeb(body, { strategy: { highWaterMark: 0 } }).getReader();
+}
+
+/** Открывает прямое соединение с проверкой DNS, оставляя переходы загрузчику. */
+function requestPublicAttachment(input: string, init: RequestInit): Promise<IAttachmentResponse> {
+    const url = new URL(input);
+    const secure = url.protocol === 'https:';
+    const { hostname } = url;
+    const headers = new Headers(init.headers);
+    if (!headers.has('accept-encoding')) {
+        headers.set('accept-encoding', headers.has('range') ? 'identity' : 'br, gzip, deflate');
+    }
+    const requestHeaders: Record<string, string> = Object.create(null);
+    headers.forEach((value, name) => (requestHeaders[name] = value));
+    const signal = init.signal ?? undefined;
+    const get = secure ? httpsGet : httpGet;
+    return new Promise((resolve, reject) => {
+        const request = get(
+            url,
+            {
+                // Глобальный агент приложения может передать разрешение имени прокси.
+                agent: secure ? new HttpsAgent() : new HttpAgent(),
+                lookup: lookupPublicAddresses,
+                signal,
+                headers: requestHeaders,
+                ...(secure
+                    ? {
+                          rejectUnauthorized: true,
+                          servername: hostname.startsWith('[') || isIP(hostname) ? '' : hostname,
+                      }
+                    : {}),
+            },
+            (response) => {
+                const status = response.statusCode ?? 0;
+                if (init.redirect === 'error' && REDIRECT_STATUSES.has(status)) {
+                    response.destroy();
+                    reject(new Error('Редиректы при загрузке запрещены.'));
+                    return;
+                }
+                const hasBody = status !== 204 && status !== 205;
+                if (!hasBody) {
+                    response.destroy();
+                }
+                resolve({
+                    ok: status >= 200 && status < 300,
+                    status,
+                    headers: {
+                        get(name): string | null {
+                            const value = response.headers[name.toLowerCase()];
+                            return Array.isArray(value) ? value.join(', ') : (value ?? null);
+                        },
+                    },
+                    body: hasBody
+                        ? {
+                              cancel(): Promise<void> {
+                                  response.destroy();
+                                  return Promise.resolve();
+                              },
+                              getReader: (): TAttachmentReader =>
+                                  attachmentBodyReader(response, signal),
+                          }
+                        : null,
+                });
+            },
+        );
+        request.once('error', reject);
+        request.once('upgrade', (_response, socket) => {
+            socket.destroy();
+            reject(new Error('Смена протокола при загрузке запрещена.'));
+        });
+    });
+}
 
 /**
  * Проверяет URL файла до HTTP-запроса. Ссылка приходит из payload вебхука и на
@@ -54,11 +205,12 @@ function validateFileUrl(
 /** Загружает заголовки ответа, проверяя каждый переход до HTTP-запроса. */
 async function fetchAttachmentResponse(
     appContext: AppContext,
+    client: TAttachmentClient,
     initial: URL,
     signal: AbortSignal,
     options: IAttachmentDownloadOptions | undefined,
     requestInit: Pick<RequestInit, 'headers' | 'redirect'> | undefined,
-): Promise<Response> {
+): Promise<IAttachmentResponse | null> {
     let currentUrl = initial.href;
     const allowed = options?.allowRedirectHosts ?? [initial.host];
     const follow = requestInit?.redirect !== 'manual' && requestInit?.redirect !== 'error';
@@ -68,7 +220,7 @@ async function fetchAttachmentResponse(
         signal,
     };
     for (let redirects = 0; ; redirects++) {
-        const response = await appContext.httpClient(currentUrl, current);
+        const response = await client.call(appContext, currentUrl, current);
         if (!follow || !REDIRECT_STATUSES.has(response.status)) {
             return response;
         }
@@ -81,6 +233,9 @@ async function fetchAttachmentResponse(
             throw new Error('превышен предел редиректов');
         }
         const next = resolveRedirectUrl(currentUrl, location, allowed);
+        if (!validateFileUrl(appContext, next.url, options)) {
+            return null;
+        }
         if (next.crossOrigin) {
             current = withoutSensitiveHeaders(current);
         }
@@ -128,21 +283,34 @@ export async function downloadAttachmentFile(
     if (!initial) {
         return null;
     }
-    let response: Response;
+    const signal = AbortSignal.timeout(timeoutMs);
     try {
-        response = await fetchAttachmentResponse(
+        const client =
+            appContext.attachmentHttpClient ??
+            (options?.allowPrivateHosts ? appContext.httpClient : requestPublicAttachment);
+        const response = await fetchAttachmentResponse(
             appContext,
+            client,
             initial,
-            AbortSignal.timeout(timeoutMs),
+            signal,
             options,
             requestInit,
         );
+        return response ? await readAttachmentBody(appContext, response, maxBytes) : null;
     } catch {
         // Причина не интерполируется: текст ошибки HTTP-клиента может содержать
         // URL с секретом, который нельзя печатать.
         appContext.logWarn('getAttachments(): запрос файла не выполнен.');
         return null;
     }
+}
+
+/** Читает тело файла до предела, отменяя дальнейшую передачу при превышении. */
+async function readAttachmentBody(
+    appContext: AppContext,
+    response: IAttachmentResponse,
+    maxBytes: number,
+): Promise<Buffer | null> {
     if (!response.ok) {
         response.body?.cancel().catch(() => undefined);
         appContext.logWarn(`getAttachments(): сервер ответил ${response.status} на загрузку.`);

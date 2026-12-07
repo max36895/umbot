@@ -409,7 +409,10 @@ export const handler = async (event: Record<string, unknown>) => {
 `handleIngress`) и возвращает готовый HTTP-ответ `{ statusCode, body, headers? }`. Такой обработчик
 генерирует `from-flow --usecloud`. С четвёртым аргументом `{ method, url }` он прогоняет ingress-хуки
 адаптеров: form-urlencoded (Slack interactions), GET-challenge, подпись по исходным байтам.
-Без опций тело разбирается как JSON. Early ack и batch в `webhookEvent` не выполняются: после
+Без опций и при обычном POST без подключённых ingress-хуков тело разбирается как JSON.
+Если облачный хост передаёт исходное тело строкой или `Buffer`, передайте его целиком:
+ingress-адаптер сможет проверить подпись по исходным байтам.
+Early ack и batch в `webhookEvent` не выполняются: после
 возврата ответа serverless-процесс может быть заморожен.
 Регистр имён заголовков не важен: Cloud Functions передаёт их как прислал клиент
 (`X-Telegram-Bot-Api-Secret-Token`), а `webhookEvent()` приводит их к нижнему регистру перед проверкой подписи.
@@ -679,7 +682,7 @@ try {
    расписанию: выбирает записи с истёкшим сроком и вызывает `bot.send()`.
 
 Точность — шаг планировщика (обычно минута). Пример для игры на двоих — в
-[рецептах](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/recipes#игра-на-двоих-общее-состояние-и-таймаут-хода).
+[рецептах](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/recipes#игра-на-двоих-общее-состояние-и-тайм-аут-хода).
 
 ### Общее состояние нескольких пользователей
 

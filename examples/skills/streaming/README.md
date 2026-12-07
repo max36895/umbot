@@ -35,18 +35,19 @@ npm run streaming
 - `autoTyping: true` в `setAppConfig` — ядро показывает «печатает» на каждый принятый запрос;
 - `bot.typing(ctx)` — разовый индикатор, адрес берётся из контроллера (в группе — чат, не личка);
 - `bot.streaming(ctx)` — `append` копит текст, правки не чаще `updateIntervalMs`, `finish`
-  доставляет финальный текст и возвращает `IMessageRef`; `stop`/`AbortSignal` отменяют поток;
+  доставляет финальный текст и возвращает `IMessageRef`, если платформа вернула ID сообщения;
+  `stop`/`AbortSignal` отменяют поток;
 - первые `append` отправляют сообщение, поэтому пустой `ctx.text` в ответе — норма;
-- capability `sendTyping`/`editMessage` даёт адаптер: без них streaming переходит в buffered
-  fallback (одно сообщение в `finish()`).
+- `sendTyping` включает индикатор, `editMessage` позволяет обновлять уже отправленное
+  сообщение. В чатах без `editMessage` буфер отправляется целиком в `finish()`.
 
 ## Почему демо-платформа
 
 «Печатает» и правка сообщения — это возможности **платформы**, а не фреймворка: их даёт адаптер
 через capability `sendTyping` / `editMessage` (Telegram и VK умеют из коробки). Демо-адаптер
 (`DemoPlatform/DemoAdapter.ts`) печатает действия в консоль, поэтому механики видны без токенов
-и сети. На платформе без правки сообщений (Viber, голосовые) `bot.streaming()` автоматически
-переходит в buffered fallback: текст уходит одним сообщением в `finish()`.
+и сети. В голосовом навыке вызовите `bot.streaming(ctx)` и дождитесь `finish()`
+до возврата из обработчика. Буфер уйдёт в текущем ответе, а `finish()` вернёт `null`.
 
 Шаблон для своего адаптера — `skills/UserApp` и
 [Адаптер платформ](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter).

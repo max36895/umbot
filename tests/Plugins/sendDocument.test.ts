@@ -198,19 +198,27 @@ describe('sendDocument: исходящие документы', () => {
         });
 
         it('URL скачивается один раз, размер проверяется по size', async () => {
-            (global.fetch as jest.Mock)
-                .mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3]), { status: 200 }))
-                .mockResolvedValueOnce(telegramDocument('file-id-url'));
+            (global.fetch as jest.Mock).mockResolvedValueOnce(telegramDocument('file-id-url'));
+            const download = jest
+                .fn()
+                .mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3]), { status: 200 }));
             const controller = makeController('telegram', tokens);
+            controller.appContext.attachmentHttpClient = download;
 
             await expect(
                 sendDocument(controller, { url: 'https://cdn.example/report.pdf', size: 3 }),
             ).resolves.toBe(true);
 
+            expect(download).toHaveBeenCalledTimes(1);
+            expect(download).toHaveBeenCalledWith(
+                'https://cdn.example/report.pdf',
+                expect.objectContaining({ redirect: 'error' }),
+            );
             const calls = (global.fetch as jest.Mock).mock.calls as [string, RequestInit][];
-            expect(calls[0]?.[0]).toBe('https://cdn.example/report.pdf');
-            const uploaded = (calls[1]?.[1]?.body as FormData).get('document');
+            expect(calls).toHaveLength(1);
+            const uploaded = (calls[0]?.[1]?.body as FormData).get('document');
             expect((uploaded as File).name).toBe('report.pdf');
+            expect((uploaded as File).size).toBe(3);
         });
 
         it('URL с приватного хоста по умолчанию не скачивается', async () => {

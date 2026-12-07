@@ -1,4 +1,4 @@
-import { Bot, BotController } from '../../src';
+import { AppContext, Bot, BotController, BotUnsupportedError } from '../../src';
 import {
     AlisaAdapter,
     MarusiaAdapter,
@@ -952,6 +952,65 @@ describe('DbMessageHistoryStore', () => {
         await Promise.all([store.list(SCOPE), store.list(SCOPE)]);
         expect(ensure).toHaveBeenCalledTimes(1);
         expect(ensure.mock.contexts[0]).toBe(adapter);
+    });
+
+    it('отклоняет запрос истории без подключённой БД', async () => {
+        const store = new DbMessageHistoryStore(new AppContext());
+        await expect(store.list(SCOPE)).rejects.toBeInstanceOf(BotUnsupportedError);
+    });
+
+    it('все ожидающие безопасно продолжают чтение при сбое подготовки схемы', async () => {
+        const adapter = bot.getAppContext().database.adapter!;
+        const ensure = jest.spyOn(adapter, 'ensureSchema').mockRejectedValue(new Error('DDL'));
+        const select = jest.spyOn(adapter, 'select').mockResolvedValue({ status: true, data: [] });
+        const store = new DbMessageHistoryStore(bot.getAppContext());
+
+        const pages = await Promise.all([store.list(SCOPE), store.list(SCOPE)]);
+
+        expect(pages.map((page) => page.messages)).toEqual([[], []]);
+        expect(ensure).toHaveBeenCalledTimes(1);
+        expect(select).toHaveBeenCalledTimes(2);
+    });
+
+    it('различает два длинных ключа и обновляет записи в той же области', async () => {
+        const store = new DbMessageHistoryStore(bot.getAppContext());
+        const prefix = 'tenant-'.repeat(40);
+        const first = { ...SCOPE, conversationKey: prefix + '1' };
+        const second = { ...SCOPE, conversationKey: prefix + '2' };
+        await store.append(first, [message('first', 1, 'Первый')]);
+        await store.append(second, [message('second', 2, 'Второй')]);
+
+        expect(await store.update(first, 'first', {})).toBe(false);
+        expect(await store.update(first, 'first', { text: 'Обновлённый' })).toBe(true);
+        expect((await store.list(first)).messages.map((item) => item.text)).toEqual([
+            'Обновлённый',
+        ]);
+        expect((await store.list(second)).messages.map((item) => item.text)).toEqual(['Второй']);
+    });
+
+    it('удаляет просроченную строку по возрасту, сохраняя актуальные строки', async () => {
+        const store = new DbMessageHistoryStore(bot.getAppContext());
+        await store.append(SCOPE, [message('old', 1), message('new', Date.now())]);
+
+        await store.trim(SCOPE, { maxMessages: 0, maxAgeMs: 60_000 });
+
+        expect((await store.list(SCOPE)).messages.map((item) => item.id)).toEqual(['new']);
+    });
+
+    it('отбрасывает строки с неизвестной ролью и игнорирует повреждённые метаданные', async () => {
+        const adapter = bot.getAppContext().database.adapter!;
+        jest.spyOn(adapter, 'select').mockResolvedValue({
+            status: true,
+            data: [
+                { id: 'a', role: 'unknown', at: 1, text: 'Неизвестная роль' },
+                { id: 'b', role: 'user', at: 2, text: 'Сообщение', payload: '{' },
+            ],
+        });
+        const store = new DbMessageHistoryStore(bot.getAppContext(), { ensureSchema: false });
+
+        expect((await store.list(SCOPE)).messages).toEqual([
+            { id: 'b', role: 'user', at: 2, text: 'Сообщение' },
+        ]);
     });
 
     it('update/delete не задевают запись другой области на FileAdapter', async () => {

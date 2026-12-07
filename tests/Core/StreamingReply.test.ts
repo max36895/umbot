@@ -3,6 +3,7 @@
  * buffered fallback на платформе без editMessage, отмена и отказ API правки.
  */
 import { BaseBotController, Bot, BotController, IPlatformAdapter } from '../../src';
+import { AlisaAdapter, MarusiaAdapter, SmartAppAdapter } from '../../src/plugins';
 
 /** Минимальный вид контроллера, который читают send/edit заглушки. */
 interface BotControllerLike {
@@ -303,6 +304,49 @@ describe('Bot.streaming: платформа с правкой сообщений
 });
 
 describe('Bot.streaming: buffered fallback без editMessage', () => {
+    it.each([
+        ['Алиса', new AlisaAdapter(), { response: { text: 'Привет, мир!', tts: 'Привет, мир!' } }],
+        [
+            'Маруся',
+            new MarusiaAdapter(),
+            { response: { text: 'Привет, мир!', tts: 'Привет, мир!' } },
+        ],
+        ['SmartApp', new SmartAppAdapter(), { payload: { pronounceText: 'Привет, мир!' } }],
+    ] as const)('возвращает буфер в ответе платформы %s', async (_name, adapter, expected) => {
+        const bot = new Bot().use(adapter);
+        bot.setLogger({ log: jest.fn(), error: jest.fn(), warn: jest.fn() });
+        bot.setAppConfig({ isLocalStorage: false });
+        bot.addCommand('stream', ['готово'], async (_, ctx) => {
+            const stream = bot.streaming(ctx);
+            stream.append('Привет, ');
+            stream.append('мир!');
+            expect(await stream.finish()).toBeNull();
+        });
+
+        const query = adapter.getQueryExample('готово', 'test-user', 1, '');
+        expect(await bot.run(adapter.platformName, query)).toMatchObject(expected);
+    });
+
+    it('отмена голосового потока сохраняет текст текущего ответа', async () => {
+        const adapter = new AlisaAdapter();
+        const bot = new Bot().use(adapter);
+        bot.setLogger({ log: jest.fn(), error: jest.fn(), warn: jest.fn() });
+        bot.setAppConfig({ isLocalStorage: false });
+        bot.addCommand('stream', ['готово'], async (_, ctx) => {
+            const signal = new AbortController();
+            ctx.text = 'Ответ команды';
+            const stream = bot.streaming(ctx, { signal: signal.signal });
+            stream.append('Отменённый текст');
+            signal.abort();
+            await stream.finish();
+        });
+
+        const query = adapter.getQueryExample('готово', 'test-user', 1, '');
+        expect(await bot.run(adapter.platformName, query)).toMatchObject({
+            response: { text: 'Ответ команды', tts: 'Ответ команды' },
+        });
+    });
+
     it('текст копится и уходит одним сообщением на finish()', async () => {
         const adapter = makeAdapter({ name: 'no-edit', canTyping: true });
         const bot = new Bot().use(adapter);
@@ -343,6 +387,23 @@ describe('Bot.streaming: buffered fallback без editMessage', () => {
 });
 
 describe('Bot.streaming/typing с контроллером вместо адреса', () => {
+    it('сохраняет отправку и правку у голосового адаптера с capability editMessage', async () => {
+        const adapter = makeAdapter({ name: 'voice-edit', canEdit: true });
+        adapter.isVoice = true;
+        const bot = new Bot().use(adapter);
+        const controller = makeController(bot);
+        controller.appType = adapter.platformName;
+        controller.chatId = 'c';
+        const stream = bot.streaming(controller, { updateIntervalMs: 0 });
+
+        stream.append('Первая часть');
+        await flush();
+        stream.append(' и конец');
+        expect(await stream.finish()).toMatchObject({ platform: 'voice-edit', messageId: 1 });
+        expect(adapter.sent).toEqual([{ chatId: 'c', text: 'Первая часть' }]);
+        expect(adapter.edits).toEqual(['Первая часть и конец']);
+    });
+
     it('адрес берётся из контроллера запроса (platform, chatId, threadId)', async () => {
         const adapter = makeAdapter({ name: 'ctrl-dest', canEdit: true, canTyping: true });
         const bot = new Bot().use(adapter);

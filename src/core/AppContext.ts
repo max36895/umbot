@@ -453,7 +453,7 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
     };
 
     /**
-     * Кастомный HTTP-клиент для выполнения всех исходящих запросов фреймворка.
+     * Кастомный HTTP-клиент для запросов фреймворка, кроме защищённой загрузки вложений.
      * По умолчанию используется глобальный `fetch`.
      * Вы можете заменить его на любой совместимый клиент (например, axios, undici, got),
      * реализующий интерфейс:
@@ -485,6 +485,20 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      * ```
      */
     public httpClient: THttpClient = global.fetch;
+
+    /**
+     * Доверенный транспорт файлов, которые бот скачивает по URL. Без него загрузчик сам проверяет
+     * адрес соединения. Заменяйте только клиентом, который проверяет назначение,
+     * соблюдает `signal` и возвращает редиректы без перехода при `redirect: 'manual'`.
+     *
+     * @example
+     * ```ts
+     * declare const trustedEgress: THttpClient;
+     * const context = new Bot().getAppContext();
+     * context.attachmentHttpClient = trustedEgress;
+     * ```
+     */
+    public attachmentHttpClient?: THttpClient;
 
     /**
      * Определяет режим работы приложения.

@@ -20,6 +20,7 @@ import {
     ViberAdapter,
     VkAdapter,
 } from '../../src/plugins';
+import { createMockReq, createMockRes } from '../helpers/transportAdapters';
 
 function createBotWithWarnings(): { bot: Bot; warnings: string[] } {
     const warnings: string[] = [];
@@ -116,6 +117,24 @@ describe('Предупреждение о вебхуке без подписи',
 });
 
 describe('Отклонение запроса с неверной подписью', () => {
+    it('в HTTP-логе отказа не сохраняет URL запроса', async () => {
+        const { bot } = createBotWithWarnings();
+        const error = jest.fn();
+        bot.setLogger({ log: jest.fn(), warn: jest.fn(), error });
+        bot.setAppConfig({ tokens: { telegram: { webhookSecret: 'tg-secret' } } });
+        bot.use(new TelegramAdapter());
+        const req = createMockReq(JSON.stringify({ update_id: 1, message: { text: 'привет' } }));
+        req.url = '/webhook/path-secret?access_key=query-secret';
+        req.headers['x-telegram-bot-api-secret-token'] = 'wrong';
+        const res = createMockRes();
+
+        await bot.webhookHandle(req, res);
+
+        expect(res.statusCode).toBe(401);
+        expect(error).toHaveBeenCalled();
+        expect(JSON.stringify(error.mock.calls)).not.toMatch(/path-secret|query-secret/);
+    });
+
     it('Telegram: неверный x-telegram-bot-api-secret-token → 401, верный → обработка', async () => {
         const { bot } = createBotWithWarnings();
         bot.getAppContext().setAppConfig({

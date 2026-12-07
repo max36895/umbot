@@ -1,5 +1,12 @@
+import { lookup } from 'node:dns';
+import { ClientRequest, IncomingMessage, type IncomingHttpHeaders } from 'node:http';
+import https, { type RequestOptions } from 'node:https';
+import { Socket } from 'node:net';
+import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import { AppContext } from '../../src';
 import { downloadAttachmentFile } from '../../src/plugins';
+
+jest.mock('node:dns', () => ({ lookup: jest.fn() }));
 
 function context(): AppContext {
     const app = new AppContext();
@@ -7,11 +14,224 @@ function context(): AppContext {
     return app;
 }
 
+describe('загрузка вложений: встроенный HTTP-транспорт', () => {
+    afterEach(() => jest.restoreAllMocks());
+
+    function mockResponse(
+        status: number,
+        headers: IncomingHttpHeaders,
+        data?: Buffer,
+    ): {
+        get: jest.SpiedFunction<typeof https.get>;
+        request: ClientRequest;
+        response: IncomingMessage;
+    } {
+        const response = new IncomingMessage(new Socket());
+        response.statusCode = status;
+        response.headers = headers;
+        if (data) {
+            response.push(data);
+        }
+        response.complete = true;
+        response.push(null);
+        const request = Object.create(ClientRequest.prototype) as ClientRequest;
+        const get = jest.spyOn(https, 'get').mockImplementation((...args: unknown[]) => {
+            const callback = args[2] as (message: IncomingMessage) => void;
+            queueMicrotask(() => callback(response));
+            return request;
+        });
+        return { get, request, response };
+    }
+
+    it('сохраняет имя TLS и выполняет запрос с отдельным соединением и тайм-аутом', async () => {
+        const { get } = mockResponse(200, {}, Buffer.from('file'));
+
+        await expect(
+            downloadAttachmentFile(context(), 'https://cdn.example/file?sig=example', undefined, {
+                headers: { Range: 'bytes=0-3' },
+            }),
+        ).resolves.toEqual(Buffer.from('file'));
+
+        expect(get).toHaveBeenCalledWith(
+            new URL('https://cdn.example/file?sig=example'),
+            expect.objectContaining({
+                agent: expect.any(https.Agent),
+                lookup: expect.any(Function),
+                rejectUnauthorized: true,
+                signal: expect.any(AbortSignal),
+                servername: 'cdn.example',
+                headers: { range: 'bytes=0-3', 'accept-encoding': 'identity' },
+            }),
+            expect.any(Function),
+        );
+        expect(get.mock.calls[0]?.[1]?.agent).not.toBe(https.globalAgent);
+    });
+
+    it.each([
+        ['gzip', gzipSync],
+        ['deflate', deflateSync],
+        ['br', brotliCompressSync],
+        ['gzip, br', (data: Buffer): Buffer => brotliCompressSync(gzipSync(data))],
+    ])('декодирует Content-Encoding %s', async (encoding, compress) => {
+        const data = Buffer.from('file contents');
+        mockResponse(200, { 'content-encoding': encoding }, compress(data));
+
+        await expect(
+            downloadAttachmentFile(context(), 'https://cdn.example/file'),
+        ).resolves.toEqual(data);
+    });
+
+    it('отклоняет ответ, превышающий лимит после распаковки', async () => {
+        const data = gzipSync(Buffer.alloc(1024, 97));
+        mockResponse(200, { 'content-encoding': 'gzip' }, data);
+
+        await expect(
+            downloadAttachmentFile(context(), 'https://cdn.example/file', { maxBytes: 40 }),
+        ).resolves.toBeNull();
+    });
+
+    it('возвращает null при повреждённом сжатом теле', async () => {
+        mockResponse(200, { 'content-encoding': 'gzip' }, Buffer.from('invalid'));
+
+        await expect(
+            downloadAttachmentFile(context(), 'https://cdn.example/file'),
+        ).resolves.toBeNull();
+    });
+
+    it('отклоняет ответ со слишком длинной цепочкой распаковки', async () => {
+        const { response } = mockResponse(
+            200,
+            { 'content-encoding': 'gzip, gzip, gzip, gzip, gzip, gzip' },
+            Buffer.from('file'),
+        );
+
+        await expect(
+            downloadAttachmentFile(context(), 'https://cdn.example/file'),
+        ).resolves.toBeNull();
+        expect(response.destroyed).toBe(true);
+    });
+
+    it('закрывает сокет при попытке сменить протокол', async () => {
+        const { get, request, response } = mockResponse(101, { upgrade: 'websocket' });
+        const socket = new Socket();
+        get.mockImplementationOnce(() => {
+            queueMicrotask(() => request.emit('upgrade', response, socket, Buffer.alloc(0)));
+            return request;
+        });
+
+        await expect(
+            downloadAttachmentFile(context(), 'https://cdn.example/file'),
+        ).resolves.toBeNull();
+        expect(socket.destroyed).toBe(true);
+    });
+
+    it('не читает тело редиректа в режиме error', async () => {
+        const { get, response } = mockResponse(302, { location: '/next' }, Buffer.from('redirect'));
+
+        await expect(
+            downloadAttachmentFile(context(), 'https://cdn.example/file', undefined, {
+                redirect: 'error',
+            }),
+        ).resolves.toBeNull();
+        expect(get).toHaveBeenCalledTimes(1);
+        expect(response.destroyed).toBe(true);
+    });
+
+    it('закрывает ответ без содержимого', async () => {
+        const { response } = mockResponse(204, {});
+
+        await expect(
+            downloadAttachmentFile(context(), 'https://cdn.example/file'),
+        ).resolves.toBeNull();
+        expect(response.destroyed).toBe(true);
+    });
+});
+
 describe('загрузка вложений: границы редиректов', () => {
+    it('общий тайм-аут прерывает загрузку, пока DNS ещё не ответил', async () => {
+        const resolver = jest.mocked(lookup).mockImplementation(() => undefined);
+        try {
+            await expect(
+                downloadAttachmentFile(context(), 'http://cdn.example/file', { timeoutMs: 20 }),
+            ).resolves.toBeNull();
+            expect(resolver).toHaveBeenCalledTimes(1);
+        } finally {
+            resolver.mockReset();
+        }
+    });
+
+    it.each([
+        ['::1', true],
+        ['2606:4700:4700::1111', false],
+    ])('проверяет DNS-ответ с IPv6-адресом %s до передачи сокету', async (address, blocked) => {
+        const app = context();
+        const client = jest.fn().mockResolvedValue(new Response('file'));
+        app.httpClient = client;
+        const addresses = [
+            { address: '8.8.8.8', family: 4 },
+            { address, family: 6 },
+        ];
+        const resolver = jest.mocked(lookup).mockImplementation((...args: unknown[]) => {
+            const callback = args[2] as (error: null, addresses: object[]) => void;
+            callback(null, addresses);
+        });
+
+        const dnsDecision = jest.fn();
+        const request = Object.create(ClientRequest.prototype) as ClientRequest;
+        const get = jest.spyOn(https, 'get').mockImplementation((...args: unknown[]) => {
+            const options = args[1] as RequestOptions;
+            options.lookup?.('cdn.example', { all: true }, (error, address) => {
+                dnsDecision(error, address);
+                queueMicrotask(() => request.emit('error', error ?? new Error('Сокет замокан.')));
+            });
+            return request;
+        });
+        const globalFetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('file'));
+        try {
+            await expect(
+                downloadAttachmentFile(app, 'https://cdn.example/file'),
+            ).resolves.toBeNull();
+            expect(resolver).toHaveBeenCalledTimes(1);
+            expect(resolver).toHaveBeenCalledWith(
+                'cdn.example',
+                { all: true },
+                expect.any(Function),
+            );
+            expect(dnsDecision).toHaveBeenCalledWith(
+                blocked ? expect.any(Error) : null,
+                blocked ? '' : addresses,
+            );
+            expect(client).not.toHaveBeenCalled();
+            expect(globalFetch).not.toHaveBeenCalled();
+        } finally {
+            get.mockRestore();
+            globalFetch.mockRestore();
+            resolver.mockReset();
+        }
+    });
+
+    it('не разрешает приватный адрес через список целей редиректа', async () => {
+        const app = context();
+        const client = jest.fn().mockResolvedValue(
+            new Response(null, {
+                status: 302,
+                headers: { location: 'https://127.0.0.1/file' },
+            }),
+        );
+        app.attachmentHttpClient = client;
+
+        await expect(
+            downloadAttachmentFile(app, 'https://cdn.example/file', {
+                allowRedirectHosts: ['127.0.0.1'],
+            }),
+        ).resolves.toBeNull();
+        expect(client).toHaveBeenCalledTimes(1);
+    });
+
     it('не отдаёт fetch управление переходом на посторонний хост', async () => {
         const app = context();
         let foreignRequested = false;
-        app.httpClient = jest.fn(async (_url, init): Promise<Response> => {
+        app.attachmentHttpClient = jest.fn(async (_url, init): Promise<Response> => {
             if (init?.redirect === undefined || init.redirect === 'follow') {
                 foreignRequested = true;
                 return new Response('foreign file');
@@ -33,7 +253,7 @@ describe('загрузка вложений: границы редиректов
                 new Response(null, { status: 302, headers: { location: '/image' } }),
             )
             .mockResolvedValueOnce(new Response('file'));
-        app.httpClient = client;
+        app.attachmentHttpClient = client;
         await expect(downloadAttachmentFile(app, 'https://cdn.example/start')).resolves.toEqual(
             Buffer.from('file'),
         );
@@ -51,7 +271,7 @@ describe('загрузка вложений: границы редиректов
         const client = jest
             .fn()
             .mockResolvedValue(new Response(null, { status: 302, headers: { location } }));
-        app.httpClient = client;
+        app.attachmentHttpClient = client;
         await expect(downloadAttachmentFile(app, 'https://cdn.example/start')).resolves.toBeNull();
         expect(client).toHaveBeenCalledTimes(1);
     });
@@ -67,7 +287,7 @@ describe('загрузка вложений: границы редиректов
             .fn()
             .mockResolvedValueOnce(first)
             .mockResolvedValueOnce(new Response('file'));
-        app.httpClient = client;
+        app.attachmentHttpClient = client;
         await expect(
             downloadAttachmentFile(
                 app,
@@ -105,7 +325,7 @@ describe('загрузка вложений: границы редиректов
                     headers: { location: 'https://foreign.example/file' },
                 }),
             );
-        app.httpClient = client;
+        app.attachmentHttpClient = client;
         await expect(downloadAttachmentFile(app, 'https://cdn.example/start')).resolves.toBeNull();
         expect(client).toHaveBeenCalledTimes(2);
     });
@@ -118,7 +338,7 @@ describe('загрузка вложений: границы редиректов
                 async (): Promise<Response> =>
                     new Response(null, { status: 302, headers: { location: '/loop' } }),
             );
-        app.httpClient = client;
+        app.attachmentHttpClient = client;
         await expect(downloadAttachmentFile(app, 'https://cdn.example/start')).resolves.toBeNull();
         expect(client).toHaveBeenCalledTimes(4);
     });
@@ -128,7 +348,7 @@ describe('загрузка вложений: границы редиректов
         const client = jest
             .fn()
             .mockResolvedValue(new Response(null, { status: 302, headers: { location: '/file' } }));
-        app.httpClient = client;
+        app.attachmentHttpClient = client;
         await expect(
             downloadAttachmentFile(
                 app,
@@ -150,7 +370,7 @@ describe('загрузка вложений: границы редиректов
                 new Response(null, { status: 302, headers: { location: '/file' } }),
             )
             .mockResolvedValueOnce(new Response('file'));
-        app.httpClient = client;
+        app.attachmentHttpClient = client;
         await expect(
             downloadAttachmentFile(app, url, { allowRedirectHosts: [host] }),
         ).resolves.toEqual(Buffer.from('file'));

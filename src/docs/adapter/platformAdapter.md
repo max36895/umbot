@@ -828,8 +828,10 @@ payload к общему `IAttachment`, а сетевой запрос остав
 `IAttachmentDownloadOptions.allowRedirectHosts` задаёт разрешённые цели переходов;
 без него `downloadAttachmentFile` разрешает только исходный хост и порт, максимум
 три редиректа в пределах одного тайм-аута. Секретные URL следует загружать с
-`requestInit: { redirect: 'error' }`, как Telegram. Явный `follow` не отключает
-проверку хостов; детали — [HTTP-клиент](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/http-client#редиректы-при-загрузке-вложений).
+`requestInit: { redirect: 'error' }`, как Telegram. Встроенный транспорт проверяет
+IP-адрес назначения при установлении соединения. Пользовательский
+`AppContext.attachmentHttpClient` отвечает за собственную сетевую политику.
+[Подробности загрузки](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/http-client#редиректы-при-загрузке-вложений).
 
 ## API-фасад платформы (`createApi`)
 

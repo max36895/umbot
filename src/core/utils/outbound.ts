@@ -682,6 +682,13 @@ export class OutboundSender {
         options: IStreamingReplyOptions = {},
     ): StreamingReply {
         const destination = this.#destinationOf(destinationOrController);
+        const adapter = this.#appContext.platforms[destination.platform];
+        const turnController =
+            'platformOptions' in destinationOrController &&
+            adapter?.isVoice &&
+            typeof adapter.editMessage !== 'function'
+                ? destinationOrController
+                : undefined;
         const diagnostics = this.#appContext.diagnostics;
         diagnostics?.rememberAddress(
             destination,
@@ -689,7 +696,7 @@ export class OutboundSender {
                 ? diagnostics.host(destinationOrController)
                 : diagnostics.current,
         );
-        return new StreamingReply(this, this.#appContext, destination, options);
+        return new StreamingReply(this, this.#appContext, destination, options, turnController);
     }
 
     /**

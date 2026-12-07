@@ -210,7 +210,7 @@ describe('i18n-docs: export → import → build', () => {
 
         run('build');
         expect(readFileSync(join(root, 'i18n/en/build/docs/page.md'), 'utf8')).toBe(
-            '# Title\n\n> Machine-translated: [original](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/docs/page)\n\n' +
+            '# Title\n\n> Machine-translated: [original](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/docs/page)\n\n' +
                 'See [below](#section-two).\n\n```ts\nbot.start();\n```\n\n## Section two\n\nText.\n',
         );
     });

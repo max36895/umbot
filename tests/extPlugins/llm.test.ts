@@ -288,6 +288,51 @@ describe('createLlmConnector', () => {
         expect(calls).toBe(1);
     });
 
+    it('возвращает последний отказ после исчерпания попыток провайдера', async () => {
+        const first = new LlmError('первая попытка', { kind: 'rate_limit', retryable: true });
+        const last = new LlmError('последняя попытка', { kind: 'rate_limit', retryable: true });
+        const complete = jest.fn().mockRejectedValueOnce(first).mockRejectedValueOnce(last);
+        const { bot, tempDir, error } = setup({ complete });
+        try {
+            await bot.run(T_ALISA, getContent());
+
+            expect(error()).toBe(last);
+            expect(complete).toHaveBeenCalledTimes(2);
+        } finally {
+            await bot.close();
+            await removeTestDir(tempDir);
+        }
+    });
+
+    it('отмена во время ожидания retry не запускает повторный запрос', async () => {
+        jest.useFakeTimers();
+        try {
+            const complete = jest
+                .fn()
+                .mockRejectedValue(
+                    new LlmError('первая попытка', { kind: 'rate_limit', retryable: true }),
+                );
+            const llm = createLlmConnector({
+                provider: { complete },
+                timeoutMs: 2000,
+                retry: { attempts: 2, baseDelayMs: 500, maxDelayMs: 500 },
+            });
+            const abort = new AbortController();
+            const result = llm.complete([{ role: 'user', content: 'Вопрос' }], {
+                signal: abort.signal,
+            });
+            const rejected = expect(result).rejects.toMatchObject({ kind: 'aborted' });
+            await jest.advanceTimersByTimeAsync(1);
+            abort.abort();
+            await rejected;
+            await jest.advanceTimersByTimeAsync(1000);
+
+            expect(complete).toHaveBeenCalledTimes(1);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
     it('не принимает malformed tool calls', async () => {
         const provider: ILlmProvider = {
             complete: async () => ({ text: '', toolCalls: 'bad' }) as unknown as ILlmResponse,
