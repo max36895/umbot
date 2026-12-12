@@ -1,20 +1,24 @@
 /**
  * Conformance kit для адаптеров платформ: повторяемый offline-набор сценариев,
  * который автор адаптера (встроенного или внешнего пакета) прогоняет против
- * своего адаптера без патча ядра и без сети. Сценарии покрывают контракт
- * обработки: обнаружение платформы, подпись, приватный/групповой запрос,
- * служебные события, дедупликация повторов, batch-конверт, unsupported UI
- * и дрейн при close(). Внешний smoke против живого API платформы остаётся
- * за адаптером (live-test).
+ * своего адаптера без патча ядра. Сценарии покрывают контракт обработки:
+ * обнаружение платформы, подпись, приватный/групповой запрос, служебные события,
+ * дедупликацию повторов, batch-конверт, режимы очереди при ack-дедлайне,
+ * отказ неподдерживаемого UI и завершение при close(); полный список — `TConformanceScenario`.
+ * Внешний smoke против живого API платформы остаётся за адаптером (live-test).
  *
- * Сценарии исполняются через `bot.webhookHandle` с внутренними моками
- * HTTP — kit не зависит от окружения тест-раннера вызывающего.
+ * Большинство сценариев идёт через `bot.webhookHandle` с внутренними моками
+ * HTTP; отдельные проверяют `handleIngress`, `bot.run` и `bot.editMessage`.
+ * Kit сам не делает сетевых вызовов, но адаптер может: вызовы внутри `init`,
+ * разбора и `getLocalStorage` (SmartApp читает хранилище по HTTP) нужно замокать.
+ * От окружения тест-раннера kit не зависит.
  *
  * @example
  * ```ts
  * // В тестах пакета адаптера (Jest):
  * import { runAdapterConformance } from 'umbot/test';
  *
+ * // MyAdapter — адаптер вашей платформы
  * it('адаптер проходит conformance kit', async () => {
  *     const report = await runAdapterConformance({
  *         adapter: new MyAdapter('token'),
@@ -68,8 +72,26 @@ export interface IAdapterConformanceFixtures {
     batch?: { envelope: IConformanceRequest; eventCount: number };
 }
 
-/** Сценарии kit'а. По умолчанию выполняются все применимые.
- * @example const scenario: TConformanceScenario = 'private-text';
+/**
+ * Сценарии kit'а. По умолчанию выполняются все применимые.
+ *
+ * - `platform-detection`, `signature` — распознавание платформы и проверка подписи;
+ * - `private-text`, `group-chat`, `service-events` — приватный текст, группа и служебные события;
+ * - `duplicate-delivery`, `duplicate-in-flight`, `duplicate-takeover` — повторы доставки
+ *   (нужен `getDeliveryId`);
+ * - `batch`, `batch-retry`, `batch-order`, `shutdown-batch` — конверты событий
+ *   (нужен `splitDelivery`);
+ * - `ack-queue-modes`, `unsupported-ui`, `shutdown-drain` — режимы очереди при ack-дедлайне,
+ *   отказ `editMessage` и завершение при `close()`.
+ *
+ * Сценарий в `skipped` означает неприменимость или отсутствие фикстуры/возможности;
+ * причину смотрите в `IConformanceReport.skipped`. Подробное описание проверок —
+ * `src/docs/testing.md`, «Conformance kit внешнего адаптера».
+ *
+ * @example
+ * ```ts
+ * const scenarios: TConformanceScenario[] = ['platform-detection', 'private-text'];
+ * ```
  */
 export type TConformanceScenario =
     | 'platform-detection'
@@ -106,16 +128,23 @@ export interface IAdapterConformanceSuite<TQuery = unknown> {
  * @example const capabilities: IAdapterCapabilities = report.capabilities;
  */
 export interface IAdapterCapabilities {
+    /** Имя платформы адаптера */
     platformName: string;
+    /** true — голосовая платформа с ограниченным сроком ответа */
     isVoice: boolean;
-    /** Исходящий лимит сообщений (rate limit) */
+    /** Лимит входящих запросов/с для `rateLimiter()`; `null` — не задан */
     limit: number | null;
+    /** Адаптер заявляет механизм проверки подписи вебхука */
     signatureSupported: boolean;
+    /** Проверка подписи включена текущей конфигурацией (секрет задан) */
     signatureCheckEnabled: boolean;
+    /** Адаптер реализует `handleIngress` (собственный разбор HTTP-входа) */
     hasHandleIngress: boolean;
+    /** Адаптер реализует `splitDelivery` (batch-конверты) */
     hasSplitDelivery: boolean;
+    /** Адаптер реализует `getDeliveryId` — доступна дедупликация доставок */
     hasDeliveryId: boolean;
-    /** Протокольный ack-дедлайн или null */
+    /** Протокольный ack-дедлайн, мс; `null` — не задан */
     ackDeadline: number | null;
     /** Типы событий, которые адаптер заявляет поддержкой */
     supportedEvents: readonly string[] | null;
@@ -125,6 +154,7 @@ export interface IAdapterCapabilities {
  * @example const report: IConformanceReport = await runAdapterConformance(suite);
  */
 export interface IConformanceReport {
+    /** Имя платформы проверенного адаптера */
     adapter: string;
     /** Успешные сценарии */
     passed: TConformanceScenario[];

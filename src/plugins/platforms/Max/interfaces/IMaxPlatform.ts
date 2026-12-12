@@ -1,4 +1,9 @@
 /**
+ * Интерфейсы MAX Bot API: отправитель, сообщение, вложения, кнопки и запросы.
+ * @see https://dev.max.ru/docs-api
+ */
+
+/**
  * Интерфейс, описывающий отправителя сообщения в Max App.
  */
 export interface IMaxSender {

@@ -1,20 +1,12 @@
 /**
  * Контекст приложения: конфигурация, токены, реестры, логгер и метрики.
- * Создаётся фреймворком внутри Bot; напрямую не инстанцируется — доступ
- * через `bot.getAppContext()`.
+ * Обычно создаётся фреймворком внутри Bot; доступ к рабочему экземпляру —
+ * через `bot.getAppContext()`. Публичный конструктор позволяет создать
+ * контекст в тестах и собственных интеграциях без `Bot`.
  *
- * Предоставляет функциональность для:
- * - Управления конфигурацией приложения
- * - Работы с базой данных
- * - Обработки команд и интентов
- * - Логирования и сохранения данных
- *
- * Основные возможности:
- * - Поддержка множества платформ (Алиса, Маруся, SmartApp, Telegram, Viber, VK, MAX)
- * - Гибкая система конфигурации
- * - Управление командами и интентами
- * - Работа с базой данных
- * - Логирование и отладка
+ * Здесь живёт всё, что нужно приложению: настройки самого приложения и платформ,
+ * подключённые плагины, база данных, логгер и метрики. Контекст общий для
+ * всех запросов, поэтому настройки задают до первого запроса, а не во время обработки.
  *
  * @example
  * ```ts
@@ -68,7 +60,7 @@ import {
 } from './interfaces/IAppContext';
 
 import { CommandReg, ICommandParam, IGroupData, IStepParam } from './utils/CommandReg';
-import { DELIVERY_CACHE_SIZE } from './utils/DeliveryDedup';
+import { DELIVERY_CACHE_SIZE, DELIVERY_RESPONSE_BUDGET_DEFAULT } from './utils/DeliveryDedup';
 import { escapeLogText } from './utils/logText';
 import { DEFAULT_SHUTDOWN_TIMEOUT_MS } from './utils/ShutdownSignals';
 import { IEnvConfig, loadEnvFile } from '../utils/EnvConfig';
@@ -209,8 +201,9 @@ function getDefaultAppMode(): TAppMode {
 }
 
 /**
- * Внутренний класс для хранения состояния и конфигурации приложения.
- * Используется внутри Bot для хранения состояния и конфигурации
+ * Контекст приложения: конфигурация, реестры, логгер, БД и диагностика.
+ * Создаётся Bot и доступен через `bot.getAppContext()`; отдельный экземпляр
+ * может использоваться в тестах или собственной интеграции без `Bot`.
  *
  * @remarks
  * Разработчикам обычно НЕ нужно создавать экземпляры этого класса напрямую.
@@ -228,10 +221,14 @@ function getDefaultAppMode(): TAppMode {
  *
  * @example
  * ```ts
+ * import { Bot } from 'umbot';
+ *
  * // AppContext создаётся самим Bot:
  * const bot = new Bot();
  * const appContext = bot.getAppContext(); // если нужен прямой доступ
  * ```
+ *
+ * @group Основное
  */
 export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
     #commandGuards: CommandGuards | null = null;
@@ -275,16 +272,19 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
     }
 
     /**
-     * Список подключенных платформ
+     * Реестр подключённых платформ: ключ — `platformName`, значение — адаптер.
+     * Заполняется `bot.use()` и `init()` адаптера; вручную не редактируется.
      */
     platforms: IPlatform<TQuery> = {};
 
     /**
-     * Список подключенных плагинов
+     * Реестр слотов плагинов (`i18n`, `nlu`, `regExp` и произвольные).
+     * Заполняется плагинами в `init()`; см. {@link TAppPlugin}.
      */
     plugins: TAppPlugin = {};
     /**
-     * Информация по подключению к базе данных.
+     * Подключение к БД: активный адаптер, данные подключения и флаг успешного
+     * `connect()`. Пустой объект — база не подключена.
      */
     database: {
         /**
@@ -410,19 +410,29 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
     #usedMetricCache: boolean = false;
 
     /**
-     * Конфигурация приложения
+     * Текущая конфигурация приложения.
+     *
+     * Заполнена значениями по умолчанию (`IAppConfig`); `memorySession`,
+     * `turnConcurrency`, `conversationKey` и `diagnostics` остаются `undefined`,
+     * пока их не задать. Изменяйте через `setAppConfig()`, чтобы обновились
+     * токены, env и диагностика; `tokens` содержит секреты — не сериализуйте
+     * объект целиком.
+     *
+     * Подробнее — `src/docs/configuration.md`.
      */
     public appConfig: Required<
         Omit<IAppConfig, 'memorySession' | 'turnConcurrency' | 'conversationKey' | 'diagnostics'>
     > &
         Pick<IAppConfig, 'memorySession' | 'turnConcurrency' | 'conversationKey' | 'diagnostics'> =
         {
-            // 0 — deadline-подтверждение вебхука невозможно (поведение прежних версий)
+            // 0 — deadline-подтверждение вебхука отключено
             webhookAckTimeout: 0,
             shutdownTimeoutMs: DEFAULT_SHUTDOWN_TIMEOUT_MS,
             // 10 000 — окно дедупликации не меньше минуты примерно до 165 запросов/с
             deliveryDedupSize: DELIVERY_CACHE_SIZE,
-            // 'text' — человекочитаемый вывод прежних версий; 'json' — для агрегаторов
+            // 16 МиБ — ответы с содержимым для повторов; 0 отключает их сохранение
+            deliveryDedupResponseBytes: DELIVERY_RESPONSE_BUDGET_DEFAULT,
+            // 'text' — человекочитаемый вывод; 'json' — для агрегаторов
             logFormat: 'text',
             // 5000 — асинхронный NLU не должен держать turn дольше; 0 отключает таймаут
             nluTimeoutMs: 5000,
@@ -467,20 +477,15 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      * - использовать альтернативные HTTP-библиотеки.
      * @example
      * ```ts
+     * import { Bot } from 'umbot';
+     *
      * const bot = new Bot();
-     * const ctx = bot.getAppContext();
-     * ctx.httpClient = async (url, options) => {
-     *   // добавляем таймаут 5 сек
-     *   const controller = new AbortController();
-     *   const id = setTimeout(() => controller.abort(), 5000);
-     *   try {
-     *     const res = await fetch(url, { ...options, signal: controller.signal });
-     *     clearTimeout(id);
-     *     return res;
-     *   } catch (e) {
-     *     clearTimeout(id);
-     *     throw e;
-     *   }
+     * const appContext = bot.getAppContext();
+     * appContext.httpClient = async (input, init) => {
+     *   // Свой предел транспорта; входящий signal несёт бюджет Request и отмену.
+     *   const timeout = AbortSignal.timeout(5000);
+     *   const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+     *   return fetch(input, { ...init, signal });
      * };
      * ```
      */
@@ -493,6 +498,8 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      *
      * @example
      * ```ts
+     * import { Bot, type THttpClient } from 'umbot';
+     *
      * declare const trustedEgress: THttpClient;
      * const context = new Bot().getAppContext();
      * context.attachmentHttpClient = trustedEgress;
@@ -517,8 +524,10 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      *
      * @example
      * ```ts
+     * import { Bot } from 'umbot';
      * import { requestId } from 'umbot/middleware';
      *
+     * const bot = new Bot();
      * bot.use(requestId());
      * // после обработки запроса:
      * console.log(bot.getAppContext().lastRequestId); // '3f8c...-...'
@@ -533,8 +542,8 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      * @example
      * ```ts
      * // NODE_ENV=production node dist/index.js
-     * const ctx = new AppContext();
-     * ctx.appMode; // 'strict_prod'
+     * const appContext = new AppContext();
+     * appContext.appMode; // 'strict_prod'
      * ```
      */
     public constructor() {
@@ -542,13 +551,20 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
     }
 
     /**
-     * Закрывает все подключения, для корректного завершения работы приложения
+     * Сбрасывает буфер логов и закрывает DB-адаптер контекста.
      *
-     * @returns {Promise<void>} Завершается, когда все подключения закрыты и логи сохранены
+     * Платформы, плагины, очередь и провайдеры координации не останавливает:
+     * полное завершение выполняет `bot.close()`, который вызывает этот метод
+     * последним. Напрямую вызывайте, только если контекст используется без `Bot`.
+     *
+     * @returns {Promise<void>} Завершается после записи логов и `destroy()` DB-адаптера
      *
      * @example
      * ```ts
-     * await bot.getAppContext().close(); // при завершении работы приложения
+     * import { Bot } from 'umbot';
+     *
+     * const appContext = new Bot().getAppContext();
+     * await appContext.close(); // сохраняет буфер логов и закрывает DB-адаптер
      * ```
      */
     public async close(): Promise<void> {
@@ -772,13 +788,28 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
     }
 
     /**
-     * Устанавливает конфигурацию приложения
+     * Устанавливает конфигурацию приложения.
+     *
+     * Частичное обновление: переданные поля заменяют текущие, `tokens` и
+     * `diagnostics` объединяются по ключам. При заданном `env` токены и настройки
+     * БД подхватываются из файла или `process.env`; диагностика пересоздаётся
+     * по флагу `enabled`.
+     *
+     * Лимиты дедупликации читаются при первом использовании (`deliveryDedupSize` —
+     * при первой доставке, `deliveryDedupResponseBytes` — при первом ответе
+     * с содержимым), поэтому задавайте их до первого запроса. Неверное значение
+     * лимита не бросает исключение: подсистема берёт значение по умолчанию
+     * и пишет предупреждение.
+     *
      * @param {Partial<IAppConfig>} config - Пользовательская конфигурация
      * @returns {void}
      *
      * @example
      * ```ts
-     * ctx.setAppConfig({ error_log: './logs', json: './data' });
+     * import { Bot } from 'umbot';
+     *
+     * const appContext = new Bot().getAppContext();
+     * appContext.setAppConfig({ error_log: './logs', json: './data' });
      * ```
      */
     public setAppConfig(config: Partial<IAppConfig>): void {
@@ -834,13 +865,19 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
     }
 
     /**
-     * Устанавливает параметры приложения
+     * Устанавливает параметры приложения.
+     *
+     * Частичное обновление: недостающие поля остаются прежними. Интенты
+     * копируются, а при `is_pattern: true` проверяются на ReDoS: в `strict_prod`
+     * небезопасные слоты отбрасываются, интент без слотов удаляется
+     * (см. {@link IAppParam.intents}).
+     *
      * @param {Partial<IAppParam>} params - Пользовательские параметры; недостающие поля остаются прежними
      * @returns {void}
      *
      * @example
      * ```ts
-     * ctx.setPlatformParams({ welcome_text: 'Привет!', help_text: 'Список команд…' });
+     * appContext.setPlatformParams({ welcome_text: 'Привет!', help_text: 'Список команд…' });
      * ```
      */
     public setPlatformParams(params: Partial<IAppParam>): void {
@@ -872,13 +909,19 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
     }
 
     /**
-     * Позволяет установить свою реализацию для логирования
-     * @param {ILogger | null} logger - Экземпляр логгера или null для отключения
+     * Позволяет установить свою реализацию для логирования.
+     *
+     * `null` не отключает логирование: кастомный логгер снимается, и снова
+     * работает встроенный (консоль и файлы в `logs/`).
+     * @param {ILogger | null} logger - Логгер или null, чтобы вернуться к встроенному
      * @returns {void}
      *
      * @example
      * ```ts
-     * ctx.setLogger({ error: (msg, meta) => console.error(msg, meta) });
+     * import { Bot } from 'umbot';
+     *
+     * const appContext = new Bot().getAppContext();
+     * appContext.setLogger({ error: (msg, meta) => console.error(msg, meta) });
      * ```
      */
     public setLogger(logger: ILogger | null): void {
@@ -892,7 +935,7 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
     /**
      * Логирование информации
      *
-     * ⚠️ **Секреты не маскируются.** В отличие от {@link logError} / {@link logWarn} /
+     * **Секреты не маскируются.** В отличие от {@link logError} / {@link logWarn} /
      * {@link logMetric}, этот метод НЕ прогоняет аргументы через конвейер
      * маскирования — они уходят в логгер как есть. Предназначен для
      * операционных сообщений (статус сервера, метрики старта). Никогда не
@@ -903,8 +946,8 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      *
      * @example
      * ```ts
-     * ctx.log('Запрос обработан за', 42, 'мс');
-     * ctx.log({ userId: '123', command: 'start' });
+     * appContext.log('Запрос обработан за', 42, 'мс');
+     * appContext.log({ userId: '123', command: 'start' });
      * ```
      */
     public log(...args: unknown[]): void {
@@ -927,13 +970,18 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
     }
 
     /**
-     * Логирование ошибки
+     * Логирование ошибки.
+     *
+     * Текст и метаданные маскируются от секретов (если у логгера не задано
+     * `maskSecrets: false`); запись буферизуется для `error.log`, а без своего
+     * логгера вне `dev` дополнительно выводится в stderr.
+     *
      * @param {string} str - Текст ошибки
      * @param {Record<string, unknown>} [meta] - Дополнительные метаданные
      *
      * @example
      * ```ts
-     * ctx.logError('Ошибка подключения к БД', { host: 'localhost', error: err.message });
+     * appContext.logError('Ошибка подключения к БД', { host: 'localhost', error: err.message });
      * ```
      */
     public logError(str: string, meta?: Record<string, unknown>): void {
@@ -994,8 +1042,8 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      *
      * @example
      * ```ts
-     * if (ctx.usedMetric) {
-     *   ctx.logMetric('GET_COMMAND', 0.42, { platform: 'alisa' });
+     * if (appContext.usedMetric) {
+     *   appContext.logMetric('GET_COMMAND', 0.42, { platform: 'alisa' });
      * }
      * ```
      */
@@ -1017,8 +1065,8 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      *
      * @example
      * ```ts
-     * ctx.logMetric('GET_COMMAND', 0.42, { platform: 'alisa', command: 'weather' });
-     * ctx.logMetric('DB_SELECT', 12.5, { table: 'UsersData' });
+     * appContext.logMetric('GET_COMMAND', 0.42, { platform: 'alisa', command: 'weather' });
+     * appContext.logMetric('DB_SELECT', 12.5, { table: 'UsersData' });
      * ```
      */
     public logMetric(name: string, value: unknown, label: Record<string, unknown>): void {
@@ -1144,8 +1192,8 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      *
      * @example
      * ```ts
-     * ctx.logWarn('Текст обрезан до 1024 символов', { original: longText, truncated: shortText });
-     * ctx.logWarn('Вебхук принимает запросы без проверки подписи', undefined, { stderr: true });
+     * appContext.logWarn('Текст обрезан до 1024 символов', { original: longText, truncated: shortText });
+     * appContext.logWarn('Вебхук принимает запросы без проверки подписи', undefined, { stderr: true });
      * ```
      */
     public logWarn(
@@ -1225,7 +1273,7 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      *
      * @example
      * ```ts
-     * const saved = await ctx.saveFileData('config.json', { key: 'value' });
+     * const saved = await appContext.saveFileData('config.json', { key: 'value' });
      * if (saved) console.log('Данные сохранены');
      * ```
      */

@@ -52,5 +52,5 @@ npm run concurrency
 - метрики `umbot_turn_queue_wait_ms` и `umbot_turn_queue_dropped` пишутся, только когда
   очередь действительно занята.
 
-Подробности — GUIDE, «Ключ состояния — разговор, а не только пользователь» и
-«Политики конкурентности turn'ов»; конфигурация — `src/docs/configuration.md`.
+Подробности — GUIDE, «Ключ разговора»; конфигурация очереди — `src/docs/configuration.md`,
+раздел `turnConcurrency`.

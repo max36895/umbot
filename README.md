@@ -3,8 +3,7 @@
 **English** | [Русский](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/README.ru)
 
 A TypeScript framework for chatbots and voice skills. Write your conversation logic once and connect it to
-Telegram, VK, MAX, Viber, Yandex Alice, or Sber Salute through adapters. You can also use it with a single platform
-to keep conversation logic separate from its API.
+Telegram, VK, MAX, Viber, Yandex Alice, or Sber Salute through adapters.
 
 [![npm version](https://badge.fury.io/js/umbot.svg)](https://www.npmjs.com/package/umbot)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
@@ -14,66 +13,37 @@ to keep conversation logic separate from its API.
 [Examples](https://github.com/max36895/umbot/tree/main/examples) ·
 [Issues](https://github.com/max36895/umbot/issues)
 
-For debugging and monitoring, we recommend explicitly enabling [request diagnostics](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/diagnostics).
-Diagnostics are disabled by default, including dev: `bot.setAppConfig({ diagnostics: { enabled: true, trace: false } })`.
-`onError`, `onSlowRequest`, and `onDiagnostic` provide request context; subscribing does not enable collection.
-
-Optional message history and an LLM connector live in a separate entry point, `umbot/extPlugins`:
-`createMessageHistory` and `createLlmConnector` are opt-in and add no dependencies.
-
 ## Quick start
 
-Use **Node.js 20.20.2 or later** for the examples below — the same floor as the framework's `engines`.
+### 1. Try the local simulation
 
-### 1. Get a reply without a token
-
-Try the conversation logic locally first. No Telegram account, bot token, or server is needed:
+With Node.js 20.20.2 or later, paste the entire block into a terminal in an empty directory.
+This runs a local Telegram simulation without an account, token, or server.
 
 ```bash
-mkdir umbot-quickstart
-cd umbot-quickstart
 npm init -y
 npm install umbot
-```
-
-Create `try.cjs` in this folder:
-
-```js
+node -e "
 const { BotTest } = require('umbot/test');
 const { TelegramAdapter } = require('umbot/plugins');
 
 const bot = new BotTest().use(new TelegramAdapter());
-
 bot.addCommand('hello', ['hello'], (_, ctx) => {
     ctx.text = 'Hello from umbot!';
     console.log(ctx.text);
 });
 
 bot.simulate('hello', { userId: '12345' })
-    .then(() => bot.close())
-    .catch(() => {
-        console.error('Could not run the offline example.');
+    .finally(() => bot.close())
+    .catch((error) => {
+        console.error(error);
         process.exitCode = 1;
     });
+"
 ```
 
-Run it:
-
-```bash
-node try.cjs
-```
-
-Expected output:
-
-```text
-Hello from umbot!
-```
-
-`BotTest` simulates an incoming Telegram message and runs your handler without calling Telegram.
-The handler prints its reply to the terminal so you can see the result immediately.
-This example uses JavaScript so you can try it without a TypeScript build step. The same handler works in the
-TypeScript bot below. See [local testing](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/testing)
-for interactive console testing and automated tests.
+The last line is `Hello from umbot!`. The simulator gives your handler a Telegram message and
+prints the reply set by the handler. To see the same flow in Telegram, continue with the TypeScript project below.
 
 ### 2. Run your bot in Telegram
 
@@ -82,7 +52,7 @@ for interactive console testing and automated tests.
 `my_umbot_echo_bot`. BotFather sends you a token and a link to your new bot. Keep both for the next steps.
 The token controls your bot; treat it like a password. See the [official Telegram tutorial](https://core.telegram.org/bots/tutorial#obtain-your-bot-token).
 
-**Generate a TypeScript project.** Open a terminal in the parent folder where you want to create it:
+**Generate a TypeScript project.** With Node.js 24 or later, open a terminal in the parent folder where you want to create the project.
 
 ```bash
 npx umbot create echo
@@ -105,9 +75,7 @@ Keep `.env` out of version control; the generated `.gitignore` already excludes 
 import { Bot } from 'umbot';
 import { TelegramAdapter } from 'umbot/plugins';
 
-const bot = new Bot()
-    .setAppConfig({ env: './.env' })
-    .use(new TelegramAdapter(process.env.TELEGRAM_TOKEN));
+const bot = new Bot().setAppConfig({ env: './.env' }).use(new TelegramAdapter());
 
 bot.addCommand('hello', ['/start', 'hello'], (_, ctx) => {
     ctx.text = 'Hello! Send me a message and I will repeat it.';
@@ -123,7 +91,7 @@ bot.startPolling().catch(() => {
 });
 ```
 
-`setAppConfig` loads `.env` before the adapter reads the token. This example uses command callbacks;
+`setAppConfig` reads `TELEGRAM_TOKEN` from `.env` into the bot configuration. The adapter uses that configuration. This example uses command callbacks;
 the generated controller files can stay in place. For larger bots, you can use controller classes instead.
 
 **Build and run** from the `echo` project root:
@@ -197,11 +165,16 @@ only when you need them.
 | :----------------------------------------------------------------------- | :----------------------------------------------------------------------------- |
 | [umbot-knex-adapter](https://github.com/max36895/umbot-knex-adapter)     | Relational databases through Knex.js: PostgreSQL, MySQL/MariaDB, SQLite, MSSQL |
 | [umbot-ydb-adapter](https://github.com/max36895/umbot-ydb-adapter)       | Yandex Database storage for skills and bots, including Yandex Cloud Functions  |
+| [umbot-redis-adapter](https://github.com/max36895/umbot-redis-adapter)   | Redis: shared user state and media tokens for multi-instance bots              |
 | [umbot-wechat-adapter](https://github.com/max36895/umbot-wechat-adapter) | WeChat Official Account (Weixin)                                               |
+| [umbot-slack-adapter](https://github.com/max36895/umbot-slack-adapter)   | Slack adapter                                                                  |
 
 The full registry — versions, umbot compatibility, conformance status and the process for adding a package — is in the
 [ecosystem and plugin registry](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/ecosystem).
-A Slack adapter is in development and is not published yet.
+The Slack and Redis adapters are ready and will be published together with umbot 3.2.0. Coordination between replicas is provided by separate
+packages as well: [umbot-redis-coordination](https://github.com/max36895/umbot-redis-coordination) (Redis) and
+[umbot-db-coordination](https://github.com/max36895/umbot-db-coordination) (PostgreSQL/MySQL/MariaDB/SQLite via
+Knex); both are being prepared for publication with umbot 3.2.0.
 
 ```bash
 npm install umbot umbot-knex-adapter knex pg

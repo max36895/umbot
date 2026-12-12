@@ -578,7 +578,7 @@ class MessageHistory implements IMessageHistory {
      * Очередь гарантирует порядок записей одного разговора; ошибка store
      * логируется и не прерывает следующие записи. Число незавершённых записей
      * ограничено `maxPendingWrites` — при перегрузке запись отбрасывается
-     * с предупреждением, память не растёт.
+     * с ошибкой в журнале (не чаще раза в минуту), память не растёт.
      *
      * @param scope Область истории
      * @param action Действие записи
@@ -1027,6 +1027,10 @@ class MessageHistory implements IMessageHistory {
  *
  * @example
  * ```ts
+ * import { Bot } from 'umbot';
+ * import { createMessageHistory } from 'umbot/extPlugins';
+ *
+ * const bot = new Bot();
  * const history = createMessageHistory({ maxMessages: 100 });
  * bot.use(history.plugin);
  *

@@ -2,8 +2,10 @@
  * Контракты LLM-коннектора `extPlugins/llm`.
  *
  * Ядро и пакет не зависят от AI SDK: провайдер — тонкий адаптер к OpenAI,
- * Anthropic, YandexGPT или локальной модели. Коннектор отвечает за историю,
- * бюджет времени/итераций, отмену, retry и идемпотентность tool-вызовов.
+ * Anthropic, YandexGPT или локальной модели. Коннектор собирает контекст из
+ * переданной истории, ведёт бюджет времени/итераций, отмену и повторы.
+ * Повтор инструмента с теми же аргументами кэшируется только в пределах
+ * одного reply; идемпотентность побочного эффекта обеспечивает сам инструмент.
  *
  * @module extPlugins/llm/types
  * @group Дополнительные плагины
@@ -107,17 +109,30 @@ export interface ILlmRequest {
  *
  * @example
  * ```ts
- * const provider: ILlmProvider = {
- *     async complete(request) {
- *         const res = await fetch(LLM_URL, {
- *             method: 'POST',
- *             signal: request.signal,
- *             body: JSON.stringify({ messages: request.messages }),
- *         });
- *         const data = (await res.json()) as { text?: string };
- *         return { text: data.text ?? '' };
- *     },
- * };
+ * import { BotPlatformError } from 'umbot';
+ * import type { ILlmProvider } from 'umbot/extPlugins';
+ *
+ * function createProvider(url: string): ILlmProvider {
+ *     return {
+ *         async complete({ messages, signal }) {
+ *             const res = await fetch(url, {
+ *                 method: 'POST',
+ *                 headers: { 'content-type': 'application/json' },
+ *                 signal,
+ *                 body: JSON.stringify({ messages }),
+ *             });
+ *             if (!res.ok) {
+ *                 // 429 и 5xx коннектор повторит, 4xx — нет.
+ *                 throw new BotPlatformError('LLM-сервис отклонил запрос.', {
+ *                     kind: res.status === 429 ? 'rate_limit' : res.status >= 500 ? 'server' : 'bad_request',
+ *                     nativeCode: res.status,
+ *                 });
+ *             }
+ *             const data = (await res.json()) as { text?: string };
+ *             return { text: data.text ?? '' };
+ *         },
+ *     };
+ * }
  * ```
  *
  * @group Дополнительные плагины
@@ -239,9 +254,17 @@ export interface ILlmConnectorOptions {
     readonly provider: ILlmProvider;
     /** История сообщений (`createMessageHistory`); без неё контекст строится из текущего ввода. */
     readonly history?: IMessageHistory;
-    /** Сколько последних сообщений истории брать; по умолчанию 20. */
+    /**
+     * Сколько последних записей истории запрашивать; по умолчанию 20.
+     * Tool-записи и записи с пустым текстом в контекст не попадают, поэтому
+     * сообщений у модели может быть меньше; `0` и некорректные значения дают 20.
+     */
     readonly historyLimit?: number;
-    /** Предел символов контекста; по умолчанию 12000. */
+    /**
+     * Мягкий предел суммы `content` сообщений; по умолчанию 12000.
+     * Удаляются самые старые сообщения до последнего ввода; system и последний
+     * ввод сохраняются, поэтому контекст может оказаться длиннее лимита.
+     */
     readonly maxHistoryChars?: number;
     /** Системная инструкция или функция от контроллера. */
     readonly system?: string | ((controller: BotController) => string);
@@ -251,13 +274,20 @@ export interface ILlmConnectorOptions {
     readonly maxIterations?: number;
     /** Максимум tool-вызовов за один reply; по умолчанию 8. */
     readonly maxToolCalls?: number;
-    /** Общий дедлайн reply, мс; по умолчанию 30000. */
+    /**
+     * Общий дедлайн `reply` и `complete`, мс; по умолчанию 30000.
+     * `0` снимает дедлайн: зависший провайдер держит запрос, пока его не оборвёт платформа.
+     */
     readonly timeoutMs?: number;
     /** Лимит выходных токенов, передаётся провайдеру. */
     readonly maxOutputTokens?: number;
     /** Максимум символов результата инструмента; по умолчанию 8000. */
     readonly maxToolResultChars?: number;
-    /** Ошибка инструмента: вернуть модели (`result`) или прервать (`throw`); по умолчанию `result`. */
+    /**
+     * Ошибка `execute`: вернуть модели (`result`) или прервать `reply` (`throw`);
+     * по умолчанию `result`. Неизвестное имя инструмента всегда возвращается модели
+     * ошибкой, а отмена по дедлайну прерывает `reply` при любой настройке.
+     */
     readonly toolError?: 'result' | 'throw';
     /** Повторы запросов провайдера при rate limit/сетевых сбоях. */
     readonly retry?: ILlmRetryOptions;
@@ -265,7 +295,12 @@ export interface ILlmConnectorOptions {
     readonly typing?: boolean;
     /** Интервал обновления «печатает», мс; по умолчанию 4000. */
     readonly typingIntervalMs?: number;
-    /** Записывать tool-сообщения в историю; по умолчанию `false`. */
+    /**
+     * Записывать tool-сообщения в историю; по умолчанию `false`.
+     * Запись ждётся в общем дедлайне `timeoutMs`: если `IMessageHistory.append`
+     * не уложится в него или отклонит промис, `reply` завершится ошибкой,
+     * хотя текст модели уже получен.
+     */
     readonly recordToolMessages?: boolean;
 }
 
@@ -293,6 +328,9 @@ export interface ILlmConnector {
      * @param input Ввод пользователя; по умолчанию `originalUserCommand`/`userCommand`
      * @param options Внешняя отмена
      * @returns Текст финального ответа модели
+     * @throws {@link LlmError} Ошибка коннектора (input/timeout/aborted/rate_limit/provider/invalid_response/budget/tool)
+     * @throws Ошибка `IMessageHistory` без обёртки, если `latest`/`append` отклонили промис
+     *   или плагин истории не подключён через `bot.use(history.plugin)`
      */
     reply(
         controller: BotController,

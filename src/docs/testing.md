@@ -1,490 +1,659 @@
 # Тестирование проекта
 
-## Тестирование на сервере
+Приложение можно проверить до публикации: отправить реплику, посмотреть ответ, пройти форму и
+повторить сценарий с несколькими пользователями — без сервера, реальных токенов и публикации
+приложения. `umbot/test` проводит запрос по тому же пути, что и рабочий вебхук: адаптер разбирает
+данные платформы, диспетчер ищет команду, контроллер сохраняет `userData`. Поэтому локальная
+проверка находит ошибки в командах, состоянии и адаптерах до того, как их увидит пользователь.
+`BotTest` — наследник `Bot` с методами локального запуска, поэтому `use()`, `addCommand()` и
+`setAppConfig()` в тесте настраиваются так же, как в приложении.
 
-Перейти в [консоль разработчика](https://dialogs.yandex.ru/developer) и открыть вкладку тестирования.
-Это актуально для Алисы. Для других платформ ссылка вставляется в соответствующую консоль разработчика.
+Инструменты решают разные задачи и дополняют друг друга. `BotTest.test()` открывает диалог в
+терминале — это самый быстрый способ убедиться, что команда вызывается и адаптер отвечает.
+`BotTest.simulate()` выполняет один запрос из кода и подходит для Jest: он сам собирает запрос в
+формате платформы. `replayConversation()` воспроизводит последовательность настоящих вебхуков, когда
+важны несколько акторов, чатов и повторы доставки. `runAdapterConformance()` проверяет контракт
+платформенного адаптера. Доставку в реальном мессенджере и внешний вид ответа проверяйте отдельно,
+в консоли разработчика платформы (например, в
+[Яндекс Диалогах](https://dialogs.yandex.ru/developer)): локальный тест подтверждает ответ
+приложения, но не работу API платформы.
 
-## Локальное тестирование (рекомендуется)
+## Содержание
 
-**Не нужно разворачивать сервер для отладки!**
+- [Интерактивный диалог](#интерактивный-диалог)
+- [Автоматические проверки: `simulate()` и `run()`](#автоматические-проверки-simulate-и-run)
+    - [Проверка исходящих запросов: `captureOutgoing`](#проверка-исходящих-запросов-captureoutgoing)
+    - [Ручной payload: `run()`](#ручной-payload-run)
+    - [Состояние между запросами](#состояние-между-запросами)
+    - [Сеть и хранилище в тесте](#сеть-и-хранилище-в-тесте)
+    - [Что выбрать](#что-выбрать)
+- [Replay нескольких акторов и чатов](#replay-нескольких-акторов-и-чатов)
+- [Conformance kit внешнего адаптера (3.2)](#conformance-kit-внешнего-адаптера-32)
+- [Проверка диагностики](#проверка-диагностики)
+- [Справочник экспортов](#справочник-экспортов)
 
-Для тестирования используется тот же код, что и для запуска.
-С той лишь разницей, что нужно использовать класс `BotTest` вместо `Bot`.
+## Интерактивный диалог
+
+`BotTest.test()` открывает диалог в терминале: приложение получает реплику в формате выбранной
+платформы и отвечает так же, как ответило бы в мессенджере. Пересобирать проект между репликами
+не нужно: можно сразу проверить, вызвалась ли команда и что вернул адаптер.
+
+Сохраните пример как `src/test-bot.ts` в TypeScript-проекте. Подключите те же команды и адаптеры,
+которые используете в основном приложении.
 
 ```ts
+import { AlisaAdapter } from 'umbot/plugins';
 import { BotTest } from 'umbot/test';
-import { fullPlatforms } from 'umbot/plugins';
 
-const bot = new BotTest();
-bot.use(fullPlatforms); // регистрируем платформы — без этого test() не знает, какой формат использовать
-await bot.test(); // запускает интерактивную консоль
+async function main(): Promise<void> {
+    const bot = new BotTest().use(new AlisaAdapter());
+
+    try {
+        bot.addCommand('hello', ['привет'], (_, ctx) => {
+            // Ответ уйдёт в JSON голосовой платформы так же, как в рабочем вебхуке.
+            ctx.text = 'Привет! Скажите «помощь», чтобы продолжить.';
+        });
+        bot.addCommand('help', ['помощь'], (_, ctx) => {
+            ctx.text = 'Я отвечаю прямо в терминале.';
+        });
+
+        await bot.test();
+    } finally {
+        // close() дожидается принятых запросов и сбрасывает отложенные записи.
+        await bot.close();
+    }
+}
+
+main().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});
 ```
-
-Запуск будет выглядеть следующим образом:
 
 ```bash
-npm run build && npm run start
-# или напрямую собранный файл (стандартный CLI-проект кладёт код в dist/)
-node ./dist/index.js
+npm run build
+node dist/test-bot.js
 ```
 
-Откроется консоль с Вашим приложением. Для выхода из режима тестирования нужно:
+Приложение поздоровается: `test()` сам отправляет первое сообщение `'Привет'`, чтобы имитировать
+старт сессии с `messageId === 0`. Введите `помощь` и проверьте ответ «Я отвечаю прямо в
+терминале». Команда `exit` завершит сеанс.
 
-1. Если навык в определённый момент ставит `isEnd = true` (завершение диалога) — дойдите в сценарии до этого места.
-2. Вызвать команду exit.
+Сеанс также заканчивается, когда контроллер выставляет `isEnd = true`: `test()` допечатает текущий
+ответ и остановится. Ctrl+C завершает процесс.
 
-#### Что происходит при `test()`
+На каждом ходе `test()` включает `skipAutoReply`, иначе адаптер чат-платформы отправлял бы ответ в
+реальный API прямо из консольного диалога. В консоль печатается текст контроллера, а у голосовых
+платформ — `text` или `tts` из готового JSON-ответа. Реальную отправку проверяет
+`captureOutgoing`, о нём ниже.
 
-- При запуске `bot.test()` автоматически отправляется первое сообщение `'Привет'` (имитация старта сессии с
-  `messageId === 0`).
-- Дальше вы вводите текст вручную, бот отвечает так же, как ответил бы на реальной платформе.
-- Выход — введите `exit` или закройте терминал. Также выход произойдёт автоматически, если бот выставил `isEnd = true`.
-- `appMode` форсируется в `'dev'` (если явно не указан `strict_prod`).
-- Обработка та же, что в продакшене, — вы тестируете реальную логику.
+Если режим приложения не задан как `strict_prod`, `test()` переключает его в `dev`. Чтобы проверить
+регистрацию команд в строгом режиме, вызовите `setAppMode('strict_prod')` до `addCommand`:
+`test()` не понизит явно заданный `strict_prod`, а опасные слоты-выражения отбрасываются только при
+регистрации.
 
-### Тестирование конкретной платформы
+Настройки отображения передаются в `test()` и описаны типом `IBotTestParams`:
 
-`BotTest` по умолчанию работает с «auto»-платформой: при вызове `test()` и `simulate()` без явного указания будет
-использована **первая зарегистрированная** (при `fullPlatforms` это Алиса). Платформа, переданная в конструктор,
-становится приоритетной для `test()`/`simulate()` — но сам адаптер всё равно нужно зарегистрировать через `bot.use(...)`.
-Отдельная особенность `run()`: без явного `appType` он принудительно использует `'alisa'`, даже если в конструкторе
-указана другая платформа, — передавайте `appType` явно: `bot.run('telegram', ...)`.
-
-```ts
-import { BotTest } from 'umbot/test';
-import { fullPlatforms } from 'umbot/plugins';
-
-// Приоритетная платформа — Telegram
-const bot = new BotTest('telegram');
-bot.use(fullPlatforms);
-```
+| Параметр        | Тип     | По умолчанию | Описание                                          |
+| --------------- | ------- | ------------ | ------------------------------------------------- |
+| `isShowResult`  | boolean | false        | Отображать полный ответ платформы в формате JSON  |
+| `isShowStorage` | boolean | false        | Отображать данные из хранилища (userData и state) |
+| `isShowTime`    | boolean | true         | Отображать время выполнения запроса в мс          |
 
 ```ts
-import { BotTest } from 'umbot/test';
-import { fullPlatforms } from 'umbot/plugins';
-
-// Приоритетная платформа — Алиса
-const bot = new BotTest('alisa');
-bot.use(fullPlatforms);
-```
-
-> Платформу для тестирования нужно зарегистрировать через `bot.use(...)` — иначе `BotTest` не найдёт её адаптер.
-
-### Параметры тестирования
-
-Объект `IBotTestParams` с настройками отображения результатов передаётся в метод `test()`:
-
-| Параметр      | Тип     | По умолчанию | Описание                                          |
-| ------------- | ------- | ------------ | ------------------------------------------------- |
-| isShowResult  | boolean | false        | Отображать полный ответ платформы в формате JSON  |
-| isShowStorage | boolean | false        | Отображать данные из хранилища (userData и state) |
-| isShowTime    | boolean | true         | Отображать время выполнения запроса в мс          |
-
-```ts
-const bot = new BotTest();
-
-// Расширенное тестирование с отображением всех данных
 await bot.test({
-    isShowResult: true, // Показать JSON-ответ платформы
-    isShowStorage: true, // Показать данные пользователя и хранилища
-    isShowTime: true, // Показать время выполнения
+    isShowResult: true, // Видно, что именно вернул адаптер, а не только текст ответа.
+    isShowStorage: true, // Видно, что сохранилось в userData и state после хода.
+    isShowTime: true, // Время в миллисекундах; включено по умолчанию.
 });
 ```
 
-### Тестирование с настройкой платформы
+Платформа, переданная в конструктор, приоритетна для `test()` и `simulate()`. Но `BotTest` берёт
+адаптер из контекста приложения: конструктор только выбирает платформу, а сам адаптер должен быть
+в `bot.use(...)`. Без явной платформы берётся первая зарегистрированная: при `fullPlatforms` это
+Алиса.
+
+## Автоматические проверки: `simulate()` и `run()`
+
+Терминал удобен, пока реплики вводит человек. В Jest ввода нет: тест должен сам подать запрос и
+проверить ответ. Для этого `simulate()` собирает корректный payload через `getQueryExample()`
+адаптера и вызывает `run()`. Собирать JSON вручную приходится только для запроса, который
+`simulate()` не умеет строить.
+
+Для голосовой платформы результатом будет готовый JSON-ответ платформы:
 
 ```ts
+import { AlisaAdapter, T_ALISA } from 'umbot/plugins';
 import { BotTest } from 'umbot/test';
-import { TelegramAdapter } from 'umbot/plugins';
 
-const bot = new BotTest('telegram');
+async function main(): Promise<void> {
+    const bot = new BotTest();
+    // Без зарегистрированного адаптера simulate() не найдёт платформу.
+    bot.use(new AlisaAdapter());
+    bot.addCommand('start', ['привет'], (_, ctx) => {
+        ctx.text = 'Привет!';
+    });
 
-bot.use(new TelegramAdapter('your-token'));
-bot.setPlatformParams({
-    intents: [
-        {
-            name: 'greeting',
-            slots: ['привет', 'здравствуйте'],
-        },
-    ],
-});
+    try {
+        // Запрос собран в формате Алисы: session, request и state уже на месте.
+        const res = (await bot.simulate('привет', { platform: T_ALISA })) as {
+            response: { text: string };
+        };
+        console.log(res.response.text); // 'Привет!'
+    } finally {
+        await bot.close();
+    }
+}
 
-bot.initBotController(MyController);
-
-await bot.test({
-    isShowResult: true,
-    isShowStorage: true,
+main().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
 });
 ```
 
-### Автоматизированное тестирование
-
-`BotTest` можно использовать в unit-тестах для проверки логики:
+У чат-платформ (Telegram, VK, Viber, MAX) ответ уходит отдельным вызовом API, а вебхуку достаточно
+вернуть `'ok'`. `simulate()` включает `skipAutoReply`, поэтому реальной отправки не происходит
+даже без токена, а результатом будет `'ok'`. Текст, TTS и кнопки такого ответа забирайте через
+`withDetails`:
 
 ```ts
-import { BotTest } from 'umbot/test';
-import { fullPlatforms } from 'umbot/plugins';
-import { MyController } from './MyController';
+import { T_TELEGRAM } from 'umbot/plugins';
+import type { BotTest } from 'umbot/test';
 
-describe('MyController', () => {
-    it('should greet user', async () => {
+async function checkMenu(bot: BotTest): Promise<void> {
+    const details = await bot.simulate('меню', { platform: T_TELEGRAM, withDetails: true });
+
+    // Текст проверяем до конвертации в формат платформы.
+    expect(details.text).toBe('Выберите:');
+    // Кнопки приходят в универсальном виде: заголовок есть у любой платформы.
+    expect(details.buttons.map(({ title }) => title)).toEqual(['Вариант A', 'Вариант B']);
+}
+```
+
+Если нужен платформенный JSON, а не универсальные кнопки, передайте процессор платформы в
+`buttons.getButtons(...)`, например `AlisaButton.buttonProcessing`: так тесты самого фреймворка
+проверяют готовый вывод адаптера.
+
+Если платформы нет в контексте приложения, `simulate()` выбрасывает исключение с подсказкой
+зарегистрировать адаптер. Это первое, что стоит проверить, если тест падает с ошибкой «платформа
+не зарегистрирована».
+
+Параметры `simulate(query, options)`:
+
+| Параметр                  | Тип                | По умолчанию                                         | Описание                                                |
+| ------------------------- | ------------------ | ---------------------------------------------------- | ------------------------------------------------------- |
+| `query`                   | `string`           | —                                                    | Текст пользователя                                      |
+| `options.platform`        | `TAppType`         | платформа конструктора или первая зарегистрированная | Платформа, для которой генерируется запрос              |
+| `options.userId`          | `string`           | `'test_user'`                                        | ID пользователя                                         |
+| `options.count`           | `number`           | `0`                                                  | Номер сообщения (`0` — новый пользователь/сессия)       |
+| `options.state`           | `object \| string` | `{}`                                                 | Предзаполненное состояние сессии                        |
+| `options.withDetails`     | `boolean`          | `false`                                              | Вернуть детали ответа: `{ result, text, tts, buttons }` |
+| `options.captureOutgoing` | `boolean`          | `false`                                              | Перехватить исходящие HTTP-запросы в `outgoing`         |
+| `options.httpClient`      | `THttpClient`      | универсальный успешный ответ                         | Ответы API при `captureOutgoing`                        |
+
+Опции платформы, пользователя, состояния и перехвата описаны типом `ISimulateOptions` из
+`umbot/test`. `withDetails` меняет тип возвращаемого значения, поэтому объявлен в перегрузках
+`simulate()`: передавайте его в том же объекте, и TypeScript выведет `IBotTestDetails`.
+
+Вместе с `captureOutgoing` возвращается `IBotTestOutgoingDetails` — те же детали плюс обязательный
+список запросов. Обе опции можно передать одновременно: в деталях будут и текст с кнопками, и
+перехваченные запросы.
+
+### Проверка исходящих запросов: `captureOutgoing`
+
+`withDetails` показывает текст и кнопки, но не HTTP-запрос, который адаптер отправил в API
+платформы. У чат-платформ проверять нужно именно его: неверный `chat_id`, потерянная клавиатура
+или лишний вызов видны только в теле запроса. Для этого передайте `captureOutgoing: true`.
+`simulate()` снимет `skipAutoReply`, подменит `appContext.httpClient` на перехватчик и вернёт
+детали с массивом `outgoing`.
+
+```ts
+import { T_TELEGRAM } from 'umbot/plugins';
+import type { BotTest } from 'umbot/test';
+
+async function checkMenuDelivery(bot: BotTest): Promise<void> {
+    const { outgoing } = await bot.simulate('меню', {
+        platform: T_TELEGRAM,
+        captureOutgoing: true,
+    });
+
+    // Одна команда — один вызов sendMessage.
+    expect(outgoing).toHaveLength(1);
+    const [request] = outgoing;
+    if (!request) throw new Error('Вызов API не перехвачен');
+
+    expect(request.url).toContain('sendMessage');
+    expect(request.method).toBe('POST');
+
+    // Тело проверяем целиком: в нём адресат, текст и клавиатура.
+    if (typeof request.body === 'string') {
+        expect(JSON.parse(request.body)).toMatchObject({ text: 'Выберите:' });
+    }
+}
+```
+
+- Возвращается `IBotTestOutgoingDetails`: как `IBotTestDetails`, но `outgoing` в нём обязателен —
+  TypeScript не заставит проверять его на null.
+- Перехватываются только вызовы через `appContext.httpClient`; адаптер, который ходит глобальным
+  `fetch` напрямую, не покрывается. Сами запросы в сеть не уходят: перехватчик отвечает
+  универсальным успешным телом.
+- Для `fetch(Request, init)` учитываются параметры исходного Request и переопределения `init`.
+  Тело из `init` сохраняется как есть; копия тела Request читается как текст, `FormData` или
+  бинарный `Buffer`, исходный поток не расходуется.
+- Если обработчику нужен ответ API (например, `message_id` для `sendTo` или `editMessage`),
+  передайте `httpClient` в опциях `simulate()`: при `captureOutgoing` он задаёт ответы платформы.
+  Без него вернётся универсальный успешный ответ без идентификаторов.
+- `httpClient` и `skipAutoReply` восстанавливаются в `finally`, даже если обработчик упал.
+- Загрузка вложений по URL идёт через отдельный транспорт и заглушкой `httpClient` не
+  перехватывается. Чтобы `getAttachments(...).download()` и `sendDocument({ url })` не ходили в
+  сеть, задайте `bot.getAppContext().attachmentHttpClient` с тестовым ответом.
+- URL, заголовки и тело сохраняются без маскирования. Используйте тестовые токены и обезличенные
+  payload; реальные записи нужно очистить перед сохранением в фикстуры и снимки.
+- Запускать два перехвата на одном Bot одновременно нельзя: для параллельных тестов создавайте
+  разные Bot.
+
+### Ручной payload: `run()`
+
+`simulate()` покрывает типовые реплики. Когда нужен запрос, который он не может собрать
+(нестандартное обновление, точный JSON из журнала платформы), передайте payload в `run()`. Адаптер
+всё равно проверяет структуру: при неверном payload `setQueryData()` вернёт `false`, и `run()`
+отклонит промис с `BotBadRequestError`. Так тест проверяет не только ответ, но и формат входа.
+
+```ts
+import { BotController } from 'umbot';
+import { T_ALISA, fullPlatforms } from 'umbot/plugins';
+import { BotTest } from 'umbot/test';
+
+// Контроллер приложения; команды регистрируются в тесте ниже.
+class CoffeeController extends BotController {
+    action(): void {
+        // Вся логика — в зарегистрированных командах.
+    }
+}
+
+describe('CoffeeController', () => {
+    it('отвечает на приветствие', async () => {
         const bot = new BotTest();
-        bot.use(fullPlatforms); // без зарегистрированной платформы run() бросит ошибку
-        bot.initBotController(MyController);
+        bot.setLogger({ log: () => {}, warn: () => {}, error: () => {} });
+        // Без зарегистрированного адаптера run() не определит платформу.
+        bot.use(fullPlatforms);
+        bot.initBotController(CoffeeController);
+        bot.addCommand('hello', ['привет'], (_, ctx) => {
+            ctx.text = 'Привет!';
+        });
 
-        // Запуск обработки запроса. Важно: payload должен быть валидным для платформы —
-        // адаптер проверяет структуру (например, Алиса требует session + request),
-        // иначе setQueryData() вернёт false и запрос будет отклонён
-        const result = await bot.run(
-            'alisa',
-            JSON.stringify({
-                version: '1.0',
-                session: { message_id: 0, user_id: 'test-user' },
-                request: { command: 'привет', original_utterance: 'Привет' },
-            }),
-        );
+        try {
+            const result = await bot.run(
+                T_ALISA,
+                JSON.stringify({
+                    version: '1.0',
+                    session: { message_id: 0, user_id: 'test-user' },
+                    request: { command: 'привет', original_utterance: 'Привет' },
+                }),
+            );
 
-        // Проверка результата — лучше проверять содержимое, а не только факт наличия
-        expect(result).toBeDefined();
-        expect(JSON.stringify(result)).toContain('Привет');
+            // Проверяйте содержимое, а не только факт наличия ответа.
+            expect(JSON.stringify(result)).toContain('Привет');
+        } finally {
+            await bot.close();
+        }
     });
 });
 ```
 
-### Симуляция запроса: `simulate()`
+`run()` принимает JSON-строку или объект. Алиса требует поля `session` и `request`, поэтому payload
+без них отклоняется. Если контент готовится заранее, `bot.setContent(content)` сохраняет его:
+следующий `bot.run(appType)` без второго аргумента использует сохранённое значение.
 
-Вместо ручной сборки JSON-запроса платформы можно использовать `simulate()` — метод сам сгенерирует корректный payload для указанной платформы и вызовет `run()`:
+`BotTest.run()` без явного `appType` принудительно использует `alisa`, даже если в конструкторе
+указана другая платформа. Поэтому в тестах чат-платформ передавайте платформу явно:
+`bot.run('telegram', ...)`.
 
-```ts
-import { BotTest } from 'umbot/test';
-import { AlisaAdapter, T_ALISA } from 'umbot/plugins';
+### Состояние между запросами
 
-const bot = new BotTest();
-bot.use(new AlisaAdapter());
-bot.addCommand('start', ['привет'], (_, ctx) => {
-    ctx.text = 'Привет!';
-});
+`simulate()` выполняет один запрос на одном Bot. Перед каждым вызовом он очищает контроллер: текст,
+кнопки, идентификаторы и активный шаг. `userData` заново загружается из хранилища, поэтому сценарий
+с продолжением — регистрация, форма, игра — сработает, только если состояние пережило предыдущий
+запрос.
 
-// Голосовая платформа: результатом будет готовый JSON-ответ платформы
-const res = (await bot.simulate('привет', { platform: T_ALISA })) as {
-    response: { text: string };
-};
-console.log(res.response.text); // 'Привет!'
-```
-
-Для чат-платформ (Telegram, VK, Viber, Max) `simulate()` включает `skipAutoReply`, поэтому
-реальной отправки сообщения в API платформы не происходит — даже если токен не задан:
+Для чат-платформы включите `isLocalStorage: true`, чтобы `userData` сохранялся между запросами.
+Без DB-адаптера он живёт в памяти процесса (по умолчанию до 10 000 разговоров и 24 часа с последнего
+запроса), и следующий `simulate()` с тем же `userId` продолжит сценарий. Для платформ, которые
+присылают состояние в вебхуке, передавайте его в `options.state` — `getQueryExample()` положит его
+в запрос. DB-адаптер тоже подходит: состояние переживёт перезапуск, а с `MongoAdapter` будет общим
+для нескольких процессов.
 
 ```ts
-import { BotTest } from 'umbot/test';
 import { TelegramAdapter, T_TELEGRAM } from 'umbot/plugins';
+import { BotTest } from 'umbot/test';
+
+async function checkSteps(): Promise<void> {
+    const bot = new BotTest();
+    bot.setLogger({ log: () => {}, warn: () => {}, error: () => {} });
+    bot.use(new TelegramAdapter('test-token'));
+    // userData между запросами хранится в памяти процесса.
+    bot.setAppConfig({ isLocalStorage: true });
+    bot.addCommand('go', ['go'], (_, ctx) => {
+        ctx.text = 'команда';
+        ctx.thisIntentName = 'step_two';
+    });
+    bot.addStep('step_two', (ctx) => {
+        ctx.text = 'шаг-два';
+    });
+
+    try {
+        const first = await bot.simulate('go', { platform: T_TELEGRAM, withDetails: true });
+        expect(first.text).toBe('команда');
+
+        // Активный шаг взят из userData предыдущего запроса.
+        const second = await bot.simulate('go', { platform: T_TELEGRAM, withDetails: true });
+        expect(second.text).toBe('шаг-два');
+    } finally {
+        await bot.close();
+    }
+}
+```
+
+Сценарий на нескольких пользователей проверяется чередованием `userId`. `simulate()` отключает
+только автоответ на входящее сообщение. `bot.send()` и `bot.broadcast()` пошли бы в API платформы,
+поэтому подмените их:
+
+```ts
+import { T_TELEGRAM } from 'umbot/plugins';
+import type { BotTest } from 'umbot/test';
+
+async function checkMatchmaking(bot: BotTest): Promise<void> {
+    const send = jest.spyOn(bot, 'send').mockResolvedValue('ok');
+
+    try {
+        await bot.simulate('играть', { platform: T_TELEGRAM, userId: 'anna' });
+        await bot.simulate('играть', { platform: T_TELEGRAM, userId: 'boris' });
+        expect(send).toHaveBeenCalledWith('anna', expect.anything(), T_TELEGRAM);
+    } finally {
+        send.mockRestore();
+    }
+}
+```
+
+### Сеть и хранилище в тесте
+
+Тест не должен зависеть от сети и файлов проекта: иначе он сломается при недоступности API
+платформы, а параллельные прогоны затрут данные друг друга.
+
+`simulate()` без `captureOutgoing` в сеть не ходит. Но если тест вызывает `bot.send()`,
+`bot.broadcast()` или ваш код обращается к внешнему сервису, подмените HTTP-клиент контекста: им
+пользуется весь фреймворк, поэтому одна подмена закрывает и API платформ, и внешние вызовы.
+
+```ts
+import { BotTest } from 'umbot/test';
+import { fullPlatforms } from 'umbot/plugins';
 
 const bot = new BotTest();
-bot.use(new TelegramAdapter('your-token'));
-bot.addCommand('start', ['привет'], (_, ctx) => {
-    ctx.text = 'Привет!';
-});
+bot.setLogger({ log: () => {}, warn: () => {}, error: () => {} });
+bot.use(fullPlatforms);
 
-// Для чат-платформ результат — 'ok' (отправка пропущена);
-// текст ответа забирайте через withDetails
-const details = await bot.simulate('привет', { platform: T_TELEGRAM, withDetails: true });
-console.log(details.text); // 'Привет!'
+// Клиент отвечает без соединения с сетью. Если код ждёт message_id,
+// верните его в result — иначе зависимые операции получат пустой ответ.
+bot.getAppContext().httpClient = (): Promise<Response> =>
+    Promise.resolve(new Response(JSON.stringify({ ok: true, result: {} }), { status: 200 }));
 ```
 
-Параметры `simulate(query, options)`:
-
-| Параметр              | Тип                | По умолчанию                                         | Описание                                                |
-| --------------------- | ------------------ | ---------------------------------------------------- | ------------------------------------------------------- |
-| `query`               | `string`           | —                                                    | Текст пользователя                                      |
-| `options.platform`    | `TAppType`         | платформа конструктора или первая зарегистрированная | Платформа, для которой генерируется запрос              |
-| `options.userId`      | `string`           | `'test_user'`                                        | ID пользователя                                         |
-| `options.count`       | `number`           | `0`                                                  | Номер сообщения (`0` — новый пользователь/сессия)       |
-| `options.state`       | `object \| string` | `{}`                                                 | Предзаполненное состояние сессии                        |
-| `options.withDetails` | `boolean`          | `false`                                              | Вернуть детали ответа: `{ result, text, tts, buttons }` |
-
-Тип опций — `ISimulateOptions` (экспортируется из `umbot/test`) вместе с `captureOutgoing`
-и `httpClient`, описанными ниже.
-
-Метод возвращает тот же результат, что и `run()`: для голосовых платформ — JSON-ответ,
-для чат-платформ — строку `'ok'`, так как отправка в API в режиме симуляции пропускается.
-
-Опция `withDetails: true` возвращает `{ result, text, tts, buttons }` — текст, TTS и кнопки ответа
-без обращения к контроллеру; кнопки — в универсальном виде (до конвертации в формат платформы):
+Если база данных в тесте не проверяется, не подключайте её: с `isLocalStorage: true` и без
+DB-адаптера `userData` живёт в памяти процесса и не оставляет файлов. Если проверяется сам
+`FileAdapter`, направьте его во временную папку. Иначе тесты будут читать и перезаписывать `json/`
+в корне проекта, а параллельные прогоны затрут данные друг друга.
 
 ```ts
-const details = await bot.simulate('меню', { platform: T_TELEGRAM, withDetails: true });
-expect(details.text).toBe('Выберите:');
-expect(details.buttons.map((b) => b.title)).toEqual(['Вариант A', 'Вариант B']);
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { FileAdapter, fullPlatforms } from 'umbot/plugins';
+import { BotTest } from 'umbot/test';
+
+const dir = mkdtempSync(join(tmpdir(), 'umbot-test-'));
+const bot = new BotTest();
+// Таблицы и журналы уходят во временную папку, а не в json/ проекта.
+bot.setAppConfig({ json: dir, error_log: dir });
+bot.use(fullPlatforms);
+bot.use(new FileAdapter());
 ```
 
-Для ассертов в формате конкретной платформы используйте
-`buttons.getButtons(AlisaButton.buttonProcessing)` (или аналогичный processing-класс платформы) —
-так тесты самого фреймворка проверяют платформенный вывод.
+`FileAdapter` пишет лениво и сбрасывает остаток в `close()`. Дожидайтесь `await bot.close()` до
+удаления папки, иначе отложенная запись пересоздаст файлы после очистки.
 
-### Проверка исходящих запросов: `captureOutgoing`
-
-`withDetails` показывает текст и кнопки, но не HTTP-запрос, который адаптер отправил в API платформы.
-Для проверки отправки используйте `captureOutgoing: true`: метод снимает `skipAutoReply`, подменяет
-`appContext.httpClient` на перехватчик и возвращает детали с массивом `outgoing`:
+Скачивание вложений идёт не через `httpClient`, а через `appContext.attachmentHttpClient`. Если тест
+вызывает `getAttachments(...).download()` или `sendDocument({ url })`, задайте заглушку и там.
 
 ```ts
-const details = await bot.simulate('меню', {
-    platform: T_TELEGRAM,
-    captureOutgoing: true,
-});
-
-expect(details.outgoing).toHaveLength(1);
-const [request] = details.outgoing;
-expect(request.url).toContain('sendMessage');
-expect(request.method).toBe('POST');
-const body = JSON.parse(request.body as string) as { chat_id: string; text: string };
-expect(body.text).toBe('Выберите:');
+// В том же тесте, где создан bot: тот же контракт, что у httpClient,
+// но только для загрузки файлов.
+bot.getAppContext().attachmentHttpClient = (): Promise<Response> =>
+    Promise.resolve(new Response('file', { status: 200 }));
 ```
 
-- Возвращается `IBotTestOutgoingDetails`: как `IBotTestDetails`, но `outgoing` обязателен —
-  без non-null assertion в тестах.
-- Запросы не уходят в сеть: перехватчик отвечает универсальным успешным телом.
-- Перехватываются только вызовы через `appContext.httpClient`; адаптер, который ходит глобальным
-  `fetch` напрямую, не покрывается.
-- Загрузка вложений по URL идёт отдельным транспортом и заглушкой `httpClient` не перехватывается.
-  Чтобы `getAttachments(...).download()` и `sendDocument({ url })` не ходили в сеть, задайте
-  `bot.getAppContext().attachmentHttpClient` с тестовым ответом.
-- Если обработчик зависит от ответа API, передайте `httpClient` в опциях `simulate`:
-  он задаёт ответы при `captureOutgoing: true`. Без него возвращается универсальный успешный
-  ответ без идентификаторов сообщений. Для `sendTo`/`editMessage` и других зависимых операций
-  задавайте реалистичные ответы платформы.
-- `httpClient` и `skipAutoReply` восстанавливаются в `finally`, даже если обработчик упал.
-- Для `fetch(Request, init)` учитываются параметры исходного Request и переопределения `init`.
-  Тело из `init` сохраняется как есть; копия тела Request читается как текст, `FormData` или
-  бинарный `Buffer`, исходный поток не расходуется.
-- URL, заголовки и тело сохраняются без маскирования. Используйте тестовые токены и обезличенные
-  payload; реальные записи нужно очистить перед сохранением в fixtures и snapshots.
-- Одновременные перехваты на одном Bot отклоняются: для параллельных тестов создавайте разные Bot.
+### Что выбрать
 
-Перед каждым вызовом `simulate()` сбрасывает состояние контроллера, включая текст,
-кнопки и `oldIntentName`. Для проверки сценария с состоянием используйте один
-`userId` и передавайте `options.state` для платформ с хранением в состоянии
-вебхука. Для сессии в памяти включите `isLocalStorage: true`, для хранения в БД
-подключите DB-адаптер.
+| Способ                         | Когда использовать                   | Что получаете                                   |
+| ------------------------------ | ------------------------------------ | ----------------------------------------------- |
+| `bot.test()`                   | Интерактивная отладка в консоли      | Диалог в реальном времени, вводите текст руками |
+| `bot.simulate(query, options)` | Автоматизированные тесты (Jest)      | Автоматически собранный запрос и детали ответа  |
+| `bot.run(appType, content)`    | Нестандартный запрос или точный JSON | Полный контроль над входящими данными           |
 
-Сценарий на нескольких пользователей (игра, приглашение) проверяется чередованием `userId`. `simulate()` глушит только
-ответ на входящее сообщение; `bot.send()` и `bot.broadcast()` пошли бы в API платформы, поэтому подмените их:
+Для Jest по умолчанию берите `simulate()`: он не требует собирать payload вручную и позволяет
+проверить текст, кнопки и исходящие запросы. `run()` нужен, когда важна конкретная структура
+запроса.
 
-```ts
-const send = jest.spyOn(bot, 'send').mockResolvedValue('ok');
+## Replay нескольких акторов и чатов
 
-await bot.simulate('играть', { platform: T_TELEGRAM, userId: 'anna' });
-await bot.simulate('играть', { platform: T_TELEGRAM, userId: 'boris' }); // пара собралась
-
-expect(send).toHaveBeenCalledWith('anna', expect.anything(), T_TELEGRAM); // первому игроку сообщили о сопернике
-```
-
-### Replay нескольких акторов и чатов
-
-`replayConversation` из `umbot/test` последовательно передаёт native-события в `webhookEvent` обычного
-`Bot`. Идентификаторы пользователя, чата, темы и доставки остаются в fixture: работают реальные
-адаптер, форма, разговорное состояние и дедупликация callback/retry. Нового способа исполнения
-handler нет. Для каждого независимого сценария создавайте и закрывайте свой Bot.
+`simulate()` проверяет одну реплику на одном Bot. Но некоторые сценарии одним запросом не проверить:
+несколько пользователей в разных чатах, продолжение формы с сохранённым состоянием, повторная
+доставка одного и того же обновления. Для них нужны настоящие вебхуки. `replayConversation()` из
+`umbot/test` последовательно передаёт native-события в `webhookEvent` обычного `Bot`. Работают
+реальные адаптер, форма, разговорное состояние и дедупликация callback/retry — отдельного «тестового
+режима» нет.
 
 ```ts
 import { Bot } from 'umbot';
 import { TelegramAdapter } from 'umbot/plugins';
 import { replayConversation, type IReplayStep } from 'umbot/test';
-import fixture from './fixtures/conversation.json'; // вымышленные акторы и чаты
 
-jest.useFakeTimers({ doNotFake: ['performance', 'nextTick', 'setImmediate'] });
-const bot = new Bot();
-bot.setAppConfig({ isLocalStorage: true });
-bot.use(new TelegramAdapter('test-token'));
-// Зарегистрируйте команды и формы приложения на этом bot.
-const steps: IReplayStep[] = fixture;
-try {
-    const results = await replayConversation(bot, steps, {
-        // Только мок: ответ с message_id позволяет проверить reply/edit после отправки.
-        httpClient: async () =>
-            new Response(JSON.stringify({ ok: true, result: { message_id: 7 } })),
-        beforeStep: (_step, index) => {
-            // Тест управляет временем; библиотека не меняет глобальные часы сама.
-            jest.setSystemTime(1_800_000_000_000 + index * 1000);
+// Обновление Telegram; идентификаторы и тексты только вымышленные.
+function update(userId: number, chatId: number, updateId: number, text: string): object {
+    return {
+        update_id: updateId,
+        message: {
+            message_id: updateId,
+            from: { id: userId, is_bot: false, first_name: 'Тест' },
+            chat: { id: chatId, type: 'private' },
+            date: 1_800_000_000,
+            text,
         },
-        afterStep: (result) => {
-            expect(result.response.statusCode).toBe(200);
-            // Здесь также проверяют своё хранилище и побочные эффекты приложения.
-        },
-    });
-    expect(results.at(-1)?.outgoing).toEqual([]); // повтор уже обработанного callback
-} finally {
-    await bot.close();
-    jest.useRealTimers();
+    };
 }
-```
 
-Шаг содержит `name`, `body`, необязательные `headers`, `clientIp`, `request: { method, url }` для ingress.
-Результат — `{ name, response, outgoing }` для каждого шага; отрицательные HTTP-ответы тоже сохраняются.
-`httpClient` обязателен и задаёт ответы API, включая ошибки: настоящий fetch передавать нельзя.
-Сетевые вызовы мимо `appContext.httpClient` не перехватываются. При исключении в hook ошибка содержит имя
-шага и исходную причину в `cause`; клиент восстанавливается в `finally`.
+it('изолирует акторов и отбрасывает повторную доставку', async () => {
+    const bot = new Bot();
+    // Журнал в тесте не нужен; userData между шагами — в памяти процесса.
+    bot.setLogger({ log: () => {}, warn: () => {}, error: () => {} });
+    bot.setAppConfig({ isLocalStorage: true });
+    bot.use(new TelegramAdapter('test-token'));
+    bot.addCommand('hello', ['привет'], (_, ctx) => {
+        ctx.text = `Привет, ${String(ctx.userId)}!`;
+    });
 
-Fixture хранит только данные, поэтому его можно повторно запускать на новых Bot. Готовый тест репозитория
-`tests/BotTest/replayConversation.test.ts` проверяет форму в чате A, сообщение того же актора в B,
-другого актора в A, завершение формы, callback и его повтор. Он сравнивает адреса и тексты отправок,
-сохранённые данные и отсутствие повторного прикладного эффекта. Часы контролирует Jest, ответы API — мок.
-Это deterministic replay; недетерминированные ответы LLM требуют отдельной методики eval.
+    const steps: IReplayStep[] = [
+        { name: 'Анна', body: JSON.stringify(update(1, 10, 1, 'привет')) },
+        { name: 'Борис', body: JSON.stringify(update(2, 20, 2, 'привет')) },
+        // Платформа повторила первое обновление: тот же update_id.
+        { name: 'повтор Анны', body: JSON.stringify(update(1, 10, 1, 'привет')) },
+    ];
 
-### Jest-тесты с полной настройкой
-
-Более детальный пример с настройкой платформы и проверкой ответа:
-
-```ts
-import { BotTest } from 'umbot/test';
-import { fullPlatforms, T_ALISA } from 'umbot/plugins';
-import { MyController } from '../../src/controller/MyController';
-
-describe('MyController', () => {
-    let bot: BotTest;
-
-    beforeAll(() => {
-        bot = new BotTest();
-        bot.use(fullPlatforms);
-        bot.setAppConfig({ isLocalStorage: true });
-        bot.setPlatformParams({
-            welcome_text: 'Привет!',
-            intents: [{ name: 'help', slots: ['помощь'] }],
+    try {
+        const results = await replayConversation(bot, steps, {
+            // Ответы API задаёт тест; настоящий fetch передавать нельзя.
+            httpClient: async () =>
+                new Response(JSON.stringify({ ok: true, result: { message_id: 7 } })),
+            afterStep: (result) => {
+                expect(result.response.statusCode).toBe(200);
+            },
         });
-        bot.initBotController(MyController);
-    });
 
-    it('handles welcome', async () => {
-        const result = await bot.run(
-            T_ALISA,
-            JSON.stringify({
-                version: '1.0',
-                session: { message_id: 0, user_id: 'test-user' },
-                request: { command: 'привет', original_utterance: 'Привет' },
-            }),
-        );
-        expect(result).toBeDefined();
-    });
-
-    it('handles help command', async () => {
-        const result = await bot.run(
-            T_ALISA,
-            JSON.stringify({
-                version: '1.0',
-                session: { message_id: 1, user_id: 'test-user' },
-                request: { command: 'помощь', original_utterance: 'Помощь' },
-            }),
-        );
-        expect(result).toBeDefined();
-    });
+        // У повтора исходящих нет: дедупликация вернула сохранённый ответ.
+        expect(results[2]?.outgoing).toEqual([]);
+    } finally {
+        await bot.close();
+    }
 });
 ```
 
-### Моки: HTTP-клиент и файловая БД
+Шаг содержит `name`, `body`, необязательные `headers`, `clientIp` и `request: { method, url }` для
+ingress. Результат — `{ name, response, outgoing }` для каждого шага; отрицательные HTTP-ответы
+тоже сохраняются.
 
-Чтобы тесты не ходили в сеть и не трогали диск, подмените HTTP-клиент контекста и чтение файлов `FileAdapter`:
+`beforeStep` получает шаг и его индекс, `afterStep` — результат шага и индекс: в них переводят
+fake-часы и проверяют ответ, хранилище и прикладные эффекты. `httpClient` обязателен и задаёт
+ответы API, включая ошибки: настоящий fetch передавать нельзя. Сетевые вызовы мимо
+`appContext.httpClient` не перехватываются.
 
-```ts
-import { BotTest } from 'umbot/test';
-import { fullPlatforms, FileAdapter } from 'umbot/plugins';
+При исключении в hook ошибка содержит имя шага и исходную причину в `cause`; клиент
+восстанавливается в `finally`. Параллельные replay на одном Bot отклоняются: для независимых
+сценариев создавайте и закрывайте свой Bot.
 
-const bot = new BotTest();
-bot.use(fullPlatforms);
-
-// Мок HTTP-клиента: запросы к API платформ и внешним сервисам не уходят в сеть
-bot.getAppContext().httpClient = (): Promise<Response> =>
-    Promise.resolve(new Response(JSON.stringify({ ok: true, result: {} }), { status: 200 }));
-
-// Мок файловой БД: таблицы читаются из памяти, а не с диска
-const tables: Record<string, Record<string, Record<string, unknown>>> = { UsersData: {} };
-const adapter = new FileAdapter();
-adapter.getFileData = (tableName) => {
-    const data = (tables[tableName] ??= {});
-    adapter.setCachedFileData(tableName, { data, version: Date.now(), isFileRead: true });
-    return data;
-};
-bot.use(adapter);
-```
-
-### BotTest vs run() — что выбрать?
-
-| Способ                           | Когда использовать                         | Что получаете                                               |
-| -------------------------------- | ------------------------------------------ | ----------------------------------------------------------- |
-| `bot.test()`                     | Интерактивная отладка в консоли            | Диалог в реальном времени, вводите текст руками             |
-| `bot.run(appType, content)`      | Автоматизированные тесты (Jest)            | Программный доступ к результату, можно проверять assertions |
-| `bot.setContent()` + `bot.run()` | Тестирование с предустановленным контентом | Удобно для повторяющихся тестов                             |
-
-**Рекомендация:** используйте `bot.run()` для Jest-тестов — это даёт полный контроль над входящими данными и возможность проверять результат.
-
-### Выход из тестирования
-
-Из режима тестирования можно выйти двумя способами:
-
-1. Введите `exit` в консоли
-2. Если контроллер установил `this.isEnd = true`, диалог завершится автоматически
-
-### Отображаемая информация
-
-В зависимости от параметров, `BotTest` выводит:
-
-- **Ответ**: текстовый ответ приложения (для голосовых платформ — `response.text`, для чат-ботов — `text`)
-- **Ответ в формате платформы** (при `isShowResult: true`): полный JSON-ответ
-- **Данные в базе** (при `isShowStorage: true`): содержимое `userData` и `state`
-- **Время выполнения** (при `isShowTime: true`): время обработки запроса в миллисекундах
-
-## Идеально для
-
-- Отладки логики
-- Замеров скорости
-- Автоматизированных unit-тестов
+Фикстура хранит только данные, поэтому её можно повторять на новых Bot. Готовый тест репозитория
+`tests/BotTest/replayConversation.test.ts` проверяет форму в чате A, сообщение того же актора в B,
+другого актора в A, завершение формы, callback и его повтор. Он сравнивает адреса и тексты
+отправок, сохранённые данные и отсутствие повторного прикладного эффекта. Часы контролирует Jest,
+ответы API — мок. Это deterministic replay; недетерминированные ответы LLM требуют отдельной
+методики eval.
 
 ## Conformance kit внешнего адаптера (3.2)
 
-`runAdapterConformance(suite)` из `umbot/test` возвращает JSON-отчёт `passed`, `failed`,
-`skipped`, `capabilities`. Типы suite/fixtures/request/report/capabilities и
-`TConformanceScenario` экспортируются из той же точки входа.
+Все инструменты выше проверяют приложение. Если вы пишете свой платформенный адаптер, отдельно
+проверяется его контракт: распознаёт ли он запрос, отклоняет ли неверную подпись, различает ли
+автора и чат, отбрасывает ли повторную доставку. `runAdapterConformance()` из `umbot/test`
+прогоняет этот набор офлайн, без патчей ядра и без сети. Начните с
+[рабочего примера для текстового адаптера](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter#проверка-и-публикация),
+затем добавьте к валидному текстовому запросу фикстуры реальных возможностей платформы.
 
 ```ts
 import { runAdapterConformance } from 'umbot/test';
-const report = await runAdapterConformance({
-    adapter: new MyAdapter('test-token'),
-    createAdapter: () => new MyAdapter('test-token'),
-    fixtures: { text: { body: JSON.stringify(validUpdate) } },
+import { MyPlatformAdapter } from './platforms/MyPlatformAdapter.js';
+
+async function main(): Promise<void> {
+    // Каркас из `npx umbot add platform MyPlatform`.
+    const adapter = new MyPlatformAdapter();
+    const report = await runAdapterConformance({
+        adapter,
+        // Каждый сценарий получает новый экземпляр: init/destroy не влияют друг на друга.
+        createAdapter: () => new MyPlatformAdapter(),
+        fixtures: {
+            // Валидный приватный запрос в формате платформы.
+            text: { body: JSON.stringify(adapter.getQueryExample('привет', '42', 0)) },
+        },
+    });
+
+    console.log(`passed: ${report.passed.join(', ')}`);
+    // Разберите skipped до публикации: там должны остаться только неприменимые случаи.
+    console.log(`skipped: ${report.skipped.length}, failed: ${report.failed.length}`);
+    if (report.failed.length > 0) {
+        console.error(report.failed);
+        process.exitCode = 1;
+    }
+}
+
+main().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
 });
-if (report.failed.length) throw new Error(JSON.stringify(report.failed));
 ```
 
-Передавайте `createAdapter` для нового экземпляра на каждый сценарий с init/destroy.
-`capabilities` снимаются с первого инициализированного экземпляра, до его `destroy`.
-Даже при `scenarios: []` kit инициализирует и закрывает экземпляр для отчёта.
-Проверки обнаружения платформы, ingress, подписи и голосового timeout используют
-инициализированный экземпляр: настройки из `init` доступны как в обычном pipeline.
-`runAdapterConformance` выводит тип payload из адаптера. Для явно типизированной переменной
-suite можно указать `IAdapterConformanceSuite<MyPayload>`; значение по умолчанию — `unknown`.
-Каждый прогон изолирует контроллеры; параллельные suite не разделяют состояние.
-Сценарий `batch-retry` проверяет завершение HTTP-ответа, учитывает статус отказа из
-`getRetryResponse` и подтверждения 2xx, затем проверяет повтор только неуспешного события.
-`getRetryResponse` вызывается конвейером обработки; kit записывает его результат для проверки.
-Kit использует моки HTTP-входа и глушит автоответ контроллера. Сетевые вызовы внутри
-`setQueryData`/init адаптера должен замокать сам пакет; без этого offline-режим не гарантируется.
-Фикстуры `badSignature` и `missingSignature` проверяют 401/403 без handler;
-`serviceEvent` — 200 без handler; `group` — заполненный chatId; `batch` — конверт и eventCount.
-Доступны обнаружение платформы, private-text, signature, group-chat, service-events,
-duplicate-delivery, duplicate-in-flight, duplicate-takeover, batch, batch-retry, batch-order,
-shutdown-batch, ack-queue-modes, unsupported-ui, shutdown-drain. Для batch-retry/order
-нужны минимум три события; немедленный ack не обещает takeover после ошибки.
-Неприменимые сценарии отмечаются skipped: пустой failed не означает полное покрытие API платформы.
+| Фикстура                           | Что проверяется                                                                                                    |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `text`                             | Распознавание платформы и прохождение приватного текстового запроса: 200 и один запуск обработчика.                |
+| `badSignature`, `missingSignature` | Отказ 401/403 до обработчика. `missingSignature` по умолчанию — та же фикстура без заголовков.                     |
+| `serviceEvent`                     | Событие подтверждается, обработчик команды не выполняется.                                                         |
+| `group`                            | Адаптер заполняет `chatId`: запрос из группы или треда не теряет адрес ответа.                                     |
+| `batch`                            | Доставка конверта, порядок и повтор событий. Для проверок `batch-order` и `batch-retry` нужны минимум три события. |
 
-В CI внешнего пакета отдельно запускайте `tsc --noEmit` против установленного umbot 3.2:
-используйте только публичные импорты umbot/umbot/plugins/umbot/test. В репозитории этот
-контракт проверяет `tests/helpers/typecheck.ts`: он компилирует проект-потребитель против
-собранных деклараций. Фикстуры и примеры покрывают используемый ими набор символов; изменение
-или удаление символа вне этого набора фиксируется ревью диффа, а не компилятором.
-Live smoke запускается отдельно с тестовым workspace платформы и секретами из окружения.
+По умолчанию выполняются все применимые сценарии:
+
+- `platform-detection`, `signature` — распознавание платформы и проверка подписи;
+- `private-text`, `group-chat`, `service-events` — приватный текст, группа и служебные события;
+- `duplicate-delivery`, `duplicate-in-flight`, `duplicate-takeover` — повторы доставки (нужен
+  `getDeliveryId`);
+- `batch`, `batch-retry`, `batch-order`, `shutdown-batch` — конверты событий (нужен
+  `splitDelivery`);
+- `ack-queue-modes`, `unsupported-ui`, `shutdown-drain` — режимы очереди при ack-дедлайне, отказ
+  `editMessage` и завершение при `close()`.
+
+Список можно сузить опцией `scenarios`.
+
+`capabilities` заполняются после инициализации первого адаптера: по ним видно, какие возможности
+адаптер заявил (`platformName`, `isVoice`, `limit`, подпись, `handleIngress`, `splitDelivery`,
+`getDeliveryId`, `ackDeadline`, `supportedEvents`). Если сценарий неприменим, он попадает в
+`skipped`, а не в `passed`: пустой `failed` означает, что адаптер соответствует проверенной части
+контракта ядра.
+
+Проверка имитирует HTTP-вход и не отправляет ответ в API платформы. Сетевые вызовы внутри
+инициализации и разбора запроса подмените в тестах пакета. В CI также проверьте компиляцию с
+публичными импортами из установленного umbot, а доставку на реальной платформе — отдельно.
 
 ## Проверка диагностики
 
-Диагностика выключена и в BotTest. Включите `diagnostics.enabled:true`, подпишитесь
-через `onDiagnostic` / `onError`; `requestIdFactory` задаёт детерминированные ID.
-Перед проверкой асинхронных хуков дождитесь `close()`. Подробности — [Диагностика](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/diagnostics).
+Когда ответ не такой, как ожидалось, полезно увидеть, что произошло внутри запроса: какие этапы
+он прошёл, какая команда выполнялась, почему ответ пустой. Для этого в тест включают диагностику
+так же, как в приложении, но с предсказуемыми ID: `requestIdFactory` убирает случайность из
+отчётов. Сбор по умолчанию выключен: подписка сама его не включает.
+
+```ts
+import { AlisaAdapter } from 'umbot/plugins';
+import { BotTest } from 'umbot/test';
+
+async function checkDiagnostics(): Promise<void> {
+    // В тесте ID предсказуем: assertions не зависят от randomUUID.
+    let request = 0;
+    const bot = new BotTest()
+        .use(new AlisaAdapter())
+        .setLogger({ log: () => {}, warn: () => {}, error: () => {} })
+        .setAppConfig({
+            diagnostics: {
+                enabled: true, // без этого подписки молчат
+                trace: false, // трассировка не нужна: проверяем события
+                requestIdFactory: () => `test-request-${++request}`,
+            },
+        });
+
+    const events: string[] = [];
+    bot.onDiagnostic((event) => {
+        events.push(event.name);
+    });
+
+    await bot.simulate('привет', { platform: 'alisa' });
+    // Асинхронные подписчики успевают доработать только к закрытию.
+    await bot.close();
+
+    expect(events).toContain('request.end');
+}
+```
+
+`simulate()` помечает запрос как тестовый: пустой ответ попадёт в диагностику как `response.empty`,
+хотя автоответ отключён. Перед проверкой асинхронных хуков дождитесь `close()`, иначе assert может
+выполниться раньше, чем подписчик закончит работу. Рабочий тест связи `command.error` и `request.end`
+приведён в [диагностике](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/diagnostics#проверка-в-bottest).
+
+## Справочник экспортов
+
+Модуль `umbot/test` экспортирует классы, функции и типы для всех инструментов статьи:
+
+| Экспорт                                                                         | Что это                                                                                        |
+| ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `BotTest`                                                                       | Класс для консольного диалога и симуляции запросов                                             |
+| `replayConversation`                                                            | Последовательное воспроизведение native-событий через `webhookEvent`                           |
+| `runAdapterConformance`                                                         | Прогон conformance-сценариев против адаптера                                                   |
+| `IBotTestParams`                                                                | Параметры `test()`: что печатать в консоль                                                     |
+| `ISimulateOptions`                                                              | Опции `simulate()`: платформа, пользователь, состояние, перехват                               |
+| `IBotTestDetails`, `IBotTestOutgoingDetails`, `IBotTestOutgoingRequest`         | Детали ответа и перехваченный HTTP-запрос                                                      |
+| `IReplayStep`, `IReplayOptions`, `IReplayResult`                                | Шаг, опции и результат replay                                                                  |
+| `IAdapterConformanceSuite`, `IAdapterConformanceFixtures`, `IConformanceReport` | Параметры прогона и отчёт kit'а                                                                |
+| `IAdapterCapabilities`, `IConformanceRequest`, `TConformanceScenario`           | Возможности адаптера, сырой запрос и имена сценариев                                           |
+| `TUserBotConfigCb`                                                              | Callback конфигурации из 2.x; оставлен для обратной совместимости, фреймворком не используется |

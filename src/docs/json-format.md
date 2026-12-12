@@ -1,9 +1,9 @@
 # Формат flow.json визуального редактора umbot
 
-> Полная спецификация JSON-формата `flow.json` (экспорт [Umbot Flow](https://flow.maxim-m.ru)) для генератора проектов `npx umbot create from-flow`.
-> На основе этого описания можно построить генератор для любой платформы (Telegram, Alisa и т.д.).
-
----
+Файл `flow.json` описывает команды, шаги и связи между ними. Его можно экспортировать из
+[Umbot Flow](https://flow.maxim-m.ru) или подготовить вручную. CLI проверяет сценарий и
+генерирует TypeScript-проект. Начните с экспорта, а к описанию узлов обратитесь, если
+редактируете файл или готовите собственный генератор.
 
 ## Быстрый старт
 
@@ -37,16 +37,16 @@ npm start
 
 Флаг CLI `--usecloud` генерирует экспорт `handler` для Yandex Cloud Functions и команды
 `npm run build:cloud` и `npm run deploy`. Облачная сборка объединяет обработчик и umbot
-в `dist/cloud/index.js`. Подробности — в [руководстве по деплою](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment#яндекс-cloud-functions).
+в `dist/cloud/index.js`. Подробности —
+в [руководстве по деплою](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment#яндекс-cloud-functions).
 
 Сборка по умолчанию тоже даёт бандл: `npm run build` выполняет `tsc` и затем `scripts/bundle.js`
 (esbuild), после чего `dist/index.js` — один файл с кодом бота и umbot. Node.js загружает его
 быстрее сотен модулей из `node_modules`, поэтому старт процесса (pm2 restart, запуск контейнера)
-экономит ~100 мс. Зачем это и когда не важно — [руководство по деплою](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment#холодный-старт-и-сборка).
+экономит ~100 мс. Зачем это и когда не
+важно — [руководство по деплою](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment#холодный-старт-и-сборка).
 
 Подробнее о CLI: [документация umbot CLI](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/cli/README)
-
----
 
 ## Структура документа
 
@@ -86,8 +86,6 @@ npm start
 | `tokens`         | object   | Токены платформ: `{ "telegram": "..." }`. Переносятся в `.env` проекта; можно оставить пустыми и вписать в `.env` после генерации.                                                                                                                    |
 | `variables`      | object   | Зарегистрированные переменные: `{ "name": "comment", ... }`. Поле визуального редактора — генератор игнорирует.                                                                                                                                       |
 
----
-
 ## Архитектура umbot: 2 типа обработчиков
 
 В umbot **только 2 типа обработчиков**:
@@ -98,8 +96,6 @@ npm start
 **Действия, условия, ответы — это INLINE КОД внутри обработчиков**. Standalone блоки (response/action/condition),
 подключённые через edges, генерируются как отдельные переиспользуемые функции `__<name>(ctrl: BotController)`,
 вызываемые из команд/шагов (или из других блоков). Узел без входящих edges в код не попадает вовсе.
-
----
 
 ## Типы узлов (Nodes)
 
@@ -208,26 +204,30 @@ npm start
 | `operator` | string         | Оператор сравнения (см. таблицу ниже)                 |
 | `value`    | string\|number | Значение для сравнения (может быть именем переменной) |
 
-> responseTrue/responseFalse не хранятся в standalone condition узле — они задаются через branch_true/branch_false edges.
+> responseTrue/responseFalse не хранятся в standalone condition узле — они задаются через branch_true/branch_false
+> edges.
 
-**Операторы:**
+Операторы:
 
-| Оператор     | Код                             | Описание                  |
-| ------------ | ------------------------------- | ------------------------- |
-| `eq`         | `a === b`                       | Равно                     |
-| `neq`        | `a !== b`                       | Не равно                  |
-| `gt`         | `Number(a) > Number(b)`         | Больше                    |
-| `gte`        | `Number(a) >= Number(b)`        | Больше или равно          |
-| `lt`         | `Number(a) < Number(b)`         | Меньше                    |
-| `lte`        | `Number(a) <= Number(b)`        | Меньше или равно          |
-| `contains`   | `String(a).includes(String(b))` | Содержит                  |
-| `isEmpty`    | `!a`                            | Пусто / не определено     |
-| `isNotEmpty` | `!!a && a !== ''`               | Не пусто                  |
-| `isSayTrue`  | `Text.isSayTrue(String(a))`     | Пользователь сказал «да»  |
-| `isSayFalse` | `Text.isSayFalse(String(a))`    | Пользователь сказал «нет» |
-| `isUrl`      | `Text.isUrl(String(a))`         | Пользователь ввёл URL     |
+| Оператор     | Код                             | Описание                    |
+| ------------ | ------------------------------- | --------------------------- |
+| `eq`         | `isEqual(a, b)`                 | Равно (сравнение как строк) |
+| `neq`        | `!isEqual(a, b)`                | Не равно                    |
+| `gt`         | `Number(a) > Number(b)`         | Больше                      |
+| `gte`        | `Number(a) >= Number(b)`        | Больше или равно            |
+| `lt`         | `Number(a) < Number(b)`         | Меньше                      |
+| `lte`        | `Number(a) <= Number(b)`        | Меньше или равно            |
+| `contains`   | `String(a).includes(String(b))` | Содержит                    |
+| `isEmpty`    | `String(a ?? '') === ''`        | Пустая строка               |
+| `isNotEmpty` | `String(a ?? '') !== ''`        | Не пустая строка            |
+| `isSayTrue`  | `Text.isSayTrue(String(a))`     | Пользователь сказал «да»    |
+| `isSayFalse` | `Text.isSayFalse(String(a))`    | Пользователь сказал «нет»   |
+| `isUrl`      | `Text.isUrl(String(a))`         | Пользователь ввёл URL       |
 
-> Операторы isSayTrue, isSayFalse, isUrl требуют импорта `Text` из `umbot`.
+> `eq` и `neq` сравнивают значения как строки: так `'42'`, сохранённый шагом, совпадает с
+> числовым литералом `42`. `isEmpty` и `isNotEmpty` проверяют пустую строку: отсутствующая
+> переменная приводится к `''`, а `0` и `false` пустыми не считаются. Операторы isSayTrue,
+> isSayFalse, isUrl требуют импорта `Text` из `umbot`, а `eq`/`neq` — `isEqual` из `./utils`.
 
 ### Action Node (блок действия)
 
@@ -284,7 +284,7 @@ npm start
 
 ### End Node
 
-> ⚠️ **Не поддерживается генератором.** Узел `end` может встречаться в экспорте редактора,
+> Узел `end` может встречаться в экспорте редактора,
 > но `create from-flow` его игнорирует — код для завершения диалога (`isEnd = true`)
 > не генерируется. Если нужно завершать диалог, добавьте действие/ответ, выставляющий
 > `isEnd` вручную в сгенерированном коде.
@@ -292,8 +292,6 @@ npm start
 ```json
 { "type": "end", "id": "node_303" }
 ```
-
----
 
 ## Типы данных
 
@@ -312,7 +310,8 @@ npm start
 }
 ```
 
-> Поля `emotion` и `sounds` — поля визуального редактора, генератор их игнорирует.
+> `emotion` переносится в `ctrl.emotion` (используется SmartApp); `sounds` — поле визуального
+> редактора, генератор его игнорирует.
 
 ### FlowPrompt
 
@@ -338,10 +337,10 @@ npm start
 }
 ```
 
-| Поле             | Описание                                                                                           |
-| ---------------- | -------------------------------------------------------------------------------------------------- |
-| `type: "action"` | Кнопка-действие. `targetNodeId` генератор сейчас игнорирует — генерируется только `addBtn(title)`. |
-| `type: "link"`   | Кнопка-ссылка. `url` — URL.                                                                        |
+| Поле             | Описание                                                                                                                                                                                                                                                    |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `type: "action"` | Кнопка-действие. Если `targetNodeId` указывает на блок `command`, `step`, `action`, `condition` или `response`, генератор создаёт действие `[go:N]` и payload кнопки; без цели — inline-кнопку с пустым payload: `addBtn(title, '', '', { inline: true })`. |
+| `type: "link"`   | Кнопка-ссылка. `url` — URL.                                                                                                                                                                                                                                 |
 
 ### FlowCard
 
@@ -366,18 +365,48 @@ npm start
 | `list`    | Список изображений (вертикально) |
 | `gallery` | Горизонтальная прокрутка         |
 
-> Поле `type` генератор игнорирует: для каждого элемента `images` генерируется
-> `ctrl.card.addImage(src, title, description)` (при наличии кнопки у элемента — четвёртым аргументом
-> добавляется её текст), а итоговый вид карточки (BigImage, ItemsList, ImageGallery и т.п.)
-> каждая платформа выбирает сама по числу изображений.
+> Поле `type` учитывается: `single` выставляет `ctrl.card.isOne`, `gallery` — `ctrl.card.isUsedGallery`,
+> `list` — значение по умолчанию. Для каждого элемента `images` генерируется
+> `ctrl.card.addImage(src, title, description)`; при наличии кнопки четвёртым аргументом добавляется
+> `{ title, payload?, options: { inline: true } }`. Итоговый вид карточки (BigImage, ItemsList,
+> ImageGallery и т.п.) каждая платформа выбирает сама по числу изображений.
 
 ### ActionBlock
 
+В поле `actions` можно передать массив действий. Например:
+
 ```json
-{ "type": "set_variable", "field": "name", "value": "userName", "fieldComment": "Имя пользователя" }
-{ "type": "random_number", "field": "num", "min": 1, "max": 100, "fieldComment": "Случайное число" }
-{ "type": "http_request", "url": "https://api.com", "method": "GET", "headers": "{ \"Auth\": \"token\" }", "body": "{\"key\": \"{{var}}\"}", "saveResponseTo": "data" }
+[
+    {
+        "type": "set_variable",
+        "field": "name",
+        "value": "userName",
+        "fieldComment": "Имя пользователя"
+    },
+    {
+        "type": "random_number",
+        "field": "num",
+        "min": 1,
+        "max": 100,
+        "fieldComment": "Случайное число"
+    },
+    {
+        "type": "http_request",
+        "url": "https://api.example.com/events",
+        "method": "POST",
+        "headers": {
+            "Authorization": "{{env.SERVICE_AUTHORIZATION}}",
+            "Content-Type": "application/json"
+        },
+        "body": { "number": "{{num}}" },
+        "saveResponseTo": "data"
+    }
+]
 ```
+
+В HTTP-действии замените адрес сервиса и передайте полное значение заголовка
+`Authorization` через `SERVICE_AUTHORIZATION`, включая схему авторизации, например `Bearer`.
+В тело запроса попадёт число `num`, полученное предыдущим действием.
 
 | Поле             | Тип              | Описание                                                                                      |
 | ---------------- | ---------------- | --------------------------------------------------------------------------------------------- |
@@ -416,8 +445,6 @@ npm start
 > `targetNodeId` задаётся на верхнем уровне объекта условия (`{ "variable": "...", "targetNodeId": "step_id" }`),
 > а не внутри ответа: генератор читает его только там и только для ветки true (навигация через `thisIntentName`).
 
----
-
 ## Связи (Edges)
 
 ```json
@@ -451,8 +478,6 @@ Command → Condition (next) — генерируется по одному из
   cmd.conditions встраиваются прямо в тело команды (без отдельной функции)
 ```
 
----
-
 ## Подстановка переменных
 
 **В JSON:** `{{variableName}}`
@@ -467,8 +492,6 @@ Command → Condition (next) — генерируется по одному из
 > как шаблонная строка; арифметика типа `num1 + num2` (имена без `{{}}`) вычисляется отдельным парсером выражений.
 > Правила для `url`, `headers` и `body` запроса `http_request` — в разделе «HTTP-запросы: переменные и секреты».
 > `{{env.NAME}}` в текстах ответа не раскрывается: переменная окружения не должна уйти пользователю.
-
----
 
 ## База данных
 
@@ -495,15 +518,14 @@ Command → Condition (next) — генерируется по одному из
 
 > Для `mongo` генератор переносит `user` и `pass` из `database.config` в `.env` проекта под
 > именами `DB_USER` и `DB_PASSWORD`. В существующий файл дописываются только отсутствующие
-> переменные. На POSIX генератор выставляет права `0600` до записи секретов. `MongoAdapter` подключается к MongoDB по `host`/`database`.
-
----
+> переменные. На POSIX генератор выставляет права `0600` до записи секретов. `MongoAdapter` подключается к MongoDB по
+> `host`/`database`.
 
 ## Как генерируется код
 
 ### Паттерн 1: Простая команда
 
-**JSON:**
+JSON:
 
 ```json
 {
@@ -515,7 +537,7 @@ Command → Condition (next) — генерируется по одному из
 }
 ```
 
-**Генерируемый код:**
+Сгенерированный код:
 
 ```typescript
 bot.addCommand('greeting', ['привет'], (cmd: string, ctrl: BotController): void => {
@@ -525,7 +547,7 @@ bot.addCommand('greeting', ['привет'], (cmd: string, ctrl: BotController):
 
 ### Паттерн 2: Шаг с сохранением
 
-**JSON:**
+JSON:
 
 ```json
 [
@@ -548,7 +570,7 @@ bot.addCommand('greeting', ['привет'], (cmd: string, ctrl: BotController):
 
 (между узлами — edge `{ "from": "n1", "to": "n2", "type": "next" }`)
 
-**Генерируемый код:**
+Сгенерированный код:
 
 ```typescript
 bot.addCommand('start', ['начать'], (cmd: string, ctrl: BotController): void => {
@@ -563,7 +585,7 @@ bot.addStep('enterName', (ctrl: BotController): void => {
 
 ### Паттерн 3: Условие (if/else)
 
-**JSON:**
+JSON:
 
 ```json
 {
@@ -591,7 +613,7 @@ function __check(ctrl: BotController): void {
 
 ### Паттерн 4: Картинки (галерея)
 
-**JSON:**
+JSON:
 
 ```json
 {
@@ -611,18 +633,19 @@ function __check(ctrl: BotController): void {
 }
 ```
 
-**Генерируемый код:**
+Сгенерированный код:
 
 ```typescript
 bot.addCommand('gallery', ['галерея'], (cmd: string, ctrl: BotController): void => {
     setText(ctrl, 'Выберите:');
+    ctrl.card.isUsedGallery = true;
     ctrl.card.addImage('https://example.com/1.jpg', 'iPhone', '999₽');
 });
 ```
 
 ### Паттерн 5: Кнопки
 
-**JSON:**
+JSON:
 
 ```json
 {
@@ -637,20 +660,21 @@ bot.addCommand('gallery', ['галерея'], (cmd: string, ctrl: BotController)
 }
 ```
 
-**Генерируемый код:**
+Сгенерированный код:
 
 ```typescript
 bot.addCommand('menu', ['меню'], (cmd: string, ctrl: BotController): void => {
     setText(ctrl, 'Выберите:');
-    ctrl.buttons.addBtn('Помощь');
+    ctrl.buttons.addBtn('Помощь', '', '', { inline: true });
 });
 ```
 
-> `targetNodeId` у кнопок сейчас игнорируется: генерируется только `addBtn(title)` (или `addLink` для `type: "link"`).
+> `targetNodeId` у кнопок поддерживается: для блока-цели генератор создаёт действие `[go:N]` и передаёт
+> его в payload кнопки (для `type: "link"` генерируется `addLink`).
 
 ### Паттерн 6: isEnd — закрыть диалог
 
-**JSON:**
+JSON:
 
 ```json
 {
@@ -662,7 +686,7 @@ bot.addCommand('menu', ['меню'], (cmd: string, ctrl: BotController): void =>
 }
 ```
 
-**Генерируемый код:**
+Сгенерированный код:
 
 ```typescript
 bot.addCommand('bye', ['пока'], (cmd: string, ctrl: BotController): void => {
@@ -673,7 +697,7 @@ bot.addCommand('bye', ['пока'], (cmd: string, ctrl: BotController): void => 
 
 ### Паттерн 7: TTS (озвучка)
 
-**JSON:**
+JSON:
 
 ```json
 {
@@ -685,7 +709,7 @@ bot.addCommand('bye', ['пока'], (cmd: string, ctrl: BotController): void => 
 }
 ```
 
-**Генерируемый код:**
+Сгенерированный код:
 
 ```typescript
 bot.addCommand('tts_demo', ['озвучь'], (cmd: string, ctrl: BotController): void => {
@@ -696,7 +720,7 @@ bot.addCommand('tts_demo', ['озвучь'], (cmd: string, ctrl: BotController):
 
 ### Паттерн 8: HTTP-запрос
 
-**JSON:**
+JSON:
 
 ```json
 {
@@ -744,7 +768,7 @@ async function __fetch_data(ctrl: BotController): Promise<void> {
 
 ### Паттерн 9: Случайное число
 
-**JSON:**
+JSON:
 
 ```json
 {
@@ -756,7 +780,7 @@ async function __fetch_data(ctrl: BotController): Promise<void> {
 }
 ```
 
-**Генерируемый код:**
+Сгенерированный код:
 
 ```typescript
 /** Действие: сгенерировать случайное число в dice */
@@ -768,7 +792,7 @@ function __roll(ctrl: BotController): void {
 
 ### Паттерн 10: Установка переменной
 
-**JSON:**
+JSON:
 
 ```json
 {
@@ -779,7 +803,7 @@ function __roll(ctrl: BotController): void {
 }
 ```
 
-**Генерируемый код:**
+Сгенерированный код:
 
 ```typescript
 /** Действие: установить переменную score */
@@ -790,7 +814,7 @@ function __set_score(ctrl: BotController): void {
 
 ### Паттерн 11: Standalone response блок (через edge)
 
-**JSON:**
+JSON:
 
 ```json
 { "type": "response", "id": "n11", "name": "show_help", "response": { "text": "Это справка." } }
@@ -807,7 +831,7 @@ function __show_help(ctrl: BotController): void {
 
 ### Паттерн 12: HTTP body с переменными
 
-**JSON:**
+JSON:
 
 ```json
 {
@@ -819,7 +843,7 @@ function __show_help(ctrl: BotController): void {
 }
 ```
 
-**Генерируемый код:**
+Сгенерированный код:
 
 ```typescript
 // body — валидный JSON: генератор парсит его и собирает обратно через
@@ -878,8 +902,6 @@ const response = await fetchWithTimeout(
 );
 ```
 
----
-
 ## Импорты (генерируются условно)
 
 ```typescript
@@ -894,6 +916,7 @@ import { FileAdapter, MongoAdapter } from 'umbot/plugins'; // по database.type
 | --------------------------------- | ----------------------------------------------------------------- |
 | Есть TTS у любого узла            | `import { setText, setTTS } from './utils'`                       |
 | Нет TTS                           | `import { setText } from './utils'`                               |
+| Есть условия `eq`/`neq`           | `import { isEqual } from './utils'`                               |
 | Есть http_request действия        | `import { fetchWithTimeout } from './utils'` (генерируется cli)   |
 | Запросы используют `{{env.NAME}}` | `import { env } from './utils'` (читает окружение и `.env`)       |
 | Есть isSayTrue/isSayFalse/isUrl   | `import { Text } from 'umbot'`                                    |
@@ -905,15 +928,14 @@ import { FileAdapter, MongoAdapter } from 'umbot/plugins'; // по database.type
 | Только чат-платформы              | `import { botPlatforms } from 'umbot/plugins'`                    |
 | Смешанный набор платформ          | `import { TelegramAdapter, VkAdapter, ... } from 'umbot/plugins'` |
 
----
-
 ## Валидация имён
 
 - **Имена узлов (name)** используются как идентификаторы команд в сгенерированном коде.
   Для standalone блоков генерируется имя функции `__` + name: не-ASCII символы заменяются на `_`
   (`replace(/[^a-zA-Z0-9_$]/g, '_')`), имя с цифры в начале получает префикс `_`; при коллизиях имён
-  добавляется суффикс `_2`, `_3`, ...; пустое имя заменяется на `_block`. Для надёжности
-  используйте ASCII-идентификаторы без пробелов.
+  добавляется суффикс `_2`, `_3`, ...; если пусты и `name`, и `id`, подставляется `block`,
+  поэтому функция называется `__block`. Для надёжности используйте ASCII-идентификаторы без
+  пробелов.
 - **Имена переменных (saveTo, field)** — имена, не являющиеся валидным JS-идентификатором
   (например, начинающиеся с цифры), оборачиваются в скобки: `ctrl.userData['123field']`
 - **Package name** — начинается с буквы, валидный npm identifier

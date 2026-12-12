@@ -13,25 +13,29 @@ import { localDate, parseDateTime, parseDate, parseTime } from './utils/datePars
 
 /**
  * @class Nlu
- * Класс для работы с результатами NLU платформы и извлечения контактов из текста.
+ * Читает результаты NLU платформы и разбирает текст: ФИО, контакты, даты и числа.
  *
- * Основные возможности:
  * - Чтение ФИО, дат, времени, геолокации и чисел из сущностей NLU (entities),
- *   заполненных платформой; собственных парсеров у класса нет
+ *   заполненных платформой; у этих геттеров собственных парсеров нет, а статические
+ *   getDate/getTime/getDateTime/getPhone/getEMail/getLink разбирают текст сами
  * - Распознавание встроенных интентов (согласие, отказ, помощь)
  * - Поиск контактной информации (email, телефоны, ссылки)
  * - Кэширование результатов для оптимизации производительности
  *
  * Платформенные ограничения (геттеры getFio/getGeo/getDateTime/getNumber читают
  * только `nlu.entities`, заполненные платформой):
- * - Алиса: заполняет все сущности и интенты
- * - Маруся: ограниченная поддержка геолокации
+ * - Алиса: передаёт сущности и интенты из `request.nlu` платформы
+ * - Маруся: передаёт `request.nlu` как есть; набор сущностей зависит от платформы
  * - VK, Telegram, Viber, Max: адаптеры заполняют только thisUser (см. getUserName());
- *   сущности и интенты на этих платформах пустые — getFio()/getGeo()/getDateTime()/
- *   getNumber() вернут status=false. Для поиска по произвольному тексту
- *   используйте статические методы Nlu.getPhone()/Nlu.getEMail()/Nlu.getLink()
+ * - SmartApp: передаёт `entities` и `tokens` из payload, но интентов нет —
+ *   `getIntent()` всегда null. Формат `entities` не совпадает с `INluFIO`/`INluGeo`,
+ *   поэтому getFio()/getGeo()/getDateTime()/getNumber() вернут status=false.
+ *   Для поиска по произвольному тексту используйте статические методы
+ *   Nlu.getPhone()/getEMail()/getLink()
  *
- * Поддерживаемые форматы:
+ * Примеры форматов, которые может распознать NLU платформы и передать в entities
+ * (не гарантируются всеми платформами; класс только читает готовые значения,
+ * статические getDate/getTime/getDateTime поддерживают лишь шаблоны из своего JSDoc):
  *
  * 1. Даты и время:
  * - Абсолютные даты: "1 января 2024", "01.01.2024"
@@ -55,13 +59,21 @@ import { localDate, parseDateTime, parseDate, parseTime } from './utils/datePars
  * 4. Контактная информация:
  * - Email: "user@example.com"
  * - Телефоны: "+7 (999) 123-45-67", "8-800-555-35-35"
- * - Ссылки: "http://localhost.ru", "www.site.ru"
+ * - Ссылки (только со схемой http:// или https://): "http://localhost.ru", "https://site.ru"
  *
  * @example
  * ```ts
  * import { Nlu } from 'umbot';
  *
  * const nlu = new Nlu();
+ * // Новый Nlu пуст: без setNlu()/ctx.nlu getFio/getGeo/getDateTime вернут status=false.
+ * nlu.setNlu({
+ *   entities: [
+ *     { type: Nlu.T_FIO, value: { first_name: 'Иван', last_name: 'Иванов' } },
+ *     { type: Nlu.T_GEO, value: { city: 'Москва', country: 'Россия' } },
+ *     { type: Nlu.T_DATETIME, value: { year: 2026, month: 12, day: 27, hour: 14, minute: 30 } }
+ *   ]
+ * });
  *
  * // Извлечение имени
  * const fio = nlu.getFio();
@@ -112,6 +124,8 @@ import { localDate, parseDateTime, parseDate, parseTime } from './utils/datePars
  *   console.log('Ссылка:', links.result[0]);
  * }
  * ```
+ *
+ * @group Ответ пользователю
  */
 export class Nlu {
     /**
@@ -597,7 +611,8 @@ export class Nlu {
     }
 
     /**
-     * Проверяет наличие интента согласия в тексте.
+     * Проверяет интент согласия в nlu.intents; если интента нет и передан текст,
+     * дополнительно проверяет текст через Text.isSayTrue.
      *
      * Если интент YANDEX.CONFIRM не найден в NLU и передан текст,
      * он дополнительно проверяется через Text.isSayTrue («да», «конечно» и т.п.).
@@ -736,7 +751,7 @@ export class Nlu {
      * Извлекает ссылки из текста.
      *
      * @param {string} query - Текст для поиска
-     * @returns {INluResult<string[] | null>} Результат поиска ссылок
+     * @returns {INluResult<string[]>} Результат поиска ссылок; при status=false поля result нет
      * @example
      * ```ts
      * const links = Nlu.getLink('Посетите http://localhost');
@@ -767,7 +782,7 @@ export class Nlu {
      * Извлекает телефонные номера из текста.
      *
      * @param {string} query - Текст для поиска
-     * @returns {INluResult<string[] | null>} Результат поиска телефонов
+     * @returns {INluResult<string[]>} Результат поиска телефонов
      * @example
      * ```ts
      * const phones = Nlu.getPhone('Позвоните по номеру +7 (999) 123-45-67 или 8-800-555-35-35');
@@ -790,7 +805,7 @@ export class Nlu {
      * Извлекает email адреса из текста.
      *
      * @param {string} query - Текст для поиска
-     * @returns {INluResult<string[] | null>} Результат поиска email
+     * @returns {INluResult<string[]>} Результат поиска email
      * @example
      * ```ts
      * const emails = Nlu.getEMail('Напишите на email@example.com или support@test.ru');

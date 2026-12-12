@@ -8,6 +8,8 @@
         "src/middleware.ts",
         "src/test.ts",
         "src/Preload.ts",
+        "src/utils/index.ts",
+        "src/validate.ts",
         "src/docs"
     ],
     "cleanOutputDir": true,
@@ -28,6 +30,7 @@
         "console",
         "diff",
         "dockerfile",
+        "dotenv",
         "html",
         "http",
         "javascript",
@@ -70,6 +73,27 @@
     "validation": {
         "invalidLink": true,
         "notDocumented": false
+    },
+    "intentionallyNotExported": [
+        "IValidators",
+        "INluResultFound",
+        "INluResultNotFound",
+        "OutboundSender"
+    ],
+    "externalSymbolLinkMappings": {
+        "umbot": {
+            "Bot.addCommand": "#",
+            "Bot.addForm": "#",
+            "Bot.addStep": "#",
+            "Bot.close": "#",
+            "Bot.deleteMessage": "#",
+            "Bot.editMessage": "#",
+            "Bot.replyTo": "#",
+            "Bot.sendTo": "#",
+            "Bot.streaming": "#",
+            "Bot.typing": "#",
+            "BotUnsupportedError": "#"
+        }
     },
     "lang": "en",
     "navigationLinks": {

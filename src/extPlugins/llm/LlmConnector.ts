@@ -561,8 +561,9 @@ class LlmConnector implements ILlmConnector {
     ): void {
         // Признак точнее сравнения текста: false — текущего входящего в
         // истории нет (запись выключена/не удалась), поэтому повторный
-        // одинаковый текст тоже добавляется. true — входящее уже в истории,
-        // но явный `input`, отличный от текста запроса, всё равно добавляем.
+        // одинаковый текст тоже добавляется. true — входящее уже в истории;
+        // ввод добавляется, если последнее user-сообщение не совпало с текущим
+        // (явный input или усечённая запись истории).
         if (history?.hasCurrentIncoming?.(controller) === false) {
             messages.push({ role: 'user', content: current });
             return;
@@ -1049,17 +1050,29 @@ class LlmConnector implements ILlmConnector {
  *
  * @example
  * ```ts
- * const llm = createLlmConnector({
- *     provider,
- *     history,
- *     system: 'Ты — ассистент поддержки.',
- *     tools: [weatherTool],
- * });
- * bot.use(llm.plugin);
+ * import { Bot } from 'umbot';
+ * import {
+ *     createLlmConnector,
+ *     createMessageHistory,
+ *     type ILlmProvider,
+ * } from 'umbot/extPlugins';
  *
- * bot.addCommand('ask', ['спроси'], async (_, ctx) => {
- *     ctx.text = await llm.reply(ctx);
- * });
+ * function installAssistant(bot: Bot, provider: ILlmProvider): void {
+ *     // История обязательна до первого reply: коннектор читает её из latest.
+ *     const history = createMessageHistory();
+ *     bot.use(history.plugin);
+ *
+ *     const llm = createLlmConnector({
+ *         provider,
+ *         history,
+ *         system: 'Ты — ассистент поддержки.',
+ *     });
+ *     bot.use(llm.plugin);
+ *
+ *     bot.addCommand('ask', ['спроси'], async (_, ctx) => {
+ *         ctx.text = await llm.reply(ctx);
+ *     });
+ * }
  * ```
  *
  * @param options Провайдер, история, инструменты и бюджеты

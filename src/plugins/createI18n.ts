@@ -349,6 +349,8 @@ function makeI18nPlugin(options: II18nOptions, deps: II18nPluginDeps): IPluginFn
  *     ctx.text = 'menu.profile'; // переведётся под локаль запроса
  * });
  * ```
+ *
+ * @group Дополнительные плагины
  */
 export function createI18n(options: II18nOptions): II18nPlugin {
     // PluralRules строится по локали один раз: запросы приходят потоком, и

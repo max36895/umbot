@@ -11,19 +11,21 @@ import { freadSync } from './standard/util';
 import * as path from 'path';
 
 /**
- * Интерфейс конфигурации окружения
- * Определяет структуру переменных окружения для приложения
+ * Конфигурация окружения: известные фреймворку переменные и собственные ключи проекта.
  *
- * @remarks
- * Все поля являются опциональными и могут быть определены в файле .env.
- * `loadEnvFile` возвращает все переменные файла, поэтому кроме известных фреймворку
- * полей доступны и собственные (`API_TOKEN` и т.п.) — через индекс.
+ * Известные поля читаются из `.env` при загрузке; остальные значения доступны
+ * через индекс: `loadEnvFile('.env').data?.['WEATHER_KEY']`.
  *
  * @example
- * ```ts
- * // Пример файла .env
- * TELEGRAM_TOKEN=123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11
- * VK_TOKEN=vk1.a.1234567890abcdef
+ * ```dotenv
+ * # Платформы
+ * TELEGRAM_TOKEN=123456:ABC-DEF...
+ * VK_TOKEN=vk1.a...
+ * VK_CONFIRMATION_TOKEN=abcdef123456
+ * VK_SECRET_KEY=abc123def456
+ * MAX_TOKEN=...
+ *
+ * # База данных
  * DB_HOST=localhost
  * DB_USER=root
  * DB_PASSWORD=secret
@@ -31,224 +33,76 @@ import * as path from 'path';
  * ```
  */
 export interface IEnvConfig {
-    /**
-     * Собственные переменные проекта из того же файла .env
-     *
-     * @example
-     * ```ts
-     * const apiToken = loadEnvFile('.env').data?.['API_TOKEN'];
-     * ```
-     */
+    /** Собственные переменные проекта из того же файла: `loadEnvFile('.env').data?.['API_TOKEN']`. */
     [name: string]: string | undefined;
 
-    /**
-     * Токен для Telegram Bot API
-     * Используется для авторизации бота в Telegram
-     *
-     * @example
-     * ```ts
-     * TELEGRAM_TOKEN=123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11
-     * ```
-     */
+    /** Токен Telegram Bot API, выданный BotFather. */
     TELEGRAM_TOKEN?: string;
 
-    /**
-     * Токен для VK API
-     * Используется для авторизации в VK API
-     *
-     * @example
-     * ```ts
-     * VK_TOKEN=vk1.a.1234567890abcdef
-     * ```
-     */
+    /** Токен сообщества VK, у которого включены сообщения. */
     VK_TOKEN?: string;
 
-    /**
-     * Токен подтверждения для VK Callback API
-     * Используется для верификации запросов от VK
-     *
-     * @example
-     * ```ts
-     * VK_CONFIRMATION_TOKEN=abcdef123456
-     * ```
-     */
+    /** Строка подтверждения Callback API VK: без неё вебхук VK не зарегистрировать. */
     VK_CONFIRMATION_TOKEN?: string;
 
     /**
-     * Секретный ключ для VK Callback API (опционально).
-     * Если включён в настройках группы VK, VK присылает поле `secret` в теле каждого callback-запроса.
-     * Адаптер сверяет его с этим значением для проверки подлинности запроса.
-     *
-     * @example
-     * ```ts
-     * VK_SECRET_KEY=abc123def456
-     * ```
+     * Секрет Callback API VK (опция в настройках сообщества). Если задан, адаптер
+     * сверяет поле `secret` каждого запроса и отклоняет чужие вызовы.
      */
     VK_SECRET_KEY?: string;
 
-    /**
-     * Токен для Viber API
-     * Используется для авторизации в Viber API
-     *
-     * @example
-     * ```ts
-     * VIBER_TOKEN=1234567890abcdef
-     * ```
-     */
+    /** Токен Viber REST Bot API из панели администратора сообщества. */
     VIBER_TOKEN?: string;
 
     /**
-     * Токен для Яндекс.Диалоги (Алиса)
-     * Используется для авторизации в API Яндекс.Диалогов
-     *
-     * ⚠️ **Deprecated:** используйте {@link ALISA_TOKEN}. Этот ключ сохранён
-     * для обратной совместимости и будет удалён в следующей мажорной версии.
-     * Если заданы оба — приоритет у `ALISA_TOKEN`.
-     *
-     * @deprecated Используйте `ALISA_TOKEN`
-     * @example
-     * ```ts
-     * YANDEX_TOKEN=1234567890abcdef
-     * ```
+     * Устаревшее имя токена Яндекс.Диалогов.
+     * @deprecated Используйте `ALISA_TOKEN`: при задании обоих приоритет у `ALISA_TOKEN`.
      */
     YANDEX_TOKEN?: string;
 
-    /**
-     * Токен для Яндекс.Диалоги (Алиса)
-     * Используется для авторизации в API Яндекс.Диалогов.
-     *
-     * Заменяет `YANDEX_TOKEN` (сохранён для BC). При одновременном задании обоих
-     * приоритет у `ALISA_TOKEN`.
-     *
-     * @example
-     * ```ts
-     * ALISA_TOKEN=1234567890abcdef
-     * ```
-     */
+    /** Токен навыка Алисы; при задании обоих с `YANDEX_TOKEN` приоритет у этого поля. */
     ALISA_TOKEN?: string;
 
-    /**
-     * Токен для Маруси
-     * Используется для авторизации в API Маруси
-     *
-     * @example
-     * ```ts
-     * MARUSIA_TOKEN=1234567890abcdef
-     * ```
-     */
+    /** Токен навыка Маруси. */
     MARUSIA_TOKEN?: string;
-    /**
-     * Токен для Max
-     * Используется для авторизации в API MAX
-     *
-     * @example
-     * ```ts
-     * MAX_TOKEN=1234567890abcdef
-     * ```
-     */
+
+    /** Токен бота MAX. */
     MAX_TOKEN?: string;
 
     /**
-     * Секрет вебхука Telegram (`secret_token` из `setWebhook`). Записывается в
-     * `tokens.telegram.webhookSecret` и включает проверку заголовка
-     * `X-Telegram-Bot-Api-Secret-Token`. Команда `npx umbot webhook telegram <url>`
-     * генерирует его и регистрирует вебхук с ним.
-     *
-     * @example
-     * ```ts
-     * TELEGRAM_WEBHOOK_SECRET=Hk3v...43 символа
-     * ```
+     * `secret_token` вебхука Telegram. Записывается в `tokens.telegram.webhookSecret`
+     * и включает проверку заголовка `X-Telegram-Bot-Api-Secret-Token`;
+     * `npx umbot webhook telegram <url>` создаёт его сам.
      */
     TELEGRAM_WEBHOOK_SECRET?: string;
 
     /**
-     * Секрет вебхука MAX (`secret` из `POST /subscriptions`). Записывается в
-     * `tokens.max_app.webhookSecret` и включает проверку заголовка
-     * `X-Max-Bot-Api-Secret`. Команда `npx umbot webhook max <url>` генерирует его
-     * и регистрирует подписку с ним.
-     *
-     * @example
-     * ```ts
-     * MAX_WEBHOOK_SECRET=Hk3v...43 символа
-     * ```
+     * `secret` подписки MAX. Записывается в `tokens.max_app.webhookSecret`
+     * и включает проверку заголовка `X-Max-Bot-Api-Secret`;
+     * `npx umbot webhook max <url>` создаёт его сам.
      */
     MAX_WEBHOOK_SECRET?: string;
 
-    /**
-     * Токен для Сбер SmartApp
-     * Используется для авторизации в API Сбер SmartApp
-     *
-     * @example
-     * ```ts
-     * SMARTAPP_TOKEN=1234567890abcdef
-     * ```
-     */
+    /** Токен SmartApp из `.env`; адаптеру не нужен, но CLI записывает его в конфиг. */
     SMARTAPP_TOKEN?: string;
 
     /**
-     * Токен Yandex SpeechKit
-     * Используется для синтеза речи (TTS) в чат-ботах: Telegram, VK и Max.
-     * Значение автоматически записывается в `speech_kit_token` токенов этих платформ.
-     *
-     * @example
-     * ```ts
-     * # API-ключ сервисного аккаунта (уходит как `Api-Key`) — рекомендуется;
-     * # IAM-токен `t1.…` тоже принимается (уходит как `Bearer`), но живёт ≤12 ч.
-     * SPEECH_KIT_TOKEN=AQVN...
-     * ```
+     * Ключ Yandex SpeechKit для TTS в Telegram, VK и MAX. Копируется в
+     * `speech_kit_token` этих платформ; принимается API-ключ (заголовок `Api-Key`)
+     * или IAM-токен `t1.…` (заголовок `Bearer`, живёт не больше 12 часов).
      */
     SPEECH_KIT_TOKEN?: string;
 
-    /**
-     * Адрес сервера базы данных
-     *
-     * @remarks
-     * Может быть указан как:
-     * - localhost
-     * - IP-адрес
-     * - доменное имя
-     *
-     * @example
-     * ```ts
-     * DB_HOST=localhost
-     * DB_HOST=127.0.0.1
-     * DB_HOST=db.example.com
-     * ```
-     */
+    /** Адрес сервера БД: `localhost`, IP-адрес или доменное имя. */
     DB_HOST?: string;
 
-    /**
-     * Имя пользователя для подключения к базе данных
-     *
-     * @example
-     * ```ts
-     * DB_USER=root
-     * ```
-     */
+    /** Имя пользователя БД. */
     DB_USER?: string;
 
-    /**
-     * Пароль для подключения к базе данных
-     *
-     * @remarks
-     * Рекомендуется использовать сложные пароли
-     * и хранить их в безопасном месте
-     *
-     * @example
-     * ```ts
-     * DB_PASSWORD=my_secure_password
-     * ```
-     */
+    /** Пароль БД: храните в `.env`, а не в репозитории. */
     DB_PASSWORD?: string;
 
-    /**
-     * Название базы данных
-     *
-     * @example
-     * ```ts
-     * DB_NAME=myapp
-     * ```
-     */
+    /** Имя базы данных. */
     DB_NAME?: string;
 }
 

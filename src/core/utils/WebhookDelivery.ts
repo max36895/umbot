@@ -14,6 +14,7 @@ import type {
 import type {
     IDeliveryDedup,
     IDeliveryHandle,
+    IDeliveryResponse,
     TDeliveryAcceptance,
 } from '../interfaces/ICoordination';
 import { isPromise } from '../../utils/isPromise';
@@ -40,7 +41,7 @@ import { WebhookClientSignal } from './WebhookClientSignal';
  */
 export interface IWebhookEventResult {
     /**
-     * HTTP-статус ответа (200, 400, 401, 404, 500).
+     * HTTP-статус ответа (200, 400, 401, 404, 500, 503).
      */
     statusCode: number;
     /**
@@ -115,6 +116,8 @@ interface IWebhookExchange {
     receiptMs: number;
     startTimer: number;
     delivery: IDeliveryHandle | null;
+    /** Ответ, который получила платформа; заполняется перед finish. */
+    response: IDeliveryResponse | null | undefined;
     serverError: boolean;
     queryParsed: boolean;
     acked: boolean;
@@ -145,6 +148,8 @@ export class WebhookDelivery {
     #deliveryDedup: IDeliveryDedup;
     #usesBuiltInDedup = true;
     #dedupUsed = false;
+    /** О предупреждении «ingress получил разобранный объект» сообщаем один раз за процесс. */
+    #warnedParsedIngress = false;
 
     constructor(
         appContext: AppContext,
@@ -183,6 +188,23 @@ export class WebhookDelivery {
         if (this.#isWebhookError(req, res, responseCb)) {
             return Promise.resolve();
         }
+        // Поток уже завершён до обработчика: тело прочитал внешний middleware
+        // (обычно express.json()). Без этой проверки readRequestData ждёт 'end',
+        // которого не будет, и запрос висит до тайм-аута.
+        if ((req.method ?? '') === 'POST' && req.readableEnded) {
+            const contentLength = Number(req.headers['content-length'] ?? 0);
+            if (contentLength > 0) {
+                this.#appContext.logError(
+                    'Bot:webhookHandle(): тело запроса уже прочитано до обработчика (например, express.json()). ' +
+                        'webhookHandle должен читать исходный поток сам — уберите body-parser с маршрута вебхука.',
+                    { method: req.method, remoteAddress: req.socket?.remoteAddress },
+                );
+                this.#webhookHandleError(req, res, 500, responseCb);
+            } else {
+                this.#webhookHandleError(req, res, 400, responseCb, 'Empty request');
+            }
+            return Promise.resolve();
+        }
         return this.#webhookHandleImpl(req, res, responseCb);
     }
 
@@ -198,13 +220,27 @@ export class WebhookDelivery {
         }
         this.#operations.start();
         try {
-            if (
-                options &&
-                (data === null ||
-                    (options.method ?? 'POST') !== 'POST' ||
-                    this.#hasIngressAdapter())
-            ) {
-                return await this.#webhookEventIngress(data ?? '', headers, clientIp, options);
+            const hasIngress = this.#hasIngressAdapter();
+            if (options) {
+                if (data === null || (options.method ?? 'POST') !== 'POST' || hasIngress) {
+                    return await this.#webhookEventIngress(
+                        data ?? '',
+                        headers,
+                        clientIp,
+                        options,
+                        false,
+                    );
+                }
+            } else if (data !== null && hasIngress) {
+                // Без HTTP-метаданных ingress всё равно пробуется: иначе подпись,
+                // проверяемая только в handleIngress, осталась бы непроверенной.
+                return await this.#webhookEventIngress(
+                    data,
+                    headers,
+                    clientIp,
+                    { method: 'POST', url: '/' },
+                    true,
+                );
             }
             if (data === null) {
                 return {
@@ -394,6 +430,7 @@ export class WebhookDelivery {
             adapter: undefined,
             query: null,
             delivery: null,
+            response: undefined,
             serverError: false,
             queryParsed: false,
             acked: false,
@@ -448,12 +485,29 @@ export class WebhookDelivery {
             diagnostics?.endOptional(ingressHost);
             (clientAbort as WebhookClientSignal | null)?.dispose();
             exchange.ackContext?.dispose();
-            const finished = this.#finishDelivery(exchange.delivery, !exchange.serverError);
+            const finished = this.#finishWebhookExchange(exchange);
             if (isPromise(finished)) {
                 await finished;
             }
             this.#operations.finish();
         }
+    }
+
+    /**
+     * Сообщает дедупликации исход одиночной доставки. Ранний ack сохранён
+     * отдельно; финальный ответ нужен только когда ack не отправлялся.
+     * `undefined` — ответ не создавался (дефолтный `200 ok`), `null` — ответ
+     * неизвестен: повтор не должен получить подменённое тело.
+     * @param exchange Состояние доставки
+     * @returns Промис провайдера, если запись асинхронная
+     */
+    #finishWebhookExchange(exchange: IWebhookExchange): void | Promise<void> {
+        const response = exchange.acked ? undefined : exchange.response;
+        return this.#finishDelivery(
+            exchange.delivery,
+            !exchange.serverError,
+            exchange.serverError ? undefined : response,
+        );
     }
 
     /** Принимает одиночную доставку до запуска логики, сохраняя синхронный in-memory путь. */
@@ -692,14 +746,24 @@ export class WebhookDelivery {
     }
 
     /**
-     * Сообщает провайдеру дедупликации исход доставки. Ошибка не должна
-     * подменять ответ платформе или ломать batch.
+     * Сообщает провайдеру дедупликации исход доставки и ответ, который получила
+     * платформа. Ошибка не должна подменять ответ платформе или ломать batch.
      * @param delivery Дескриптор доставки
      * @param processed `false` — сбой сервера, повтор обрабатывается заново
+     * @param response Ответ платформе; `undefined` — не передан, `null` — невоспроизводим
      */
-    #finishDelivery(delivery: IDeliveryHandle | null, processed: boolean): void | Promise<void> {
+    #finishDelivery(
+        delivery: IDeliveryHandle | null,
+        processed: boolean,
+        response?: IDeliveryResponse | null,
+    ): void | Promise<void> {
         try {
-            const finished = this.#deliveryDedup.finish(delivery, processed);
+            // Провайдер, не поддерживающий ответ, получает прежнюю сигнатуру:
+            // третий аргумент передаём только когда ответ действительно есть.
+            const finished =
+                response === undefined
+                    ? this.#deliveryDedup.finish(delivery, processed)
+                    : this.#deliveryDedup.finish(delivery, processed, response);
             if (isPromise(finished)) {
                 return finished.catch((error: unknown) => {
                     this.#appContext.logError('Bot: дедупликация не сохранила исход доставки.', {
@@ -731,16 +795,33 @@ export class WebhookDelivery {
             );
         }
         if (!exchange.acked && !exchange.res.writableEnded) {
-            return this.#sendWebhookResponse(
-                exchange.req,
-                exchange.res,
-                {
-                    statusCode,
-                    body: result,
-                    defaultSend,
-                },
-                exchange.responseCb,
-            );
+            const state: IBotResponseState = {
+                statusCode,
+                body: result,
+                defaultSend,
+            };
+            // Дефолтный 200 ok не требует копии: finish подставит общую
+            // константу. Content-ответ и кастомный responseCb сохраняем.
+            const isDefault = statusCode === 200 && result === 'ok' && !exchange.responseCb;
+            if (!isDefault) {
+                exchange.response = { statusCode, body: result };
+            }
+            this.#sendWebhookResponse(exchange.req, exchange.res, state, exchange.responseCb);
+            if (exchange.response) {
+                // responseCb мог синхронно поправить статус/тело/заголовки —
+                // для повтора сохраняем фактически отправленное состояние.
+                exchange.response.statusCode = state.statusCode;
+                exchange.response.body = state.body;
+                if (state.headers) {
+                    exchange.response.headers = { ...state.headers };
+                }
+            }
+            return;
+        }
+        if (!exchange.acked) {
+            // Ответ уже отправлен или отправить его нельзя: для повтора он
+            // неизвестен, подставлять ok нельзя.
+            exchange.response = null;
         }
         // Ack уже ушёл: turn завершился, его результат доставляется
         // native-способом (чат-платформы отвечают через API).
@@ -760,6 +841,7 @@ export class WebhookDelivery {
             return false;
         }
         if (error instanceof BotBadRequestError) {
+            exchange.response = canRespond ? { statusCode: 400, body: 'Bad Request' } : null;
             if (canRespond) {
                 this.#webhookHandleError(
                     exchange.req,
@@ -964,6 +1046,8 @@ export class WebhookDelivery {
                 const diagnostics = this.#appContext.diagnostics;
                 const host = diagnostics?.create(appType, 'parse', params.diagnosticHost ?? null);
                 await this.#runTurn(appType, event, auth, clientIp, undefined, host);
+                // Per-event ответ не уходит платформе: конверт отвечает своим ack.
+                // Для дедупликации достаточно дефолтного 200 ok (finish без response).
                 const finished = this.#finishDelivery(delivery, true);
                 if (isPromise(finished)) {
                     await finished;
@@ -1031,6 +1115,7 @@ export class WebhookDelivery {
         clientIp: string | undefined,
         bodyText?: string,
         requireBodyText = false,
+        failOnIngressAdapter = false,
     ): Promise<IWebhookEventResult> {
         let query: string | object | null = body;
         let serializedBody: string | undefined;
@@ -1057,6 +1142,18 @@ export class WebhookDelivery {
         const auth = getBearerToken(headers.authorization);
         const appType = this.#detectPlatform(query, headers);
         const adapter = appType ? this.#appContext.platforms[appType] : undefined;
+        // Без options ingress пробовали с URL "/" и он вернул null. Если платформа
+        // распознана, а её адаптер реализует handleIngress, JSON-путь обошёл бы
+        // проверку подписи — это ошибка вызова, а не приглашение к fallback.
+        if (failOnIngressAdapter && adapter?.handleIngress) {
+            this.#appContext.logError(
+                `Bot:webhookEvent(): для платформы "${appType}" реализован handleIngress, но запрос пришёл ` +
+                    'без options { method, url }. Ingress не распознал его с URL "/" — ' +
+                    'JSON-путь без проверки подписи не используется. Передайте HTTP-метод и URL исходного запроса.',
+                { file: 'Bot:webhookEvent()' },
+            );
+            return Promise.resolve({ statusCode: 500, body: 'Internal Server Error' });
+        }
         return this.#runWebhookEventTurn({
             appType,
             adapter,
@@ -1079,7 +1176,15 @@ export class WebhookDelivery {
         headers: Record<string, unknown>,
         clientIp: string | undefined,
         options: IWebhookEventOptions,
+        withoutOptions: boolean,
     ): Promise<IWebhookEventResult> {
+        if (!this.#warnedParsedIngress && typeof data === 'object' && !Buffer.isBuffer(data)) {
+            this.#warnedParsedIngress = true;
+            this.#appContext.logWarn(
+                'Bot:webhookEvent(): тело передано разобранным объектом. Ingress проверяет подпись по сырым байтам, ' +
+                    'а здесь используется JSON.stringify — подпись может не совпасть. Передавайте исходную строку или Buffer.',
+            );
+        }
         const input = this.#readWebhookEventBody(data);
         const normalizedHeaders = normalizeWebhookHeaders(headers);
         let result: TWebhookEventIngressResult;
@@ -1097,7 +1202,14 @@ export class WebhookDelivery {
         }
         const ingress = result.ingress;
         if (!ingress) {
-            return this.#webhookEventJson(input.body, normalizedHeaders, clientIp, input.text);
+            return this.#webhookEventJson(
+                input.body,
+                normalizedHeaders,
+                clientIp,
+                input.text,
+                false,
+                withoutOptions,
+            );
         }
         const query = ingress.result.query;
         if (!query) {
@@ -1225,13 +1337,16 @@ export class WebhookDelivery {
             return delivery.respond ?? { statusCode: 200, body: 'ok' };
         }
         let serverError = false;
+        let response: IWebhookEventResult | null = null;
         try {
             const result = await this.#runTurn(appType, query, auth, clientIp);
-            return { statusCode: result === 'notFound' ? 404 : 200, body: result };
+            response = { statusCode: result === 'notFound' ? 404 : 200, body: result };
+            return response;
         } catch (error) {
             if (error instanceof BotBadRequestError) {
                 // См. webhookHandle: некорректный запрос платформы — это 400, не 500.
-                return { statusCode: 400, body: 'Bad Request' };
+                response = { statusCode: 400, body: 'Bad Request' };
+                return response;
             }
             this.#appContext.logError(
                 `Bot:webhookEvent(): Произошла ошибка при обработке запроса для платформы "${appType}": ${
@@ -1242,7 +1357,23 @@ export class WebhookDelivery {
             serverError = true;
             return { statusCode: 500, body: 'Internal Server Error' };
         } finally {
-            const finished = this.#finishDelivery(delivery, !serverError);
+            // 400/404/200 повтор получает тем же ответом; 5xx исход не сохраняем,
+            // чтобы платформа повторила и handler выполнился заново. Дефолтный
+            // 200 ok не копируем: finish подставит общую константу.
+            const saved =
+                response === null ||
+                (response.statusCode === 200 && response.body === 'ok' && !response.headers)
+                    ? undefined
+                    : {
+                          statusCode: response.statusCode,
+                          body: response.body,
+                          ...(response.headers ? { headers: response.headers } : {}),
+                      };
+            const finished = this.#finishDelivery(
+                delivery,
+                !serverError,
+                serverError ? undefined : saved,
+            );
             if (isPromise(finished)) {
                 await finished;
             }

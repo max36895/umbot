@@ -10,6 +10,8 @@ import { Text } from '../utils';
  * (тексты welcome_text/help_text и интенты welcome/help), а не этим action().
  * Обработка в action происходит только в том случае, если не была обработана
  * ни одна команда или шаг.
+ *
+ * @group Основное
  */
 export class BaseBotController<
     TUserData extends IUserData = IUserData,

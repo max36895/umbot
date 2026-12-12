@@ -28,6 +28,7 @@ const SENSITIVE_RESPONSE_HEADERS = new Set([
  * Поддерживает различные типы запросов, заголовки и отправку файлов
  *
  * @class Request
+ * @group Основное
  */
 export class Request {
     /**

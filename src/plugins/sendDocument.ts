@@ -11,11 +11,13 @@ export type { TOutgoingDocument } from '../core/interfaces/IOutgoingDocument';
  * @param controller Контроллер текущего запроса
  * @param file Источник документа и параметры отправки
  * @returns `true`, если платформа приняла документ, иначе `false`
- * @throws {@link BotUnsupportedError} Платформа не поддерживает документы или выбранный источник
+ * @throws `BotUnsupportedError` Платформа не поддерживает документы или выбранный источник
  * @example
  * ```ts
+ * import { Bot } from 'umbot';
  * import { sendDocument } from 'umbot/plugins';
  *
+ * const bot = new Bot();
  * bot.addCommand('отчёт', ['отчёт'], async (_, ctx) => {
  *     if (await sendDocument(ctx, { path: './report.pdf' })) {
  *         ctx.skipAutoReply = true;

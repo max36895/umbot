@@ -59,4 +59,40 @@ describe('CommandReg', () => {
         expect(warn).toHaveBeenCalledTimes(1);
         expect(warn).toHaveBeenCalledWith(expect.stringContaining('10000 команд'));
     });
+
+    it('предупреждает, если команда регистрируется без слотов', () => {
+        const warn = jest.fn();
+        const commandReg = new CommandReg({ error: (): void => {}, warn }, {} as TAppPlugin);
+
+        commandReg.addCommand('empty-command', [], () => {});
+
+        expect(commandReg.commands.has('empty-command')).toBe(false);
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('никогда не сработает'));
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('empty-command'));
+    });
+
+    it('не предупреждает для fallback-команды без слотов', () => {
+        const warn = jest.fn();
+        const commandReg = new CommandReg({ error: (): void => {}, warn }, {} as TAppPlugin);
+
+        commandReg.addCommand('*', [], () => {});
+
+        expect(commandReg.commands.has('*')).toBe(true);
+        expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('предупреждает, если strictMode удалил все слоты ранее зарегистрированной команды', () => {
+        const warn = jest.fn();
+        const commandReg = new CommandReg({ error: (): void => {}, warn }, {} as TAppPlugin);
+        commandReg.addCommand('unsafe-command', ['безопасный'], () => {});
+        commandReg.strictMode = true;
+
+        // eslint-disable-next-line security/detect-unsafe-regex -- небезопасный шаблон нужен как регресс-вход
+        commandReg.addCommand('unsafe-command', [/(a+)+$/u], () => {});
+
+        expect(commandReg.commands.has('unsafe-command')).toBe(false);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('удалена'));
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('unsafe-command'));
+    });
 });

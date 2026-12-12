@@ -41,4 +41,4 @@ npm run attachments
   заменяются без monkey-patching.
 
 Настоящие платформы требуют токены; ограничения и SSRF-политика — `src/docs/platform-integration.md`
-(разделы «Входящие вложения (`getAttachments`)» и «Исходящие документы (`sendDocument`)»).
+(разделы «Входящие вложения» и «Исходящие документы»).

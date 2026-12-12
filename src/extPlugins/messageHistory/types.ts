@@ -141,24 +141,57 @@ export interface IHistoryTrimPolicy {
  * Хранилище истории. Реализуйте интерфейс для Redis, SQL, S3 и т.п.
  *
  * `append/list/trim` обязательны. `update/delete/clear` нужны для
- * редактирования и очистки; без них соответствующие методы истории
- * возвращают отказ.
+ * редактирования и очистки: без `update`/`delete` история возвращает `false`,
+ * без `clear` очистка молча ничего не делает.
  *
  * Store не должен смешивать области: все операции получают `scope`.
  *
  * @example
  * ```ts
- * const store: IMessageHistoryStore = {
- *     async append(scope, messages) {
- *         await redis.rpush(key(scope), ...messages.map(JSON.stringify));
- *     },
- *     async list(scope, options) {
- *         // реализация по контракту
- *     },
- *     async trim(scope, policy) {
- *         await redis.ltrim(key(scope), -policy.maxMessages, -1);
- *     },
- * };
+ * import type {
+ *     IHistoryListOptions,
+ *     IHistoryMessage,
+ *     IHistoryPage,
+ *     IHistoryScope,
+ *     IHistoryTrimPolicy,
+ *     IMessageHistoryStore,
+ * } from 'umbot/extPlugins';
+ *
+ * class MyStore implements IMessageHistoryStore {
+ *     readonly #rows = new Map<string, IHistoryMessage[]>();
+ *
+ *     #key(scope: IHistoryScope): string {
+ *         return scope.platform + ':' + scope.conversationKey;
+ *     }
+ *
+ *     append(scope: IHistoryScope, messages: readonly IHistoryMessage[]): void {
+ *         const bucket = this.#rows.get(this.#key(scope)) ?? [];
+ *         bucket.push(...messages);
+ *         this.#rows.set(this.#key(scope), bucket);
+ *     }
+ *
+ *     async list(scope: IHistoryScope, options: IHistoryListOptions = {}): Promise<IHistoryPage> {
+ *         const limit = typeof options.limit === 'number' && options.limit > 0 ? Math.floor(options.limit) : 50;
+ *         const minAt = options.minAt ?? Number.NEGATIVE_INFINITY;
+ *         const alive = (this.#rows.get(this.#key(scope)) ?? [])
+ *             .filter((message) => message.at >= minAt)
+ *             .sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
+ *         const index = options.before ? alive.findIndex((message) => message.id === options.before) : alive.length;
+ *         const end = index < 0 ? alive.length : index;
+ *         const start = Math.max(0, end - limit);
+ *         const messages = alive.slice(start, end);
+ *         return { messages, hasMore: start > 0, nextBefore: start > 0 ? (messages[0]?.id ?? null) : null };
+ *     }
+ *
+ *     trim(scope: IHistoryScope, policy: IHistoryTrimPolicy): void {
+ *         const cutoff = policy.maxAgeMs > 0 ? Date.now() - policy.maxAgeMs : Number.NEGATIVE_INFINITY;
+ *         const alive = (this.#rows.get(this.#key(scope)) ?? []).filter((message) => message.at >= cutoff);
+ *         this.#rows.set(
+ *             this.#key(scope),
+ *             policy.maxMessages > 0 ? alive.slice(-policy.maxMessages) : alive,
+ *         );
+ *     }
+ * }
  * ```
  *
  * @group Дополнительные плагины
@@ -200,7 +233,9 @@ export interface IHistoryRecordOptions {
      * По умолчанию — текст, медиа с подписью (`photo`, `voice`, `video`,
      * `document`), `callback`, `channel_post` и `start`. Медиа без подписи
      * пропускается: текста для истории нет.
-     * `message_edited` обрабатывается отдельно — как правка существующей записи.
+     * Список заменяет стандартный целиком: стандартные события нужно перечислить заново.
+     * `message_edited` обрабатывается отдельно — как правка существующей записи;
+     * при `incoming: false` правки тоже не обрабатываются.
      */
     readonly events?: readonly string[];
 }
@@ -216,7 +251,10 @@ export interface IMessageHistoryOptions {
      * иначе `MemoryMessageHistoryStore` (данные теряются при перезапуске).
      */
     readonly store?: IMessageHistoryStore | ((appContext: AppContext) => IMessageHistoryStore);
-    /** Максимум сообщений на разговор; по умолчанию 100. */
+    /**
+     * Максимум сообщений на разговор; по умолчанию 100.
+     * `0` — без ограничения по количеству; если и `maxAgeMs: 0`, trim не запускается вовсе.
+     */
     readonly maxMessages?: number;
     /** Максимальный возраст сообщения, мс; по умолчанию 0 — без ограничения. */
     readonly maxAgeMs?: number;
@@ -233,9 +271,17 @@ export interface IMessageHistoryOptions {
      * процесса/serverless-заморозке; `close()` всё равно дожидается `flush`).
      */
     readonly awaitWrites?: boolean;
-    /** Предел ожидания одной операции store, мс; по умолчанию 5000. */
+    /**
+     * Предел ожидания одной операции store, мс; по умолчанию 5000. `0` — без предела.
+     * По таймауту операция прерывается: запись считается неудачной, чтение
+     * получает пустую страницу/false, ошибка логируется.
+     */
     readonly storeTimeoutMs?: number;
-    /** Максимум незавершённых записей в очереди; по умолчанию 1000. */
+    /**
+     * Максимум незавершённых записей в очереди; по умолчанию 1000.
+     * При переполнении новая запись отбрасывается, сбой пишется в журнал
+     * не чаще раза в минуту — память не растёт, но запись теряется.
+     */
     readonly maxPendingWrites?: number;
     /** Максимум символов текста в записи; по умолчанию 4096. */
     readonly maxTextChars?: number;
@@ -250,6 +296,8 @@ export interface IMessageHistoryOptions {
      * Свой ключ истории. Плагин вычисляет его в `beforeTurn` и использует
      * для всех записей и чтений по контроллеру в рамках запроса.
      * По умолчанию используется ключ разговорной сессии.
+     * Пустая строка отключает запись для запроса; чтение по такому контроллеру
+     * бросает `BotUnsupportedError`.
      */
     readonly conversationKey?: (controller: BotController) => string;
 }
@@ -273,15 +321,28 @@ export interface IMessageHistory {
      * метода коннектор сравнивает текст с последним сообщением истории.
      */
     hasCurrentIncoming?(controller: BotController): boolean;
-    /** Страница истории от старых к новым. */
+    /**
+     * Страница истории от старых к новым.
+     * При ошибке или таймауте store возвращает пустую страницу (`messages: []`,
+     * `hasMore: false`); сбой только логируется и неотличим от пустой истории.
+     */
     list(target: THistoryTarget, options?: IHistoryListOptions): Promise<IHistoryPage>;
-    /** Последние `limit` сообщений в хронологическом порядке. */
+    /**
+     * Последние `limit` сообщений в хронологическом порядке.
+     * При ошибке или таймауте store возвращает пустой массив.
+     */
     latest(target: THistoryTarget, limit?: number): Promise<readonly IHistoryMessage[]>;
-    /** Обновляет запись; `false` — store не поддерживает операцию или запись не найдена. */
+    /**
+     * Обновляет запись; `false` — операция не поддерживается, запись не найдена
+     * или store ответил ошибкой/не уложился в `storeTimeoutMs` (сбой логируется).
+     */
     update(target: THistoryTarget, id: string, patch: IHistoryPatch): Promise<boolean>;
-    /** Удаляет запись; `false` — store не поддерживает операцию или запись не найдена. */
+    /**
+     * Удаляет запись; `false` — операция не поддерживается, запись не найдена
+     * или store ответил ошибкой/не уложился в `storeTimeoutMs` (сбой логируется).
+     */
     remove(target: THistoryTarget, id: string): Promise<boolean>;
-    /** Очищает историю разговора. */
+    /** Очищает историю разговора; без `store.clear` метод молча ничего не делает. */
     clear(target: THistoryTarget): Promise<void>;
     /**
      * Дожидается записей, поставленных в очередь до вызова. Записи, добавленные

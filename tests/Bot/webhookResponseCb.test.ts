@@ -154,4 +154,33 @@ describe('webhookHandle: исключения пользовательского
         expect(res.statusCode).toBe(400);
         expect(res.ends).toHaveLength(1);
     });
+
+    it('тело уже прочитано middleware → 500 сразу, без ожидания тайм-аута', async () => {
+        const bot = createBot();
+        const res = createMockRes();
+        const req = createMockReq(alisaUpdate());
+        Object.assign(req, {
+            readableEnded: true,
+            headers: { 'content-length': String(alisaUpdate().length) },
+        });
+
+        const started = Date.now();
+        await bot.webhookHandle(req, res);
+
+        expect(res.statusCode).toBe(500);
+        expect(res.ends).toHaveLength(1);
+        expect(Date.now() - started).toBeLessThan(1000);
+    });
+
+    it('завершённый поток без тела → 400 Empty request', async () => {
+        const bot = createBot();
+        const res = createMockRes();
+        const req = createMockReq('');
+        Object.assign(req, { readableEnded: true, headers: {} });
+
+        await bot.webhookHandle(req, res);
+
+        expect(res.statusCode).toBe(400);
+        expect(res.ends).toHaveLength(1);
+    });
 });

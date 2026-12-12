@@ -12,9 +12,13 @@ function createAdapter(collection: Record<string, unknown>): MongoAdapter {
     ctx.setAppConfig({ db: { host: 'mongodb://localhost', database: 'test' } });
     const adapter = new MongoAdapter();
     adapter.init(ctx);
+    // Проверка занятого ключа перед вставкой: по умолчанию «свободно».
+    const collectionMock = { findOne: jest.fn().mockResolvedValue(null), ...collection };
     ctx.database.databaseInfo = {
         mongoClient: null,
-        mongoConnect: { db: (): unknown => ({ collection: (): unknown => collection }) } as never,
+        mongoConnect: {
+            db: (): unknown => ({ collection: (): unknown => collectionMock }),
+        } as never,
     };
     return adapter;
 }
@@ -96,5 +100,27 @@ describe('MongoAdapter.validate: строковые правила и нестр
         expect(insertOne).toHaveBeenCalledWith(
             expect.objectContaining({ userId: 123, platform: 'vk' }),
         );
+    });
+
+    it('_insert возвращает false, если ключ уже занят, и не вызывает драйвер вставки', async () => {
+        const findOne = jest.fn().mockResolvedValue({ _id: 'existing' });
+        const insertOne = jest.fn().mockResolvedValue({ insertedId: 'x' });
+        const adapter = createAdapter({ findOne, insertOne });
+
+        await expect(adapter._insert(query({ userId: '42', platform: 'vk' }))).resolves.toBe(false);
+        expect(findOne).toHaveBeenCalledWith(
+            { userId: '42', platform: 'vk' },
+            { projection: { _id: 1 } },
+        );
+        expect(insertOne).not.toHaveBeenCalled();
+    });
+
+    it('_insert переводит ошибку уникального индекса в false (гонка запросов)', async () => {
+        const insertOne = jest
+            .fn()
+            .mockRejectedValue(Object.assign(new Error('dup'), { code: 11000 }));
+        const adapter = createAdapter({ insertOne });
+
+        await expect(adapter._insert(query({ userId: '42', platform: 'vk' }))).resolves.toBe(false);
     });
 });

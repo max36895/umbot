@@ -1,1499 +1,1462 @@
-# Создание адаптера платформы (Platform Adapter)
+# Создание адаптера платформы
 
-Адаптер платформы — это мост между сырым JSON/XML запросом от внешней платформы и унифицированным контроллером
-`BotController`. Ваша задача: распарсить входящие данные, наполнить контроллер, обработать UI-компоненты (кнопки,
-картинки, звуки) и сформировать ответ строго по контракту конкретной платформы.
+Адаптер нужен, когда вы подключаете новый канал или поддерживаете свой протокол. Он переводит
+сообщение платформы в данные, с которыми работает обработчик команды, а затем преобразует
+ответ приложения в формат этой платформы. Поэтому приветствие, шаги регистрации и работу с
+состоянием можно оставить в существующих обработчиках. Для платформы, которую umbot уже
+поддерживает, воспользуйтесь [руководством по подключению готового адаптера](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration).
 
-> Начать удобнее с каркаса: `npx umbot add platform <Name>` в корне проекта создаёт
-> `src/platforms/<Name>Adapter.ts` и тест к нему. Каркас компилируется и проходит тест сразу, места под API платформы
-> отмечены `TODO` (подробнее — в [описании CLI](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/cli/README)).
+## Содержание
 
-Перед публикацией адаптер прогоняется через [conformance kit](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing#conformance-kit-внешнего-адаптера-32).
-Готовые встроенные и сторонние адаптеры перечислены в [реестре экосистемы](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/ecosystem).
+- [Базовая настройка](#базовая-настройка)
+- [Рабочий адаптер для текстовой команды](#рабочий-адаптер-для-текстовой-команды)
+- [Идентификатор платформы](#идентификатор-платформы)
+- [Определение платформы](#определение-платформы)
+- [Разбор запроса](#разбор-запроса)
+- [Формирование ответа](#формирование-ответа)
+- [Расширенные настройки](#расширенные-настройки)
+- [Проверка и публикация](#проверка-и-публикация)
+- [Справочник опциональных методов](#справочник-опциональных-методов)
 
-Адаптер наследуется от базового класса `BasePlatformAdapter<TQuery>` из `umbot/plugins` (в исходниках фреймворка
-класс называется `BasePlatform` — `BasePlatformAdapter` это его публичный алиас при реэкспорте). Для примеров ниже
-подключите всё необходимое одним блоком:
+## Базовая настройка
 
-```ts
-import { BasePlatformAdapter, TContent } from 'umbot/plugins';
-import { BotController, Text } from 'umbot'; // BotController и Text экспортируются из корня 'umbot'
+В корне TypeScript-проекта с umbot создайте адаптер и запустите его тесты.
+Если вы создали проект через CLI umbot, используйте Node.js 24 или новее. Это LTS-ветка
+с длительной поддержкой и обновлениями безопасности; на неё рассчитаны шаблон проекта,
+Docker-образ и workflow деплоя. Сам пакет `umbot` работает и на Node.js 20.20.2.
+
+```bash
+npx umbot add platform MyPlatform
+npm run build
+node --test dist/platforms/MyPlatformAdapter.test.js
 ```
 
-## Контракт адаптера: что обязательно, а что опционально
-
-Контракт описан интерфейсом `IPlatformAdapter` (экспортируется из `umbot`). Базовый класс закрывает
-большую часть контракта рабочими реализациями: обязательных членов всего четыре, остальные
-переопределяются по мере надобности.
-
-| Член контракта                                             | Обязателен           | Поведение по умолчанию                                                         | Назначение                                                                                                                  |
-| ---------------------------------------------------------- | -------------------- | ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
-| `platformName`                                             | **да**               | `'unknown'`                                                                    | Идентификатор платформы: ядро регистрирует адаптер в `appContext.platforms` и сопоставляет с `controller.appType`           |
-| `isPlatformOnQuery(query, headers?)`                       | **да** (абстрактный) | —                                                                              | «Этот запрос мой?»                                                                                                          |
-| `setQueryData(query, controller)`                          | **да** (абстрактный) | —                                                                              | Разбор входящего запроса и заполнение контроллера                                                                           |
-| `getContent(controller, stateData?)`                       | **да** (абстрактный) | —                                                                              | Сборка ответа в формате платформы                                                                                           |
-| `isVoice`                                                  | нет                  | `true`                                                                         | Голосовая ли платформа. **Чат-платформа обязана выставить `false`**                                                         |
-| `supportedEvents`                                          | нет                  | `['message']`                                                                  | События, которые адаптер выставляет в `controller.eventType` (см. «События платформы»)                                      |
-| `_knownPlatformOptions` (protected, только `BasePlatform`) | нет                  | не задан                                                                       | Известные ключи опций адаптера: неизвестный ключ при `init()` даёт warning (см. «Опции адаптера»)                           |
-| `getAttachments(controller)`                               | нет                  | отсутствует                                                                    | Нормализованные входящие вложения по запросу обработчика                                                                    |
-| `createApi(controller)`                                    | нет                  | `null`                                                                         | Фасад `controller.api` (см. «API-фасад платформы»)                                                                          |
-| `signatureName`                                            | нет                  | не задан                                                                       | Имя HTTP-заголовка, в котором платформа передаёт подпись вебхука                                                            |
-| `isCorrectQuery(query, headers?, parsedQuery?)`            | нет                  | HMAC SHA256 по `signatureName` и токену                                        | Проверка подлинности запроса; `parsedQuery` — тело, уже разобранное фреймворком                                             |
-| `isSignatureCheckEnabled()`                                | нет                  | `true`, если заданы токен и `signatureName`                                    | Сообщает ядру, защищён ли вебхук: по нему `bot.start()` предупреждает о незащищённой точке входа                            |
-| `isSignatureSupported()`                                   | нет                  | `true`, если задан `signatureName` или переопределён `isSignatureCheckEnabled` | Есть ли у платформы механизм подписи вебхука; платформы без него не попадают в предупреждение при старте                    |
-| `getDeliveryId(query)`                                     | нет                  | не задан (дедупликации нет)                                                    | ID доставки вебхука для дедупликации повторов (см. «Дедупликация повторных доставок»)                                       |
-| `getResponseTimeout()`                                     | нет                  | `null` (срока нет)                                                             | Сколько платформа ждёт ответа, мс (см. «Срок ответа платформы»)                                                             |
-| `getUpdates(signal)`                                       | нет                  | не задан (polling недоступен)                                                  | Один запрос long polling за новыми обновлениями (см. «Long polling»)                                                        |
-| `limit`                                                    | нет                  | `null`                                                                         | Лимит запросов/сек для middleware `rateLimiter`                                                                             |
-| `isLocalStorage` / `getLocalStorage` / `setLocalStorage`   | нет                  | `false` / `null` / пусто                                                       | Хранилище состояния на стороне платформы                                                                                    |
-| `getQueryExample(query, userId, count, state)`             | нет                  | generic-заглушка                                                               | Пример запроса платформы для `BotTest`                                                                                      |
-| `getRatingContext(controller)`                             | нет                  | вызывает `getContent`                                                          | Ответ на запрос оценки приложения                                                                                           |
-| `send(userId, controllerOrText)`                           | нет                  | собирает контроллер и вызывает `getContent`                                    | Активные рассылки через `bot.send()`                                                                                        |
-| `getSentMessageId(result)`                                 | нет                  | не задан (refs недоступны)                                                     | Идентификатор отправленного сообщения из ответа API — источник `IMessageRef` для `bot.sendTo()` (см. «Адресация сообщений») |
-| `getSentMessageRef(result, destination)`                   | нет                  | не задан (адрес из `sendTo()`)                                                 | Уточняет фактический адрес доставки (`chatId`/`threadId`) — для адаптеров, которые резолвят DM/канал при отправке           |
-| `editMessage(ref, controller)`                             | нет                  | не задан (операция бросает `BotUnsupportedError`)                              | Редактирование доставленного сообщения — `bot.editMessage()`                                                                |
-| `deleteMessage(ref)`                                       | нет                  | не задан (операция бросает `BotUnsupportedError`)                              | Удаление доставленного сообщения — `bot.deleteMessage()`                                                                    |
-| `sendTyping(controller)`                                   | нет                  | `false` (BasePlatform)                                                         | Индикатор «печатает» в чате — `bot.typing()` и «печатает» в `bot.streaming()`                                               |
-| `sendEphemeral(userId, controllerOrText)`                  | нет                  | не задан (`bot.ephemeral()` бросает `BotUnsupportedError`)                     | Скрытое (ephemeral) сообщение, видимое только получателю; флаг `platformOptions.ephemeral` в `getContent`                   |
-| `getBusyResponse()`                                        | нет                  | `'ok'` (BasePlatform)                                                          | Тело подтверждения для необработанного запроса при `turnConcurrency: 'drop'`/`'latest'`                                     |
-| `soundProcessing(controller)`                              | нет                  | пусто                                                                          | Дополнительная обработка озвучки                                                                                            |
-| `init(appContext)`                                         | нет                  | регистрация в `appContext.platforms`                                           | Инициализация адаптера                                                                                                      |
-
-Минимальный каркас адаптера чат-платформы выглядит так — дальше по документу каждый метод разбирается
-подробно:
-
-```ts
-import { BasePlatformAdapter } from 'umbot/plugins';
-import { BotController, TEventType } from 'umbot';
-
-interface IMyQuery {
-    update_id?: number;
-    user_id?: string;
-    text?: string;
-}
-
-export class MyPlatformAdapter extends BasePlatformAdapter<IMyQuery> {
-    platformName = 'my_platform';
-    isVoice = false; // чат-платформа: ответ уходит через API, а не телом вебхука
-    limit = 30; // лимит платформы, запросов/сек (использует middleware rateLimiter)
-    supportedEvents: readonly TEventType[] = ['message', 'photo', 'callback'];
-
-    isPlatformOnQuery(query: IMyQuery): boolean {
-        return typeof query?.update_id === 'number';
-    }
-
-    setQueryData(query: IMyQuery, controller: BotController): boolean {
-        controller.appType = this.platformName;
-        controller.userId = query.user_id ?? '';
-        controller.originalUserCommand = query.text ?? '';
-        controller.userCommand = controller.originalUserCommand.toLowerCase().trim();
-        return true;
-    }
-
-    async getContent(controller: BotController): Promise<string> {
-        // отправка ответа через API платформы — см. «Формирование ответа»
-        await Promise.resolve(controller.text);
-        return 'ok';
-    }
-}
-```
-
-### Голосовая платформа или чат (`isVoice`)
-
-Флаг `isVoice` базового класса равен `true` — базовая реализация рассчитана на голосовую платформу.
-Мессенджеру обязательно выставьте `false`, иначе:
-
-- ядро будет копировать `controller.text` в `controller.tts`, когда `tts` не задан явно (для чата это
-  лишняя озвучка и лишние запросы к синтезу речи);
-- `BotTest` станет искать ответ в теле вебхука (`response.text` / `response.tts`) вместо
-  `controller.text` — консольное тестирование покажет «пусто».
-
-## Инициализация и идентификация платформы
-
-Когда на сервер приходит запрос, фреймворк перебирает все подключенные адаптеры и спрашивает: «Это твой запрос?».
-
-### Определение платформы (isPlatformOnQuery)
-
-Вы должны реализовать метод, который по заголовкам или по телу запроса понимает, относится ли он к вашей платформе.
-
-**Пример**: Платформа WeChat отправляет специфичный заголовок x-wechat-signature и XML в теле. Telegram отправляет
-заголовок x-telegram-bot-api-secret-token.
-
-```ts
-isPlatformOnQuery(query: unknown, headers?: Record<string, unknown>): boolean {
-    const q = query as Record<string, unknown>;
-    // 1. Проверяем заголовки (самый надежный способ)
-    if (headers?.['x-wechat-signature']) return true;
-
-    // 2. Фолбэк: проверяем уникальные поля в теле запроса
-    return !!(q.xml_msg || q.specific_wechat_field);
-}
-```
-
-### Проверка безопасности
-
-Если платформа требует проверки подписи (токена), переопределяйте этот метод. По умолчанию `BasePlatformAdapter` умеет
-проверять HMAC SHA256, **но только если оба параметра заданы**:
-
-- `signatureName` — имя поля в заголовке запроса
-- `token` — секретный токен в конфигурации
-
-Если хотя бы один из параметров не задан, `isCorrectQuery()` вернет `true` (проверка будет пропущена).
-
-Если стандартной проверки недостаточно (например, платформа использует Ed25519 вместо HMAC SHA256), переопределите метод
-`isCorrectQuery` и реализуйте свою логику валидации.
-
-`webhookHandle` и `webhookEvent` передают первым аргументом сырое тело строкой (от него считается HMAC), а третьим —
-то же тело, уже разобранное из JSON (`parsedQuery`). Если подпись лежит в теле запроса (как секрет у VK), берите её из
-`parsedQuery`: повторный `JSON.parse` тела на каждом запросе — лишние микросекунды.
-
-```ts
-import { timingSafeEqual } from 'node:crypto';
-
-// ...внутри класса адаптера
-isCorrectQuery(query: string | IMyQuery, headers?: Record<string, unknown>, parsedQuery?: unknown): boolean {
-    const body = (parsedQuery ?? (typeof query === 'string' ? JSON.parse(query) : query)) as IMyQuery;
-    const got = Buffer.from(String(body.secret ?? ''));
-    const expected = Buffer.from(this.secret);
-    // Сравнение за постоянное время: обычное === по времени ответа выдаёт, сколько символов секрета совпало
-    return got.length === expected.length && timingSafeEqual(got, expected);
-}
-```
-
-**Примечание:** Если вы получаете ошибки при проверке подписи, убедитесь, что:
-
-1. Поле `signatureName` установлено в классе адаптера
-2. Токен зарегистрирован в `appContext.appConfig.tokens[this.platformName].token`
-
-Имя заголовка задавайте независимо от наличия секрета в `init()`: приложение может вызвать
-`setAppConfig({ env: './.env' })` после `use()`. Решение о проверке принимайте по текущей
-конфигурации в `isCorrectQuery()` и `isSignatureCheckEnabled()`, как в адаптерах Telegram и MAX.
-
-### Отчёт о защищённости вебхука (`isSignatureCheckEnabled`)
-
-При `bot.start()` ядро обходит подключённые адаптеры и предупреждает в лог, если вебхук принимает
-запросы платформы без проверки подлинности. Спрашивает оно сам адаптер — методом
-`isSignatureCheckEnabled()`. Базовая реализация возвращает `true`, только когда заданы и
-`signatureName`, и токен платформы.
-
-Переопределяйте метод, если подлинность проверяется не HMAC-схемой по заголовку. Так делает VK:
-секрет приходит полем в теле запроса, `signatureName` у платформы нет.
-
-```ts
-// Метод адаптера
-isSignatureCheckEnabled(): boolean {
-    // секрет приходит в теле запроса, а не в заголовке
-    return Boolean(this.appContext?.appConfig.tokens[this.platformName]?.secret_key);
-}
-```
-
-Метод отвечает на вопрос «защищён ли вебхук в текущей конфигурации» — возвращайте реальное
-положение дел.
-
-Предупреждение выводится только для платформ, у которых подпись вообще есть: ядро спрашивает
-`isSignatureSupported()`. `BasePlatform` отвечает `true`, если задан `signatureName` или переопределён
-`isSignatureCheckEnabled()` (как у VK), поэтому переопределять его нужно, только если эвристика не подходит.
-Если у платформы подписи нет по построению (как у Алисы, SmartApp и Маруси), совет «задайте секрет» был бы
-невыполним — защищать такой вебхук нужно на других уровнях (middleware `ipFilter`, секрет в пути URL,
-проверки в бизнес-логике).
-
-Вне режима `dev` и без своего логгера предупреждения при старте дублируются в stderr (`logWarn(msg, meta, { stderr: true })`):
-файл `warn.log` в контейнере никто не читает.
-
-### Дедупликация повторных доставок (`getDeliveryId`)
-
-Мессенджеры повторяют доставку вебхука, если не получили ответ 2xx вовремя. Реализуйте
-`getDeliveryId(query)`, и ядро будет помнить принятые доставки (час, до 10 000 в памяти процесса) и отвечать
-на повтор `200 ok` без повторного запуска логики. Проверка идёт после `isCorrectQuery`. Если подпись вебхука включена
-(`isSignatureCheckEnabled()` возвращает `true`), ключ — сам ID: подделать запрос нельзя. Без подписи ключ — хэш тела
-запроса, поэтому поддельный запрос с угаданным ID не заблокирует настоящий.
-
-Повтор часто приходит, пока исходный запрос ещё обрабатывается (платформа не дождалась ответа). Такой повтор ждёт
-исхода исходного запроса или явно разрешённого раннего ack:
-
-- исходный обработан — повтор получает сохранённый ack (включая заголовки), иначе `200 ok`;
-- исходный упал — один ожидающий повтор берёт обработку на себя, остальные ждут его;
-- исходный ещё выполняется и ack не разрешён — повтор продолжает ждать; успешного ответа по таймеру нет;
-- клиент отключился — его ожидание освобождается, исходный handler продолжает работу.
-
-```ts
-getDeliveryId(query: IMyUpdate): string | null {
-    return query.update_id === undefined ? null : String(query.update_id);
-}
-```
-
-Правила:
-
-- ID должен быть одинаковым у повторов одной доставки и разным у разных событий. Если платформа не даёт ID,
-  соберите его из типа события, времени и идентификатора объекта (так делает MAX: `mid` одного сообщения
-  приходит и в `message_created`, и в `message_edited`).
-- Возвращайте `null` для событий, ответ на которые несёт содержимое (строка подтверждения VK, приветствие
-  Viber, ответ телом вебхука у Telegram в режиме `telegram_webhook_reply`): повтор получит пустой `ok`.
-- Голосовым платформам (ответ всегда телом вебхука) метод не нужен.
-- Дедупликация по умолчанию живёт в памяти процесса (`IDeliveryDedup`). Для нескольких реплик
-  или serverless подключите внешнюю реализацию через `bot.setCoordination` — иначе повтор,
-  пришедший на другую реплику, запустит логику заново. Топология и требования к провайдеру —
-  в разделе «Несколько инстансов и координация» документа «Развёртывание».
-
-### Срок ответа платформы (`getResponseTimeout`)
-
-Ядро выполняет запросы одного пользователя по очереди, чтобы параллельные апдейты не затирали `userData`.
-Предыдущий запрос ждётся до 10 секунд. Если платформа ждёт ответ ограниченное время, верните этот срок в мс:
-тогда запрос ждёт предыдущий не дольше половины оставшегося срока, а потом выполняется параллельно — иначе ответ
-опоздал бы. Алиса, SmartApp и Маруся возвращают `MAX_TIME_REQUEST` (2900 мс), мессенджерам срок не нужен: ответ
-уходит через API.
-
-```ts
-class MyVoiceAdapter extends BasePlatformAdapter {
-    getResponseTimeout(): number | null {
-        return this.MAX_TIME_REQUEST;
-    }
-}
-```
-
-### Long polling (`getUpdates`)
-
-Если платформа отдаёт обновления по запросу, реализуйте `getUpdates(signal)` — тогда бота можно запустить
-`bot.startPolling()` без публичного адреса. Ядро вызывает метод в цикле и обрабатывает каждое обновление как
-запрос вебхука (`setQueryData`, middleware, команды), но без `isCorrectQuery`: обновление получено от API по токену.
-
-- Позицию чтения (`offset`, `marker`, `ts`) храните в адаптере: следующий вызов возвращает обновления после отданных.
-- Запрос обязан завершаться по `signal`, иначе `bot.stopPolling()` и `bot.close()` ждут окончания долгого запроса.
-  Передавайте его через `request.signal` встроенного `Request`, а не `AbortSignal.any([signal, ...])`: сигнал
-  живёт весь сеанс polling, и в Node 20 `AbortSignal.any()` копит на нём память с каждым запросом.
-- Временную ошибку (сеть, 5xx) бросайте исключением — ядро повторит вызов с паузой от 1 до 30 секунд. Если polling
-  невозможен (неверный токен, конфликт с вебхуком), запишите причину в лог и верните `null`: ядро остановит цикл.
-- Ответ пользователю в режиме polling уходит только через API платформы: тело `getContent` никто не получит.
-
-```ts
-class MyAdapter extends BasePlatformAdapter {
-    #offset = 0;
-
-    async getUpdates(signal: AbortSignal): Promise<unknown[] | null> {
-        const request = new Request(this.appContext);
-        request.maxTimeQuery = 35_000; // дольше, чем платформа держит запрос (25 с)
-        request.signal = signal;
-        const res = await request.send<{ id: number }[]>(
-            `https://api.example.com/updates?offset=${this.#offset}&timeout=25`,
-        );
-        if (res.httpStatus === 401) {
-            this.appContext?.logError('MyAdapter: неверный токен, polling остановлен.');
-            return null;
-        }
-        if (!res.status || !res.data) {
-            throw new Error(`HTTP ${res.httpStatus ?? 'нет ответа'}`);
-        }
-        const updates = res.data;
-        if (updates.length) {
-            this.#offset = updates[updates.length - 1].id + 1;
-        }
-        return updates;
-    }
-}
-```
-
-## Парсинг запроса (setQueryData)
-
-Задача: Взять сырой `query` и заполнить поля `controller`. От того, как вы заполните контроллер, зависит корректная
-работа бизнес-логики приложения
-
-**Обязательные поля для заполнения:**
-
-- `controller.userId` (string | number) — уникальный ID пользователя.
-- `controller.userCommand` (string) — текст команды в нижнем регистре (нужно для поиска команд).
-- `controller.originalUserCommand` (string) — оригинальный текст как есть.
-- `controller.messageId` (number | string | null) — ID сообщения (нужно для определения начала диалога).
-- `controller.appType` = `this.platformName` — тип платформы: по нему ядро находит адаптер в реестре.
-
-**Опциональные, но важные поля:**
-
-- `controller.nlu.setNlu(...)` — если платформа присылает NLU/интенты.
-- `controller.userMeta` — метаданные (например, есть ли у юзера экран).
-- `controller.payload` — дополнительные данные (например, нажатая кнопка).
-
-Нюанс `messageId`: начало диалога определяется строго по `messageId === 0` — адаптер обязан выставлять `0` для первого сообщения диалога (иначе welcome-интент не сработает).
-
-```ts
-setQueryData(query: unknown, controller: BotController): boolean {
-    const q = query as Record<string, unknown>;
-    if (!q) {
-        controller.platformOptions.error = 'Пустой запрос';
-        return false;
-    }
-
-    controller.requestObject = query; // Сохраняем оригинал
-    controller.appType = this.platformName; // Обязательно: ядро ищет адаптер по этому полю
-    controller.userId = q.user_id as string | number;
-    controller.userCommand = ((q.text as string) || '').toLowerCase().trim();
-    controller.originalUserCommand = (q.text as string) || '';
-    controller.messageId = q.message_id as string | number;
-
-    // Если платформа присылает данные о юзере
-    if (q.user) {
-        controller.nlu.setNlu({
-            thisUser: { username: (q.user as Record<string, unknown>).name as string },
-        });
-    }
-
-    return true;
-}
-```
-
-### Синхронно, если ждать нечего
-
-`setQueryData` и `getContent` могут вернуть значение сразу или промис (`boolean | Promise<boolean>`,
-`TContent`). Не объявляйте их `async`, если внутри нечего ждать: каждый async-метод на каждом запросе создаёт
-промис и асинхронный кадр, а это заметная доля времени обработки (у встроенных адаптеров — до трети). Встроенные
-адаптеры отдают промис только там, где есть сетевой вызов:
-
-```ts
-setQueryData(query: IMyQuery, controller: BotController): boolean | Promise<boolean> {
-    // ...разбор запроса...
-    const cached = userCache.get(controller.userId);
-    if (cached) {
-        controller.setThisUser(cached);
-        return true; // синхронно: имя уже есть в кэше
-    }
-    return this.#loadUser(controller); // промис — только когда нужен запрос к API
-}
-
-getContent(controller: BotController): string | Promise<string> {
-    // Без автоответа отвечать нечем — без промиса.
-    return controller.skipAutoReply ? 'ok' : this.#send(controller);
-}
-```
-
-Код, который вызывает методы адаптера напрямую, должен использовать `await`: он работает и со значением, и с
-промисом, а `.then()` — только с промисом.
-
-## События платформы (`controller.eventType` и `supportedEvents`)
-
-Не-текстовые апдейты — фото, голосовое, нажатие callback-кнопки, редактирование сообщения, старт
-диалога, подписка — роутятся через универсальный событийный слой. Адаптер приводит свой тип
-апдейта к одному из значений `TEventType` и записывает его в `controller.eventType`, а разработчик
-приложения пишет обработчик один раз для всех платформ сразу:
-
-```ts
-bot.addEvent('photo', async (ctx) => {
-    ctx.text = 'Фото получено!';
-});
-```
-
-Обработчики событий вызываются до шагов и команд. Если ваш адаптер не заполняет `eventType`,
-любой запрос считается обычным сообщением (`'message'`), и платформа выпадает из событийного
-роутинга — при этом ничего не падает, поэтому пропуск легко не заметить.
-
-### Заполнение `controller.eventType`
-
-Значение по умолчанию — `'message'`. Остальные значения выставляйте там, где разобрали тип
-апдейта:
-
-| Событие                                                                 | Когда выставлять                                                               |
-| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `message`                                                               | обычный текстовый ввод, в том числе распознанная платформой речь (дефолт)      |
-| `photo`, `voice`, `video`, `document`, `location`, `contact`, `sticker` | сообщение с вложением соответствующего типа                                    |
-| `callback`                                                              | нажатие inline/callback-кнопки                                                 |
-| `inline`                                                                | inline-запрос (пользователь печатает «@бот …» в поле ввода)                    |
-| `message_edited`                                                        | пользователь отредактировал ранее отправленное сообщение                       |
-| `channel_post`                                                          | сообщение или пост в канале                                                    |
-| `start`                                                                 | первый вход в бота или навык; deep-link payload кладите в `controller.payload` |
-| `subscribed`, `unsubscribed`                                            | подписка на бота и отписка от него                                             |
-| `auth`                                                                  | завершение привязки аккаунта                                                   |
-| `rating`                                                                | результат оценки приложения                                                    |
-
-Полный перечень доступен константой `ALL_EVENT_TYPES`, проверка имени — функцией
-`isEventType(name)`; и то, и другое экспортируется из `umbot`.
-
-```ts
-import { BasePlatformAdapter, pUtils } from 'umbot/plugins';
-import { BotController, TEventType } from 'umbot';
-
-interface IMyQuery {
-    update_id?: number;
-    user_id?: string;
-    text?: string;
-    photo?: { file_id: string };
-    callback?: { payload?: unknown };
-}
-
-export class MyPlatformAdapter extends BasePlatformAdapter<IMyQuery> {
-    platformName = 'my_platform';
-    isVoice = false;
-    supportedEvents: readonly TEventType[] = ['message', 'photo', 'callback'];
-
-    isPlatformOnQuery(query: IMyQuery): boolean {
-        return typeof query?.update_id === 'number';
-    }
-
-    setQueryData(query: IMyQuery, controller: BotController): boolean {
-        controller.requestObject = query;
-        controller.appType = this.platformName;
-        controller.userId = query.user_id ?? '';
-
-        if (query.callback) {
-            // Нажатие кнопки: payload становится командой (см. «Callback-кнопки»)
-            controller.eventType = 'callback';
-            controller.payload = query.callback.payload as Record<string, unknown>;
-            controller.userCommand = pUtils.normalizeActionPayload(query.callback.payload);
-            controller.originalUserCommand = controller.userCommand;
-            return true;
-        }
-
-        if (query.photo) {
-            controller.eventType = 'photo';
-        }
-
-        controller.originalUserCommand = query.text ?? '';
-        controller.userCommand = controller.originalUserCommand.toLowerCase().trim();
-        return true;
-    }
-
-    async getContent(controller: BotController): Promise<string> {
-        await Promise.resolve(controller.text);
-        return 'ok';
-    }
-}
-```
-
-Во встроенных адаптерах есть две готовые функции-сопоставления, их удобно взять за образец:
-`pUtils.telegramMessageEvent(message)` определяет событие по вложениям сообщения Telegram
-(`photo`, `voice`, `video`, `document`, `location`, `contact`, `sticker`, иначе `message`), а
-`pUtils.viberMessageEvent(type)` — по полю `message.type` у Viber (`picture` → `photo`,
-`file` → `document` и так далее).
-
-### Объявление `supportedEvents`
-
-Поле `supportedEvents` — перечень событий, которые адаптер реально выставляет. Базовое значение
-`BasePlatformAdapter` — `['message']`, поэтому платформе, умеющей только текст, поле можно не
-трогать.
-
-```ts
-supportedEvents: readonly TEventType[] = ['message', 'photo', 'callback'];
-```
-
-Что важно понимать про это поле:
-
-- **Оно не фильтрует обработку.** При обработке запроса `supportedEvents` не участвует: событие
-  берётся из `controller.eventType`. Поле читается только в момент регистрации —
-  `bot.addEvent(...)` предупреждает разработчика об опечатке в имени события и о событии, которого
-  не выставляет ни один подключённый адаптер. Без объявления ваша платформа не сломается, но
-  пользователи получат ложное предупреждение и решат, что событие не поддерживается.
-- **Перечисляйте только реальность.** Событие в списке, которое `setQueryData` никогда не
-  выставляет, отключит полезное предупреждение и спрячет чужую опечатку.
-- **Прямая реализация `IPlatformAdapter`** (без наследования от `BasePlatformAdapter`) может поле
-  не объявлять: ядро в этом случае считает его равным `['message']`.
-- **Свои события — через расширение реестра.** Платформенное событие, которого нет в стандартном
-  перечне (реакция на сообщение, покупка), заводится в событийный слой декларацией модуля: пакет
-  адаптера расширяет `IEventTypeRegistry` — после этого имя типизируется в `bot.addEvent`,
-  `controller.eventType` и `supportedEvents` без `any` и assertion:
-
-    ```ts
-    import type { IEventTypeRegistry } from 'umbot';
-
-    declare module 'umbot' {
-        interface IEventTypeRegistry {
-            // Пользователь отреагировал на сообщение (emoji-реакция)
-            'myplatform.reaction': { emoji: string };
-        }
-    }
-
-    class MyAdapter extends BasePlatformAdapter {
-        supportedEvents: readonly TEventType[] = ['message', 'myplatform.reaction'];
-        // В setQueryData: controller.eventType = 'myplatform.reaction';
-    }
-    ```
-
-    Стандартный переносимый перечень (`TStandardEventType`) от расширения не меняется — код с
-    исчерпывающими проверками стандартных событий продолжает компилироваться. Событие без
-    расширения реестра тоже работает в runtime (JS-код и `as never`), но без типизации и с
-    предупреждением при регистрации обработчика — расширение реестра снимает и предупреждение,
-    когда адаптер объявил имя в `supportedEvents`.
-
-### Опции адаптера (`_knownPlatformOptions`)
-
-Опции адаптера (второй аргумент конструктора) — строковые ключи: опечатка вроде
-`telegram_webhook_repl` молча игнорируется, и бот работает не так, как ожидалось. Поэтому
-`BasePlatform` при `init()` (подключении через `bot.use(...)`) сверяет переданные ключи со
-списком известных и предупреждает о неизвестных с подсказкой ближайшего похожего ключа.
-
-Свой адаптер объявляет ключи в protected-поле:
-
-```ts
-class MyPlatformAdapter extends BasePlatformAdapter {
-    protected _knownPlatformOptions: readonly string[] = ['my_option'];
-}
-```
-
-Общая для всех адаптеров опция `send_rate_limit` учитывается базовым классом, в поле её
-включать не нужно. Если адаптер опций не принимает, объявите пустой список (`= []`): любой
-переданный ключ даст предупреждение. Прямая реализация `IPlatformAdapter` (без наследования
-от `BasePlatform`) в проверке не участвует.
-
-Для справки — ключи встроенных адаптеров:
-
-| Платформа                | `_knownPlatformOptions`                                                                             |
-| ------------------------ | --------------------------------------------------------------------------------------------------- |
-| Telegram                 | `telegram_webhook_reply`, `telegram_delete_webhook`, `telegram_bot_username`, `telegram_parse_mode` |
-| VK                       | `vk_api_version`, `vk_confirmation_token`, `vk_load_user_info`, `vk_secret_key`                     |
-| MAX                      | `max_callback_edit_message`, `secret`                                                               |
-| Viber                    | `viber_api_version`, `viber_sender`                                                                 |
-| Alisa, Marusia, SmartApp | нет (любой ключ даёт предупреждение)                                                                |
-
-Для справки — перечни встроенных адаптеров:
-
-| Платформа | `supportedEvents`                                                                                                                          |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| Telegram  | `message`, `photo`, `voice`, `video`, `document`, `location`, `contact`, `sticker`, `callback`, `inline`, `message_edited`, `channel_post` |
-| Viber     | `message`, `photo`, `video`, `document`, `contact`, `location`, `sticker`, `start`, `subscribed`, `unsubscribed`                           |
-| MAX       | `message`, `callback`, `start`, `message_edited`                                                                                           |
-| VK        | `message`, `callback`                                                                                                                      |
-| SmartApp  | `message`, `start`, `rating`                                                                                                               |
-| Алиса     | `message`, `auth`                                                                                                                          |
-| Маруся    | `message`, `auth`                                                                                                                          |
-
-## Работа с UI-компонентами (Кнопки, Карточки, Звуки)
-
-Фреймворк оперирует абстракциями (`IButtonType`, `ICardInfo`). Платформы требуют специфичные форматы. Чтобы превратить
-абстракцию в формат платформы, используются функции-процессоры.
-
-### Кнопки
-
-Вам нужно написать функцию, которая принимает массив абстрактных кнопок и возвращает объект, понятный платформе.
-Метод `controller.buttons.getButtons(ваш_процессор)` сам вызовет вашу функцию и отдаст результат.
-Результат может быть `null` (пустой список кнопок) — учитывайте это при формировании ответа.
-
-```ts
-// IButtonType экспортируется из корня 'umbot'
-// 1. Пишем процессор
-function myPlatformButtonProcessing(buttons: IButtonType[]): MyPlatformKeyboard {
-    return {
-        inline_keyboard: buttons.map((btn) => ({
-            text: btn.title,
-            callback_data: btn.payload ? JSON.stringify(btn.payload) : btn.title,
-        })),
-    };
-}
-
-// 2. Вызываем внутри getContent (результат может быть null, если кнопок нет)
-const keyboard = controller.buttons.getButtons(myPlatformButtonProcessing);
-```
-
-`payload` кнопки — произвольное значение (`Record<string, unknown> | string`), а платформы принимают
-строку. Сериализуйте его через `pUtils.serializePlatformPayload(payload, platformName, appContext)`:
-при несериализуемом значении хелпер вернёт `null` и напишет в лог предупреждение вместо того, чтобы
-уронить сборку всей клавиатуры.
-
-#### Раскладка по рядам (`buttons.row()`)
-
-Разработчик бота раскладывает кнопки по рядам через `ctx.buttons.row()`; в кнопке это видно как
-группа `options._group` — у кнопок одного ряда она одинаковая, у кнопки без группы её нет. Если у платформы
-клавиатура из рядов, не разбирайте группы сами — используйте `pUtils.layoutButtonRows`, как встроенные
-адаптеры Telegram, VK, MAX и Viber. Хелпер собирает кнопки одной группы в один ряд, кнопке без группы
-отдаёт отдельную строку, а ряд длиннее лимита платформы переносит с предупреждением в лог:
-
-```ts
-import { pUtils } from 'umbot/plugins';
-
-function myPlatformButtonProcessing(buttons: IButtonType[], appContext?: AppContext): MyButton[][] {
-    const items: pUtils.IButtonRowItem<MyButton>[] = buttons.map((btn) => ({
-        group: btn.options?._group,
-        item: { text: btn.title },
-    }));
-    // Второй аргумент — лимит кнопок в ряду; может зависеть от типов кнопок ряда
-    return pUtils.layoutButtonRows(items, () => 5, 'MyPlatform', appContext);
-}
-```
-
-#### Callback-кнопки и `bot.addAction`
-
-Если платформа умеет callback-кнопки (нажатие приходит отдельным апдейтом с payload), адаптер
-отвечает за то, чтобы это нажатие выглядело для бизнес-логики как обычная команда. Тогда
-разработчику приложения достаточно написать:
-
-```ts
-bot.addAction('buy', (text, ctx) => {
-    ctx.text = 'Оформляю заказ';
-});
-```
-
-`bot.addAction(name, handler)` регистрирует обработчик как команду, которая срабатывает на текст, равный `name`
-(без поиска подстроки), поэтому всё, что требуется от адаптера при разборе нажатия, — три вещи:
-
-1. выставить `controller.eventType = 'callback'`;
-2. положить в `controller.userCommand` нормализованный payload — через
-   `pUtils.normalizeActionPayload(raw)`: строка `'buy'`, JSON `{"command":"buy"}` и `{"action":"buy"}`
-   превращаются в `buy`;
-3. сохранить разобранный payload в `controller.payload` (`pUtils.tryParse(raw)`), чтобы бизнес-логика
-   могла прочитать дополнительные поля (их получает обработчик `bot.defineAction`).
-
-Так устроены встроенные адаптеры Telegram, VK и MAX. Образец из `Telegram/Adapter.ts`:
-
-```ts
-import { pUtils } from 'umbot/plugins';
-import { BotController } from 'umbot';
-
-interface IMyCallback {
-    id: string;
-    data?: string;
-    chat_id?: number;
-}
-
-function setCallbackQuery(callback: IMyCallback, controller: BotController): void {
-    controller.eventType = 'callback';
-    controller.userCommand = pUtils.normalizeActionPayload(callback.data);
-    controller.originalUserCommand = callback.data || '';
-    controller.payload = pUtils.tryParse(callback.data);
-
-    // Технические данные нажатия — в изолированное хранилище адаптера:
-    // из него их возьмёт API-фасад, чтобы ответить на нажатие.
-    const data = pUtils.getPlatformRequestData<{ callbackId?: string; chatId?: number }>(
-        controller,
-        'my_platform',
-    );
-    data.callbackId = callback.id;
-    if (callback.chat_id !== undefined) {
-        data.chatId = callback.chat_id;
-    }
-}
-```
-
-`pUtils.getPlatformRequestData(controller, adapterKey)` — изолированное хранилище технических данных
-запроса: общий контроллер не должен знать о полях конкретного транспорта, поэтому каждый адаптер
-держит их под собственным ключом (обычно `this.platformName`). Оттуда же их читает API-фасад — см.
-раздел ниже.
-
-### Карточки и Изображения (Работа с БД)
-
-Важно: `getImageToken` и `getSoundToken` находятся в `pUtils`, который экспортируется из `umbot/plugins`:
-
-```ts
-import { pUtils } from 'umbot/plugins';
-import { ImageTokens, BotController } from 'umbot';
-import { MyPlatformApi } from './MyPlatformApi';
-
-async function myPlatformCardProcessing(cardInfo: ICardInfo, controller: BotController) {
-    const elements = [];
-
-    for (const image of cardInfo.images) {
-        // Если токена еще нет, загружаем его
-        if (!image.imageToken && image.imageDir) {
-            image.imageToken = await pUtils.getImageToken(
-                image.imageDir,
-                'my_platform', // имя платформы
-                controller,
-                async (model: ImageTokens) => {
-                    // 1. Загружаем файл в API платформы
-                    const api = new MyPlatformApi(controller.appContext);
-                    const uploadResult = await api.uploadImage(image.imageDir);
-
-                    if (uploadResult?.id) {
-                        // 2. Сохраняем токен в модель
-                        model.imageToken = uploadResult.id;
-                        // 3. Сохраняем модель в БД (чтобы в следующий раз не грузить заново)
-                        if (await model.save(true)) {
-                            return model.imageToken;
-                        }
-                    }
-                    return null;
-                },
-            );
-        }
-
-        if (image.imageToken) {
-            elements.push({
-                type: 'image',
-                photo_id: image.imageToken,
-                title: image.title,
-                description: image.desc,
-            });
-        }
-    }
-    return elements;
-}
-```
-
-**Важно:** Callback функция (четвертый параметр `getImageToken`) вызывается **ТОЛЬКО при cache miss**, то есть когда:
-
-- Токен еще не был сгенерирован (`!image.imageToken`)
-- В базе данных нет сохраненного токена для этого файла
-
-Если токен уже существует и валиден, callback не вызывается - используется кэшированное значение. Это позволяет избежать
-лишних сетевых запросов и ускорить работу приложения.
-
-### Звуки и Аудио
-
-Аналогично изображениям, используется утилита `getSoundToken` и модель `SoundTokens`.
-
-```ts
-import { pUtils } from 'umbot/plugins';
-import { SoundTokens } from 'umbot';
-// Внутри процессора звуков:
-const audioToken = await pUtils.getSoundToken(
-    path,
-    'my_platform',
-    controller,
-    async (model: SoundTokens) => {
-        const api = new MyPlatformApi(controller.appContext);
-        const res = await api.uploadAudio(path);
-        if (res?.id) {
-            model.soundToken = res.id;
-            if (await model.save(true)) return model.soundToken;
-        }
-        return null;
-    },
-);
-```
-
-### Вспомогательные хелперы адаптера (`pUtils`)
-
-Помимо `getImageToken`/`getSoundToken`, в `pUtils` (экспорт из `umbot/plugins`) есть хелперы, которые
-используют встроенные адаптеры — их стоит переиспользовать и в кастомных:
-
-**Разбор входящего запроса:**
-
-- `tryParse<T>(raw)` — безопасный разбор JSON-строки payload (`null` при невалидном);
-- `normalizeActionPayload(payload)` — приводит payload кнопки (`'buy'`, `{"command":"buy"}` или `{"action":"buy"}`) к строке `buy` в нижнем регистре для `userCommand`;
-- `hasAnyNluKey(nlu)` — проверяет, есть ли в объекте NLU хоть какие-то данные (медиа/сущности/интенты);
-- `setThisUserToNlu(controller, thisUser)` — заполняет сущность `thisUser` (данные об отправителе) в NLU контроллера;
-- `telegramMessageEvent(message)` / `viberMessageEvent(type)` — сопоставляют тип входящего апдейта с универсальным `TEventType`;
-- `getPlatformRequestData<T>(controller, adapterKey)` — изолированное хранилище технических данных запроса под ключом вашего адаптера (`callbackId`, `chatId` и т.п.).
-
-**Сборка ответа:**
-
-- `getChatText(text, tts)` — текст ответа для чат-платформ: при пустом `text` возвращает `tts` без разметки звуков;
-- `getSpeechText(text)` — чистит TTS от звуковой разметки голосовых платформ (`#game_win#`, паузы, `<speaker>`) перед отправкой в синтез речи;
-- `shouldProcessChatSound(controller, platformName)` — нужно ли вообще обрабатывать звук: есть добавленные звуки либо задан `speech_kit_token`;
-- `defaultSoundProcessing(soundInfo, defaultSounds, defaultEffects?)` — стандартная подстановка звуков и эффектов (используют Алиса и Маруся);
-- `getCorrectButtons(buttons, limit, appContext?)` — обрезает массив кнопок до лимита платформы (дефолт 10; с `appContext` пишет предупреждение об усечении);
-- `serializePlatformPayload(payload, platform, appContext?)` — сериализует payload кнопки в строку, возвращает `null` с предупреждением вместо исключения;
-- `layoutButtonRows(items, getRowLimit, platform, appContext?)` — раскладывает кнопки по рядам клавиатуры по `options._group` (`buttons.row()`) с учётом лимита ряда (см. «Раскладка по рядам» выше).
-
-**Медиа-токены:** `getImageToken` и `getSoundToken` разобраны выше; `cacheMediaToken(model, controller)` —
-записывает уже полученный токен в модель `ImageTokens`/`SoundTokens`. Кэш здесь — оптимизация, а не
-условие работы: без подключённого DB-адаптера запись просто не происходит, и это не ошибка.
-
-Полный список с сигнатурами — в типах `src/plugins/platforms/Base/utils.ts` (JSDoc каждого хелпера).
-
-```ts
-import { pUtils } from 'umbot/plugins';
-
-// Внутри setQueryData при разборе нажатия кнопки
-// (normalizeActionPayload сам приводит результат к нижнему регистру):
-controller.userCommand = pUtils.normalizeActionPayload(payload);
-controller.originalUserCommand = controller.userCommand;
-```
-
-## Входящие вложения
-
-Опциональный `getAttachments(controller): IAttachment[]` вызывается хелпером из
-`umbot/plugins`, когда обработчик запросил вложения. Возвращайте дескрипторы в порядке
-входящего сообщения и оставляйте сетевой запрос внутри `download(options)`. Без
-метода или при отсутствии файлов хелпер возвращает `[]`.
+CLI создаст `src/platforms/MyPlatformAdapter.ts` и `src/platforms/MyPlatformAdapter.test.ts`.
+Тесты проверяют распознавание запросов, адрес группового чата, вызов команды и обработку
+служебных событий. Они используют условный формат обновлений и работают без токена.
+В каркасе места, которые нужно заменить для реальной платформы, отмечены `TODO`.
+Начните с формата входящего запроса и адреса API отправки. Примеры вложений,
+редактирования сообщений и проверки HTTP-входа есть в комментариях к каркасу.
+Используйте те, которые поддерживает ваша платформа. Подключайте каркас к публичному
+вебхуку после настройки её протокола и [проверки источника запросов](#подпись-вебхука).
+
+Прежде чем менять каркас, разберём на отдельном примере, как одна реплика доходит до
+обработчика и превращается в HTTP-ответ.
+
+### Рабочий адаптер для текстовой команды
+
+Учебный протокол принимает JSON с полями `source`, `userId`, `messageId` и `text`.
+Приложение должно распознать платформу и найти команду для реплики «ПРИВЕТ». Для этого адаптер
+заполняет контроллер — объект текущего запроса. Идентификатор пользователя попадёт в ответ,
+а исходная и нормализованная реплики будут доступны отдельно. Если при разборе перепутать
+отправителя с адресом чата, состояние может попасть в другой разговор. Если забыть
+`userCommand`, диспетчер не найдёт зарегистрированный слот по тексту.
+
+Соберём небольшой адаптер, который принимает текст и возвращает ответ прямо в теле
+вебхука. Он покажет полный путь запроса и станет основой для остальных разделов.
+
+Создайте `src/platforms/EchoWebhookAdapter.ts` рядом с каркасом. В основе примера четыре части
+контракта: имя платформы, распознавание запроса, заполнение контроллера и сборка ответа.
 
 ```ts
 import type { BotController } from 'umbot';
-import { downloadAttachmentFile, makeAttachment, type IAttachment } from 'umbot/plugins';
+import { BasePlatformAdapter } from 'umbot/plugins';
 
-// Метод внутри класса адаптера.
-getAttachments(controller: BotController): IAttachment[] {
-    const photo = this.readPhoto(controller.requestObject);
-    if (!photo) return [];
-    const { appContext } = controller;
-    return [
-        makeAttachment(
-            this.platformName,
-            {
-                kind: 'photo',
-                mimeType: photo.mimeType,
-                fileName: null,
-                fileSize: null,
-                url: photo.url,
-                native: photo,
-            },
-            (options) => downloadAttachmentFile(appContext, photo.url, options),
-        ),
-    ];
+export class EchoWebhookAdapter extends BasePlatformAdapter {
+    readonly platformName = 'echo_webhook';
+    readonly isVoice = false;
+
+    isPlatformOnQuery(query: unknown): boolean {
+        return (
+            typeof query === 'object' &&
+            query !== null &&
+            'source' in query &&
+            query.source === this.platformName
+        );
+    }
+
+    setQueryData(query: unknown, controller: BotController): boolean {
+        if (
+            typeof query !== 'object' ||
+            query === null ||
+            !('userId' in query) ||
+            typeof query.userId !== 'string' ||
+            !query.userId ||
+            !('messageId' in query) ||
+            typeof query.messageId !== 'number' ||
+            !('text' in query) ||
+            typeof query.text !== 'string'
+        ) {
+            return false;
+        }
+
+        controller.requestObject = query;
+        controller.appType = this.platformName;
+        controller.userId = query.userId;
+        controller.messageId = query.messageId;
+        controller.originalUserCommand = query.text;
+        controller.userCommand = query.text.toLowerCase().trim();
+        return true;
+    }
+
+    getContent(controller: BotController): { text: string | null } {
+        return { text: controller.text };
+    }
+
+    getQueryExample(text: string, userId: string, messageId: number) {
+        return { source: this.platformName, userId, messageId, text };
+    }
 }
 ```
 
-`makeAttachment(platform, fields, loader)` — публичный хелпер `umbot/plugins`: приводит поля
-payload к общему `IAttachment`, а сетевой запрос оставляет в ленивом `download()`. `asString` и
-`asNumber` из того же модуля отсекают пустые/нечисловые значения полей платформы.
-
-В примере `readPhoto` разбирает формат платформы и проверяет происхождение URL.
-Общий загрузчик читает тело порциями с пределом размера и тайм-аутом. Для запроса
-с токеном задайте разрешённый хост в адаптере, передайте `headers` и
-`redirect: 'error'` четвёртым аргументом загрузчика.
-
-`IAttachmentDownloadOptions.allowRedirectHosts` задаёт разрешённые цели переходов;
-без него `downloadAttachmentFile` разрешает только исходный хост и порт, максимум
-три редиректа в пределах одного тайм-аута. Секретные URL следует загружать с
-`requestInit: { redirect: 'error' }`, как Telegram. Встроенный транспорт проверяет
-IP-адрес назначения при установлении соединения. Пользовательский
-`AppContext.attachmentHttpClient` отвечает за собственную сетевую политику.
-[Подробности загрузки](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/http-client#редиректы-при-загрузке-вложений).
-
-## API-фасад платформы (`createApi`)
-
-`controller.api` — унифицированный доступ к исходящим возможностям платформы прямо из бизнес-логики:
-отправить фото или файл, ответить на нажатие кнопки, не конструируя вручную платформенные
-Request-классы.
+Проверим адаптер без реального вебхука. Подключите его через `bot.use()`, зарегистрируйте команду
+`hello` и отправьте запрос через `BotTest.simulate()`. Метод `getQueryExample()` соберёт запрос
+в формате платформы, поэтому тест проверит тот же путь, что и настоящий вебхук. Сохраните
+проверку в `src/check-adapter.ts`.
 
 ```ts
-bot.addEvent('callback', async (ctx) => {
-    await ctx.api?.answerCallback('Принято');
-    await ctx.api?.sendPhoto('./report.png', { caption: 'Ваш отчёт' });
-    ctx.skipAutoReply = true; // ответ уже отправлен вручную
+import { strict as assert } from 'node:assert';
+import { BotTest } from 'umbot/test';
+import { EchoWebhookAdapter } from './platforms/EchoWebhookAdapter.js';
+
+async function main(): Promise<void> {
+    const bot = new BotTest().use(new EchoWebhookAdapter());
+    try {
+        bot.addCommand('hello', ['привет'], (_, controller) => {
+            controller.text = `Привет, ${controller.userId}!`;
+        });
+
+        const response = await bot.simulate('ПРИВЕТ', {
+            platform: 'echo_webhook',
+            userId: '42',
+        });
+        assert.deepEqual(response, { text: 'Привет, 42!' });
+
+        const invalid = await bot.webhookEvent(
+            { source: 'echo_webhook', messageId: 2, text: 'привет' },
+            {},
+        );
+        assert.equal(invalid.statusCode, 400);
+
+        console.log('Адаптер передал команду и сформировал ответ.');
+    } finally {
+        await bot.close();
+    }
+}
+
+main().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
 });
 ```
 
-Фасад выбирает сам адаптер — опциональным методом `createApi(controller)`. Базовая реализация
-возвращает `null` (фасад недоступен), поэтому по умолчанию `controller.api` на кастомной платформе
-равен `null`, и включается он переопределением одного метода — правки ядра не нужны. Фасад ленивый:
-объект создаётся при первом обращении к `ctx.api`, запросы без API-вызовов за него не платят.
+В проекте из CLI выполните `npm run build`, затем `node dist/check-adapter.js`. Первый
+вызов передаёт «ПРИВЕТ» от пользователя `42` и ждёт ответ «Привет, 42!». Второй отправляет
+запрос того же протокола без `userId` и проверяет, что адаптер отклоняет его с HTTP 400.
+Для второго запроса в журнале ожидается запись о том, что входные данные не удалось разобрать.
+Теперь разберём этот путь по частям — от выбора платформы до возврата ответа. Так проще перенести
+пример на реальный протокол.
 
-Голосовым платформам (Алиса, SmartApp, Маруся) фасад не нужен: их ответ формируется телом вебхука,
-а медиа отправляются через `controller.card` / `controller.sound`. Такие адаптеры метод не
-переопределяют.
+### Идентификатор платформы
 
-### Контракт `IControllerApi`
+В примере входящий запрос содержит `source: 'echo_webhook'`. Значение совпадает с
+`platformName` — постоянным идентификатором, под которым зарегистрирован адаптер.
+Если зарегистрировать второй адаптер под тем же именем, он заменит первый.
+По этому имени umbot находит параметры платформы и разделяет записи `userData`.
+Поэтому пользователь `42` в одной платформе и пользователь `42` в другой хранятся отдельно.
+Выберите стабильное имя, чтобы после обновления приложение находило те же записи.
 
-| Метод                              | Назначение                                                                     |
-| ---------------------------------- | ------------------------------------------------------------------------------ |
-| `sendOutgoingDocument?(file)`      | Отправить документ из `path`/`url`+`size`/`buffer` (общий API `sendDocument`)  |
-| `sendPhoto(image, params?)`        | Отправить изображение; `params.caption` — подпись                              |
-| `sendDocument(file, params?)`      | Отправить документ или файл                                                    |
-| `sendAudio(file, params?)`         | Отправить аудио                                                                |
-| `sendVideo(file, params?)`         | Отправить видео                                                                |
-| `answerCallback(text, showAlert?)` | Ответить на нажатие callback-кнопки (уведомление или snackbar)                 |
-| `can(method)`                      | Поддерживает ли платформа метод — имена методов перечислены типом `TApiMethod` |
+Для имени платформы используйте стабильный идентификатор самой платформы: `telegram`, `vk`,
+`max_app`. Так он остаётся понятным и не пересекается с другими адаптерами. Для своего каркаса
+сохраните имя, которое подставил CLI, или задайте имя реальной платформы до первого запуска.
 
-Методы отправки возвращают `Promise<Record<string, unknown> | null>`: `null` — отправить не
-удалось. Интерфейсы `IControllerApi`, `IApiMediaParams` и тип `TApiMethod` экспортируются из
-`umbot`.
-
-`sendOutgoingDocument` — опциональный метод для кросс-платформенного `sendDocument` из
-`umbot/plugins`: он принимает `TOutgoingDocument` (`path`, `url` + `size` или `buffer` с
-`filename`, плюс `caption`/`cache`) и возвращает `true`, если платформа приняла файл.
-Адаптер сам решает, как загрузить файл, и вправе кэшировать выданный токен — встроенные
-адаптеры хранят его в таблице `DocumentTokens` (её описание есть в `DB_TABLES_SCHEMA`).
-Если метод не реализован, `sendDocument` бросает `BotUnsupportedError` — голосовые платформы
-и платформы без исходящих файлов его не переопределяют сознательно.
-
-### Реализация фасада для своей платформы
-
-Фасад — обычный объект, а не класс. Собирайте его фабрикой, которая замыкается на контроллер;
-технические данные запроса (идентификатор нажатия, чат) берите из хранилища адаптера, заполненного
-в `setQueryData`.
+В примерах ниже методы показаны фрагментами класса. `abstract` нужен только для того, чтобы IDE не
+требовала реализовывать остальные методы; в вашем коде класс будет обычным наследником
+`BasePlatformAdapter`.
 
 ```ts
-import { pUtils } from 'umbot/plugins';
-import { BotController, IApiMediaParams, IControllerApi, TApiMethod } from 'umbot';
+import { BasePlatformAdapter } from 'umbot/plugins';
 
-const MY_SUPPORTED: readonly TApiMethod[] = ['sendPhoto', 'answerCallback'];
-
-interface IMyApiData extends Record<string, unknown> {
-    callbackId?: string;
-    chatId?: number;
-}
-
-export function makeMyApi(controller: BotController): IControllerApi {
-    const data = (): IMyApiData =>
-        pUtils.getPlatformRequestData<IMyApiData>(controller, 'my_platform');
-    const recipient = (): string | number | null => data().chatId ?? controller.userId;
-
-    return {
-        async sendPhoto(
-            image: string,
-            params?: IApiMediaParams,
-        ): Promise<Record<string, unknown> | null> {
-            const chatId = recipient();
-            if (!chatId) {
-                // Без адресата не отправляем битый запрос — явный warn в лог
-                controller.appContext?.logWarn(
-                    'controller.api.sendPhoto(): не удалось определить адресата.',
-                );
-                return null;
-            }
-            // здесь — вызов вашего API-клиента платформы
-            return { chatId, image, caption: params?.caption ?? '' };
-        },
-        async sendDocument(): Promise<Record<string, unknown> | null> {
-            return null; // платформа не умеет — честно отдаём null (и can() === false)
-        },
-        async sendAudio(): Promise<Record<string, unknown> | null> {
-            return null;
-        },
-        async sendVideo(): Promise<Record<string, unknown> | null> {
-            return null;
-        },
-        async answerCallback(text: string): Promise<Record<string, unknown> | null> {
-            const callbackId = data().callbackId;
-            if (!callbackId) {
-                controller.appContext?.logWarn(
-                    'controller.api.answerCallback(): у текущего запроса нет callback-идентификатора — кнопка не была нажата.',
-                );
-                return null;
-            }
-            return { callbackId, text };
-        },
-        can(method: TApiMethod): boolean {
-            return (MY_SUPPORTED as readonly string[]).includes(method);
-        },
-    };
+abstract class MyAdapter extends BasePlatformAdapter {
+    // Имя, под которым адаптер зарегистрирован и хранит userData.
+    platformName = 'my_platform';
 }
 ```
 
-Остаётся подключить фабрику к адаптеру — одним методом:
+### Определение платформы
+
+Связь между входящим `source` и `platformName` проверяет `isPlatformOnQuery()`. Если подходят
+несколько адаптеров, umbot выбирает первый по порядку регистрации. После выбора адаптера
+подлинность запроса проверяется по [подписи вебхука](#подпись-вебхука), если платформа её
+поддерживает.
+
+Самый надёжный признак — HTTP-заголовок, который платформа добавляет к запросу. Если заголовка
+нет или он не гарантирован, переходите к уникальным полям тела. Комбинировать оба способа можно,
+но заголовок должен проверяться первым. Пример для Telegram:
 
 ```ts
-// Метод адаптера
-createApi(controller: BotController): IControllerApi | null {
-    return makeMyApi(controller);
-}
-```
+import { BasePlatformAdapter } from 'umbot/plugins';
 
-Правила, которые соблюдают встроенные фасады:
+abstract class TelegramAdapter extends BasePlatformAdapter {
+    isPlatformOnQuery(query: unknown, headers?: Record<string, unknown>): boolean {
+        // Заголовок с секретом однозначно указывает на Telegram.
+        if (headers?.['x-telegram-bot-api-secret-token']) return true;
 
-- **`can()` не врёт.** Метод возвращает `false` там, где платформа физически не умеет операцию.
-  Так, фасад Viber отвечает `false` на все методы: его Bot API принимает медиа только по публичному
-  URL и с обязательным `size`, которых у фасада нет.
-- **Не отправлять заведомо битый запрос.** Не удалось определить адресата или идентификатор
-  нажатия — предупреждение в лог и `null`, а не запрос в API с пустым полем.
-- **Неподдерживаемый метод возвращает `null`, а не бросает исключение.** Бизнес-логика
-  кросс-платформенная: один и тот же обработчик выполняется и на платформе, где метод есть, и там,
-  где его нет.
-
-Диспетчер `makePlatformApi(controller)` из `umbot/plugins` собирает фасад встроенной платформы по
-`controller.appType` — он оставлен для ручного использования, ядро им не пользуется.
-
-## Управление состояниями (State / Local Storage)
-
-Некоторые платформы (Алиса, SmartApp) умеют хранить состояние диалога на своей стороне. Это позволяет не делать лишних
-запросов в БД.
-
-Чтобы поддержать это, нужно реализовать 3 метода:
-
-1. `isLocalStorage(controller)` — возвращает true, если платформа поддерживает локальное хранилище.
-2. `getLocalStorage(controller)` — возвращает данные, которые платформа прислала в запросе (обычно лежат в
-   controller.state).
-3. `setLocalStorage(data, controller)` — вызывается фреймворком, если нужно сохранить данные на стороне платформы (если
-   платформа не делает это автоматически через ответ).
-
-Нюанс: В `setQueryData` вы должны указать, в какое поле ответа класть стейт, заполнив
-`controller.platformOptions.stateName` (например, 'session_state' или 'user_state_update').
-
-## Формирование ответа (getContent)
-
-**Задача:** Собрать финальный ответ согласно контракту платформы.
-Метод принимает `controller` (со всей бизнес-логикой, текстом, кнопками) и `stateData` (данные для локального
-хранилища).
-Здесь есть две парадигмы ответов:
-
-**Парадигма А:** Webhook-Response (Алиса, SmartApp)
-Платформа ждет JSON в теле HTTP-ответа.
-
-```ts
-async getContent(controller: BotController, stateData?: Record<string, unknown>): Promise<object> {
-    // 1. Собираем UI через наши процессоры
-    const buttons = controller.buttons.getButtons(myPlatformButtonProcessing);
-    const cards = await controller.card.getCards(myPlatformCardProcessing, controller);
-
-    // 2. Формируем ответ
-    const response = {
-        text: Text.resize(controller.text, 1024), // ОБЯЗАТЕЛЬНО режьте текст по лимитам!
-        tts: controller.tts,
-        buttons: buttons,
-        card: cards,
-        end_session: controller.isEnd
-    };
-
-    // 3. Добавляем состояние (если платформа его поддерживает)
-    if (controller.platformOptions.stateName && stateData) {
-        response[controller.platformOptions.stateName] = stateData;
+        // Запасной признак: у любого обновления Telegram есть update_id.
+        const q = query as { update_id?: number };
+        return typeof q.update_id === 'number';
     }
-
-    return response;
 }
 ```
 
-**Парадигма Б:** API-Call (Telegram, VK, Max)
-Платформа ждет, что вы сами отправите ответ через её API, а вебхуку нужно просто вернуть 200 OK.
-
-Флаг `controller.skipAutoReply` — это сигнал **для ядра**: «запрос уже отвечен или не требует ответа».
-Его выставляет адаптер (обычно в `setQueryData`) или middleware, когда запрос обработан без бизнес-логики —
-например, неизвестное событие платформы, на которое нельзя ответить. `getContent` лишь **учитывает** флаг:
-видит его и не отправляет сообщение через API, а возвращает ядру нейтральное тело для вебхука.
-Ядро в любом случае отвечает на вебхук HTTP 200 — это важно: на 5xx Telegram реплеит апдейт бесконечно,
-а VK отключает сервер.
-
-Неожиданные события платформы, которые ваш адаптер не может обработать, помечайте именно `skipAutoReply = true`
-в `setQueryData` (с `return true`), а не `return false` — второй вариант приведет к HTTP 400.
+Пример для Алисы, которая не передаёт отдельного заголовка:
 
 ```ts
-async getContent(controller: BotController): Promise<string> {
-    // 1. Запрос не требует автоответа? Просто возвращаем заглушку для вебхука.
-    if (controller.skipAutoReply) {
+import { BasePlatformAdapter } from 'umbot/plugins';
+
+abstract class AlisaAdapter extends BasePlatformAdapter {
+    isPlatformOnQuery(query: unknown): boolean {
+        // Платформа определяется по набору полей запроса.
+        const q = query as { request?: unknown; version?: string; session?: unknown };
+        return Boolean(q.request && q.version && q.session);
+    }
+}
+```
+
+### Разбор запроса
+
+`setQueryData()` — ключевой этап. Ошибки при заполнении могут привести к некорректной работе
+приложения с вашим адаптером: команды не находятся, `userData` смешивается между пользователями,
+ответ уходит не тому адресату. Поэтому проверяйте поля до записи в контроллер.
+
+После выбора адаптера `setQueryData()` проверяет данные и переносит их в контроллер.
+В примере исходное «ПРИВЕТ» остаётся в `originalUserCommand`, а в `userCommand` попадает
+«привет». `userCommand` должен содержать текст в нижнем регистре: если его не заполнить или
+заполнить с ошибкой, поиск команд перестанет работать — диспетчер не найдёт подходящий слот.
+Сохраните исходное тело в `requestObject`, если обработчикам понадобятся вложения или поля,
+специфичные для платформы.
+
+`userId` — автор запроса. Если указать его неверно, `userData` попадёт другому пользователю.
+`chatId` — адрес ответа; ошибка в нём отправит сообщение не в тот чат. Если автор пишет в группу,
+ответ обычно нужно отправить в группу, поэтому укажите её адрес в `chatId`, а для темы — и
+`threadId`. Если формат распознан, но обязательного поля нет, верните `false`. На входе вебхука
+это даёт HTTP 400, как во второй проверке примера. Для корректного обновления без текстовой
+команды, например нажатия кнопки, используйте [обработку событий](#события).
+
+Разбор может быть синхронным или асинхронным. Синхронный предпочтительнее: он не добавляет
+ожидания до запуска обработчика. Асинхронный используйте, только если без сетевого запроса
+не обойтись. Если платформа требует дополнительных данных для ответа, получайте их там, где
+они понадобятся.
+
+```ts
+import { BasePlatformAdapter } from 'umbot/plugins';
+import { BotController } from 'umbot';
+
+interface IMyQuery {
+    user_id?: string;
+    chat_id?: string;
+    message_id?: number;
+    text?: string;
+}
+
+abstract class MyAdapter extends BasePlatformAdapter<IMyQuery> {
+    setQueryData(query: IMyQuery, controller: BotController): boolean {
+        if (!query.user_id || typeof query.message_id !== 'number') return false;
+
+        controller.requestObject = query;
+        controller.appType = this.platformName;
+        controller.userId = query.user_id;
+        controller.chatId = query.chat_id ?? null;
+        controller.messageId = query.message_id;
+        controller.originalUserCommand = query.text ?? '';
+        controller.userCommand = controller.originalUserCommand.toLowerCase().trim();
+        return true;
+    }
+}
+```
+
+### Тип платформы
+
+Адаптер передал текст команде — теперь решите, каким будет ответ. Через
+`isVoice` адаптер сообщает, что платформа воспроизводит речь. У голосовых платформ нет экрана:
+если ответ содержит только `text` без `tts`, платформа промолчит. Поэтому umbot сам заполняет
+`tts` из `text`. Для чата такая подстановка не нужна: сообщение видно на экране, а синтез речи
+создаёт лишние запросы. Для учебного вебхука с текстовым ответом выставьте `isVoice = false`.
+Способ доставки ответа задаётся отдельно в `getContent()`.
+
+```ts
+import { BasePlatformAdapter } from 'umbot/plugins';
+
+abstract class MyAdapter extends BasePlatformAdapter {
+    isVoice = false; // чат-платформа: ответ отправляется текстом
+}
+```
+
+### Формирование ответа
+
+Когда команда завершится, в `controller.text` будет «Привет, 42!». Адаптер получает этот текст
+в `getContent()` и преобразует его в JSON учебного протокола. В реальной интеграции
+платформа либо ждёт содержимое ответа прямо в вебхуке, либо принимает его отдельным
+вызовом своего API. От этого зависит реализация `getContent()`.
+
+#### Ответ телом вебхука
+
+Так работают Алиса, SmartApp и Маруся. Платформа ожидает JSON в HTTP-ответе, поэтому метод
+возвращает объект.
+
+`processButtons` и `processCards` — процессоры, которые адаптер передаёт в `controller.buttons`
+и `controller.card`. Они преобразуют абстрактные кнопки и карточки в формат платформы. В примере
+это абстрактные свойства, которые реализует ваш адаптер по контракту платформы.
+
+```ts
+import { BasePlatformAdapter } from 'umbot/plugins';
+import { BotController, Text, type TButtonProcessing, type TCardProcessing } from 'umbot';
+
+abstract class MyAdapter extends BasePlatformAdapter {
+    protected abstract processButtons: TButtonProcessing;
+    protected abstract processCards: TCardProcessing;
+
+    async getContent(
+        controller: BotController,
+        stateData?: Record<string, unknown>,
+    ): Promise<object> {
+        const buttons = controller.buttons.getButtons(this.processButtons);
+        const cards = await controller.card.getCards(this.processCards, controller);
+
+        const response: Record<string, unknown> = {
+            // Платформа ограничивает длину текста — обрежьте его.
+            text: Text.resize(controller.text, 1024),
+            tts: controller.tts,
+            buttons,
+            card: cards,
+            end_session: controller.isEnd,
+        };
+
+        // Если платформа хранит состояние диалога, передайте его в своём поле.
+        if (controller.platformOptions.stateName && stateData) {
+            response[controller.platformOptions.stateName] = stateData;
+        }
+        return response;
+    }
+}
+```
+
+#### Ответ через API
+
+Некоторые платформы ожидают, что адаптер сам отправит ответ отдельным вызовом API, а вебхуку
+достаточно вернуть подтверждение. Так работают Telegram, VK, MAX и Viber.
+
+В примере методы преобразования медиа и `sendMessage` реализует ваш адаптер. Пусть
+`sendMessage()` возвращает результат API или `null` при ошибке. Передайте результат в
+`checkSendResult()`: по нему фреймворк отличит отправленный ответ от сбоя доставки.
+
+```ts
+import {
+    BotController,
+    Text,
+    type TButtonProcessing,
+    type TCardProcessing,
+    type TSoundProcessing,
+} from 'umbot';
+import { BasePlatformAdapter } from 'umbot/plugins';
+
+abstract class MyAdapter extends BasePlatformAdapter {
+    protected abstract processButtons: TButtonProcessing;
+    protected abstract processCards: TCardProcessing;
+    protected abstract processSound: TSoundProcessing;
+    protected abstract sendMessage(
+        controller: BotController,
+        recipient: string | number,
+        message: { text: string; keyboard: unknown; attachments: unknown; audio: unknown },
+    ): Promise<unknown>;
+
+    async getContent(controller: BotController): Promise<string> {
+        const recipient = controller.chatId ?? controller.userId;
+        if (controller.skipAutoReply || recipient === null) return 'ok';
+
+        const result = await this.sendMessage(controller, recipient, {
+            text: Text.resize(controller.text, 4096),
+            keyboard: controller.buttons.getButtons(this.processButtons),
+            attachments: await controller.card.getCards(this.processCards, controller),
+            audio: await controller.sound.getSounds(controller.tts, this.processSound, controller),
+        });
+        this.checkSendResult(controller, result);
         return 'ok';
     }
+}
+```
 
-    const api = new MyPlatformApi(controller.appContext);
+Возвращаемое значение `getContent` попадает в тело HTTP-ответа на вебхук. Если платформа требует специальный
+JSON даже после отправки через API, верните его. Если достаточно статуса 200, верните `'ok'`.
 
-    // Собираем все UI-компоненты
-    const keyboard = controller.buttons.getButtons(myPlatformButtonProcessing);
-    const attachments = await controller.card.getCards(myPlatformCardProcessing, controller);
-    const sounds = await controller.sound.getSounds(controller.tts, mySoundProcessing, controller);
+Флаг `skipAutoReply` означает, что запрос уже обработан или ответ не требуется. Он выставляется в
+`setQueryData` или middleware. Если событие не предполагает ответа, установите `skipAutoReply = true`; иначе
+ядро попытается отправить пустой ответ. Если обработчик заполнил `controller.text` и ответ должен уйти, флаг
+выставлять не нужно.
 
-    // Передаем их в API платформы (формат зависит от самой платформы)
-    await api.sendMessage(controller.userId, Text.resize(controller.text, 4096), {
-        keyboard,
-        attachments, // Пример для Discord/VK
-        audio: sounds // Пример
+### Кнопки
+
+Теперь добавим к ответу действие. Например, на команду «товар» приложение показывает две
+кнопки в одном ряду. «Характеристики» и «В корзину» отправляют приложению новое обновление
+с данными нажатой кнопки. Такие кнопки называют callback-кнопками. В `payload` положим
+имя действия, чтобы при следующем запросе приложение знало, какой обработчик вызвать.
+
+```ts
+import type { Bot } from 'umbot';
+
+function registerProduct(bot: Bot): void {
+    bot.addCommand('product', ['товар'], (_, controller) => {
+        controller.text = 'Кружка «Север»';
+        controller.buttons
+            .addBtn('Характеристики', null, { action: 'details' })
+            .addBtn('В корзину', null, { action: 'buy' })
+            .row();
     });
 
-    // 2. Возвращаем заглушку для вебхука
-    return 'ok';
+    bot.addAction('details', (_, controller) => {
+        controller.text = 'Керамика, 350 мл.';
+    });
+    bot.addAction('buy', (_, controller) => {
+        controller.userData.cartItem = 'north-mug';
+        controller.text = 'Кружка добавлена в корзину.';
+    });
 }
 ```
 
-> Возвращаемое значение из getContent пойдет в тело HTTP-ответа на вебхук. Если платформа требует специфичный JSON-ответ
-> на сам факт получения вебхука (даже если вы уже отправили сообщение через API) — верните этот JSON. Если платформа
-> принимает любой статус 200 OK — просто верните строку 'ok' или пустой объект.
-
-### Тестовый набор данных (getQueryExample)
-
-Для локального тестирования через `BotTest` определите метод `getQueryExample`.
-Этот метод эмулирует запрос от платформы, позволяя проверить работу приложения до деплоя.
-В базовом классе есть generic-заглушка, но для **тестируемого** адаптера метод обязателен:
-без переопределения `BotTest.simulate()` не сможет сгенерировать валидный payload вашей платформы.
-
-**Важно:** Формат возвращаемого объекта должен точно соответствовать структуре запроса,
-которую вы парсите в `setQueryData`.
+Команда заполняет `controller.buttons`, а адаптер в `getContent()` переводит кнопки в формат
+платформы. Вызовите `buildKeyboard(controller)` и передайте результат в поле клавиатуры.
+Он учитывает ряды из `buttons.row()` и сериализует `payload` в строку, которую платформа
+вернёт с нажатием. В этом учебном формате на ряд отведено две кнопки. Для реальной
+платформы задайте её лимит и проверьте допустимый размер данных кнопки.
 
 ```ts
-// Для тестирования через BotTest
-getQueryExample(
-    query: string,
-    userId: string,
-    count: number,
-    state: Record<string, unknown> | string,
-): Record<string, unknown> {
-    // Возвращаем объект в формате ВАШЕЙ платформы
-    // Этот же формат будет парситься в setQueryData
-    return {
-        message: {
-            sender: { user_id: userId },
-            body: {
-                text: query,
-                seq: count,
-                // Пример MAX: идентификатор сообщения для controller.messageId —
-                // строковый body.mid (числовой seq остался фолбэком на старые тела);
-                // по mid работают editMessage/deleteMessage
-                mid: `m${count}`,
-            },
-        },
-        state: state,
-    };
+import type { BotController } from 'umbot';
+import { pUtils } from 'umbot/plugins';
+
+interface IWebhookButton {
+    text: string;
+    callback_data: string;
 }
-```
 
-## Остальные точки расширения контракта
+function buildKeyboard(controller: BotController) {
+    // Процессор получает абстрактные кнопки и возвращает клавиатуру платформы.
+    return controller.buttons.getButtons((buttons) => {
+        const platform = String(controller.appType);
+        const items: pUtils.IButtonRowItem<IWebhookButton>[] = [];
 
-### Служебные запросы и shortcut-ответы (`sendInInit`)
+        for (const button of buttons) {
+            // Оставляем callback-кнопки с payload; ссылки платформа обрабатывает иначе.
+            if (!button.title || !button.payload || button.url) continue;
+            const data = pUtils.serializePlatformPayload(
+                button.payload,
+                platform,
+                controller.appContext,
+            );
+            // null означает, что payload не сериализуется; такую кнопку пропускаем.
+            if (data === null) continue;
+            items.push({
+                group: button.options?._group,
+                item: { text: button.title, callback_data: data },
+            });
+        }
 
-Некоторые платформы присылают служебные запросы, на которые нужно ответить
-заготовленным ответом, **не проходя бизнес-логику приложения**:
-
-- **Алиса** периодически шлёт `ping` для проверки доступности навыка;
-- **VK** при первичной настройке вебхука присылает `confirmation` — нужно
-  вернуть строку-подтверждение;
-- **SmartApp** может присылать healthcheck-запросы.
-
-Чтобы не запускать middleware/commands/action для таких запросов, в `setQueryData`
-установите `controller.platformOptions.sendInInit` — фреймворк проверит это поле
-**сразу после** `setQueryData` и, если оно заполнено, вернёт его как ответ,
-пропустив всю дальнейшую обработку.
-
-```ts
-setQueryData(query, controller) {
-    // ... обычная обработка ...
-
-    // Яндекс прислал ping?
-    if (query.request.original_utterance === 'ping') {
-        controller.platformOptions.sendInInit = {
-            version: '1.0',
-            response: { text: 'pong' },
+        if (items.length === 0) return null;
+        return {
+            // Собираем ряды с учётом лимита платформы: здесь по две кнопки.
+            inline_keyboard: pUtils.layoutButtonRows(
+                items,
+                () => 2,
+                platform,
+                controller.appContext,
+            ),
         };
-        // Важно вернуть true: при false ядро ответит на вебхук HTTP 400,
-        // а Telegram по 4xx/5xx бесконечно реплеит апдейт, VK — отключает сервер.
-        return true;
-    }
-    return true;
-}
-```
-
-Формат значения sendInInit: string | object | null:
-
-- object — будет отправлен в тело HTTP-ответа как JSON (для Алисы, SmartApp — это структура { version, response, ... }).
-- string — будет отправлен как plain text (для VK confirmation).
-- null / undefined — обычная обработка (по умолчанию).
-
-### Служебные события через `addEvent` (`eventHandlersOnly`)
-
-Для события, которое должно попасть только в обработчики `bot.addEvent` и не запускать шаги,
-команды и fallback (`message_edited`, реакция, отписка), выставьте в `setQueryData`:
-
-```ts
-setQueryData(query, controller) {
-    if (query.type === 'message_edited') {
-        controller.eventType = 'message_edited';
-        // Команды и fallback не запускаются: событие обрабатывают только addEvent.
-        controller.platformOptions.eventHandlersOnly = true;
-        // Если ответ на событие не нужен — ещё и skipAutoReply (см. ниже).
-        controller.skipAutoReply = true;
-        return true;
-    }
-    return true;
-}
-```
-
-Контракт:
-
-- обработчики `addEvent` для этого `eventType` получают событие первыми и, если не вернули `false`,
-  обработка на них заканчивается;
-- если обработчиков нет, `bot.run()` сразу отвечает `'ok'` (HTTP 200) — без middleware,
-  очереди, userData и команд. Подписчики `onTurn` при этом получают сокращённый turn
-  (`beforeTurn → afterHandler(skipped) → afterResponse('ok') → afterSave(skipped)`), чтобы
-  история сообщений видела `message_edited`, не создавая обращений к БД;
-- если все обработчики вернули `false`, конвейер команд всё равно не запускается;
-- `eventHandlersOnly` не подавляет отправку ответа сам по себе — это делает `skipAutoReply`.
-  Если обработчик заполняет `ctx.text` и ответ должен уйти, `skipAutoReply` не выставляйте.
-
-Флаг — часть публичного контракта адаптера: его отсутствие в `.d.ts` заставляло внешние адаптеры
-приводить `platformOptions` к `any`, чтобы прогнать только `addEvent`.
-
-### Лимиты платформы (Rate Limit)
-
-Если у платформы есть жесткий лимит запросов в секунду (например, 30 req/sec у Telegram/Max), укажите это в классе
-адаптера. Значение `limit` читает встроенный middleware `rateLimiter`.
-
-```ts
-export class MyPlatformAdapter extends BasePlatformAdapter {
-    limit = 30; // Сообщаем фреймворку о лимите
-}
-```
-
-Само по себе поле `limit` ничего не ограничивает — **необходимо явно подключить middleware rateLimiter**:
-
-```ts
-import { Bot } from 'umbot';
-import { rateLimiter } from 'umbot/middleware';
-import { TelegramAdapter } from 'umbot/plugins';
-
-const bot = new Bot();
-bot.use(new TelegramAdapter('YOUR_TOKEN'));
-bot.use(rateLimiter());
-```
-
-Только после этого фреймворк будет использовать значение `limit` из адаптера для ограничения количества запросов.
-
-### Соблюдение тайм-аутов
-
-Голосовые платформы жестко ограничивают время ответа: фреймворк ориентируется на пороги `WARNING_TIME_REQUEST = 2000 мс`
-(предупреждение) и `MAX_TIME_REQUEST = 2900 мс` (ошибка) — у Алисы лимит около 3 секунд, у других платформ он отличается.
-Проверка не выполняется автоматически: в своём `getContent` вызовите `this._timeLimitLog(controller)` после формирования
-ответа. Так поступают встроенные **голосовые** адаптеры (Alisa, Marusia, SmartApp); адаптеры чат-платформ его не вызывают.
-Без вызова медленные ответы не попадут в логи. Пороги можно переопределить
-в наследнике. И главное — не делайте тяжелых синхронных операций внутри getContent.
-
-Время считается от метки, которую ставит `updateTimeStart(controller)` (ядро вызывает его перед
-бизнес-логикой), а `getProcessingTime(controller)` возвращает прошедшие миллисекунды. Оба метода
-публичные — пользуйтесь ими, если считаете собственные метрики. Метки берутся из общих грубых
-часов процесса: точность — около 10 мс (для порогов warning/error в секунды этого достаточно).
-Для микросекундных замеров берите `performance.now()` сами.
-
-### Ответ на запрос оценки (`getRatingContext`)
-
-Когда бизнес-логика выставила `controller.isSendRating = true`, ядро собирает ответ не через
-`getContent`, а через `getRatingContext(controller)`. Базовая реализация просто вызывает
-`getContent`, поэтому переопределять метод нужно только платформам со специальным форматом запроса
-оценки (так делает SmartApp).
-
-```ts
-// Метод адаптера: TContent допускает и объект, и промис
-getRatingContext(controller: BotController): Promise<object> {
-    return Promise.resolve({
-        messageName: 'CALL_RATING',
-        payload: { text: controller.text },
     });
 }
 ```
 
-### Активные рассылки (`send`)
-
-`bot.send(userId, текстИлиКонтроллер, platform)` позволяет приложению написать пользователю первым.
-Ядро находит адаптер по имени платформы и вызывает его метод `send(userId, controllerOrText)`.
-
-Базовая реализация уже рабочая: строку она оборачивает в контроллер, подставляет `userId` и вызывает
-`getContent`. Для платформы, которая отправляет ответ через API (парадигма Б), этого достаточно —
-специально ничего делать не нужно. Переопределяйте метод, только если платформа требует другого
-запроса для проактивных сообщений или не поддерживает их вовсе — тогда верните `false`.
-
-Базовый `send()` помечает контроллер флагом `platformOptions.isProactive = true`: входящего запроса нет,
-поэтому `getContent` не должен отвечать телом вебхука (как `telegram_webhook_reply`) — только запросом к API.
-По этому же флагу выбирайте адресата — везде, где отправка выбирает чат (текст, карточки, звуки, загрузка
-медиа): при `isProactive` получатель — аргумент `send()` (`controller.userId`), а чат, сохранённый из
-входящего запроса (`requestData.chatId`/`peerId`), принадлежит прошлому диалогу и не должен перехватывать
-рассылку.
-
-`send()` адресует личный диалог и не наследует тему: базовая реализация сбрасывает `controller.threadId`
-входящего запроса. Явная тема — только `sendTo({ userId/chatId, threadId })`: `sendTo` кладёт её в
-`platformOptions.threadId`, и `#sendNow` сохраняет её на время отправки. Если пишете свой `send()`,
-повторяйте это правило: тема из контроллера текущего запроса — чужая для проактивного сообщения.
-Чтобы `bot.send()` сообщал о недоставленном сообщении, передайте результат запроса отправки в
-`this.checkSendResult(controller, result)`: при `null`/`false` он выставит `controller.platformOptions.sendFailed`,
-и `send()` вернёт `false`. Тело ответа на вебхук при этом не меняется: вернуть ошибку из `getContent` нельзя, иначе
-платформа повторит доставку. Пустой ответ (нет ни текста, ни карточек, ни звуков — отправлять нечего) тоже
-отмечайте недоставкой: `this.checkSendResult(controller, null)`, иначе `broadcast()` посчитает его успешным.
+В адаптере результат передаётся в поле клавиатуры. `sendMessage` здесь — ваш метод отправки:
 
 ```ts
-this.checkSendResult(controller, await myApi.sendMessage(controller.userId, controller.text));
-return 'ok';
-```
+import { BasePlatformAdapter } from 'umbot/plugins';
+import { BotController } from 'umbot';
 
-Темп рассылки задаёт поле `sendLimit` (сообщений в секунду, по умолчанию `null` — без ограничения): базовый `send()`
-выдерживает интервал между отправками, даже если `bot.send()` вызывают параллельно, а ответы на входящие запросы
-не ограничивает. Задайте лимит платформы, чтобы `bot.broadcast()` не упирался в ошибки частоты; пользователь может
-переопределить его опцией адаптера `send_rate_limit`.
+declare function buildKeyboard(controller: BotController): unknown;
 
-```ts
-class MyAdapter extends BasePlatformAdapter {
-    sendLimit = 20; // лимит API платформы на исходящие сообщения
+abstract class MyAdapter extends BasePlatformAdapter {
+    protected abstract sendMessage(
+        controller: BotController,
+        recipient: string | number,
+        message: { text: string; keyboard: unknown },
+    ): Promise<unknown>;
+
+    async getContent(controller: BotController): Promise<string> {
+        if (controller.skipAutoReply) return 'ok';
+
+        const recipient = controller.chatId ?? controller.userId;
+        if (recipient === null) return 'ok';
+
+        await this.sendMessage(controller, recipient, {
+            text: controller.text,
+            keyboard: buildKeyboard(controller),
+        });
+        return 'ok';
+    }
 }
 ```
 
-Если одна отправка делает несколько вызовов API платформы (например, загрузка медиа перед отправкой, как у
-карточек VK), резервируйте дополнительные слоты лимита методом `consumeSendLimit(count)` — очередь рассылки
-разредится, и общий лимит запросов платформы не будет превышен. Вызывайте его перед вспомогательными вызовами:
-слот самой отправки `send()` учитывает сам. Без заданного лимита метод ничего не делает. Из обработчиков
-карточек и звуков удобнее хелпер `pUtils.consumeUploadRate(controller, platformName, apiCalls)` — он сам
-находит адаптер платформы в реестре (встроенные адаптеры VK и MAX используют именно его).
+Пример преобразует callback-кнопки. Кнопки-ссылки добавьте по формату своей платформы.
+Когда кнопок для отправки нет, здесь возвращается `null`. При нажатии платформа присылает,
+например, строку `{"action":"buy"}`. Как передать её в зарегистрированный `bot.addAction('buy', ...)`,
+показано в [разборе событий](#события). Чтобы сохранять корзину между запросами, настройте
+[хранилище `userData`](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE#состояние-разговора).
+
+### Карточки и звуки
+
+К кнопкам в ответе можно добавить карточку. Если для изображения платформа ждёт
+идентификатор загруженного файла, сначала получите этот идентификатор через её API.
+`pUtils.getImageToken()` ищет его по платформе и пути к файлу. Если идентификатор уже
+есть в БД, адаптер использует его повторно и экономит вызов API.
+
+Передайте в `upload` функцию вашего клиента, которая загружает файл и возвращает его
+идентификатор. После успешной загрузки сохраните результат, чтобы следующий запрос
+смог взять его из той же базы.
 
 ```ts
-// Отправка с загрузкой файла: два вызова подготовки + сама отправка
-this.consumeSendLimit(2);
-const upload = await myApi.uploadPhoto(controller, path);
+import type { BotController, IImageType } from 'umbot';
+import { pUtils } from 'umbot/plugins';
+
+async function loadImageToken(
+    image: IImageType,
+    controller: BotController,
+    upload: (path: string) => Promise<string | null>,
+): Promise<string | null> {
+    // Токен уже есть — загрузка не нужна.
+    if (image.imageToken) return image.imageToken;
+    const path = image.imageDir;
+    if (!path) return null;
+
+    // getImageToken ищет токен в кэше; при промахе вызывает загрузчик.
+    return pUtils.getImageToken(path, String(controller.appType), controller, async (model) => {
+        // Загрузчик вашей платформы возвращает идентификатор файла.
+        const token = await upload(path);
+        if (!token) return null;
+
+        model.imageToken = token;
+        // Сохраняем в БД, чтобы следующий запрос не загружал файл снова.
+        await model.save(true);
+        return token;
+    });
+}
 ```
 
-### Адресация сообщений (`getSentMessageId`, `getSentMessageRef`, `editMessage`, `deleteMessage`)
-
-Эти опциональные методы включают полноценную адресацию: `bot.sendTo()` — отправку в чат/тред
-с возвратом ссылки, `bot.editMessage()` и `bot.deleteMessage()` — работу с уже доставленным
-сообщением. Без методов операция честно отклоняется (`BotUnsupportedError`) или `sendTo` возвращает
-`null` — молчаливого успеха нет.
-
-- **`getSentMessageId(result)`** — извлекает идентификатор отправленного сообщения из ответа API.
-  Ядро вызывает его из `checkSendResult()` и кладёт в `controller.platformOptions.sentMessageId`,
-  откуда собирает `IMessageRef`. Реализуйте, если API платформы возвращает id созданного сообщения
-  (Telegram `result.message_id`, MAX `message.body.mid`, VK — число или массив после разворачивания `response`).
-- **`getSentMessageRef(result, destination)`** — уточняет адрес доставки, если платформа резолвит его
-  при отправке: `sendTo({ userId })` в Slack открывает DM, и `chat.postMessage` возвращает фактический
-  `channel`. Без метода ссылка осталась бы с `userId`, и `editMessage` не нашёл бы сообщение. Ядро
-  вызывает его из `checkSendResult()` только при проактивной отправке и сливает результат с адресом
-  `sendTo()`: фактический `chatId`/`threadId` главнее адреса назначения. `messageId` можно вернуть
-  здесь же — тогда `getSentMessageId` не обязателен.
-- **`editMessage(ref, controller)`** — изменяет сообщение: текст из `controller.text`/`tts`,
-  кнопки из `controller.buttons`; адрес — `ref.chatId`/`ref.messageId`. Возвращает ту же ссылку
-  или `null` при отказе API.
-- **`deleteMessage(ref)`** — удаляет сообщение, возвращает `true` при подтверждении платформы.
-- **`sendTyping(controller)`** — показывает «печатает» в чате: `bot.typing()` разово и «печатает»
-  в `bot.streaming()`, пока первое сообщение не отправлено. Действие индикатора недолговечно
-  (~5 с у Telegram) — повторяет вызов ядро, адаптеру достаточно одного показа. Адрес чата —
-  `controller.chatId` или `controller.userId`; возвращайте `true`, только если платформа
-  подтвердила показ (Telegram — `sendChatAction` с `action: 'typing'`, VK — `messages.setActivity`,
-  MAX — `POST /chats/{chatId}/actions` с `{"action":"typing_on"}`; у MAX адрес — только `chatId`:
-  `/chats/{id}` принимает идентификатор чата, не пользователя).
-- **`sendEphemeral(userId, controllerOrText)`** — отправляет сообщение, видимое только получателю
-  (Slack-style ephemeral, Discord interaction followup с флагом `EPHEMERAL`; Telegram — `sendMessage`
-  с `ephemeral_message_parameters`, Bot API 10.2+, поле — с 10.3). Реализуйте, только
-  если платформа умеет скрывать сообщение от остальных участников канала; базовой реализации
-  сознательно нет: без метода `bot.ephemeral()` бросает `BotUnsupportedError`, а не отправляет
-  публично. Наличие метода — признак capability: тогда же адаптер читает флаг
-  `controller.platformOptions.ephemeral` в `getContent` и формирует скрытый ответ на текущий
-  запрос. Получатель — первый аргумент; канал и тред — `controller.platformOptions.chatId` и
-  `controller.threadId`. `false` — платформа отклонила отправку. Не делегируйте этот метод
-  обычному `send()`: такой fallback может опубликовать скрытое содержимое в канале.
-
-Также реализуйте **`getBusyResponse()`**, если платформе не подходит пустое `'ok'` как подтверждение
-для необработанного запроса (`turnConcurrency: 'drop'`/`'latest'`, переполнение очереди `'serial'`).
-Очередь вычисляет этот ответ только при отказе; внешние провайдеры также должны читать
-`context.busyResponse` лениво, когда задача действительно не будет выполнена.
-
-Если ID сообщения уникален только внутри диалога, выставьте
-`controller.platformOptions.messageIdScope = 'conversation'` при разборе события.
-`controller.messageRef` сохранит признак; `editMessage` и `deleteMessage` должны выбрать
-параметр API по `ref.messageIdScope`. Отсутствие признака означает `platform`. Пример —
-VK callback: `cmid` для редактирования и `cmids` для удаления вместо глобальных ID.
-
-Кроме того, в `setQueryData` заполняйте **`controller.chatId`** (и `controller.threadId` для тредов) —
-адрес разговора текущего запроса: из него ядро строит ключ разговорной сессии и `controller.messageRef`.
-В личном диалоге `chatId` равен `userId` или остаётся `null`; адресат проактивной отправки
-(`send`/`sendTo`) живёт в `platformOptions.chatId` — не путайте их.
-
-### Единый формат ошибок API (`getErrorMsg`, `getErrorToken`)
-
-Клиенты встроенных платформ логируют сбои одинаково, и те же хелперы доступны вашему адаптеру
-(экспорт из `umbot/plugins`):
-
-- `getErrorMsg(error, path, url)` — сообщение об ошибке запроса: источник, URL и текст ошибки;
-- `getErrorToken(platform, methodName)` — сообщение о том, что для платформы не задан токен.
+В процессоре карточки функция вызывается для каждого изображения:
 
 ```ts
-import { getErrorMsg, getErrorToken } from 'umbot/plugins';
-import { AppContext } from 'umbot';
+const token = await loadImageToken(image, controller, (path) => api.uploadImage(path));
+```
 
-async function callMyApi(appContext: AppContext, url: string): Promise<unknown | null> {
-    const token = appContext.appConfig.tokens['my_platform']?.token;
-    if (!token) {
-        appContext.logError(getErrorToken('my_platform', 'callMyApi'));
-        return null;
+Для аудио используется та же схема — `pUtils.getSoundToken()` и модель `SoundTokens`:
+
+```ts
+import type { BotController } from 'umbot';
+import { pUtils } from 'umbot/plugins';
+
+async function loadSoundToken(
+    path: string,
+    controller: BotController,
+    upload: (path: string) => Promise<string | null>,
+): Promise<string | null> {
+    return pUtils.getSoundToken(path, String(controller.appType), controller, async (model) => {
+        const token = await upload(path);
+        if (!token) return null;
+
+        model.soundToken = token;
+        await model.save(true);
+        return token;
+    });
+}
+```
+
+Чтобы первый пользователь тоже получил ответ без ожидания загрузки, можно
+[предзагрузить файлы до запуска приложения](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE#предзагрузка-медиа).
+
+### Подпись вебхука
+
+Проверка формата отвечает только на вопрос, какой протокол перед нами. Она не подтверждает,
+кто отправил сообщение. Перед подключением публичного вебхука настройте проверку подписи или
+секрета, которые передаёт платформа.
+
+Из коробки адаптер умеет проверять HMAC SHA256. Проверка начинает работать, если заданы два
+параметра: `signatureName` — имя HTTP-заголовка с подписью — и токен в
+`appContext.appConfig.tokens[platformName].token`. Если оба заданы, каждый запрос проверяется;
+если хотя бы одного нет, проверка пропускается. Если платформе нужна подпись исходных байтов,
+используйте [обработку HTTP-входа](#http-ingress).
+
+Если подпись устроена иначе, переопределите `isCorrectQuery` и `isSignatureCheckEnabled`.
+Пример для платформы, которая передаёт секрет полем в теле запроса:
+
+```ts
+import { BasePlatformAdapter, pUtils } from 'umbot/plugins';
+
+abstract class MyAdapter extends BasePlatformAdapter {
+    isCorrectQuery(query: unknown): boolean {
+        // Секрет приходит полем в теле запроса.
+        const received =
+            query && typeof query === 'object' && 'secret' in query ? query.secret : null;
+        // Ожидаемое значение берём из конфигурации.
+        const expected = String(
+            this.appContext?.appConfig.tokens[this.platformName]?.secret_key ?? '',
+        );
+        // Сравниваем за постоянное время, чтобы не выдавать совпадение по символам.
+        return Boolean(expected) && pUtils.verifyPlainSecret(expected, received);
     }
+
+    isSignatureCheckEnabled(): boolean {
+        // Ядро поймёт, что вебхук защищён, и не будет предупреждать при старте.
+        return Boolean(this.appContext?.appConfig.tokens[this.platformName]?.secret_key);
+    }
+}
+```
+
+Если платформа поддерживает подпись, но она не настроена, `bot.start()` выведет предупреждение о незащищённом
+вебхуке.
+
+## Расширенные настройки
+
+Базовый адаптер уже принимает текст и отдаёт ответ. Если платформе нужно больше, подключайте
+дополнительные возможности. Ниже они сгруппированы по назначению.
+
+- [События и вложения](#обработка-событий-и-файлов) — функционал, позволяющий понять, что
+  в приложение пришло событие от пользователя: загрузка файла, нажатие кнопки, служебный запрос.
+- [Отправка и редактирование сообщений](#исходящие-операции) — если обработчику нужно
+  обратиться к API платформы.
+- [Надёжность доставки](#надёжность-доставки) — если платформа повторяет запросы или
+  ограничивает частоту.
+- [Дополнительные режимы](#дополнительные-режимы) — polling, локальное состояние и другие
+  возможности платформы.
+
+### Обработка событий и файлов
+
+Платформа может присылать не только текст. Это могут быть фото и другие файлы, нажатия кнопок,
+служебные события. Такие обновления нужно разобрать и передать обработчикам.
+
+#### События
+
+Обычно на действие пользователя платформа присылает отдельное поле или тип обновления.
+Чтобы приложение узнало, что это событие, адаптер должен заполнить `controller.eventType`.
+Например, в Telegram нажатие кнопки приходит с полем `callback_query`; в других платформах
+поле называется иначе, но принцип тот же.
+
+После нажатия «В корзину» приложение получает обновление с payload кнопки. Укажите
+`eventType = 'callback'` и передайте в `userCommand` результат
+`pUtils.normalizeActionPayload()`. Из `{"action":"buy"}` он извлечёт `buy`, поэтому
+диспетчер вызовет зарегистрированный выше обработчик. Полное содержимое кнопки
+сохраните в `controller.payload`, чтобы обработчик мог прочитать дополнительные поля.
+
+По той же схеме отличите входящее фото от текста. Для фото укажите `eventType = 'photo'`,
+тогда приложение сможет зарегистрировать `bot.addEvent('photo', ...)`. Перечислите
+оба события в `supportedEvents`. Этот список нужен при регистрации обработчиков, а
+`controller.eventType` указывает тип конкретного запроса.
+
+```ts
+import { BasePlatformAdapter, pUtils } from 'umbot/plugins';
+import type { Bot, BotController, TEventType } from 'umbot';
+
+interface IMyQuery {
+    user_id: string;
+    chat_id: string;
+    message_id: number;
+    text?: string;
+    photo?: { file_id: string };
+    callback?: { payload?: string | Record<string, unknown> };
+}
+
+abstract class MyAdapter extends BasePlatformAdapter<IMyQuery> {
+    platformName = 'my_platform';
+    supportedEvents: readonly TEventType[] = ['message', 'photo', 'callback'];
+
+    setQueryData(query: IMyQuery, controller: BotController): boolean {
+        // Проверяем обязательные поля; без них запрос не разобрать.
+        if (!query?.user_id || !query.chat_id || typeof query.message_id !== 'number') {
+            return false;
+        }
+
+        controller.requestObject = query;
+        controller.appType = this.platformName;
+        controller.userId = query.user_id;
+        controller.chatId = query.chat_id;
+        controller.messageId = query.message_id;
+
+        if (query.callback) {
+            // Нажатие кнопки: payload становится командой для bot.addAction.
+            const payload = query.callback.payload;
+            controller.eventType = 'callback';
+            controller.payload = pUtils.tryParse<string | Record<string, unknown>>(payload) ?? null;
+            controller.originalUserCommand = typeof payload === 'string' ? payload : '';
+            controller.userCommand = pUtils.normalizeActionPayload(payload);
+        } else {
+            // Остальные обновления: фото или обычный текст.
+            controller.eventType = query.photo ? 'photo' : 'message';
+            controller.originalUserCommand = query.text ?? '';
+            controller.userCommand = controller.originalUserCommand.toLowerCase().trim();
+        }
+        return true;
+    }
+}
+
+function registerPhotoHandler(bot: Bot): void {
+    // Обработчик регистрируется один раз для всех платформ.
+    bot.addEvent('photo', (controller) => {
+        controller.text = 'Фото получено!';
+    });
+}
+```
+
+Некоторые события нужно обработать отдельно от диалога. Например, изменение сообщения
+может обновить журнал, но совпадение текста со слотом команды не должно запускать её
+снова. Добавьте `message_edited` в `supportedEvents`, а при разборе такого обновления
+выставьте флаги из примера. Вызовется только обработчик `addEvent('message_edited', ...)`.
+Если приложению нужен ответ на это событие, уберите `skipAutoReply`.
+
+```ts
+import type { BotController } from 'umbot';
+
+function routeEditedMessage(controller: BotController): void {
+    controller.eventType = 'message_edited';
+    controller.platformOptions.eventHandlersOnly = true;
+    controller.skipAutoReply = true;
+}
+```
+
+Иногда платформа присылает служебный запрос, который не относится к диалогу: проверку
+доступности (healthcheck) или подтверждение адреса. Отвечать на него бизнес-логикой не нужно —
+это лишняя нагрузка. Задайте `controller.platformOptions.sendInInit` в `setQueryData()` и верните
+`true`: фреймворк сразу отдаст готовый ответ и не запустит middleware и команды. Если проверка
+происходит ещё до разбора события, используйте [обработку HTTP-входа](#http-ingress).
+
+#### Расширяемые события
+
+Для события без стандартного имени расширьте `IEventTypeRegistry` в публичных типах пакета
+адаптера. Имя станет доступно в `supportedEvents`, `controller.eventType` и `bot.addEvent()`.
+Данные события обработчик читает из контроллера.
+
+```ts
+import type { Bot, TEventType } from 'umbot';
+
+// Добавляем своё имя в реестр типов.
+declare module 'umbot' {
+    interface IEventTypeRegistry {
+        'my_platform.reaction': { emoji: string };
+    }
+}
+
+// Объявляем событие в списке поддерживаемых.
+export const supportedEvents: readonly TEventType[] = ['message', 'my_platform.reaction'];
+
+export function registerReactionHandler(bot: Bot): void {
+    // Регистрируем обработчик.
+    bot.addEvent('my_platform.reaction', (controller) => {
+        controller.text = 'Реакция получена.';
+    });
+}
+```
+
+При разборе события укажите `controller.eventType = 'my_platform.reaction'`. Добавьте
+`supportedEvents` как свойство экземпляра адаптера, чтобы фреймворк знал, что это имя поддерживается.
+
+#### Входящие вложения
+
+Если платформа присылает файлы, адаптер может передать их обработчику. Бизнес-логика получает вложения по
+запросу и не тратит ресурсы на файлы, которые ей не нужны. Загружать файлы сразу в `setQueryData` не следует:
+это добавит сетевые операции в обработку каждого запроса.
+
+```ts
+import {
+    BasePlatformAdapter,
+    downloadAttachmentFile,
+    makeAttachment,
+    IAttachment,
+} from 'umbot/plugins';
+import { BotController } from 'umbot';
+
+// Разбор формата платформы и проверка URL — ваша логика.
+function readPhoto(queryObject: unknown): { mimeType: string; url: string } | null {
+    return null;
+}
+
+abstract class MyAdapter extends BasePlatformAdapter {
+    getAttachments(controller: BotController): IAttachment[] {
+        const photo = readPhoto(controller.requestObject);
+        if (!photo) return [];
+
+        return [
+            makeAttachment(
+                this.platformName,
+                {
+                    kind: 'photo',
+                    mimeType: photo.mimeType,
+                    fileName: null,
+                    fileSize: null,
+                    url: photo.url,
+                    native: photo,
+                },
+                (options) => downloadAttachmentFile(controller.appContext, photo.url, options),
+            ),
+        ];
+    }
+}
+```
+
+Загрузчик `downloadAttachmentFile` ограничивает размер и время запроса. Для запросов с токеном
+задайте разрешённый хост в `options.allowRedirectHosts`, а `redirect: 'error'` — в `requestInit`,
+четвёртом аргументе `downloadAttachmentFile`. Если не проверять URL, адаптер может загрузить файл
+с нежелательного хоста.
+
+### Исходящие операции
+
+Базовый `getContent` отвечает на входящие запросы. Возможности этого раздела позволяют отправлять сообщения
+по инициативе приложения и работать с уже доставленными сообщениями.
+
+#### API-фасад
+
+API-фасад нужен, когда обработчику требуется отправить фото, документ или ответить на нажатие
+кнопки. Без фасада каждый обработчик зависел бы от конкретного клиента платформы. Фасад даёт
+единый интерфейс: `controller.api.sendPhoto(...)`, `answerCallback(...)`.
+
+Фасад создаётся в методе `createApi`. Если метод не реализован, `controller.api` равен `null`,
+и вызовы `controller.api` не выполняются.
+
+```ts
+import { BasePlatformAdapter } from 'umbot/plugins';
+import { BotController, IControllerApi } from 'umbot';
+
+// Фабрика фасада, реализованная для платформы.
+declare function makeMyApi(controller: BotController): IControllerApi;
+
+abstract class MyAdapter extends BasePlatformAdapter {
+    createApi(controller: BotController): IControllerApi | null {
+        const api = makeMyApi(controller);
+        // Возвращаем единый интерфейс; методы делегируют клиенту платформы.
+        return {
+            sendPhoto: (image, params) => api.sendPhoto(image, params),
+            sendDocument: (file, params) => api.sendDocument(file, params),
+            sendAudio: (file, params) => api.sendAudio(file, params),
+            sendVideo: (file, params) => api.sendVideo(file, params),
+            answerCallback: (text, showAlert) => api.answerCallback(text, showAlert),
+            can: (method) => api.can(method),
+        };
+    }
+}
+```
+
+Голосовым платформам фасад не требуется: ответ формируется телом вебхука.
+
+#### Адресация и редактирование
+
+Методы адресации нужны, когда обработчик работает с конкретным сообщением: отправляет в чат
+или тему, редактирует, удаляет, показывает «печатает». Если метод не реализован, операция
+завершится ошибкой `BotUnsupportedError` или вернёт `null`. Это лучше молчаливого успеха:
+приложение сразу узнает, что платформа операцию не поддерживает.
+
+`getSentMessageId` и `getSentMessageRef` нужны, чтобы после отправки получить ссылку на
+сообщение. Без неё `editMessage` и `deleteMessage` не смогут изменить или удалить это сообщение.
+
+- `getSentMessageId(result)` извлекает идентификатор отправленного сообщения из ответа API.
+- `getSentMessageRef(result, destination)` уточняет фактический адрес доставки, если платформа преобразует
+  его при отправке.
+- `editMessage(ref, controller)` изменяет сообщение.
+- `deleteMessage(ref)` удаляет сообщение.
+- `sendTyping(controller)` показывает индикатор «печатает».
+- `sendEphemeral(userId, controllerOrText)` отправляет сообщение, видимое только получателю.
+
+Если идентификатор сообщения уникален только внутри диалога, установите
+`controller.platformOptions.messageIdScope = 'conversation'`. По этому признаку `editMessage` и
+`deleteMessage` выберут правильный параметр API.
+
+В примере `MyPlatformApi` — клиент API вашей платформы:
+
+```ts
+import { BasePlatformAdapter } from 'umbot/plugins';
+import { BotController, IMessageRef } from 'umbot';
+
+abstract class MyAdapter extends BasePlatformAdapter {
+    async editMessage(ref: IMessageRef, controller: BotController): Promise<IMessageRef | null> {
+        if (ref.chatId == null) return null;
+        const api = new MyPlatformApi(controller.appContext);
+        const res = await api.editMessage(ref.chatId, ref.messageId, controller.text);
+        return res ? ref : null;
+    }
+
+    async sendTyping(controller: BotController): Promise<boolean> {
+        const chatId = controller.chatId ?? controller.userId;
+        if (chatId == null) return false;
+        const api = new MyPlatformApi(controller.appContext);
+        return (await api.sendTyping(chatId)) !== null;
+    }
+}
+```
+
+#### Проактивные сообщения
+
+`send` отправляет сообщение без входящего запроса. Базовая реализация уже работает для чатов:
+она оборачивает текст в контроллер и вызывает `getContent`. Дополнительно реализовывать ничего
+не нужно.
+
+Флаг `platformOptions.isProactive` помогает выбрать получателя: это аргумент `send()`, а не чат
+из прошлого запроса. Если флаг не учитывать, сообщение может уйти не тому адресату.
+
+Темп рассылки ограничивает `sendLimit`. Это отдельная настройка: она не влияет на ответы на
+входящие запросы. Пример:
+
+```ts
+abstract class MyAdapter extends BasePlatformAdapter {
+    sendLimit = 20; // сообщений в секунду
+}
+```
+
+Если одна отправка выполняет несколько вызовов API, резервируйте слоты методом
+`consumeSendLimit(count)`.
+
+### Надёжность доставки
+
+Механизм уже встроен: если адаптер реализует `getDeliveryId`, ядро само проверяет повторы и
+возвращает сохранённый ответ. Дополнительно ничего подключать не нужно. Ниже — как это работает
+и что реализовать.
+
+Платформа может повторить вебхук, если вовремя не получила подтверждение. Это повторная
+доставка того же события, поэтому адаптеру нужен способ её распознать. А когда приложение
+отправляет сообщение через API, оно отдельно проверяет, приняла ли платформа это сообщение.
+Оба обмена могут завершиться ошибкой и требуют разной обработки.
+
+#### Дедупликация повторных доставок
+
+Представьте, что нажатие «В корзину» получено, но HTTP-ответ до платформы не дошёл.
+Она может отправить то же обновление ещё раз. Чтобы приложение смогло распознать повтор,
+реализуйте `getDeliveryId()` и верните идентификатор именно обновления. Идентификатор
+пользователя здесь не подойдёт: у него может быть несколько разных нажатий подряд.
+
+Как это работает:
+
+1. Ядро проверяет подпись запроса.
+2. Если адаптер вернул `getDeliveryId`, ядро ищет этот ID среди принятых.
+3. Повтор получает сохранённый ответ; новый запрос выполняется как обычно.
+4. Если подписи нет, ключом становится хэш тела, чтобы поддельный ID не заблокировал настоящий.
+
+```ts
+import { BasePlatformAdapter } from 'umbot/plugins';
+
+abstract class MyAdapter extends BasePlatformAdapter {
+    getDeliveryId(query: unknown): string | null {
+        if (!query || typeof query !== 'object' || !('update_id' in query)) return null;
+        return typeof query.update_id === 'number' ? String(query.update_id) : null;
+    }
+}
+```
+
+Стабильный идентификатор позволяет вернуть сохранённый ответ на повторную доставку.
+Срок и объём этого хранения ограничены. Если тело ответа одноразовое и его нельзя
+воспроизвести, для такого запроса верните `null`.
+[Окно дедупликации](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/configuration#окно-дедупликации-доставок)
+определяет, сколько обычных повторов сможет распознать один процесс.
+
+**Границы.** Дедупликация даёт at-least-once, а не exactly-once: после сбоя процесса её записи
+теряются. Встроенная реализация помнит доставки час (до 10 000 записей) и хранит ответ с
+содержимым в бюджете `deliveryDedupResponseBytes` (16 МиБ по умолчанию, один ответ — до 64 КБ).
+Ответ `200 ok` бюджет не занимает. Если ответ не помещается, ожидающий повтор получает `503`, а
+следующая доставка обрабатывается заново. При внешнем провайдере (`bot.setCoordination`) ответ
+хранит он; без этого повтор content-протокола получит только `ok`.
+
+#### HTTP ingress
+
+`handleIngress` нужен, когда проверку нельзя выполнить после разбора JSON: платформа присылает
+GET-challenge, подпись считается по исходным байтам или тело приходит form-urlencoded. Тогда
+адаптер получает сырой запрос и сам решает, что делать. Аргумент содержит метод, URL и исходные
+байты, доступные в `request.rawBodyBuffer`.
+
+- Верните `{ query }`, если вы распознали протокол, проверили запрос и извлекли тело для
+  дальнейшей обработки. Фреймворк считает запрос проверенным и не вызывает `isCorrectQuery()`
+  повторно.
+- Верните `{ ack }`, если HTTP-ответ завершает запрос сразу, например при проверке адреса
+  (challenge) или отказе в доступе. Поиск команды и дедупликация для этого результата пропускаются.
+- Верните `null`, если это запрос другого протокола.
+
+Например, если платформа подписывает исходный JSON, проверьте подпись до `JSON.parse()`:
+пробелы и порядок ключей в повторно собранном JSON могут отличаться. В этом примере
+адаптер обслуживает POST на `/echo-webhook` и получает непустой секрет из окружения
+при создании. Запрос к этому адресу без подписи получит отказ, даже если его тело
+похоже на обычное сообщение.
+
+```ts
+import type { IIngressRequest, IIngressResult } from 'umbot';
+import { pUtils } from 'umbot/plugins';
+import { EchoWebhookAdapter } from './EchoWebhookAdapter.js';
+
+export class SignedEchoWebhookAdapter extends EchoWebhookAdapter {
+    constructor(private readonly secret: string) {
+        super();
+        // Пустой секрет не позволит проверить подпись — падаем сразу.
+        if (!secret) throw new Error('Задайте секрет вебхука');
+    }
+
+    override isSignatureSupported(): boolean {
+        // Сообщаем ядру, что у платформы есть механизм подписи.
+        return true;
+    }
+
+    override isSignatureCheckEnabled(): boolean {
+        // И что проверка включена в текущей конфигурации.
+        return true;
+    }
+
+    handleIngress(request: IIngressRequest): IIngressResult | null {
+        // Обслуживаем только POST на /echo-webhook.
+        if (request.url.split('?')[0] !== '/echo-webhook') return null;
+        if (request.method !== 'POST') return { ack: { statusCode: 405 } };
+        // Подпись считаем по исходным байтам до JSON.parse().
+        if (
+            !pUtils.verifyHmacSha256(
+                this.secret,
+                request.rawBodyBuffer,
+                request.headers['x-signature'],
+            )
+        ) {
+            return { ack: { statusCode: 401 } };
+        }
+
+        try {
+            // Разбираем тело только после проверки подписи.
+            const query: unknown = JSON.parse(request.rawBody);
+            if (!query || typeof query !== 'object' || !this.isPlatformOnQuery(query)) {
+                return { ack: { statusCode: 400 } };
+            }
+            return { query };
+        } catch {
+            return { ack: { statusCode: 400 } };
+        }
+    }
+
+    override isCorrectQuery(): boolean {
+        // Для этого протокола проверка возможна только по исходным байтам в handleIngress().
+        return false;
+    }
+}
+```
+
+Сохраните класс рядом с `EchoWebhookAdapter.ts` в файле
+`src/platforms/SignedEchoWebhookAdapter.ts`. При подключении к серверу зарегистрируйте
+только подписанный адаптер и передайте ему секрет из окружения. До настройки сервера
+можно проверить те же исходные байты через `webhookEvent()`. Создайте
+`src/check-signed-webhook.ts`:
+
+```ts
+import { strict as assert } from 'node:assert';
+import { createHmac } from 'node:crypto';
+import { BotTest } from 'umbot/test';
+import { SignedEchoWebhookAdapter } from './platforms/SignedEchoWebhookAdapter.js';
+
+async function main(): Promise<void> {
+    const secret = 'тестовый-секрет';
+    const bot = new BotTest().use(new SignedEchoWebhookAdapter(secret));
+
     try {
-        const response = await fetch(url, { headers: { Authorization: token } });
-        return await response.json();
-    } catch (error) {
-        appContext.logError(getErrorMsg(error as Error, 'MyPlatformRequest', url));
-        return null;
+        bot.addCommand('hello', ['привет'], (_, controller) => {
+            controller.text = 'Подпись проверена.';
+        });
+
+        // Исходное тело: подпись считается именно по этой строке.
+        const body =
+            '{ "source": "echo_webhook", "userId": "42", "messageId": 1, "text": "привет" }';
+        // Подписываем тело тем же секретом, что и адаптер.
+        const signature = createHmac('sha256', secret).update(body).digest('hex');
+        const options = { method: 'POST', url: '/echo-webhook' };
+        const headers = { 'x-signature': signature };
+
+        // Подлинный запрос должен пройти.
+        const accepted = await bot.webhookEvent(body, headers, undefined, options);
+        assert.equal(accepted.statusCode, 200);
+        assert.deepEqual(accepted.body, { text: 'Подпись проверена.' });
+
+        // Без подписи — 401.
+        const missing = await bot.webhookEvent(body, {}, undefined, options);
+        assert.equal(missing.statusCode, 401);
+
+        // Изменённое тело с прежней подписью — 401.
+        const modified = await bot.webhookEvent(
+            body.replace('привет', 'ПРИВЕТ'),
+            headers,
+            undefined,
+            options,
+        );
+        assert.equal(modified.statusCode, 401);
+        console.log('Подлинный запрос принят, изменённый и неподписанный отклонены.');
+    } finally {
+        await bot.close();
+    }
+}
+
+main().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});
+```
+
+Выполните `npm run build`, затем `node dist/check-signed-webhook.js`. Изменённый запрос
+проверяет важное свойство подписи: даже если приложение распознало бы оба варианта реплики
+как команду «привет», подпись относится к исходному телу.
+
+В рабочем приложении `webhookHandle()` получает HTTP-данные от сервера. Для
+`webhookEvent()` передайте исходное тело и четвёртый аргумент `{ method, url }`,
+как в проверке. Так тот же адаптер можно подключить к
+[облачной функции](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment#serverless).
+Если платформа присылает URL-кодированную форму, после проверки подписи разберите её
+через `pUtils.parseFormBody()`.
+
+#### Раннее подтверждение и пакетная обработка
+
+Обычный вебхук получает HTTP-ответ после обработки. Если платформа позволяет отправить
+пользовательский ответ отдельным вызовом API, а вебхук нужно подтвердить быстрее, можно
+сначала вернуть платформе подтверждение приёма. Если команда ещё выполняется, она продолжит
+работу после отправки HTTP-ответа. Содержимое ответа пользователю в таком режиме отправляйте
+через API платформы.
+
+Без `ackEarly` платформа ждёт ответа после обработки. Если обработка занимает больше её
+тайм-аута, платформа повторит запрос. С `ackEarly: 'now'` подтверждение уходит сразу, а
+обработка продолжается. Это уменьшает число повторов, но ответ пользователю нужно отправлять
+через API.
+
+В конце `setQueryData()`, после проверки полей, задайте
+`controller.platformOptions.ackEarly = { when: 'now' }` для немедленного подтверждения.
+С `{ when: 'deadline' }` обработка может закончиться обычным ответом. Если она не успеет,
+сервер отправит подтверждение в пределах срока.
+[Настройте этот срок](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/configuration#срок-http-подтверждения)
+через `getAckDeadline()` или `webhookAckTimeout`.
+
+Некоторые платформы объединяют несколько обновлений в одно HTTP-тело, например
+`{ events: [{ update_id: 1 }, { update_id: 2 }] }`. Чтобы передать их обработчикам
+по одному, реализуйте `splitDelivery()`. Фреймворк проверит подпись всего запроса до
+разделения, а обновления обработает последовательно.
+
+```ts
+import type { ISplitDeliveryResult } from 'umbot';
+import { BasePlatformAdapter } from 'umbot/plugins';
+
+abstract class MyAdapter extends BasePlatformAdapter {
+    splitDelivery(query: unknown): ISplitDeliveryResult | null {
+        if (!query || typeof query !== 'object' || !('events' in query)) return null;
+        return Array.isArray(query.events) ? { events: query.events } : null;
     }
 }
 ```
 
-> В собственном HTTP-клиенте платформы всегда задавайте тайм-аут — запрос без ограничения времени
-> подвешивает обработку вебхука. Встроенные клиенты построены на классе `Request` из `umbot`, у
-> которого тайм-аут задан по умолчанию (подробности — в документе `http-client.md`).
+HTTP-ответ у пакета один. По умолчанию он отправляется после обработки всех обновлений.
+Если одно из них завершится временной ошибкой, приложение возвращает HTTP 500, чтобы платформа
+могла повторить доставку. Если правила платформы требуют другого статуса отказа, задайте
+его в `getRetryResponse()`. При повторе дедупликация работает по отдельным событиям.
+Передавайте в `getDeliveryId()` идентификатор обновления, например `update_id`.
 
-### Типизированные ошибки API (`BotPlatformError`, `platformErrorFromRequest`)
+Если платформа требует подтвердить весь пакет сразу, добавьте `ack: { when: 'now' }`
+в результат `splitDelivery()`. Настройки `ackEarly` отдельных событий на HTTP-ответ
+пакета не влияют.
 
-Политика ошибок одна: `getContent` **не бросает** на отказ API платформы — он пишет причину
-в лог и возвращает нейтральное тело (иначе платформа повторит доставку вебхука бесконечно
-или отключит сервер). `editMessage`/`deleteMessage` возвращают `null`/`false` — так поступают
-все встроенные адаптеры.
+Раннее подтверждение и разбиение пакетов работают в `webhookHandle()`. В
+`webhookEvent()` одиночный запрос обрабатывается до возврата HTTP-ответа.
+[Гарантии после подтверждения](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/performance-and-guarantees#раннее-подтверждение)
+зависят от того, успело ли приложение завершить работу до остановки процесса.
 
-Если вызывающему коду нужна категория отказа (`auth`/`rate_limit`/…), адаптер может бросить
-`BotPlatformError` из `editMessage`/`deleteMessage`: `bot.sendTo()`/`editMessage()`/`deleteMessage()`
-пробросят её без изменений. Это опциональная типизация поверх контракта `null`/`false`,
-а не замена: `BotPlatformError` не бросается из `getContent`.
+#### Ошибки API
+
+Отказ API — штатная ситуация, но ошибка внутри `getContent` может привести к повторной доставке вебхука или
+отключению сервера платформой. Поэтому при отказе следует записать причину в лог и вернуть нейтральное тело, а
+не бросать исключение.
+
+Для единообразия логов используйте `getErrorMsg(error, path, url)` и `getErrorToken(platform, method)` из
+`umbot/plugins`.
+
+Если вызывающему коду нужна категория отказа, бросайте `BotPlatformError` из `editMessage` или
+`deleteMessage` — ядро пробросит её без изменений.
 
 ```ts
-import { platformErrorFromRequest } from 'umbot';
-import { Request } from 'umbot';
+import { AppContext, platformErrorFromRequest, Request } from 'umbot';
 
-async function sendMyMessage(
-    appContext: AppContext,
-    chatId: string,
-    text: string,
-): Promise<unknown> {
-    const res = await new Request(appContext).send<MyApiResponse>(buildUrl(chatId, text));
+async function sendMessage(appContext: AppContext, url: string): Promise<unknown> {
+    const res = await new Request(appContext).send(url);
     if (!res.status) {
-        // Категория по HTTP-статусу (401 → auth, 403 → permission, 429 → rate_limit,
-        // 4xx → bad_request, 5xx → server, нет ответа → network), нативный код платформы,
-        // если вы его извлекли, и Retry-After из заголовка или retry_after из тела 429
-        // сохраняются в ошибке.
         throw platformErrorFromRequest(res, { platform: 'my_platform', action: 'sendMessage' });
     }
     return res.data;
 }
 ```
 
-- `retryable` ошибки подскажет, стоит ли повторять: network/server/rate_limit — временные,
-  auth/permission/bad_request/unsupported — нет. Политику повторов (сколько раз, какой backoff)
-  задаёт вызывающий код: фреймворк не повторяет отправки автоматически, чтобы не выполнять
-  неидемпотентные операции дважды.
-- Отказ «самой операции» (платформа не умеет редактировать/удалять) — это `BotUnsupportedError`
-  от ядра, не `BotPlatformError`.
+#### Лимиты и тайм-ауты
 
-## HTTP ingress, ранний ack и batch (3.2)
-
-Все новые методы `IPlatformAdapter` опциональны. Типы `IIngressRequest`, `IIngressResult`,
-`IIngressAck`, `IAckEarly`, `ISplitDeliveryResult`, `IWebhookRefusal` экспортируются из `umbot`.
-
-`handleIngress(request)` получает GET/POST, URL, заголовки, исходные `rawBodyBuffer` и UTF-8
-`rawBody` после проверки лимита тела. Для подписи используйте байты. `null` означает только
-чужой маршрут: ядро пробует следующий ingress в порядке регистрации, затем legacy POST JSON.
-Распознанный запрос с неверной или отсутствующей подписью обязан вернуть `{ ack: { statusCode: 401 } }`,
-без fallthrough. `{ ack }` завершает HTTP-вход (challenge/ошибка); `{ query }` продолжает pipeline.
-Подпись проверяет сам ingress; ядро не вызывает `isCorrectQuery` повторно. Без ingress JSON-вход сохранён.
+Некоторые платформы ограничивают число запросов в секунду и возвращают ошибку при превышении.
+Укажите лимит в `limit` и подключите `rateLimiter()`: без middleware поле не действует.
 
 ```ts
-import type { IIngressRequest, IIngressResult } from 'umbot';
-import { pUtils } from 'umbot/plugins';
+import { Bot } from 'umbot';
+import { rateLimiter } from 'umbot/middleware';
 
-// Методы внутри класса адаптера; секрет поступает из окружения приложения.
-function handleIngress(request: IIngressRequest, secret: string): IIngressResult | null {
-    if (request.url !== '/my-platform') return null;
-    if (!pUtils.verifyHmacSha256(secret, request.rawBodyBuffer, request.headers['x-signature'])) {
-        return { ack: { statusCode: 401 } };
+const bot = new Bot();
+bot.use(rateLimiter());
+```
+
+`_timeLimitLog` полезен любой платформе с ограничением времени ответа. Для голосовых он
+обязателен: если ответ не успеет, платформа его не воспроизведёт. Вызовите метод после
+формирования ответа в `getContent`. Медленные ответы попадут в лог. Пороги
+`WARNING_TIME_REQUEST` (2000 мс) и `MAX_TIME_REQUEST` (2900 мс) можно переопределить.
+
+Если платформа ожидает ответ ограниченное время, верните этот срок из `getResponseTimeout()`. Ядро учтёт его
+при ожидании предыдущего запроса пользователя.
+
+### Дополнительные режимы
+
+Эти возможности меняют способ работы адаптера и нужны не каждой платформе.
+
+#### Long polling
+
+Long polling — выбор платформы, а не обязанность адаптера. Реализуйте `getUpdates` (сигнатура
+в `IBot`), **если ваша платформа забирает обновления сама** — Telegram `getUpdates`, VK Bots Long
+Poll, MAX `GET /updates`: фреймворк увидит метод и запустит цикл (`PollingRunner` стартует только
+при `typeof adapter.getUpdates === 'function'`). **Если платформа шлёт события на вебхук** (Алиса,
+Маруся, SmartApp, Viber — только через вебхук, см. «Подключение платформ») — просто ничего не
+делайте: метод необязателен прямо в контракте (`getUpdates?`), без него `PollingRunner` не
+вызывает polling, и ничего не ломается. `getUpdates` в таком адаптере — лишний протокол, а не
+недостающая фича. Один способ на платформу: вебхук и polling одновременно не используются.
+
+Если запрос не завершается по `signal`, `bot.stopPolling()` и `bot.close()` будут ждать окончания долгого
+запроса.
+
+```ts
+import { Request } from 'umbot';
+import { BasePlatformAdapter } from 'umbot/plugins';
+
+abstract class MyAdapter extends BasePlatformAdapter {
+    #offset = 0;
+
+    async getUpdates(signal: AbortSignal): Promise<unknown[] | null> {
+        if (!this.appContext) return null;
+
+        const request = new Request(this.appContext);
+        request.signal = signal;
+        const res = await request.send<{ id: number }[]>(
+            `https://api.example.com/updates?offset=${this.#offset}`,
+        );
+
+        if (!res.status || !res.data) {
+            throw new Error(`HTTP ${res.httpStatus ?? 'нет ответа'}`);
+        }
+        const updates = res.data;
+        const last = updates.at(-1);
+        if (last) {
+            this.#offset = last.id + 1;
+        }
+        return updates;
     }
-    return { query: JSON.parse(request.rawBody) as object };
 }
 ```
 
-`pUtils.verifyHmacSha256(secret, body, signature, { encoding?: 'hex' | 'base64', prefix? })`
-и `verifyPlainSecret(expected, received)` сравнивают секреты timing-safe. `parseFormBody(rawBody)`
-декодирует percent-encoding и `+`, исключает прототипные ключи; вложенный `payload` разбирайте JSON.parse.
-Протокольные префиксы и свежесть timestamp проверяет адаптер.
+Позицию чтения (`offset`, `marker`, `ts`) храните в адаптере. Временную ошибку следует бросать исключением —
+ядро повторит вызов. Если polling невозможен (неверный токен, конфликт с вебхуком), запишите причину в лог и
+верните `null` — ядро остановит цикл.
 
-`controller.platformOptions.ackEarly = { when: 'now' | 'deadline', statusCode?, body?, headers? }`
-ставится в `setQueryData`: `now` подтверждает после разбора, `deadline` — перед предельным сроком.
-В отличие от `sendInInit`, turn продолжается и отправляет результат native API.
-Голосовые платформы и reply-through-webhook не должны разрешать ранний ack.
-`getAckDeadline()` задаёт срок HTTP-подтверждения в мс и не влияет на очередь голосовых платформ:
-`getResponseTimeout()` — отдельный контракт. Эффективный срок — минимум из `getAckDeadline()` и `webhookAckTimeout`.
-Запас до границы: min(500 мс, 25% срока). Отсчёт начинается до чтения тела.
-Позднее разрешение до границы подтверждается немедленно; после границы ранний ack запрещён.
-Без срока `deadline` невозможен. Без дескриптора успешного ack по таймеру нет.
-HTTP-ответ имеет одного владельца; после ack поздние результаты не отвечают повторно.
+#### Опции адаптера
 
-`splitDelivery(query)` вызывается после проверки подписи конверта. `null`/`undefined` сохраняют
-одиночный путь; массив событий или `{ events, ack? }` включают batch. Все события, включая
-асинхронный `setQueryData`, обрабатываются строго последовательно. Ack конверта задаётся явно,
-per-event `ackEarly` не управляет HTTP-ответом пачки. Для пустой и быстрой пачки сохраняется
-тело/статус/заголовки ack конверта; без него — `200 ok`.
+Опции передаются адаптеру при подключении и позволяют менять его поведение без изменения кода. Если опция
+содержит опечатку, она будет проигнорирована, и адаптер будет работать не так, как ожидалось. Поэтому
+`BasePlatformAdapter` сверяет переданные ключи со списком известных и предупреждает о неизвестных.
 
-Дедупликация batch выполняется по событиям, без дедупликации конверта: при подписи нужен
-стабильный `getDeliveryId(event)`, без подписи ключ — хэш JSON события. Ключи живут час,
-до 10 000 записей в процессе: это защита от обычных повторов, не exactly-once.
-`BotBadRequestError` означает rejected, служебное событие — skipped; оба исхода запоминаются.
-При временной ошибке обработки запись события удаляется. Если провайдер дедупликации
-отказал в приёме, событие считается временно недоступным. В обоих случаях обработка
-остальных событий продолжается.
+```ts
+import { BasePlatformAdapter } from 'umbot/plugins';
 
-| Исход                           | HTTP-поведение                                                               |
-| ------------------------------- | ---------------------------------------------------------------------------- |
-| Все processed/rejected/skipped  | Ack конверта или 200 ok                                                      |
-| Есть retryable, раннего ack нет | 500; адаптер может задать `getRetryResponse(): IWebhookRefusal`              |
-| getRetryResponse возвращает 2xx | Сознательный отказ от восстановления через HTTP-повтор                       |
-| Ранний ack отправлен            | Ошибка логируется, метрика `umbot_turn_batch_failed`; повтор не гарантирован |
+abstract class MyAdapter extends BasePlatformAdapter {
+    protected _knownPlatformOptions: readonly string[] = ['my_option'];
+}
+```
 
-Если протокол требует успешного HTTP-ответа даже при отказе обработки, адаптер выбирает его явно.
-Недолговечный ack может потерять событие при падении процесса; долговечная очередь/outbox — отдельная интеграция.
-`webhookEvent` с `options: { method, url }` прогоняет ingress так же, как `webhookHandle`: подходит для
-serverless-платформ с form-urlencoded и GET-challenge; для запроса без тела допустим `data: null`.
-Без `options` остаётся legacy JSON-вход. Early ack,
-batch и `splitDelivery` в `webhookEvent` не выполняются — после возврата ответа serverless-процесс может быть
-заморожен; эти возможности доступны только в `webhookHandle`.
+Общая опция `send_rate_limit` учитывается базовым классом и не требует добавления в список.
 
-## Диагностика адаптера
+#### Локальное состояние
 
-При включённой диагностике контекст доступен как `controller.diagnostics`;
-`reportError(stage, error)` сообщает об ошибке без обхода пользовательского payload.
-Встроенный `checkSendResult` отмечает успешную отправку в `platformOptions.responseSent`.
-При явной ветке «нечего отправлять» адаптер может выставить опциональный
-`platformOptions.emptyResponse`; это отличается от отказа API (`sendFailed`).
-Политика идентификаторов, minimal/trace и доверенная ошибка — [Диагностика](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/diagnostics).
+Некоторые платформы хранят состояние диалога на своей стороне. Это уменьшает число обращений к базе данных.
 
-## Примеры адресации в каркасе CLI
+Для поддержки реализуются три метода: `isLocalStorage` сообщает, поддерживает ли платформа локальное хранилище;
+`getLocalStorage` возвращает состояние из запроса; `setLocalStorage` сохраняет состояние на стороне платформы.
 
-В каркасе `umbot add platform` примеры `editMessage`/`deleteMessage` включаются вместе
-с `getSentMessageId`, импортом `IMessageRef` и приведённым рядом `#callApi`.
-Настройте адрес и авторизацию по API своей платформы; `Request` ограничивает время запроса.
+В `setQueryData` укажите поле ответа, в которое нужно поместить состояние:
+`controller.platformOptions.stateName`. В примере `MyPlatformApi` — клиент API вашей платформы.
+
+```ts
+import { BasePlatformAdapter } from 'umbot/plugins';
+import { BotController } from 'umbot';
+
+abstract class MyAdapter extends BasePlatformAdapter {
+    isLocalStorage(controller: BotController): boolean {
+        return controller.state !== null;
+    }
+
+    getLocalStorage<TStorageResult = unknown>(controller: BotController): TStorageResult {
+        return controller.state as TStorageResult;
+    }
+
+    async setLocalStorage(data: unknown, controller: BotController): Promise<void> {
+        // Если платформа не сохраняет состояние через ответ, отправьте его в API.
+        await new MyPlatformApi(controller.appContext).saveState(controller.userId, data);
+    }
+}
+```
+
+#### Диагностика
+
+Для отладки платформенных ошибок адаптер может передавать данные в систему диагностики. При включённой
+диагностике контекст доступен как `controller.diagnostics`. Метод `reportError(stage, error)` сообщает об
+ошибке без сериализации пользовательского payload. `checkSendResult` отмечает успешную отправку в
+`platformOptions.responseSent`.
+
+```ts
+import { BasePlatformAdapter } from 'umbot/plugins';
+import { BotController } from 'umbot';
+
+abstract class MyAdapter extends BasePlatformAdapter {
+    setQueryData(query: unknown, controller: BotController): boolean {
+        try {
+            // Разбор запроса.
+            return true;
+        } catch (error) {
+            controller.diagnostics?.reportError('parse', error);
+            return false;
+        }
+    }
+}
+```
+
+#### Запрос оценки
+
+Некоторые платформы используют для оценки приложения отдельный формат, отличный от обычного ответа. Для него
+переопределяется `getRatingContext`. Если метод не переопределён, используется `getContent`; это допустимо,
+если формат платформы совпадает.
+
+```ts
+import { BasePlatformAdapter } from 'umbot/plugins';
+import { BotController } from 'umbot';
+
+abstract class MyAdapter extends BasePlatformAdapter {
+    getRatingContext(controller: BotController): Promise<object> {
+        return Promise.resolve({
+            messageName: 'CALL_RATING',
+            payload: { text: controller.text },
+        });
+    }
+}
+```
+
+## Проверка и публикация
+
+`runAdapterConformance()` проверяет контракт адаптера на наборе сценариев: распознавание,
+подпись, группы, повторы, batch. Это быстрее, чем вручную отправлять запросы на реальную
+платформу, и показывает, какие сценарии адаптер не поддерживает. Для `EchoWebhookAdapter`
+сохраните пример в `src/check-adapter-contract.ts`.
+
+```ts
+import { strict as assert } from 'node:assert';
+import { runAdapterConformance } from 'umbot/test';
+import { EchoWebhookAdapter } from './platforms/EchoWebhookAdapter.js';
+
+async function main(): Promise<void> {
+    const createAdapter = () => new EchoWebhookAdapter();
+    const adapter = createAdapter();
+    const report = await runAdapterConformance({
+        adapter,
+        createAdapter,
+        fixtures: {
+            text: { body: JSON.stringify(adapter.getQueryExample('привет', '42', 1)) },
+        },
+        scenarios: ['platform-detection', 'private-text'],
+    });
+
+    assert.deepEqual(report.failed, []);
+    assert.deepEqual(report.skipped, []);
+    console.log('Проверены распознавание платформы и текстовый вебхук.');
+}
+
+main().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});
+```
+
+После сборки выполните `node dist/check-adapter-contract.js`. Для своего адаптера замените
+учебную фикстуру реальным обезличенным запросом. Добавьте фикстуры подписи, группы и служебного
+события, если их поддерживает протокол. Для сетевых вызовов клиента используйте заглушки.
+Полный список сценариев приведён в [руководстве по тестированию](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing#conformance-kit-внешнего-адаптера-32).
+
+Затем отправьте платформе тестовый запрос и проверьте результат у пользователя.
+Для адаптера с отдельной отправкой через API проверьте и HTTP-статус вебхука, и
+фактическую доставку сообщения. Перед публикацией пакета повторите проверку
+с адаптером, импортированным из установленного пакета.
+
+## Готовые адаптеры
+
+В таблице перечислены встроенные адаптеры и их ключевые особенности. На их примере можно сверить поведение
+своего адаптера.
+
+| Платформа | Способ ответа | Подпись                           | Long polling   |
+| --------- | ------------- | --------------------------------- | -------------- |
+| Алиса     | тело вебхука  | нет                               | —              |
+| SmartApp  | тело вебхука  | нет                               | —              |
+| Маруся    | тело вебхука  | opt-in HMAC                       | —              |
+| Telegram  | через API     | `x-telegram-bot-api-secret-token` | `getUpdates`   |
+| VK        | через API     | `secret_key` в теле               | Bots Long Poll |
+| MAX       | через API     | `x-max-bot-api-secret`            | `GET /updates` |
+| Viber     | через API     | `x-viber-content-signature`       | —              |
+
+Встроенные и сторонние адаптеры перечислены в
+[реестре экосистемы](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/ecosystem).
+
+## Рекомендации
+
+Перед подключением к рабочему вебхуку пройдите сценарии в том же порядке, что и запрос.
+
+1. Отправьте одно обычное сообщение и одно сообщение из группы. Проверьте, что
+   `userId` соответствует автору, `chatId` — адресу ответа, а диалоги не смешиваются.
+2. Для каждой добавленной возможности проверьте полный цикл. Например, нажмите кнопку,
+   которую приложение только что отрисовало, и убедитесь, что вызвалось нужное действие.
+3. Проверьте отказ при неверной подписи и повтор исправного запроса с тем же
+   идентификатором доставки. В журнале оставляйте результат проверки и идентификатор
+   запроса. Токены и секреты в журнал не передавайте.
+4. Замерьте время готового ответа. Если его формирование упирается в API, ограничьте
+   ожидание сетевых вызовов. Лимит входящих запросов задаётся отдельно через `limit`
+   и `rateLimiter()`, а темп рассылок — через `sendLimit`.
+
+## Справочник опциональных методов
+
+В таблице перечислены опциональные методы, их поведение по умолчанию и ситуации, в которых их переопределяют.
+
+| Метод                                                          | По умолчанию                           | Когда переопределяют                               |
+| -------------------------------------------------------------- | -------------------------------------- | -------------------------------------------------- |
+| `isVoice`                                                      | `true`                                 | Чат-платформа — `false`                            |
+| `supportedEvents`                                              | `['message']`                          | Адаптер выставляет события кроме текста            |
+| `_knownPlatformOptions`                                        | не задан                               | У адаптера есть опции конструктора                 |
+| `getAttachments(controller)`                                   | нет                                    | Платформа присылает файлы                          |
+| `createApi(controller)`                                        | `null`                                 | Платформа умеет отправлять через API               |
+| `signatureName` + `isCorrectQuery`                             | HMAC по токену и заголовку             | Вебхук подписан                                    |
+| `isSignatureCheckEnabled` / `isSignatureSupported`             | выводятся из токена и заголовка        | Подпись не по HMAC-заголовку                       |
+| `getDeliveryId(query)`                                         | не задан — дедупликации нет            | Платформа повторяет доставку и даёт ID события     |
+| `getResponseTimeout()`                                         | `null`                                 | Ответ телом вебхука и есть дедлайн                 |
+| `getAckDeadline()`                                             | `null`                                 | Нужен ранний ack                                   |
+| `handleIngress(request)`                                       | не задан                               | Своя проверка HTTP-запроса                         |
+| `splitDelivery(query)`                                         | не задан                               | Вебхук приходит пакетом событий                    |
+| `getRetryResponse()`                                           | `500`                                  | Свой HTTP-ответ при ошибке пакета                  |
+| `getUpdates(signal)`                                           | не задан — polling недоступен          | Платформа умеет long polling                       |
+| `limit`                                                        | `null`                                 | Есть лимит запросов; нужен `rateLimiter`           |
+| `isLocalStorage` / `getLocalStorage` / `setLocalStorage`       | `false` / `null` / пусто               | Платформа хранит состояние диалога                 |
+| `getQueryExample(...)`                                         | заглушка                               | Тестирование через `BotTest.simulate()`            |
+| `getRatingContext(controller)`                                 | вызывает `getContent`                  | Специальный формат запроса оценки                  |
+| `send(userId, controllerOrText)`                               | через `getContent`                     | Проактивные сообщения                              |
+| `sendLimit`                                                    | `null`                                 | Нужно ограничить темп рассылки                     |
+| `getSentMessageId(result)` / `getSentMessageRef(result, dest)` | не задан                               | Платформа возвращает id сообщения / резолвит адрес |
+| `editMessage(ref, controller)` / `deleteMessage(ref)`          | `BotUnsupportedError`                  | Платформа умеет редактировать/удалять              |
+| `sendTyping(controller)`                                       | `false`                                | Есть индикатор «печатает»                          |
+| `sendEphemeral(userId, controllerOrText)`                      | нет — `bot.ephemeral()` бросает ошибку | Платформа умеет скрытые сообщения                  |
+| `getBusyResponse()`                                            | `'ok'`                                 | Нужен свой ответ при перегрузке                    |
+| `soundProcessing(controller)`                                  | пусто                                  | Нужна дополнительная обработка озвучки             |
+| `init(appContext)`                                             | регистрация в `appContext.platforms`   | Обычно не переопределяется                         |

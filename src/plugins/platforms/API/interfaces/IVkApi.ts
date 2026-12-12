@@ -1,3 +1,7 @@
+/**
+ * Интерфейсы VK API: конверт ответа, ошибка, загрузка файлов и параметры методов.
+ * @see https://dev.vk.com/ru/api/overview
+ */
 import { IVkCard } from '../../VK/interfaces/IVkPlatform';
 
 /**
@@ -27,15 +31,19 @@ export type TVkDocType = 'doc' | 'audio_message' | 'graffiti';
  *
  * // Ответ с ошибкой
  * const errorResponse: IVkApi = {
- *   error: "Invalid request"
+ *   error: { error_code: 6, error_msg: 'Too many requests per second' }
  * };
  * ```
  */
 export interface IVkApi<T = Record<string, unknown> | unknown> {
     /**
-     * Ошибка, если таковая имеется
+     * Ошибка VK: объект с `error_code` и `error_msg`; остальные поля зависят от метода.
      */
-    error?: string;
+    error?: {
+        error_code: number;
+        error_msg: string;
+        [key: string]: unknown;
+    };
 
     /**
      * Ответ от API

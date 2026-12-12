@@ -331,7 +331,11 @@ describe('MongoAdapter.ensureSchema', () => {
         appContext.setAppConfig({ db: { host: 'mongodb://localhost', database: 'bot' } });
         const adapter = new MongoAdapter();
         adapter.init(appContext);
-        const collection = jest.fn().mockReturnValue({ createIndex, insertOne });
+        const collection = jest.fn().mockReturnValue({
+            createIndex,
+            insertOne,
+            findOne: jest.fn().mockResolvedValue(null),
+        });
         appContext.database.databaseInfo = {
             mongoClient: null,
             mongoConnect: { db: jest.fn().mockReturnValue({ collection }) } as never,
@@ -344,6 +348,11 @@ describe('MongoAdapter.ensureSchema', () => {
         const { adapter } = makeAdapter(createIndex);
         await expect(adapter.ensureSchema(DB_TABLES_SCHEMA)).resolves.toBe(true);
         expect(createIndex).toHaveBeenCalledWith(
+            { userId: 1, platform: 1 },
+            { name: 'umbot_unique_UsersData_userId_platform', unique: true },
+        );
+        // Уникальный индекс по тем же полям покрывает поиск: второй, обычный, не нужен.
+        expect(createIndex).not.toHaveBeenCalledWith(
             { userId: 1, platform: 1 },
             { name: 'umbot_userId_platform' },
         );
@@ -428,5 +437,23 @@ describe('MongoAdapter.ensureSchema', () => {
         const { adapter, warns } = makeAdapter(createIndex);
         await expect(adapter.ensureSchema(DB_TABLES_SCHEMA)).resolves.toBe(false);
         expect(warns.some((w) => w.includes('not authorized'))).toBe(true);
+    });
+
+    it('при дублях ключа не создаёт уникальный индекс, но оставляет обычный', async () => {
+        const createIndex = jest.fn(async (_spec: unknown, options?: { unique?: boolean }) => {
+            if (options?.unique) {
+                throw new Error('E11000 duplicate key error');
+            }
+            return 'ok';
+        });
+        const users = DB_TABLES_SCHEMA.filter((table) => table.tableName === 'UsersData');
+        const { adapter, warns } = makeAdapter(createIndex);
+
+        await expect(adapter.ensureSchema(users)).resolves.toBe(false);
+        expect(warns.some((w) => w.includes('уникальный индекс'))).toBe(true);
+        expect(createIndex).toHaveBeenCalledWith(
+            { userId: 1, platform: 1 },
+            { name: 'umbot_userId_platform' },
+        );
     });
 });

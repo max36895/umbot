@@ -70,6 +70,12 @@ describe('i18n-docs: проверки перевода', () => {
         ).toEqual([]);
     });
 
+    it('различает русскую десятичную запятую и английский разделитель тысяч', () => {
+        expect(checkTranslation('0,886 мкс', '0.886 µs')).toEqual([]);
+        expect(checkTranslation('1,962 и 1,229 мкс', '1.962 and 1.229 µs')).toEqual([]);
+        expect(checkTranslation('10 000 запросов', '10,000 requests')).toEqual([]);
+    });
+
     it.each([
         ['Вызов `bot.start()`', 'Call `bot.run()`', 'фрагменты `кода`'],
         ['Лимит 30 запросов', 'Limit of 20 requests', 'числа'],

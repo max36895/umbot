@@ -8,6 +8,7 @@ import type {
     IAckEarly,
     IDeliveryDedup,
     IDeliveryHandle,
+    IDeliveryResponse,
     IPlatformAdapter,
     ITurnQueue,
     ITurnQueueContext,
@@ -29,7 +30,11 @@ const noopLogger = { log: (): void => {}, error: (): void => {}, warn: (): void 
 /** Дедупликация-заглушка: запоминает вызовы, умеет отвечать повтором. */
 class RecordingDedup implements IDeliveryDedup {
     readonly accepted: Array<{ platform: string; body: string | object }> = [];
-    readonly finished: Array<{ processed: boolean; handle: IDeliveryHandle | null }> = [];
+    readonly finished: Array<{
+        processed: boolean;
+        handle: IDeliveryHandle | null;
+        response: IDeliveryResponse | null | undefined;
+    }> = [];
     acked = 0;
     duplicate = false;
     destroyed = false;
@@ -56,11 +61,15 @@ class RecordingDedup implements IDeliveryDedup {
         this.acked++;
     }
 
-    async finish(delivery: IDeliveryHandle | null, processed: boolean): Promise<void> {
+    async finish(
+        delivery: IDeliveryHandle | null,
+        processed: boolean,
+        response?: IDeliveryResponse | null,
+    ): Promise<void> {
         if (this.finishDelayMs > 0) {
             await new Promise<void>((resolve) => setTimeout(resolve, this.finishDelayMs));
         }
-        this.finished.push({ processed, handle: delivery });
+        this.finished.push({ processed, handle: delivery, response });
     }
 
     destroy(): void {
@@ -89,6 +98,13 @@ class RecordingQueue implements ITurnQueue {
 
     destroy(): void {
         this.destroyed = true;
+    }
+}
+
+/** Ingress-адаптер, ответ которого несёт содержимое (content-протокол). */
+class ContentIngressAdapter extends IngressTestAdapter {
+    public override async getContent(): Promise<string> {
+        return 'content';
     }
 }
 
@@ -136,14 +152,37 @@ describe('bot.setCoordination: дедупликация доставок', () =>
             message: { text: 'dedup', chat: { id: 1 } },
         });
 
-        const result = await bot.webhookEvent(body, {});
+        const result = await bot.webhookEvent(body, { 'x-test-ingress': '1' });
 
         expect(result.statusCode).toBe(200);
         expect(trace).toEqual(['start:dedup', 'end:dedup']);
         expect(dedup.accepted).toEqual([{ platform: 'ingresstest', body }]);
         expect(dedup.finished).toEqual([
-            { processed: true, handle: { platform: 'ingresstest', key: 'delivery-1' } },
+            {
+                processed: true,
+                handle: { platform: 'ingresstest', key: 'delivery-1' },
+                // Дефолтный 200 ok не передаётся: провайдер сам считает его ok.
+                response: undefined,
+            },
         ]);
+    });
+
+    it('передаёт внешнему провайдеру ответ с содержимым', async () => {
+        const dedup = new RecordingDedup();
+        const bot = createTransportBot(new ContentIngressAdapter(), TraceController);
+        bot.setLogger(noopLogger);
+        bot.setCoordination({ deliveryDedup: dedup });
+        const body = JSON.stringify({
+            legacy: true,
+            message: { text: 'content', chat: { id: 1 } },
+        });
+
+        await bot.webhookEvent(body, { 'x-test-ingress': '1' });
+
+        expect(dedup.finished[0]?.response).toEqual({
+            statusCode: 200,
+            body: 'content',
+        });
     });
 
     it('повтор доставки отвечает готовым ответом провайдера', async () => {
@@ -156,7 +195,7 @@ describe('bot.setCoordination: дедупликация доставок', () =>
 
         const result = await bot.webhookEvent(
             JSON.stringify({ legacy: true, message: { text: 'dup', chat: { id: 1 } } }),
-            {},
+            { 'x-test-ingress': '1' },
         );
 
         expect(result).toEqual({ statusCode: 200, body: 'dup' });
@@ -185,8 +224,8 @@ describe('bot.setCoordination: дедупликация доставок', () =>
             legacy: true,
             message: { text: 'reset', chat: { id: 1 } },
         });
-        const first = await bot.webhookEvent(body, {});
-        const second = await bot.webhookEvent(body, {});
+        const first = await bot.webhookEvent(body, { 'x-test-ingress': '1' });
+        const second = await bot.webhookEvent(body, { 'x-test-ingress': '1' });
 
         // Обе доставки обработаны штатно, но внешний провайдер больше не вызывается:
         // приёмом занимается встроенная in-memory дедупликация.
@@ -206,10 +245,13 @@ describe('bot.setCoordination: очередь разговоров', () => {
         bot.setLogger(noopLogger);
         bot.setCoordination({ deliveryDedup: dedup });
         try {
-            const result = await bot.webhookEvent({
-                legacy: true,
-                message: { text: 'fail', chat: { id: 1 } },
-            });
+            const result = await bot.webhookEvent(
+                {
+                    legacy: true,
+                    message: { text: 'fail', chat: { id: 1 } },
+                },
+                { 'x-test-ingress': '1' },
+            );
             expect(result.statusCode).toBe(500);
             expect(trace).toEqual([]);
         } finally {
@@ -226,8 +268,12 @@ describe('bot.setCoordination: очередь разговоров', () => {
         bot.setCoordination({ deliveryDedup: dedup });
         try {
             expect(
-                (await bot.webhookEvent({ legacy: true, message: { text: 'ok', chat: { id: 1 } } }))
-                    .statusCode,
+                (
+                    await bot.webhookEvent(
+                        { legacy: true, message: { text: 'ok', chat: { id: 1 } } },
+                        { 'x-test-ingress': '1' },
+                    )
+                ).statusCode,
             ).toBe(200);
             expect(error).toHaveBeenCalledWith(
                 expect.stringContaining('не сохранила исход доставки'),

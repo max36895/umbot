@@ -1,3 +1,7 @@
+/**
+ * Интерфейсы Viber REST Bot API: результат запроса, пользователь, сообщения и клавиатуры.
+ * @see https://developers.viber.com/docs/api/rest-bot-api/
+ */
 import { IViberButton, IViberButtonObject } from '../../Viber/interfaces/IViberPlatform';
 
 /**

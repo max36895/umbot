@@ -26,18 +26,40 @@
 ```ts
 import { Bot } from 'umbot';
 import { TelegramAdapter } from 'umbot/plugins';
-import { createLlmConnector, createMessageHistory } from 'umbot/extPlugins';
+import { createLlmConnector, createMessageHistory, type ILlmProvider } from 'umbot/extPlugins';
 
-const history = createMessageHistory({ maxMessages: 50 });
-const llm = createLlmConnector({ provider, history, system: 'Ты — ассистент.' });
+// Провайдер — ваш адаптер к модели: достаточно метода complete(request).
+declare const provider: ILlmProvider;
+
+function installAssistant(bot: Bot): void {
+    const history = createMessageHistory({ maxMessages: 50 });
+    bot.use(history.plugin);
+
+    const llm = createLlmConnector({
+        provider,
+        history,
+        system: 'Ты — ассистент.',
+    });
+    bot.use(llm.plugin);
+
+    bot.addCommand('ask', ['спроси'], async (_, ctx) => {
+        ctx.text = await llm.reply(ctx);
+    });
+}
+
+const token = process.env.TELEGRAM_TOKEN;
+if (!token) {
+    throw new Error('TELEGRAM_TOKEN не задан');
+}
 
 const bot = new Bot().use(new TelegramAdapter(token));
-bot.use(history.plugin).use(llm.plugin);
-
-bot.addCommand('ask', ['спроси'], async (_, ctx) => {
-    ctx.text = await llm.reply(ctx);
-});
+installAssistant(bot);
 ```
+
+`installAssistant` сначала подключает историю, затем коннектор: коннектор читает
+историю в момент запроса, поэтому плагин истории должен быть подключён раньше.
+Без `bot.use(history.plugin)` вызов `reply()` завершится `BotUnsupportedError`,
+а не соберёт контекст из одного текущего ввода.
 
 Хранилище истории выбирается при подключении: DB-адаптер → `DbMessageHistoryStore`, иначе память процесса. Для
 serverless оставьте `awaitWrites: true` (по умолчанию), чтобы запись успела до заморозки функции.

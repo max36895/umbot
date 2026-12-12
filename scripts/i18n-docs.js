@@ -298,12 +298,17 @@ function checkTranslation(source, translation) {
         problems.push('не совпадают фрагменты `кода`');
     }
     // «10 000» и «10,000», «0,5» и «0.5» — одно и то же число в разных языках.
-    const numbers = (text) =>
+    // В русском тексте запятая — десятичная, в английском — разделитель тысяч.
+    // Числа внутри `кода` не сравниваем: фрагменты проверяются дословно выше.
+    const numbers = (text, isSource) =>
         collect(
-            text.replace(/(\d)[\s\u00a0,](?=\d{3}\b)/g, '$1').replace(/(\d),(\d)/g, '$1.$2'),
+            text
+                .replace(/`[^`\n]+`/g, '')
+                .replace(/(\d),(\d)/g, isSource ? '$1.$2' : '$1$2')
+                .replace(/(?<=\d)[\s\u00a0](?=\d{3}(?:\D|$))/g, ''),
             /\d+(?:\.\d+)?/g,
         );
-    if (numbers(src.prose) !== numbers(dst.prose)) {
+    if (numbers(src.prose, true) !== numbers(dst.prose, false)) {
         problems.push('не совпадают числа');
     }
     // Адреса-заглушки на кириллице (`https://ваш-домен/`) переводятся, остальные должны остаться.

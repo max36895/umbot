@@ -25,6 +25,35 @@ const DELIVERY_CACHE_MAX_SIZE = 1_000_000;
 const DELIVERY_CACHE_TTL = 60 * 60 * 1000;
 
 /**
+ * Предел тела одного ответа, который дедупликация сохраняет для повтора, байт.
+ * Протокольные ответы заметно меньше (Telegram — 4 КБ, Discord — около 2 КБ,
+ * Slack-блоки — до ~50 КБ); более крупный ответ не кэшируется, повтор получит
+ * 503 и обработается заново.
+ */
+const DELIVERY_RESPONSE_MAX_ENTRY_BYTES = 64 * 1024;
+
+/**
+ * Бюджет памяти на ответы с содержимым по умолчанию, байт. Ответ `200 ok`
+ * бюджет не занимает: для ack-протоколов поведение и память прежние.
+ */
+export const DELIVERY_RESPONSE_BUDGET_DEFAULT = 16 * 1024 * 1024;
+
+/**
+ * Верхняя граница настраиваемого бюджета: 256 МиБ. Больше не имеет смысла —
+ * это уже не окно повторов, а архив сообщений.
+ */
+const DELIVERY_RESPONSE_BUDGET_MAX = 256 * 1024 * 1024;
+
+/**
+ * Протокольное подтверждение ack-платформ. Общая неизменяемая константа:
+ * ответ `200 ok` не занимает бюджет и не требует снимка на каждом вебхуке.
+ */
+const DELIVERY_OK_RESPONSE: IDeliveryResponse = Object.freeze({
+    statusCode: 200,
+    body: 'ok',
+});
+
+/**
  * Предел повторов одной доставки, ожидающих исхода. Исходный handler может
  * зависнуть, а удерживаемые клиентом повторы — накапливаться. Сверх предела
  * повтор получает временный отказ без постановки в очередь.
@@ -51,6 +80,14 @@ export interface IDelivery extends IDeliveryHandle {
      * получают то же протокольное подтверждение.
      */
     ackEarly: IAckEarly | null;
+    /**
+     * Ответ, отправленный платформе. Повтор получает его без повторного запуска
+     * логики. `null` — ответ не сохранён (не поместился в бюджет или не
+     * сериализуется): повтор получит 503 и обработается заново.
+     */
+    response: IDeliveryResponse | null;
+    /** Сколько байт ответ занимает в бюджете (ответ `200 ok` — 0). */
+    responseBytes: number;
     /**
      * Повторы, ждущие исхода. Промис создаётся только для ждущего повтора —
      * у обычной (единственной) доставки его нет вовсе.
@@ -131,6 +168,14 @@ export class DeliveryDedup implements IDeliveryDedup {
     #maxEntries: number | null = null;
     /** О сокращении окна дедупликации предупреждаем один раз за процесс. */
     #warnedCapacity = false;
+    /** Бюджет ответов, прочитанный из конфигурации при первой доставке. */
+    #responseBudget: number | null = null;
+    /** Сколько байт ответов сейчас занято (ответы `200 ok` не считаются). */
+    #responseBytes = 0;
+    /** Об исчерпании бюджета ответов предупреждаем один раз за процесс. */
+    #warnedResponseBudget = false;
+    /** О слишком крупном ответе предупреждаем один раз за процесс. */
+    #warnedOversize = false;
 
     /**
      * @param appContext Контекст приложения; без него действует предел по умолчанию
@@ -168,6 +213,179 @@ export class DeliveryDedup implements IDeliveryDedup {
         }
         this.#maxEntries = DELIVERY_CACHE_SIZE;
         return this.#maxEntries;
+    }
+
+    /**
+     * Бюджет памяти на ответы с содержимым: `appConfig.deliveryDedupResponseBytes`
+     * или значение по умолчанию. Неверное значение не ломает дедупликацию.
+     * @returns Бюджет в байтах
+     */
+    #resolveResponseBudget(): number {
+        if (this.#responseBudget !== null) {
+            return this.#responseBudget;
+        }
+        const configured = this.#appContext?.appConfig.deliveryDedupResponseBytes;
+        if (
+            configured !== undefined &&
+            (!Number.isInteger(configured) ||
+                configured < 0 ||
+                configured > DELIVERY_RESPONSE_BUDGET_MAX)
+        ) {
+            this.#appContext?.logWarn(
+                `DeliveryDedup: deliveryDedupResponseBytes=${String(configured)} — нужно целое число ` +
+                    `от 0 до ${DELIVERY_RESPONSE_BUDGET_MAX}; используется значение по умолчанию ` +
+                    `(${DELIVERY_RESPONSE_BUDGET_DEFAULT}).`,
+            );
+        } else if (configured !== undefined) {
+            this.#responseBudget = configured;
+            return configured;
+        }
+        this.#responseBudget = DELIVERY_RESPONSE_BUDGET_DEFAULT;
+        return this.#responseBudget;
+    }
+
+    /**
+     * Предупреждает, что бюджет ответов исчерпан: новые ответы с содержимым
+     * не сохраняются, их повторы будут обработаны заново. Один раз за процесс.
+     * Бюджет `0` — осознанное отключение, а не исчерпание, поэтому молчим.
+     * @param budget Действующий бюджет, байт
+     */
+    #warnResponseBudget(budget: number): void {
+        if (budget <= 0 || this.#warnedResponseBudget) {
+            return;
+        }
+        this.#warnedResponseBudget = true;
+        this.#appContext?.logWarn(
+            `DeliveryDedup: бюджет ответов для повторов исчерпан (${budget} байт) — новые ответы ` +
+                'с содержимым не сохраняются, их повторы получат 503 и обработаются заново. ' +
+                'Увеличьте appConfig.deliveryDedupResponseBytes или подключите общий провайдер ' +
+                'через bot.setCoordination().',
+        );
+    }
+
+    /** Предупреждает один раз, что ответ не помещается в предел одной записи. */
+    #warnOversize(): void {
+        if (this.#warnedOversize) {
+            return;
+        }
+        this.#warnedOversize = true;
+        this.#appContext?.logWarn(
+            `DeliveryDedup: ответ больше ${DELIVERY_RESPONSE_MAX_ENTRY_BYTES} байт не сохраняется — ` +
+                'его повтор получит 503 и обработается заново. Для повторов с содержимым ' +
+                'ответ должен быть меньше этого предела.',
+        );
+    }
+
+    /**
+     * Делает неизменяемый снимок ответа и считает его размер. Тело-объект
+     * проходит JSON-круговорот: ровно так его сериализует HTTP-ответ, поэтому
+     * повтор получит те же байты, даже если адаптер переиспользует объект.
+     * @param response Ответ, отправленный платформе
+     * @returns Снимок и размер или `null`, если ответ не сериализуется/слишком велик
+     */
+    #snapshotResponse(
+        response: IDeliveryResponse,
+    ): { response: IDeliveryResponse; bytes: number } | null {
+        let body: IDeliveryResponse['body'];
+        try {
+            body =
+                typeof response.body === 'string' || response.body === null
+                    ? response.body
+                    : (JSON.parse(JSON.stringify(response.body)) as object);
+        } catch {
+            return null;
+        }
+        const headers = response.headers ? { ...response.headers } : undefined;
+        let bytes: number;
+        try {
+            const bodyBytes =
+                typeof body === 'string'
+                    ? Buffer.byteLength(body, 'utf8')
+                    : Buffer.byteLength(JSON.stringify(body), 'utf8');
+            bytes = bodyBytes + (headers ? Buffer.byteLength(JSON.stringify(headers), 'utf8') : 0);
+        } catch {
+            return null;
+        }
+        if (bytes > DELIVERY_RESPONSE_MAX_ENTRY_BYTES) {
+            this.#warnOversize();
+            return null;
+        }
+        return {
+            response: {
+                statusCode: response.statusCode,
+                body,
+                ...(headers ? { headers } : {}),
+            },
+            bytes,
+        };
+    }
+
+    /**
+     * Ответ `200 ok` без заголовков — протокольное подтверждение ack-платформ.
+     * Он не занимает бюджет ответов и сохраняется всегда.
+     * @param response Снимок ответа
+     * @returns true для дефолтного подтверждения
+     */
+    #isDefaultResponse(response: IDeliveryResponse): boolean {
+        return response.statusCode === 200 && response.body === 'ok' && !response.headers;
+    }
+
+    /**
+     * Копия ответа для повтора: сохранённый снимок остаётся неизменяемым,
+     * даже если вызывающий код поправит полученный объект.
+     * @param response Сохранённый ответ
+     * @returns Копия ответа
+     */
+    #copyResponse(response: IDeliveryResponse): IDeliveryResponse {
+        const body =
+            typeof response.body === 'string' || response.body === null
+                ? response.body
+                : (JSON.parse(JSON.stringify(response.body)) as object);
+        return {
+            statusCode: response.statusCode,
+            body,
+            ...(response.headers ? { headers: { ...response.headers } } : {}),
+        };
+    }
+
+    /**
+     * Освобождает бюджет ответа записи. Идемпотентно: повторный вызов ничего не меняет.
+     * @param delivery Запись доставки
+     */
+    #releaseResponseBytes(delivery: IDelivery): void {
+        if (delivery.responseBytes === 0) {
+            return;
+        }
+        this.#responseBytes -= delivery.responseBytes;
+        if (this.#responseBytes < 0) {
+            this.#responseBytes = 0;
+        }
+        delivery.responseBytes = 0;
+    }
+
+    /**
+     * Удаляет запись доставки и освобождает её ответ в бюджете.
+     * @param delivery Запись доставки
+     */
+    #forget(delivery: IDelivery): void {
+        const byPlatform = this.#deliveries.get(delivery.platform);
+        if (byPlatform?.get(delivery.key) === delivery) {
+            byPlatform.delete(delivery.key);
+        }
+        this.#releaseResponseBytes(delivery);
+        // Снимок тела может быть большим: снимаем ссылку сразу, не дожидаясь,
+        // пока кольцевой буфер дойдёт до вытесненной записи.
+        delivery.response = null;
+    }
+
+    /**
+     * Помечает ответ невоспроизводимым: повтор получит 503 и обработается
+     * заново. Запись удаляется, чтобы следующий повтор начал с чистого листа.
+     * @param delivery Запись доставки
+     */
+    #markUnreplayable(delivery: IDelivery): void {
+        this.#forget(delivery);
+        delivery.response = null;
     }
 
     /**
@@ -331,12 +549,21 @@ export class DeliveryDedup implements IDeliveryDedup {
                 continue;
             }
             if (processed) {
-                // Исходный запрос обработан — подтверждаем повтор корректным
-                // ответом протокола.
+                // Исходный запрос обработан — повтор получает тот же ответ.
                 const ack = current.ackEarly;
+                if (ack) {
+                    return { duplicate: true, respond: this.#ackResponse(ack) };
+                }
+                if (current.response) {
+                    return { duplicate: true, respond: this.#copyResponse(current.response) };
+                }
+                // Ответ не сохранён (слишком большой/бюджет/не сериализуется):
+                // подменять его на `ok` нельзя. 503 просит платформу повторить;
+                // запись уже удалена, следующий повтор обработает запрос заново.
+                this.#forget(current);
                 return {
                     duplicate: true,
-                    respond: ack ? this.#ackResponse(ack) : { statusCode: 200, body: 'ok' },
+                    respond: { statusCode: 503, body: 'Service Unavailable' },
                 };
             }
         }
@@ -405,7 +632,12 @@ export class DeliveryDedup implements IDeliveryDedup {
             byPlatform = new Map();
             this.#deliveries.set(platform, byPlatform);
         } else {
-            byPlatform.delete(key);
+            // Истёкшая запись могла ещё лежать в Map до обхода кольца: её ответ
+            // нужно освободить в бюджете сразу, а не ждать вытеснения.
+            const expired = byPlatform.get(key);
+            if (expired !== undefined) {
+                this.#forget(expired);
+            }
         }
         // TTL одинаков для всех записей, поэтому порядок вставки совпадает с порядком истечения.
         const ring = this.#deliveryRing;
@@ -424,6 +656,9 @@ export class DeliveryDedup implements IDeliveryDedup {
             if (oldMap?.get(old.key) === old) {
                 oldMap.delete(old.key);
             }
+            // Освобождаем ответ даже если запись уже заменена новым повтором:
+            // бюджет считает все записи кольцевого буфера, а не только Map.
+            this.#forget(old);
             ring[this.#deliveryHead] = undefined;
             this.#deliveryHead = (this.#deliveryHead + 1) % maxEntries;
             this.#deliveryCount--;
@@ -434,6 +669,8 @@ export class DeliveryDedup implements IDeliveryDedup {
             expiresAt: now + DELIVERY_CACHE_TTL,
             outcome: undefined,
             ackEarly: null,
+            response: null,
+            responseBytes: 0,
             waiters: null,
         };
         byPlatform.set(key, delivery);
@@ -445,20 +682,76 @@ export class DeliveryDedup implements IDeliveryDedup {
     /**
      * Сообщает исход обработки доставки повторам, которые его ждут. После сбоя сервера
      * доставка забывается, чтобы её повтор обработался заново.
+     *
+     * `response` — ответ, который ядро отправило платформе. Встроенная реализация
+     * сохраняет его снимок в пределах бюджета; провайдер может сохранить ответ
+     * в общем хранилище. `null` — ответ невоспроизводим: повтор получит 503.
      * @param delivery Доставка из {@link accept}
      * @param processed `false` — сбой сервера (ответ-отказ)
+     * @param response Ответ платформе; `undefined` — считать его `200 ok` (совместимость)
      */
-    finish(delivery: IDeliveryHandle | null, processed: boolean): void {
+    finish(
+        delivery: IDeliveryHandle | null,
+        processed: boolean,
+        response?: IDeliveryResponse | null,
+    ): void {
         if (!delivery || !isOwnDelivery(delivery)) {
             return;
         }
         if (!processed) {
-            const byPlatform = this.#deliveries.get(delivery.platform);
-            if (byPlatform?.get(delivery.key) === delivery) {
-                byPlatform.delete(delivery.key);
+            this.#forget(delivery);
+            delivery.response = null;
+            delivery.outcome = false;
+            this.#resolveWaiters(delivery, false);
+            return;
+        }
+        const actual = response === undefined ? DELIVERY_OK_RESPONSE : response;
+        if (actual === null) {
+            this.#markUnreplayable(delivery);
+        } else if (this.#isDefaultResponse(actual)) {
+            // Горячий путь ack-платформ: без снимка и без бюджета.
+            this.#releaseResponseBytes(delivery);
+            delivery.response = DELIVERY_OK_RESPONSE;
+        } else {
+            const snapshot = this.#snapshotResponse(actual);
+            if (snapshot === null) {
+                this.#markUnreplayable(delivery);
+            } else {
+                const tracked =
+                    this.#deliveries.get(delivery.platform)?.get(delivery.key) === delivery;
+                if (!tracked) {
+                    // Запись вытеснена, пока handler ещё выполнялся: её уже нет
+                    // в буфере, поэтому ответ нужен только ожидающим повторам
+                    // и не должен занимать бюджет.
+                    this.#releaseResponseBytes(delivery);
+                    delivery.response = snapshot.response;
+                } else {
+                    const bytes = snapshot.bytes;
+                    const budget = this.#resolveResponseBudget();
+                    if (bytes > 0 && this.#responseBytes + bytes > budget) {
+                        this.#warnResponseBudget(budget);
+                        this.#markUnreplayable(delivery);
+                    } else {
+                        // finish вызывается один раз, но повторный вызов не должен
+                        // терять учёт бюджета: старый ответ сначала освобождаем.
+                        this.#releaseResponseBytes(delivery);
+                        delivery.response = snapshot.response;
+                        delivery.responseBytes = bytes;
+                        this.#responseBytes += bytes;
+                    }
+                }
             }
         }
-        delivery.outcome = processed;
+        delivery.outcome = true;
+        this.#resolveWaiters(delivery, true);
+    }
+
+    /**
+     * Будит ожидающих повторов исходом обработки.
+     * @param delivery Запись доставки
+     * @param processed Исход: `true` — обработана, `false` — сбой сервера
+     */
+    #resolveWaiters(delivery: IDelivery, processed: boolean): void {
         const waiters = delivery.waiters;
         if (waiters !== null) {
             delivery.waiters = null;

@@ -65,7 +65,8 @@ export interface IBotResponse {
     /**
      * Статус код ответа.
      *  - 200 в случае успеха
-     *  - 400 в случае, если отправлен пустой/некорректный запрос, или фреймворк завершил обработку с ошибкой.
+     *  - 400 если запрос пустой/некорректный или адаптер не смог его разобрать
+     *    (`BotBadRequestError`); ошибки обработки дают 500
      *  - 401 при неверном токене/подписи вебхука
      *  - 404 если платформа вернула 'notFound'
      *  - 413 если тело запроса превышает лимит
@@ -101,8 +102,8 @@ export interface IBotResponseState extends IBotResponse {
  * @param reg - Объект входящего запроса (IncomingMessage или совместимый)
  * @param res - Объект ответа (ServerResponse или совместимый)
  * @param state Состояние выполненного запроса
- * @returns Синхронное завершение или промис отправки. Промис учитывается в `close()`,
- *   его отказ обрабатывается фреймворком; остальные результаты колбэка игнорируются.
+ * @returns Тип возврата — `void`: синхронный результат (например, `res.end()`) допустим,
+ *   а возвращённый промис фреймворк дожидается в `close()`.
  * @example const responseCb: TBotResponseCb = (_req, res, state) => state.defaultSend(res, state);
  */
 export type TBotResponseCb = (
@@ -255,11 +256,12 @@ export interface IPlugin {
      */
     init: (appContext: AppContext, bot: Bot) => void;
     /**
-     * Метод, который вызывается при уничтожении плагина (замена адаптера,
-     * `bot.clearUse()` или `bot.close()`). Здесь закрываются соединения и
-     * освобождаются ресурсы. Асинхронная очистка возвращается промисом:
-     * `close()` дожидается его завершения, ошибка логируется и не отменяет
-     * завершение остальных плагинов.
+     * Метод, который вызывается при уничтожении плагина: `bot.clearUse()` или
+     * `bot.close()`. Замена DB-адаптера также вызывает его через
+     * `BaseDbAdapter.init()`; повторная регистрация платформенного адаптера
+     * под тем же именем старый экземпляр не уничтожает. Асинхронная очистка
+     * возвращается промисом: `close()` дожидается его завершения, ошибка
+     * логируется и не отменяет завершение остальных плагинов.
      * @param bot Основной класс приложения
      */
     destroy: (bot: Bot) => void | Promise<void>;
@@ -278,15 +280,22 @@ export type TPluginFnResult = void | ((bot: Bot) => void | Promise<void>);
  */
 export interface IPluginFn {
     /**
-     * Конструктор функции регистрации плагина
+     * Инициализация плагина; вызывается в `bot.use()`.
+     * Возвращённая функция очистки вызывается при уничтожении (`clearUse`/`close`).
+     *
      * @example
      * ```ts
-     * function myPlugin(appContext: AppContext, bot: Bot) {
-     *      // Какая-то ваша логика
-     *      return () => {
-     *          // Функция, которая будет вызвана при уничтожении.
-     *      }
-     * }
+     * import { Bot, createPlugin } from 'umbot';
+     *
+     * const myPlugin = createPlugin((appContext) => {
+     *     // Логика инициализации
+     *     return () => {
+     *         // Очистка при уничтожении
+     *     };
+     * });
+     *
+     * const application = new Bot();
+     * application.use(myPlugin); // именно плагин, а не middleware
      * ```
      * @param appContext Контекст приложения
      * @param bot Основной класс приложения
@@ -356,14 +365,19 @@ export interface IPlatformAdapter<TQuery = unknown> extends IPlugin {
      * Уникальный ID доставки вебхука — для дедупликации повторов.
      *
      * Мессенджеры повторяют доставку, если не получили 2xx вовремя. Ядро помнит ID
-     * принятых доставок (в памяти процесса, 1 час) и на повтор отвечает `200 ok`,
-     * не запуская логику повторно. Повтор, пришедший во время обработки исходного
-     * запроса, ждёт его исхода и обрабатывается заново, если исходный упал с 500.
-     * При включённой проверке подписи ключ — ID доставки; без неё — хэш тела,
-     * поэтому поддельный запрос с угаданным ID не заблокирует настоящий апдейт.
+     * принятых доставок (в памяти процесса, 1 час) и на повтор отвечает сохранённым
+     * ответом (для ack-протоколов — `200 ok`), не запуская логику повторно. Ответ
+     * с содержимым сохраняется в пределах `deliveryDedupResponseBytes`; если он
+     * не помещается, ожидающий повтор получает `503`. Повтор, пришедший во время
+     * обработки исходного запроса, ждёт его исхода и обрабатывается заново, если
+     * исходный упал с 500. При включённой проверке подписи ключ — ID доставки;
+     * без неё — хэш тела, поэтому поддельный запрос с угаданным ID не заблокирует
+     * настоящий апдейт.
      *
-     * Реализуйте, только если ответ платформе не несёт содержимого (ответ уходит
-     * через API): повтор получит тело `ok`. Голосовым платформам метод не нужен.
+     * Реализуйте и для ответов с содержимым (Telegram `telegram_webhook_reply`, Discord/Slack-like):
+     * ядро воспроизведёт ответ. `null` возвращайте, только если ответ принципиально
+     * невоспроизводим (одноразовый токен, поток) — тогда повтор выполнит handler заново.
+     * Голосовым платформам метод не нужен.
      *
      * @param query - разобранное тело запроса или отдельное событие после `splitDelivery`
      * @returns ID доставки или `null`, если в запросе его нет
@@ -529,11 +543,17 @@ export interface IPlatformAdapter<TQuery = unknown> extends IPlugin {
      * @returns Обновления в формате тела вебхука платформы, `[]` — новых нет, `null` — остановить polling
      * @example
      * ```ts
-     * class MyAdapter extends BasePlatformAdapter {
+     * import { BasePlatformAdapter } from 'umbot/plugins';
+     * import { Request } from 'umbot';
+     *
+     * // Остальные обязательные методы BasePlatformAdapter реализует ваш адаптер.
+     * abstract class MyAdapter extends BasePlatformAdapter {
      *     #offset = 0;
      *
      *     async getUpdates(signal: AbortSignal): Promise<unknown[] | null> {
-     *         const request = new Request(this.appContext);
+     *         const appContext = this.appContext;
+     *         if (!appContext) return null; // адаптер не подключён — токена нет
+     *         const request = new Request(appContext);
      *         request.maxTimeQuery = 35_000; // дольше, чем платформа держит запрос (25 с)
      *         request.signal = signal;
      *         const res = await request.send<{ id: number }[]>(
@@ -674,10 +694,13 @@ export interface IPlatformAdapter<TQuery = unknown> extends IPlugin {
      */
     supportedEvents?: readonly TEventType[];
     /**
-     * Указывает, поддерживает ли платформа локальное хранилище.
+     * Доступно ли локальное хранилище платформы для этого запроса.
+     * Алиса и Маруся отвечают `true`, когда платформа прислала `state`;
+     * SmartApp — всегда `true` (внешнее хранилище). Ядро вызывает метод один
+     * раз за запрос, результат попадает в `platformOptions.usedLocalStorage`.
      *
      * @param controller - контроллер приложения
-     * @returns `true`, если локальное хранилище доступно
+     * @returns `true`, если локальное хранилище доступно в этом запросе
      */
     isLocalStorage: (controller: BotController) => boolean;
     /**
@@ -727,17 +750,20 @@ export interface IPlatformAdapter<TQuery = unknown> extends IPlugin {
      * В данном методе необходимо поддержать отправку результата пользователю.
      * Это необходимо для того, чтобы само приложение смогло продолжить диалог.
      *
-     * Если ваша платформа не поддерживает отправку сообщений без входящего запроса (как Алиса), оставьте реализацию пустой или верните заглушку.
-     * @param userId Ид пользователя, которому нужно отправить сообщение
-     * @param controllerOrText Контроллер приложения или текст. Если необходимо отправить просто текст, можно передать строку, в случае, если необходимо передать картинку звук и тд, то необходимо корректно заполнить контроллер.
+     * Если платформа не поддерживает отправку без входящего запроса (как Алиса),
+     * оставьте реализацию пустой или верните заглушку.
+     * @param userId ID пользователя, которому нужно отправить сообщение
+     * @param controllerOrText Контроллер приложения или текст. Для простого текста
+     * можно передать строку; для картинки, звука или другого содержимого заполните контроллер.
      */
     send(userId: string | number, controllerOrText: BotController | string): unknown | boolean;
 
     /**
      * Извлекает идентификатор отправленного сообщения из ответа API платформы.
-     * Вызывается `BasePlatform.checkSendResult()` после каждой отправки: значение
-     * попадает в `controller.platformOptions.sentMessageId`, из которого ядро
-     * собирает {@link IMessageRef} для `bot.sendTo()`.
+     * Вызывается `BasePlatform.checkSendResult()` после отправки: ядро берёт
+     * первый полученный идентификатор (у медиагрупп последующие вызовы его не
+     * перезаписывают). Значение попадает в `controller.platformOptions.sentMessageId`,
+     * из которого ядро собирает {@link IMessageRef} для `bot.sendTo()`.
      *
      * Опционален: без метода `sendTo()` не сможет вернуть ссылку на сообщение и
      * вернёт `null` с записью в лог. Реализуйте, если API платформы возвращает
@@ -945,10 +971,11 @@ export interface IPlatformAdapter<TQuery = unknown> extends IPlugin {
     createApi?(controller: BotController): IControllerApi | null;
 
     /**
-     * Определяет лимит платформы.
-     * В значение указывается количество запросов, которое можно отправить платформе за 1 секунду.
-     * В случае, если у платформы нет ограничений, можно указать 0 или null.
-     * По умолчанию null
+     * Лимит запросов платформы в секунду.
+     * Middleware `rateLimiter` сверяет с ним частоту входящих запросов и ставит
+     * лишние в очередь. Исходящую отправку ограничивает `BasePlatform.sendLimit`
+     * (опция `send_rate_limit`). `0` или `null` — без ограничения.
+     * @defaultValue null
      */
     limit: number | null;
 }
@@ -987,11 +1014,15 @@ export interface IDbResult<TValue = unknown> {
  * Обеспечивает унифицированный интерфейс для различных СУБД (файловая, MongoDB, PostgreSQL и др.).
  * Все данные подключения и соединения хранятся в `AppContext` через `IDatabaseInfo`,
  * чтобы избежать повторного подключения при каждом запросе.
+ *
+ * При наследовании `BaseDbAdapter` переопределяйте `_select`, `_insert`, `_update`
+ * и `_remove`, а не публичные обёртки `select`/`insert`/...: обёртки пишут метрики,
+ * а точки расширения — методы с подчёркиванием.
  */
 export interface IDatabaseAdapter extends IPlugin {
     /**
-     * Вызывается при удалении модели или завершении сессии.
-     * Может использоваться для освобождения ресурсов, связанных с таблицей.
+     * Закрывает ресурсы, связанные с таблицей. Базовая реализация пуста;
+     * `FileAdapter` вызывает метод из `destroy()` для каждой таблицы.
      * @param tableName Название таблицы, подключение к которой закрывается
      */
     close: (tableName: string) => void | Promise<void>;
@@ -1138,10 +1169,14 @@ export interface IPlatform<TQuery = unknown> {
  * @returns результат в формате, понятном платформе
  * @example
  * ```ts
- * function buttonProcessing(buttons) {
- *     let result = ...
- *     return result;
- * }
+ * import type { IButtonType, TButtonProcessing } from 'umbot';
+ *
+ * // Собрать из общих кнопок структуру, которую ждёт платформа.
+ * const buttonProcessing: TButtonProcessing<{ title: string; payload: unknown }[]> = (buttons) =>
+ *     buttons.map((button: IButtonType) => ({
+ *         title: button.title ?? '',
+ *         payload: button.payload,
+ *     }));
  * ```
  */
 export type TButtonProcessing<
@@ -1262,7 +1297,7 @@ export type TParseCb<TBotController extends BotController = BotController, TResu
 /**
  * Имена встроенных правил валидации и преобразования для `validate`/`parse`
  * поля формы: text, number, int, date, email, phone, time, url, yesNo.
- * Правило по имени берётся из набора `validators` модуля валидаторов.
+ * Правило по имени берётся из `validators` (`umbot/validate`).
  */
 export type TFormValidatorName =
     'text' | 'number' | 'int' | 'date' | 'email' | 'phone' | 'time' | 'url' | 'yesNo';
@@ -1464,8 +1499,7 @@ export interface IAddFormOptions<
      * невалидных ответов подряд на текущее поле форма завершается без
      * `onComplete` — в ветку отказа. Валидный ответ, пропуск (`optional`) и
      * «Назад» сбрасывают счётчик. Поле может перекрыть значение своим
-     * `maxAttempts`. Без значения (у поля и у формы) повтор не ограничен —
-     * поведение прежних версий.
+     * `maxAttempts`. Без значения (у поля и у формы) повтор не ограничен.
      * @example 3
      */
     maxAttempts?: number;
@@ -1506,8 +1540,10 @@ export interface IAddFormOptions<
     back?: {
         /**
          * Слово-триггер или массив слов (например, 'назад', '<', 'back').
-         * Кнопка отправляет свой текст как обычное сообщение, поэтому он должен
-         * входить в `command`: пара по умолчанию — кнопка «Назад» + command 'назад'.
+         * Кнопка отправляет свой текст как обычное сообщение, поэтому её текст
+         * должен входить в `command`. Текст кнопки по умолчанию — «Назад»:
+         * чтобы кнопка работала, укажите 'назад' в `command` или задайте
+         * собственный `text`.
          */
         command: string | string[];
         /** Текст кнопки, которая будет добавляться к каждому вопросу (опционально) */
@@ -1665,8 +1701,8 @@ export interface ISendToOptions {
  *
  * Значения:
  * - `'wait'` (по умолчанию) — запрос ждёт завершения предыдущего до `maxWait`
- *   миллисекунд, затем выполняется параллельно. Прежнее поведение фреймворка:
- *   зависший обработчик не блокирует пользователя навсегда.
+ *   миллисекунд, затем выполняется параллельно. Зависший обработчик не блокирует
+ *   пользователя навсегда.
  * - `'serial'` — строгая очередь: запросы одного разговора выполняются строго
  *   по очереди, без потолка ожидания. Глубина очереди ограничена `maxQueue`;
  *   при переполнении запрос не обрабатывается, как в режиме `'drop'`.
@@ -1695,6 +1731,11 @@ export type TTurnConcurrencyMode = 'wait' | 'serial' | 'drop' | 'latest';
  * Очередь ключуется разговорной сессией (см. `chatId` контроллера): запросы
  * одного пользователя в разных чатах не блокируют друг друга, запросы разных
  * пользователей одного чата — не мешают состоянию друг друга.
+ *
+ * Ключ очереди совпадает с `conversationKey`. Если подменить его бизнес-ключом
+ * (номером заявки), вместе с очередью объединится и `userData` пользователей.
+ * Бизнес-сериализация — транзакция/compare-and-set приложения; очередь защищает
+ * состояние разговора, а не бизнес-объект.
  *
  * @example
  * ```ts
@@ -1743,8 +1784,13 @@ export type TActionData = Record<string, string | number | boolean | null>;
  * kick.handle((data, ctx) => {
  *     ctx.text = `Исключаем участника ${data.p}`;
  * });
- * // в обработчике, который показывает список участников:
- * kick.addBtn(ctx.buttons, 'Исключить', { p: participant.id });
+ *
+ * bot.addCommand('members', ['участники'], (_, ctx) => {
+ *     const participants = [{ id: '42', name: 'Иван' }];
+ *     for (const participant of participants) {
+ *         kick.addBtn(ctx.buttons, `Исключить ${participant.name}`, { p: participant.id });
+ *     }
+ * });
  * ```
  */
 export interface IButtonAction<
@@ -1783,7 +1829,8 @@ export interface IButtonAction<
 }
 
 /**
- * Кнопка экрана меню ({@link Bot.defineMenu}). Задайте одно из полей `to`, `url` или `payload`.
+ * Кнопка экрана меню ({@link Bot.defineMenu}). Задайте одно из полей
+ * `to`, `url` или `payload`; если заполнено несколько, приоритет у `to`, затем `url`.
  */
 export interface IMenuButton {
     /** Текст кнопки; его же пользователь может сказать или написать */

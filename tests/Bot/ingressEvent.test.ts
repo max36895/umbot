@@ -1,8 +1,9 @@
 /**
  * webhookEvent: ingress для serverless-событий — form-urlencoded, GET-challenge,
- * подпись по исходным байтам. Без options работает прежний JSON-путь.
+ * подпись по исходным байтам. Без options ingress пробуется автоматически.
  */
 import { Bot, type IIngressRequest, type IIngressResult } from '../../src';
+import { TelegramAdapter } from '../../src/plugins';
 import {
     createTransportBot,
     IngressTestAdapter,
@@ -135,18 +136,63 @@ describe('webhookEvent: ingress', () => {
         expect(request.rawBody).toBe(body.toString('utf8'));
     });
 
-    it('без options ingress не вызывается — прежний JSON-путь', async () => {
+    it('без options ingress вызывается, если адаптер его реализует', async () => {
         const adapter = new IngressTestAdapter();
         const bot = createTransportBot(adapter, TraceController);
         const body = JSON.stringify({
             legacy: true,
-            message: { text: 'legacy-путь', chat: { id: 7 } },
+            message: { text: 'ingress-без-options', chat: { id: 7 } },
         });
 
         const result = await bot.webhookEvent(body, { 'x-test-ingress': '1' });
 
-        expect(adapter.ingressCalls).toHaveLength(0);
-        expect(trace).toEqual(['start:legacy-путь', 'end:legacy-путь']);
+        expect(adapter.ingressCalls).toHaveLength(1);
+        expect(adapter.ingressCalls[0]?.method).toBe('POST');
+        expect(trace).toEqual(['start:ingress-без-options', 'end:ingress-без-options']);
+        expect(result.statusCode).toBe(200);
+    });
+
+    it('без options не пропускает распознанную ingress-платформу в JSON-путь', async () => {
+        const adapter = new IngressTestAdapter();
+        const bot = createTransportBot(adapter, TraceController);
+        const body = JSON.stringify({
+            legacy: true,
+            message: { text: 'без-подписи', chat: { id: 7 } },
+        });
+
+        // Заголовка x-test-ingress нет — handleIngress вернул null, но платформа
+        // распознана, а её подпись проверяется только в ingress.
+        const result = await bot.webhookEvent(body, {});
+
+        expect(adapter.ingressCalls).toHaveLength(1);
+        expect(trace).toEqual([]);
+        expect(result.statusCode).toBe(500);
+    });
+
+    it('без options JSON-платформа работает рядом с ingress-адаптером', async () => {
+        const adapter = new IngressTestAdapter();
+        const bot = new Bot();
+        bot.setLogger({ error: () => {}, warn: () => {} });
+        bot.use(adapter);
+        bot.use(new TelegramAdapter('test-token'));
+        bot.setAppConfig({ isLocalStorage: true });
+        bot.initBotController(TraceController);
+        const body = JSON.stringify({
+            update_id: 77,
+            message: {
+                message_id: 77,
+                from: { id: 5, first_name: 'U' },
+                chat: { id: 5, type: 'private' },
+                date: 1,
+                text: 'json-рядом',
+            },
+        });
+
+        const result = await bot.webhookEvent(body, {});
+        await bot.close();
+
+        expect(adapter.ingressCalls).toHaveLength(1);
+        expect(trace).toEqual(['start:json-рядом', 'end:json-рядом']);
         expect(result.statusCode).toBe(200);
     });
 

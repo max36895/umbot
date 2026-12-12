@@ -222,6 +222,8 @@ describe('Bot', () => {
                 webhookAckTimeout: 0,
                 // Окно дедупликации доставок: предел по умолчанию — 10 000 записей
                 deliveryDedupSize: 10_000,
+                // Бюджет ответов для повторов по умолчанию — 16 МиБ
+                deliveryDedupResponseBytes: 16 * 1024 * 1024,
                 // Формат встроенного логгера: текстовый вывод — дефолт прежних версий
                 logFormat: 'text',
                 // «Печатает» показывает разработчик — дефолт прежних версий
@@ -1297,10 +1299,10 @@ describe('Bot', () => {
             const captured: { warn?: string; error?: string } = {};
             bot.setLogger({
                 error: (message: string): void => {
-                    captured.error = message;
+                    captured.error = captured.error ? `${captured.error}\n${message}` : message;
                 },
                 warn: (message: string): void => {
-                    captured.warn = message;
+                    captured.warn = captured.warn ? `${captured.warn}\n${message}` : message;
                 },
             });
             fn();
@@ -1376,7 +1378,9 @@ describe('Bot', () => {
                 const captured = captureRegexLog(register);
                 expect(captured.error).toContain(pattern);
                 expect(captured.error).toContain('strictMode');
-                expect(captured.warn).toBeUndefined();
+                // Слоты отклонены — команда не зарегистрирована: addCommand
+                // предупреждает об этом отдельно.
+                expect(captured.warn).toContain('не зарегистрирована');
                 bot.clearCommands();
             });
         });

@@ -12,20 +12,21 @@ const bot = new Bot().use(new TelegramAdapter(process.env.TELEGRAM_TOKEN)).use(n
 ```
 
 Для типовых наборов есть готовые константы: `voicePlatforms` (Алиса, Маруся, Сбер SmartApp), `botPlatforms`
-(Telegram, VK, MAX, Viber) и `fullPlatforms` (все платформы сразу). Подключать адаптеры по одному стоит, только
-если нужно явно ограничить список платформ.
+(Telegram, VK, MAX, Viber) и `fullPlatforms` (все платформы сразу). Подключайте только те платформы,
+которые действительно обслуживаете: лишний адаптер принимает запросы на том же URL и расширяет
+поверхность вебхука.
 
 ## Адаптеры платформ
 
-| Класс             | Платформа     | Что передать в конструктор                          | Документация                                                                                                      |
-| ----------------- | ------------- | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `AlisaAdapter`    | Яндекс Алиса  | OAuth-токен приложения                              | [Алиса](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration#создание-навыков-для-алисы)           |
-| `MarusiaAdapter`  | Маруся        | Токен не обязателен; подпись вебхука — опционально  | [Маруся](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration#создание-навыка-для-маруси)          |
-| `SmartAppAdapter` | Сбер SmartApp | Без токена — аутентификация через экосистему Сбера  | [SmartApp](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration#создание-навыка-для-сбер-smartapp) |
-| `TelegramAdapter` | Telegram      | Токен бота из BotFather                             | [Telegram](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration#создание-бота-для-telegram)        |
-| `VkAdapter`       | ВКонтакте     | Токен сообщества и `vk_secret_key` для Callback API | [VK](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration#создание-бота-для-vk)                    |
-| `MaxAdapter`      | MAX           | Токен бота и `secret` для подписи вебхука           | [MAX](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration#создание-бота-для-max)                  |
-| `ViberAdapter`    | Viber         | Токен бота                                          | [Viber](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration#создание-бота-для-viber)              |
+| Класс             | Платформа     | Что передать в конструктор                                  | Документация                                                                                  |
+| ----------------- | ------------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `AlisaAdapter`    | Яндекс Алиса  | OAuth-токен приложения                                      | [Алиса](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration#алиса)            |
+| `MarusiaAdapter`  | Маруся        | Токен не обязателен; подпись вебхука — опционально          | [Маруся](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration#маруся)          |
+| `SmartAppAdapter` | Сбер SmartApp | Без токена; `smartapp_application_id` — отсечь чужой трафик | [SmartApp](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration#сбер-smartapp) |
+| `TelegramAdapter` | Telegram      | Токен бота из BotFather                                     | [Telegram](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration#telegram)      |
+| `VkAdapter`       | ВКонтакте     | Токен сообщества; `vk_secret_key` — секрет Callback API     | [VK](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration#vk)                  |
+| `MaxAdapter`      | MAX           | Токен бота; `secret` — секрет вебхука                       | [MAX](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration#max)                |
+| `ViberAdapter`    | Viber         | Токен бота                                                  | [Viber](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration#viber)            |
 
 Лимиты, поддерживаемые события и особенности каждой платформы — в [подключении платформ](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration).
 Адаптер, которого нет в таблице, подключается как сторонний пакет: см. [реестр](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/ecosystem).
@@ -37,8 +38,12 @@ const bot = new Bot().use(new TelegramAdapter(process.env.TELEGRAM_TOKEN)).use(n
 | `FileAdapter`  | Файлы     | Разработка, тесты и небольшие проекты (один процесс, без блокировок) |
 | `MongoAdapter` | MongoDB   | Продакшен с внешней БД                                               |
 
-Внешние адаптеры — `umbot-knex-adapter` (PostgreSQL, MySQL/MariaDB, SQLite, MSSQL) и `umbot-ydb-adapter`
-(YDB) — перечислены в [реестре](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/ecosystem). Как написать свой:
+Для `MongoAdapter` нужен драйвер `mongodb`: `npm install mongodb`. Он не входит в зависимости
+`umbot` и загружается лениво при первом подключении.
+
+Внешние адаптеры — `umbot-knex-adapter` (PostgreSQL, MySQL/MariaDB, SQLite, MSSQL),
+`umbot-ydb-adapter` (YDB) и `umbot-redis-adapter` (Redis) — перечислены в
+[реестре](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/ecosystem). Как написать свой:
 [контракт адаптера БД](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter) и
 [спецификация внешнего адаптера](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/external-db-adapter-spec).
 
@@ -86,9 +91,9 @@ npx umbot add middleware myMiddleware
 
 | Что пишете            | Контракт                                                                                                   | Дополнительно                                                                                                     |
 | --------------------- | ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Адаптер платформы     | [Контракт платформенного адаптера](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter) | скилл `umbot-platform-add` в `.agents/skills/` репозитория — для ИИ-агента                                        |
+| Адаптер платформы     | [Контракт платформенного адаптера](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter) | Каркас: `npx umbot add platform <Name>`                                                                           |
 | Адаптер БД            | [Контракт адаптера БД](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter)                   | [Спецификация внешнего адаптера](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/external-db-adapter-spec) |
-| Middleware            | [Middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware)                                    | скилл `umbot-add-middleware` в `.agents/skills/` репозитория — для ИИ-агента                                      |
+| Middleware            | [Middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware)                                    | Каркас: `npx umbot add middleware <name>`                                                                         |
 | Функциональный плагин | [Архитектура расширений](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/readme)                    | `createPlugin()` из `umbot`                                                                                       |
 
 Платформенный адаптер проверяется [conformance kit](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing#conformance-kit-внешнего-адаптера-32)
@@ -100,13 +105,15 @@ npx umbot add middleware myMiddleware
 версии, диапазоны `umbot`, conformance-статус и порядок добавления своего пакета — в
 [реестре экосистемы](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/ecosystem).
 
-| Пакет                  | Что подключает                                                        | npm                                                       | Репозиторий                                                |
-| ---------------------- | --------------------------------------------------------------------- | --------------------------------------------------------- | ---------------------------------------------------------- |
-| `umbot-knex-adapter`   | Адаптер БД: PostgreSQL, MySQL/MariaDB, SQLite, MSSQL через Knex.js    | [npm](https://www.npmjs.com/package/umbot-knex-adapter)   | [GitHub](https://github.com/max36895/umbot-knex-adapter)   |
-| `umbot-ydb-adapter`    | Адаптер БД: YDB (Yandex Database), включая Yandex Cloud Functions     | [npm](https://www.npmjs.com/package/umbot-ydb-adapter)    | [GitHub](https://github.com/max36895/umbot-ydb-adapter)    |
-| `umbot-wechat-adapter` | Адаптер платформы: WeChat Official Account (Weixin)                   | [npm](https://www.npmjs.com/package/umbot-wechat-adapter) | [GitHub](https://github.com/max36895/umbot-wechat-adapter) |
-| `umbot-slack-adapter`  | Адаптер платформы: Slack — в разработке, npm-пакет ещё не опубликован | —                                                         | —                                                          |
+| Пакет                  | Что подключает                                                     | npm                                                       | Репозиторий                                                |
+| ---------------------- | ------------------------------------------------------------------ | --------------------------------------------------------- | ---------------------------------------------------------- |
+| `umbot-knex-adapter`   | Адаптер БД: PostgreSQL, MySQL/MariaDB, SQLite, MSSQL через Knex.js | [npm](https://www.npmjs.com/package/umbot-knex-adapter)   | [GitHub](https://github.com/max36895/umbot-knex-adapter)   |
+| `umbot-ydb-adapter`    | Адаптер БД: YDB (Yandex Database), включая Yandex Cloud Functions  | [npm](https://www.npmjs.com/package/umbot-ydb-adapter)    | [GitHub](https://github.com/max36895/umbot-ydb-adapter)    |
+| `umbot-redis-adapter`  | Адаптер БД: Redis — общее состояние, токены медиа и TTL            | — (с 3.2.0)                                               | [GitHub](https://github.com/max36895/umbot-redis-adapter)  |
+| `umbot-wechat-adapter` | Адаптер платформы: WeChat Official Account (Weixin)                | [npm](https://www.npmjs.com/package/umbot-wechat-adapter) | [GitHub](https://github.com/max36895/umbot-wechat-adapter) |
+| `umbot-slack-adapter`  | Адаптер платформы: Slack — публикуется вместе с umbot 3.2.0        | — (с 3.2.0)                                               | [GitHub](https://github.com/max36895/umbot-slack-adapter)  |
 
-Сторонних пакетов, прошедших входные требования, пока нет — таблица дополняемая. Для своего пакета:
-`peerDependencies` с проверенным диапазоном `"umbot": "^3.x"`, импорт только публичных точек входа,
-для платформенного адаптера — прогон [conformance kit](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing#conformance-kit-внешнего-адаптера-32).
+В таблице — официальные пакеты и пакеты, готовящиеся к публикации; сторонних пакетов, прошедших входные
+требования, пока нет. Для своего пакета: `peerDependencies` с проверенным диапазоном `"umbot": "^3.x"`,
+импорт только публичных точек входа, для платформенного адаптера — прогон
+[conformance kit](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing#conformance-kit-внешнего-адаптера-32).

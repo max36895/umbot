@@ -35,7 +35,8 @@ export interface IBaseEntities {
  */
 export interface IBaseNlu {
     /**
-     * Массив слов из фразы пользователя
+     * Массив слов из фразы пользователя.
+     * Тип расширен до unknown ради разных платформ: проверьте Array.isArray и приведите к string[].
      */
     tokens?: string[] | unknown;
     /**
@@ -55,11 +56,8 @@ export interface IBaseNlu {
      *     "YANDEX.REJECT": {
      *         slots: []
      *     },
-     *     "YANDEX.DATETIME": {
-     *         slots: [{
-     *             type: "YANDEX.DATETIME",
-     *             value: { year: 2024 }
-     *         }]
+     *     "YANDEX.HELP": {
+     *         slots: []
      *     }
      * }
      * ```
@@ -87,15 +85,11 @@ export interface INluResultFound<T = object> {
  * Интерфейс неудачного результата поиска в NLU
  */
 export interface INluResultNotFound {
-    /**
-     * Статус поиска.
-     */
     readonly status: false;
 }
 
 /**
- * @interface INluResult
- * Интерфейс результата поиска в NLU
+ * Результат поиска в NLU: успешный с `result` или неудачный без него.
  *
  * @template T - Тип возвращаемого результата (по умолчанию object)
  *

@@ -42,9 +42,11 @@ export type TDataType = string | Record<string, unknown> | null | undefined;
  */
 export interface IUserDataModelState extends IModelState {
     /**
-     * Идентификатор пользователя.
-     * Уникальный идентификатор пользователя в конкретной платформе.
-     * @example "123456789" для Telegram, "user_123456" для VK
+     * Ключ хранения `userData` в таблице.
+     * В личном диалоге совпадает с `userId`; в группе или треде — ключ разговорной
+     * сессии `userId_chatId[_threadId]` (см. `Bot.#getSessionKey`). Поле называется
+     * `userId`, хотя хранит ключ разговора.
+     * @example "123456789" для личного диалога Telegram, "123456789_2" для группы
      */
     userId: string | number | null;
     /**
@@ -69,10 +71,11 @@ export interface IUserDataModelState extends IModelState {
 }
 
 /**
- * Модель для работы с пользовательскими данными.
- * Предоставляет единый интерфейс для работы с данными пользователей во всех поддерживаемых платформах.
+ * Модель для работы с данными пользователя: один интерфейс для всех платформ.
  *
- * Основные возможности:
+ * В личном диалоге запись соответствует пользователю; в группе или треде — разговору
+ * (`userId_chatId[_threadId]`), поэтому один пользователь может иметь несколько записей.
+ *
  * - Сохранение состояния пользователя между сессиями
  * - Хранение метаданных (например, статистика использования)
  * - Поддержка как файлового хранилища, так и БД
@@ -81,8 +84,9 @@ export interface IUserDataModelState extends IModelState {
  * @example
  * Сохранение прогресса пользователя (через addCommand — колбэк фреймворк ожидает):
  * ```ts
- * import { UsersData } from 'umbot';
+ * import { Bot, UsersData } from 'umbot';
  *
+ * const bot = new Bot();
  * interface IGameProgress {
  *     progress?: number;
  * }
@@ -90,6 +94,8 @@ export interface IUserDataModelState extends IModelState {
  * bot.addCommand('progress', ['прогресс'], async (_text, ctx) => {
  *     // Загрузка данных пользователя
  *     const userData = new UsersData(ctx.appContext);
+ *     // Это запись уровня пользователя (профиль, общий прогресс).
+ *     // Данные разговора ядро хранит отдельно — в ctx.userData по conversationKey.
  *     userData.userId = ctx.userId;
  *
  *     if (await userData.getOne()) {
@@ -109,8 +115,10 @@ export interface IUserDataModelState extends IModelState {
  * @example
  * Работа с разными платформами:
  * ```ts
+ * import { UsersData, type AppContext } from 'umbot';
  * import { T_ALISA, T_TELEGRAM } from 'umbot/plugins';
  *
+ * declare const appContext: AppContext;
  * const userData = new UsersData(appContext);
  *
  * // Для Алисы
@@ -272,15 +280,21 @@ export class UsersData extends Model<IUserDataModelState> {
     }
 
     /**
-     * Ищет одну запись в хранилище по первичному ключу userId
-     * (platform/meta в поиске не участвуют — фильтруйте результат сами при необходимости).
+     * Ищет одну запись по составному ключу `userId + platform`: `platform`
+     * входит в уникальные ключи модели, `meta` в поиске не участвует.
+     * Задайте `platform` до вызова — иначе используется значение `'unknown'`.
      *
      * @returns {Promise<boolean>} true, если запись найдена
      *
      * @example
      * ```ts
+     * import { UsersData, type AppContext } from 'umbot';
+     * import { T_TELEGRAM } from 'umbot/plugins';
+     *
+     * declare const appContext: AppContext;
      * const userData = new UsersData(appContext);
      * userData.userId = 'user123';
+     * userData.platform = T_TELEGRAM;
      * if (await userData.getOne()) {
      *   // data может быть string | Record<string,unknown> | null | undefined:
      *   // сужаем тип перед чтением полей
@@ -366,7 +380,7 @@ export class UsersData extends Model<IUserDataModelState> {
      * });
      * // init() распарсила JSON-строки meta и data в объекты
      * console.log((userData.meta as { lastVisit?: string }).lastVisit); // строка '2024-03-20T12:00:00Z' (JSON.parse не создаёт Date)
-     * console.log(userData.data.progress); // 75
+     * console.log((userData.data as { progress?: number }).progress); // 75
      * ```
      */
     public init(data: IDbResult[] | IDbResult | null): void {

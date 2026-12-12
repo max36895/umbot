@@ -1,5 +1,6 @@
 /**
- * Построение кнопок MAX: до 30 рядов по одной кнопке, текст обязателен, URL до 2048 символов.
+ * Построение кнопок MAX: до 30 кнопок, 7 в ряду (3 для link/open_app/geo/contact),
+ * текст обязателен, URL до 2048 символов. Без `buttons.row()` каждая кнопка идёт отдельным рядом.
  */
 import { AppContext, IButtonType } from '../../../index';
 
@@ -133,7 +134,7 @@ export function buttonProcessing(
         }
         applyTypeSpecificOptions(object, options);
         // Раскладка по рядам — из options._group (buttons.row()); кнопка без
-        // группы получает отдельную строку, как раньше.
+        // группы получает отдельную строку.
         items.push({ group: button.options?._group, item: object });
     });
 

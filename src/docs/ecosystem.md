@@ -1,9 +1,9 @@
 # Экосистема umbot: реестр плагинов и адаптеров
 
-> Реестр отвечает на три вопроса: что уже входит в `umbot`, какой пакет поставить для нужной платформы или
-> базы данных и как опубликовать своё расширение, чтобы его нашли другие. Контракты разработки —
-> в [контракте платформенного адаптера](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter), [контракте адаптера БД](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter)
-> и [архитектуре расширений](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/readme).
+Реестр помогает выбрать готовый адаптер платформы, хранилище или плагин для своего бота.
+Проверьте, входит ли расширение в `umbot`, и установите отдельный пакет, если он нужен.
+Если подходящего пакета нет, воспользуйтесь
+[контрактами расширений](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/readme).
 
 ## Уровни расширений
 
@@ -18,7 +18,8 @@
 
 ## Что входит в umbot
 
-Ставить отдельно ничего не нужно: всё перечисленное приходит с пакетом `umbot`.
+Ставить отдельно ничего не нужно: всё перечисленное уже находится внутри `umbot`. Исключение —
+`MongoAdapter`: ему нужен драйвер `mongodb` (`npm install mongodb`), он подключается отдельно.
 
 | Расширение                                                                   | Что делает                                                                                                      | Точка входа        | Документация                                                                                                   |
 | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------- |
@@ -35,8 +36,9 @@
 | Conformance kit                                                              | Проверка внешнего платформенного адаптера без сети и патчей ядра                                                | `umbot/test`       | [Conformance kit](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing#conformance-kit-внешнего-адаптера-32) |
 | `Preload`                                                                    | Предзагрузка изображений и звуков на платформы с кэшем токенов                                                  | `umbot/preload`    | [GUIDE](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE)                                                  |
 
-Состав модуля `umbot/plugins` и выбор адаптера — в [гайде по плагинам](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/src/plugins/README); каталог готовых
-middleware и шаблон своего — в [README middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/src/middleware/README).
+Состав модуля `umbot/plugins` и выбор адаптера —
+в [гайде по плагинам](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/src/plugins/README); каталог готовых middleware и
+шаблон своего — в [README middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/src/middleware/README).
 
 ## Официальные пакеты
 
@@ -47,12 +49,21 @@ middleware и шаблон своего — в [README middleware](https://www.m
 | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------- | ------- | -------- | ---------------- | ---------- |
 | [umbot-knex-adapter](https://github.com/max36895/umbot-knex-adapter)     | Реляционные БД через Knex.js: PostgreSQL, MySQL/MariaDB, SQLite, MSSQL        | `1.1.0` | `^3.1.4` | не применим (БД) | 26.11.2026 |
 | [umbot-ydb-adapter](https://github.com/max36895/umbot-ydb-adapter)       | YDB (Yandex Database): хранилище для навыков и ботов в Yandex Cloud Functions | `1.0.1` | `^3.1.4` | не применим (БД) | 26.11.2026 |
+| [umbot-redis-adapter](https://github.com/max36895/umbot-redis-adapter)   | Redis: общее состояние, токены медиа и TTL для нескольких экземпляров         | `1.0.0` | `^3.2.0` | не применим (БД) | 11.12.2026 |
 | [umbot-wechat-adapter](https://github.com/max36895/umbot-wechat-adapter) | WeChat Official Account (Weixin)                                              | `1.1.0` | `^3.1.0` | не заявлен       | 26.11.2026 |
-| umbot-slack-adapter                                                      | Slack — адаптер в разработке, npm-пакет ещё не опубликован                    | —       | —        | —                | 26.11.2026 |
+| [umbot-slack-adapter](https://github.com/max36895/umbot-slack-adapter)   | Slack — адаптер платформы (публикуется вместе с umbot 3.2.0)                  | `0.3.0` | `^3.2.0` | не заявлено      | 26.11.2026 |
 
-Версия и диапазон `umbot` сверяются с npm при каждом обновлении строки. «Не заявлен» в колонке conformance
-означает, что пакет не публиковал отчёт `runAdapterConformance`; для новых платформенных пакетов прогон
-обязателен (см. ниже).
+Версия и диапазон `umbot` сверяются с npm при каждом обновлении строки. У Slack указана текущая
+версия пакета `0.3.0`: в npm он появится вместе с umbot 3.2.0. `umbot-redis-adapter` — новый пакет: код и документация
+готовы, публикация в npm ожидается вместе с umbot 3.2.0. «Не заявлен» в колонке conformance означает, что пакет не
+публиковал отчёт `runAdapterConformance`; для новых платформенных пакетов прогон обязателен (см. ниже).
+
+Вместе с umbot 3.2.0 публикуются `umbot-slack-adapter` и `umbot-redis-adapter` (строки в таблице), а также пакеты координации:
+[`umbot-redis-coordination`](https://github.com/max36895/umbot-redis-coordination) — реализации `IDeliveryDedup`
+и `ITurnQueue` на Redis и [`umbot-db-coordination`](https://github.com/max36895/umbot-db-coordination) — те же
+контракты на PostgreSQL, MySQL/MariaDB и SQLite через Knex. Строки координации появятся в таблице после первой
+публикации в npm; conformance для координации — `runCoordinationConformance` в Redis-пакете (набор не зависит
+от Redis).
 
 ## Сторонние пакеты
 
@@ -67,7 +78,8 @@ middleware и шаблон своего — в [README middleware](https://www.m
 ### Имя пакета
 
 Шаблон — `umbot-<domain>-<name>`, где `domain` — платформа, хранилище или назначение (`telegram`, `vk`, `max`,
-`knex`, `ydb`, `wechat`, `slack`, `llm`, `redis`), а `name` — роль расширения (`adapter`, `middleware`, `plugin`).
+`knex`, `ydb`, `wechat`, `slack`, `llm`, `redis`, `db`), а `name` — роль расширения (`adapter`, `middleware`,
+`plugin`, `coordination`).
 
 Имя npm-пакета, имя репозитория и имя папки совпадают: `umbot-<domain>-<name>`. Примеры: `umbot-knex-adapter`,
 `umbot-wechat-adapter`.
@@ -96,8 +108,7 @@ middleware и шаблон своего — в [README middleware](https://www.m
 ## Как добавить пакет в реестр
 
 1. **Проверьте контракт.** Платформенный адаптер прогоняется через conformance kit из `umbot/test`
-   ([инструкция](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing#conformance-kit-внешнего-адаптера-32)), адаптер БД — по
-   [спецификации внешнего адаптера](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/external-db-adapter-spec). Отчёт или ссылку на CI приложите к заявке.
+   ([инструкция](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing#conformance-kit-внешнего-адаптера-32)), адаптер БД — по [спецификации внешнего адаптера](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/external-db-adapter-spec). Отчёт или ссылку на CI приложите к заявке.
 2. **Оформите пакет.** Имя по шаблону, `peerDependencies` с проверенным диапазоном umbot, README с бейджем
    совместимости и примером `bot.use()`.
 3. **Откройте PR в этот реестр.** Добавьте строку в «Официальные» или «Сторонние пакеты»: имя, назначение,
@@ -129,8 +140,7 @@ middleware и шаблон своего — в [README middleware](https://www.m
 
 4. Проверьте `peerDependencies` пакета: если ваш `umbot` младше указанного диапазона, обновите фреймворк.
 
-Если нужного пакета нет — напишите своё расширение: [платформенный адаптер](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter),
-[адаптер БД](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter) или [функциональный плагин](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/readme). Готовый каркас создаёт CLI:
+Если нужного пакета нет — напишите своё расширение: [платформенный адаптер](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter), [адаптер БД](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter) или [функциональный плагин](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/readme). Готовый каркас создаёт CLI:
 `npx umbot add platform <Name>`, `npx umbot add db <Name>`, `npx umbot add middleware <name>`.
 
 ## Актуальность реестра

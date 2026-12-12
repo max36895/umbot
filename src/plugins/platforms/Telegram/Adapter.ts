@@ -78,25 +78,26 @@ function getStartParam(text: string | undefined, botUsername?: string | null): s
 }
 
 /**
- * Адаптер, обеспечивающий поддержку платформы Telegram. Позволяет разрабатывать чат-ботов для Телеграм на TypeScript с использованием кросс-платформенного функционала: обработка текстовых запросов, работа с карточками и кнопками.
+ * Адаптер Telegram: принимает апдейт (вебхук или long polling), заполняет
+ * `BotController` и отправляет ответ через Bot API. Бизнес-логика остаётся
+ * общей с другими платформами.
  *
- * Подключение адаптера не требует изменения существующей бизнес-логики: после интеграции
- * все команды и обработчики, написанные для umbot, автоматически становятся доступны для Telegram.
- * Единый интерфейс позволяет одновременно использовать одну бизнес-логику для нескольких
- * платформ (Telegram, VK, Алиса и др.) без дублирования кода.
+ * Настройка:
+ * - токен получите у [@BotFather](https://t.me/BotFather) и положите в `TELEGRAM_TOKEN`
+ *   (или передайте в конструктор);
+ * - вебхук: `bot.start()` и `npx umbot webhook telegram <https-url>`;
+ * - локально без HTTPS: `bot.startPolling()`.
  *
- * Этот адаптер автоматически обрабатывает входящие вебхуки от мессенджера Telegram,
- * преобразует их в унифицированный формат фреймворка и формирует ответ,
- * совместимый с требованиями платформы. Подключается одной строкой и
- * не мешает работе других адаптеров (например, для Алисы или Маруси).
+ * Опции конструктора:
+ * - `telegram_parse_mode` — `'HTML'` или `'MarkdownV2'` для текста;
+ * - `telegram_webhook_reply` — отвечать телом вебхука вместо `sendMessage`;
+ * - `telegram_delete_webhook` — снять вебхук перед запуском polling;
+ * - `telegram_bot_username` — username бота для распознавания `/start@бот` в группах.
  *
- * Поддерживает:
- * - текстовые запросы, callback-кнопки, inline-запросы;
- * - карточки, кнопки;
+ * Поддерживает текст, callback- и inline-запросы, reply/inline-клавиатуры,
+ * фото и медиагруппы, голос, события сообщений.
  *
- * Подключается как любой другой адаптер: `bot.use(new TelegramAdapter(token))`.
- * Несколько адаптеров могут работать одновременно — система сама выберет подходящий
- * на основе заголовков и структуры входящего запроса.
+ * @see https://core.telegram.org/bots/api
  * @example
  * ```ts
  * // Простейший бот для Telegram, который отвечает на приветствие
@@ -109,7 +110,8 @@ function getStartParam(text: string | undefined, botUsername?: string | null): s
  *         ctx.text = 'Привет! Я твой первый бот для Telegram';
  *     });
  *
- * bot.start('localhost', 3000);
+ * bot.start('localhost', 3000); // локально; для вебхука нужен публичный HTTPS-URL
+ * // или bot.startPolling() — без публичного адреса
  * ```
  *
  * @see Bot
@@ -482,15 +484,12 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
 
     /**
      * ID доставки для дедупликации повторов вебхука — `update_id`.
-     * В режиме `telegram_webhook_reply` ответ передаётся телом вебхука, и повтор,
-     * подтверждённый пустым `ok`, потерял бы его — там дедупликация выключена.
+     * В режиме `telegram_webhook_reply` ответ передаётся телом вебхука, но ядро
+     * сохраняет его и воспроизводит повтору — дедупликация работает и там.
      * @param query Входящий update
      * @returns `update_id` строкой или `null`
      */
     getDeliveryId(query: ITelegramContent): string | null {
-        if (this._platformOptions?.telegram_webhook_reply === true) {
-            return null;
-        }
         return typeof query?.update_id === 'number' ? String(query.update_id) : null;
     }
 

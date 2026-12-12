@@ -7,10 +7,15 @@ import { EMetric } from '../../src';
 
 const API_REFERENCE = resolve(__dirname, '../../src/docs/api-reference.md');
 
+/** Текст раздела «Метрики» до следующего заголовка второго уровня. */
+function metricsSection(markdown: string): string {
+    return markdown.split('## Метрики')[1]?.split(/\n## /)[0] ?? '';
+}
+
 /** Имена EMetric, упомянутые в разделе «Метрики» справочника. */
 function documentedMetrics(): string[] {
     const markdown = readFileSync(API_REFERENCE, 'utf8');
-    const section = markdown.split('## Метрики')[1]?.split('## Модели')[0] ?? '';
+    const section = metricsSection(markdown);
     return [...section.matchAll(/`EMetric\.([A-Z_]+)`/gu)].map((match) => match[1]!);
 }
 
@@ -29,7 +34,7 @@ describe('документация метрик', () => {
 
     it('каждая строка таблицы имеет все колонки, включая labels', () => {
         const markdown = readFileSync(API_REFERENCE, 'utf8');
-        const section = markdown.split('## Метрики')[1]?.split('## Модели')[0] ?? '';
+        const section = metricsSection(markdown);
         // Строки таблицы «Метрики»: | Метрика | Константа | Значение | Labels |.
         const rows = section.split('\n').filter((line) => line.includes('`EMetric.'));
         expect(rows.length).toBe(Object.keys(EMetric).length);

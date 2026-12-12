@@ -32,7 +32,24 @@ export interface IMongoDbInfo extends IDatabaseInfo {
 }
 
 /**
- * Адаптер для работы с базой данных mongodb
+ * Адаптер для работы с базой данных MongoDB.
+ *
+ * Пакет `mongodb` — опциональная peer-зависимость: адаптер загружает его лениво
+ * при первом подключении (`import('mongodb')`), поэтому проектам без MongoDB
+ * устанавливать драйвер не нужно. Установка: `npm install mongodb`.
+ *
+ * TTL из `ensureSchema` обслуживает сам MongoDB: адаптер создаёт TTL-индекс,
+ * а документы удаляет сервер, без фонового таймера в приложении. Повторный
+ * `ensureSchema` с частью таблиц не сбрасывает TTL-политики остальных таблиц.
+ *
+ * @example
+ * ```ts
+ * import { Bot } from 'umbot';
+ * import { MongoAdapter } from 'umbot/plugins';
+ *
+ * const bot = new Bot();
+ * bot.use(new MongoAdapter({ host: 'localhost', user: 'root', pass: 'secret', database: 'bot' }));
+ * ```
  *
  * @group Адаптеры баз данных
  */
@@ -489,8 +506,12 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
 
     /**
      * Выполняет INSERT-запрос.
+     *
+     * Занятый ключ — не ошибка: метод возвращает `false` до записи. Проверка
+     * перед вставкой нужна старым базам без уникального индекса; в новых его
+     * создаёт {@link ensureSchema}, и гонку двух первых запросов закрывает сам Mongo.
      * @param insertData Дополнительная информация для запроса. Содержит сам запрос, а также название таблицы и прочие данные.
-     * @returns true при успешной вставке, иначе false (нет данных/первичного ключа, запрещённый запрос, ошибка драйвера)
+     * @returns true при успешной вставке, иначе false (нет данных/первичного ключа, занятый ключ, запрещённый запрос, ошибка драйвера)
      */
     public async _insert(insertData: IQuery): Promise<boolean> {
         let insert = insertData.data;
@@ -509,24 +530,77 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
             }
             this.#applyTtlField(insertData.tableName, insert);
             if (insertData.primaryKeyName) {
-                return !!(await this.query(async (_client, db: Db) => {
-                    try {
-                        const collection = db.collection(insertData.tableName);
-                        const result = await collection.insertOne(insert as OptionalId<Document>);
-                        return {
-                            status: true,
-                            data: { insertedId: result.insertedId },
-                        };
-                    } catch (err) {
-                        return {
-                            status: false,
-                            error: err instanceof Error ? err : 'Unknown error',
-                        };
+                const client = this._appContext.database.databaseInfo.mongoConnect;
+                if (!client) {
+                    this._saveLog('Не удалось выполнить запрос.');
+                    return false;
+                }
+                const keyFilter = this.#insertKeyFilter(insertData, insert);
+                try {
+                    const collection = client
+                        .db(this._appContext.appConfig.db?.database)
+                        .collection(insertData.tableName);
+                    if (
+                        keyFilter &&
+                        (await collection.findOne(keyFilter, { projection: { _id: 1 } }))
+                    ) {
+                        return false;
                     }
-                }));
+                    await collection.insertOne(insert as OptionalId<Document>);
+                    return true;
+                } catch (err) {
+                    // Уникальный индекс мог сработать раньше проверки: это та же гонка.
+                    if (this.#isDuplicateKeyError(err)) {
+                        return false;
+                    }
+                    this._saveLog(
+                        err instanceof Error ? err.message : String(err),
+                        err instanceof Error ? err : undefined,
+                    );
+                    return false;
+                }
             }
         }
         return false;
+    }
+
+    /**
+     * Собирает фильтр по ключу вставляемой строки. Без значения первичного ключа
+     * проверять нечего; отсутствующий `uniqueKey` сужает фильтр до первичного —
+     * так же выбирает строку `FileAdapter`.
+     * @param query Описание таблицы и ключей
+     * @param data Данные вставки
+     * @returns Фильтр Mongo или null, если ключ не задан
+     */
+    #insertKeyFilter(query: IQuery, data: IQueryData | null): Filter<Document> | null {
+        if (!data || !query.primaryKeyName) {
+            return null;
+        }
+        const id = data[query.primaryKeyName];
+        if (id === undefined || id === null || id === '') {
+            return null;
+        }
+        const filter: IQueryData = { [query.primaryKeyName]: id };
+        for (const key of query.uniqueKeys ?? []) {
+            const value = data[key];
+            if (value !== undefined && value !== null) {
+                filter[key] = value;
+            }
+        }
+        return filter as Filter<Document>;
+    }
+
+    /**
+     * Проверяет ошибку уникального индекса Mongo.
+     * @param error Ошибка драйвера
+     * @returns true для дубликата ключа (E11000/E11001)
+     */
+    #isDuplicateKeyError(error: unknown): boolean {
+        if (typeof error !== 'object' || error === null) {
+            return false;
+        }
+        const code = (error as { code?: number }).code;
+        return code === 11_000 || code === 11_001;
     }
 
     /**
@@ -710,8 +784,9 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
      * @param selectData Дополнительная информация для запроса. Содержит информацию о таблице и структуре.
      * @param where Сам запрос
      * @param isOne Определяет нужно ли вернуть только 1 найденную запись, либо отдать все доступные данные.
-     * @returns Promise<IModelRes> — `{ status: true, data }` при успехе; `{ status: false }`, если запись
-     *   не найдена; `{ status: false, error }` при ошибке или запрещённом запросе
+     * @returns Promise<IModelRes> — `{ status: true, data }` при успехе; `{ status: false }`, если
+     *   запись не найдена (`isOne: true`); для списка пустой результат — `{ status: true, data: [] }`;
+     *   `{ status: false, error }` при ошибке или запрещённом запросе
      */
     public async _select(
         selectData: IQuery,
@@ -801,16 +876,18 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
      * медиа идёт полным перебором коллекции и замедляется с ростом базы.
      * Коллекции MongoDB создаёт сама при первой записи, поэтому здесь — только индексы.
      *
-     * Индексы не уникальные: в данных прежних версий могут быть дубли (параллельные
-     * первые запросы одного пользователя), и уникальный индекс на них не создался бы.
-     * Создание существующего индекса — no-op. Если у пользователя БД нет прав на
-     * создание индексов, адаптер пишет предупреждение и продолжает работу.
+     * По ключевым полям создаётся уникальный индекс: он не даёт двум параллельным
+     * первым запросам записать одного пользователя дважды. Остальные индексы —
+     * обычные. Если в базе прежних версий уже есть дубли или у пользователя БД нет
+     * прав `createIndex`, адаптер пишет предупреждение и продолжает работу;
+     * вставка при этом всё равно проверяет ключ перед записью.
      *
-     * Повторный вызов с подмножеством таблиц не сбрасывает TTL-политики остальных:
-     * TTL-карта обновляется только для переданных таблиц.
+     * Создание существующего индекса — no-op. Повторный вызов с подмножеством
+     * таблиц не сбрасывает TTL-политики остальных: TTL-карта обновляется только
+     * для переданных таблиц.
      *
      * @param tables Описание встроенных таблиц (`DB_TABLES_SCHEMA`)
-     * @returns true, если все индексы есть; false, если какой-то создать не удалось
+     * @returns true, если все индексы (включая уникальный) есть; false, если какой-то создать не удалось
      *
      * @example
      * ```ts
@@ -835,7 +912,41 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
             }
         }
         for (const table of tables) {
+            const keyFields = [...new Set([table.primaryKeyName, ...table.uniqueKeys])].filter(
+                Boolean,
+            );
+            let uniqueReady = false;
+            if (keyFields.length) {
+                const name = `umbot_unique_${table.tableName}_${keyFields.join('_')}`;
+                try {
+                    await db
+                        .collection(table.tableName)
+                        .createIndex(Object.fromEntries(keyFields.map((field) => [field, 1])), {
+                            name,
+                            unique: true,
+                        });
+                    uniqueReady = true;
+                } catch (err) {
+                    ok = false;
+                    // Дубли в старой базе или нет прав: вставка всё равно проверяет ключ,
+                    // но без индекса два параллельных первых запроса могут создать дубль.
+                    this._appContext.logWarn(
+                        `MongoAdapter: не удалось создать уникальный индекс "${name}" для "${table.tableName}" — ` +
+                            'в коллекции есть дубли ключей или нет прав createIndex. ' +
+                            'Удалите дубли и перезапустите приложение, иначе гонка первых запросов ' +
+                            `теоретически может создать повтор. Текст ошибки: ${(err as Error).message}`,
+                    );
+                }
+            }
             for (const fields of table.indexes) {
+                // Уникальный индекс по тем же полям уже покрывает поиск.
+                if (
+                    uniqueReady &&
+                    fields.length === keyFields.length &&
+                    fields.every((field, index) => field === keyFields[index])
+                ) {
+                    continue;
+                }
                 const name = `umbot_${fields.join('_')}`;
                 try {
                     await db

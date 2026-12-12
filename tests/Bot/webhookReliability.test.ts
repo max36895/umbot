@@ -12,6 +12,7 @@ import {
     VkAdapter,
 } from '../../src/plugins';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
+import { createMockReq, createMockRes } from '../helpers/transportAdapters';
 
 // Сам объект модуля, а не namespace-импорт: у namespace свойства не переопределить через jest.spyOn
 const fsPromises = require('node:fs/promises') as typeof import('node:fs/promises');
@@ -277,12 +278,46 @@ describe('Дедупликация повторных доставок', () => {
         expect(seen.calls).toBe(2);
     });
 
-    it('в режиме telegram_webhook_reply дедупликация выключена: ответ несёт тело', async () => {
+    it('в режиме telegram_webhook_reply повтор получает тот же ответ, handler выполняется один раз', async () => {
         const bot = createBot({ telegram_webhook_reply: true });
-        await bot.webhookEvent(tgUpdate(30), {});
-        await bot.webhookEvent(tgUpdate(30), {});
+        class ReplyController extends BotController {
+            action(): void {
+                seen.calls++;
+                this.text = 'ответ из webhook';
+            }
+        }
+        bot.initBotController(ReplyController);
 
-        expect(seen.calls).toBe(2);
+        const first = await bot.webhookEvent(tgUpdate(30), {});
+        const retry = await bot.webhookEvent(tgUpdate(30), {});
+
+        expect(seen.calls).toBe(1);
+        expect(first.statusCode).toBe(200);
+        expect(first.body).not.toBe('ok');
+        expect(retry).toEqual(first);
+    });
+
+    it('webhookHandle: повтор webhook_reply получает тот же HTTP-ответ', async () => {
+        const bot = createBot({ telegram_webhook_reply: true });
+        class ReplyController extends BotController {
+            action(): void {
+                seen.calls++;
+                this.text = 'ответ из webhook';
+            }
+        }
+        bot.initBotController(ReplyController);
+        const body = tgUpdate(31);
+
+        const first = createMockRes();
+        await bot.webhookHandle(createMockReq(body), first);
+        const retry = createMockRes();
+        await bot.webhookHandle(createMockReq(body), retry);
+
+        expect(seen.calls).toBe(1);
+        expect(first.statusCode).toBe(200);
+        expect(retry.statusCode).toBe(200);
+        expect(retry.ends).toEqual(first.ends);
+        expect(retry.headers).toEqual(first.headers);
     });
 
     it('с проверенной подписью ключ — ID доставки: тело не хэшируется, повтор с тем же update_id подтверждается', async () => {

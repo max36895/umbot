@@ -4,8 +4,9 @@
  * Очередь разговоров и дедупликация доставок по умолчанию живут в памяти
  * процесса. Для нескольких реплик или serverless их можно заменить внешней
  * реализацией (`bot.setCoordination`): Redis, БД или общий сервис.
- * Готовых реализаций в пакете нет — это отдельные проекты; здесь только
- * контракт, чтобы такая реализация не требовала правок ядра.
+ * Официальные реализации — отдельные пакеты `umbot-redis-coordination` и
+ * `umbot-db-coordination` (публикация готовится вместе с umbot 3.2.0); здесь
+ * только контракт, чтобы реализация не требовала правок ядра.
  *
  * @group Основное
  */
@@ -104,8 +105,12 @@ export type TDeliveryAcceptance = IDeliveryHandle | IDuplicateDelivery | null;
  *         // запись ack в общее хранилище
  *     }
  *
- *     finish(): void {
- *         // запись исхода обработки
+ *     finish(
+ *         _delivery: IDeliveryHandle | null,
+ *         _processed: boolean,
+ *         response?: IDeliveryResponse | null,
+ *     ): void {
+ *         // запись исхода и ответа (response) в общее хранилище
  *     }
  *
  *     async destroy(): Promise<void> {
@@ -152,10 +157,25 @@ export interface IDeliveryDedup {
 
     /**
      * Сообщает исход обработки доставки. После сбоя сервера запись забывается.
+     *
+     * `response` — HTTP-ответ, который ядро отправило платформе. Реализация
+     * может сохранить его, чтобы повтор получил тот же ответ, а не `200 ok`.
+     * `undefined` — ответ не передан: считайте его `200 ok` (ack-протокол или
+     * ранний ack, который сохраняется отдельно). `null` — ответ невоспроизводим
+     * (слишком большой, не сериализуется или бюджет памяти исчерпан); ядро
+     * ответит повтору `503`, и следующий повтор обработает запрос заново.
+     * Аргумент необязателен: провайдеры, которые не воспроизводят ответ,
+     * могут его не передавать.
+     *
      * @param delivery Дескриптор доставки; `null` — доставка не регистрировалась, вызов можно игнорировать
      * @param processed `false` — сбой сервера, повтор обрабатывается заново
+     * @param response Ответ, отправленный платформе; `null` — сохранить его нельзя
      */
-    finish(delivery: IDeliveryHandle | null, processed: boolean): void | Promise<void>;
+    finish(
+        delivery: IDeliveryHandle | null,
+        processed: boolean,
+        response?: IDeliveryResponse | null,
+    ): void | Promise<void>;
 
     /** Освобождает ресурсы провайдера при `bot.close()`. */
     destroy?(): void | Promise<void>;
@@ -170,6 +190,8 @@ export interface IDeliveryDedup {
  *
  * @example
  * ```ts
+ * import type { TRunResult, TTurnTask } from 'umbot';
+ *
  * declare function handleTurn(): Promise<TRunResult>;
  *
  * const task: TTurnTask = async (release) => {
@@ -189,6 +211,8 @@ export type TTurnTask = (release: () => void | Promise<void>) => Promise<TRunRes
  *
  * @example
  * ```ts
+ * import type { AppContext, ITurnQueueContext } from 'umbot';
+ *
  * declare const appContext: AppContext;
  *
  * const context: ITurnQueueContext = {
@@ -226,10 +250,10 @@ export interface ITurnQueueContext {
  * разговорной сессии и передаёт задачу, которая выполняет сам запрос.
  * Реализация решает, ждать ли слот, отбросить запрос или отменить ожидающие.
  *
- * Для нескольких инстансов `latest` и `serial` деградируют до mutual exclusion:
- * ожидающие задачи живут в процессе, который их создал, — отменить задачу
- * на другой реплике нельзя. Это допустимое ограничение, его нужно документировать
- * в реализации.
+ * Для нескольких инстансов `latest` и `serial` деградируют до mutual exclusion
+ * (если провайдер реализует блокировки): ожидающие задачи живут в процессе,
+ * который их создал, — отменить задачу на другой реплике нельзя. Это допустимое
+ * ограничение, его нужно документировать в реализации.
  *
  * @example
  * ```ts
@@ -264,10 +288,13 @@ export interface ITurnQueue {
  * Внешние реализации координации для `bot.setCoordination`.
  *
  * `null` возвращает встроенную in-memory реализацию. Провайдеры задаются
- * до первого запроса: замена во время работы теряет задачи и соединения.
+ * до первого запроса: после первого запроса или начала `close()`
+ * `bot.setCoordination()` бросает `Error`, чтобы не потерять задачи и соединения.
  *
  * @example
  * ```ts
+ * import type { Bot, IDeliveryDedup, ITurnQueue } from 'umbot';
+ *
  * declare const bot: Bot;
  * declare const deliveryDedup: IDeliveryDedup;
  * declare const turnQueue: ITurnQueue;

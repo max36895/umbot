@@ -62,6 +62,8 @@ export interface IBotTestDetails {
  *
  * @example
  * ```ts
+ * import { BotTest } from 'umbot/test';
+ *
  * declare const bot: BotTest;
  *
  * const details = await bot.simulate('меню', { platform: 'telegram', captureOutgoing: true });
@@ -86,6 +88,8 @@ export interface IBotTestOutgoingRequest {
  *
  * @example
  * ```ts
+ * import { BotTest, type IBotTestOutgoingDetails } from 'umbot/test';
+ *
  * declare const bot: BotTest;
  *
  * const details: IBotTestOutgoingDetails = await bot.simulate('меню', {
@@ -106,15 +110,17 @@ export interface IBotTestOutgoingDetails extends IBotTestDetails {
  *
  * @example
  * ```ts
+ * import { BotTest, type ISimulateOptions } from 'umbot/test';
+ *
  * declare const bot: BotTest;
  * const options: ISimulateOptions = { platform: 'telegram', userId: '42' };
  * await bot.simulate('привет', options);
  * ```
  */
 export interface ISimulateOptions {
-    /** Платформа запроса; без неё — первая зарегистрированная */
+    /** Платформа запроса; без неё — `this.appType`, если задан, иначе первая зарегистрированная */
     platform?: TAppType;
-    /** Ид пользователя в примере запроса */
+    /** ID пользователя в примере запроса */
     userId?: string;
     /** Номер сообщения в сессии (у Алисы `0` — запуск навыка) */
     count?: number;
@@ -158,11 +164,11 @@ interface IResponse {
 }
 
 /**
- * Класс для тестирования созданного навыка/бота через консольный интерфейс. Позволяет протестировать логику вашего приложения без предварительной публикации.
- * Также предоставляет интерактивный режим для отладки и тестирования функциональности.
- * Для того чтобы протестировать необходимую платформу, необходимо указать `appType`, в случае если значение не указано или установлено в auto, то для тестирования будет использоваться первая платформа.
+ * Консольный тест навыка или бота без публикации: интерактивный режим и `run()`
+ * по сохранённому payload. Платформу задаёт `appType`; если он не указан или
+ * равен `auto`, `test()` берёт первую зарегистрированную платформу.
  *
- * ⚠️ Особенность `run()` без явного `appType`: он принудительно использует `alisa` (а не первую
+ * Особенность `run()` без явного `appType`: он принудительно использует `alisa` (а не первую
  * зарегистрированную платформу) — поэтому при тестировании только чат-платформ передавайте
  * `appType` явно: `bot.run('telegram', ...)`. Интерактивный `test()` использует первую
  * зарегистрированную платформу, как описано выше.
@@ -186,6 +192,8 @@ interface IResponse {
  *   isShowStorage: true
  * });
  * ```
+ *
+ * @group Основное
  */
 export class BotTest extends Bot {
     protected _botController: BotController;

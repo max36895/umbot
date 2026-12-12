@@ -5,29 +5,32 @@ Middleware — функции, которые выполняются до биз
 примеры — в [руководстве по middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware).
 
 ```ts
+import { Bot } from 'umbot';
 import { rateLimiter } from 'umbot/middleware';
 
+const bot = new Bot();
 bot.use(rateLimiter(100, 60_000));
 ```
 
 ## Встроенные middleware
 
-Подключаются из `umbot/middleware`. Таблица будет дополняться по мере появления новых встроенных и сторонних
-реализаций.
+Все перечисленные middleware подключаются из `umbot/middleware`.
 
-| Middleware                         | Что делает                                                          | Когда включать                                         | Подробности                                                                                                      |
-| ---------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
-| `rateLimiter(queue, idle, getKey)` | Ограничивает частоту входящих запросов по лимиту адаптера платформы | Публичный бот без своей защиты от флуда                | [rateLimiter](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware#встроенная-middleware-ratelimiter)       |
-| `authGuard(check, options)`        | Пускает дальше только тех, кому `check` вернул `true`               | Белые списки ID, проверка активности пользователя в БД | [authGuard](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware#встроенные-middleware-authguard)           |
-| `permissionGuard(options)`         | Проверяет разрешения для всего запроса                              | Роли и workspace-политики поверх `authGuard`           | [permissionGuard](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware#права-на-запрос-и-выбранную-команду) |
-| `commandPermissionGuard(options)`  | Проверяет права на выбранную команду через beforeCommand            | Командные роли и workspace-политики                    | [Политики прав](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware#права-на-запрос-и-выбранную-команду)   |
-| `requestId()`                      | Присваивает запросу `requestId` для сквозной трассировки            | Логи, Sentry, корреляция записей                       | [requestId](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware#встроенные-middleware-requestid)           |
-| `maintenance(check, options)`      | Пока `check()` возвращает `true`, отвечает «сервис на обслуживании» | Миграции, переключение версии, отладка зависимости     | [maintenance](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware#встроенные-middleware-maintenance)       |
-| `ipFilter(options)`                | Фильтрует запросы по IP/CIDR клиента                                | Ограничение доступа к вебхуку на уровне приложения     | [ipFilter](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware#встроенные-middleware-ipfilter)             |
+| Middleware                                             | Что делает                                                          | Когда включать                                         | Подробности                                                                                                      |
+| ------------------------------------------------------ | ------------------------------------------------------------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `rateLimiter(maxQueueSize, inactivityTimeout, getKey)` | Ограничивает частоту входящих запросов по лимиту адаптера платформы | Публичный бот без своей защиты от флуда                | [rateLimiter](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware#ограничение-частоты-ratelimiter)         |
+| `authGuard(check, options)`                            | Пускает дальше только тех, кому `check` вернул `true`               | Белые списки ID, проверка активности пользователя в БД | [authGuard](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware#проверка-доступа-authguard)                |
+| `permissionGuard(options)`                             | Проверяет разрешения для всего запроса                              | Роли и workspace-политики поверх `authGuard`           | [permissionGuard](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware#права-на-запрос-и-выбранную-команду) |
+| `commandPermissionGuard(options)`                      | Проверяет права на выбранную команду через beforeCommand            | Командные роли и workspace-политики                    | [Политики прав](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware#права-на-запрос-и-выбранную-команду)   |
+| `requestId()`                                          | Присваивает запросу `requestId` для сквозной трассировки            | Логи, Sentry, корреляция записей                       | [requestId](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware#идентификатор-запроса-requestid)           |
+| `maintenance(check, options)`                          | Пока `check()` возвращает `true`, отвечает «сервис на обслуживании» | Миграции, переключение версии, отладка зависимости     | [maintenance](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware#режим-обслуживания-maintenance)          |
+| `ipFilter(options)`                                    | Фильтрует запросы по IP/CIDR клиента                                | Ограничение доступа к вебхуку на уровне приложения     | [ipFilter](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware#фильтр-по-ip-ipfilter)                      |
 
 `rateLimiter` дополнительно экспортирует `destroyRateLimiter()` и `RateLimitQueueOverflowError`,
 для команд есть `commandPermissionGuard()` и `permissionMap()`, подключаемые
-через `bot.beforeCommand(...)`. Подробнее — [права на запрос и команду](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware#права-на-запрос-и-выбранную-команду).
+через `bot.beforeCommand(...)`. `maxQueueSize` — очередь ожидания на ключ,
+`inactivityTimeout` — через сколько миллисекунд простоя запись лимитера удаляется
+из памяти. Подробнее — [права на запрос и команду](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware#права-на-запрос-и-выбранную-команду).
 
 ## Своё middleware
 
@@ -53,15 +56,10 @@ export function myMiddleware(options: { skip?: boolean } = {}) {
 ```
 
 Правила и подводные камни (порядок цепочек, `try/catch`, платформенные middleware) — в разделе
-[«Как написать своё middleware»](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware#как-написать-своё-middleware-best-practice).
-Для ИИ-агентов в репозитории есть скилл `umbot-add-middleware` (папка `.agents/skills/`).
+[«Как написать своё middleware»](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware#свой-middleware).
 
 ## Сторонние middleware
 
-Таблица дополняемая: сторонние пакеты попадают в неё после проверки по правилам
-[реестра экосистемы](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/ecosystem#как-добавить-пакет-в-реестр). Имя пакета — `umbot-<domain>-middleware`,
-в `peerDependencies` — проверенный диапазон `"umbot": "^3.x"`.
-
-| Пакет | Что делает | Версия | umbot | Проверено |
-| ----- | ---------- | ------ | ----- | --------- |
-| —     | —          | —      | —     | —         |
+Сторонних middleware, прошедших проверку, пока нет. Пакеты добавляются после проверки
+по правилам [реестра экосистемы](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/ecosystem#как-добавить-пакет-в-реестр);
+имя пакета — `umbot-<domain>-middleware`, в `peerDependencies` — проверенный диапазон `"umbot": "^3.x"`.

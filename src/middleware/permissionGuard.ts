@@ -7,9 +7,10 @@ import { isPromise } from '../utils/isPromise';
 
 /**
  * Источник разрешений пользователя: возвращает права, которыми пользователь
- * реально обладает в текущей области. Роли и идентичность берутся из доверенного
- * источника приложения (своя БД, корпоративный каталог) — не из payload запроса:
- * всё в payload приходит от платформы без подписи и подделывается.
+ * реально обладает в текущей области. Роли и workspace берите из доверенного источника
+ * приложения (своя БД, корпоративный каталог), а не из полей запроса: подпись платформы
+ * подтверждает отправителя, но не права пользователя. У Алисы и SmartApp подписи нет,
+ * поэтому идентичность из их payload не аутентифицирована.
  */
 export type TPermissionResolver = (ctx: BotController) => string[] | Promise<string[]>;
 
@@ -78,15 +79,13 @@ export interface IPermissionGuardOptions {
  *
  * @example
  * ```ts
+ * import { Bot } from 'umbot';
  * import { permissionGuard } from 'umbot/middleware';
  *
+ * const bot = new Bot();
  * bot.use(permissionGuard({
- *     // Вход проверяет секрет вебхука Telegram. Роли и workspace хранятся в БД приложения.
- *     getPermissions: async (ctx) => {
- *         if (ctx.appType !== 'telegram') return [];
- *         const workspace = await workspaces.of('telegram', ctx.chatId);
- *         return rolesOf('telegram', ctx.userId).in(workspace);
- *     },
+ *     // Подпись вебхука подтверждает отправителя; права храните в userData или БД.
+ *     getPermissions: async (ctx) => (ctx.userData.permissions as string[] | undefined) ?? [],
  *     required: () => 'workspace:read',
  *     deniedText: 'Команда доступна не всем.',
  * }));
@@ -113,8 +112,8 @@ export function permissionGuard(
  * @example
  * ```ts
  * bot.beforeCommand(commandPermissionGuard({
- *     // Вход проверяет секрет вебхука Telegram.
- *     getPermissions: (ctx) => ctx.appType === 'telegram' ? rolesOf('telegram', ctx.userId) : [],
+ *     // Подпись вебхука подтверждает отправителя; права храните в userData или БД.
+ *     getPermissions: (ctx) => (ctx.userData.permissions as string[] | undefined) ?? [],
  *     required: permissionMap({ admin: 'admin' }),
  * }));
  * ```
@@ -210,7 +209,8 @@ function denyError(ctx: BotController, deniedText: string, error: unknown): fals
 /**
  * Создаёт требования по имени выбранной команды для {@link commandPermissionGuard}.
  * Поиск текста здесь не выполняется: имя передаёт стадия `beforeCommand`.
- * Ранний вызов без имени команды бросает ошибку, чтобы не пропустить защищённую команду.
+ * Ранний вызов без имени команды бросает ошибку, чтобы не пропустить защищённую команду;
+ * guard ловит её и запрещает запрос, записывая ошибку в лог.
  * @param map Карта «имя команды → разрешение или список обязательных разрешений»
  * @returns Резолвер требований; команда без правила не ограничивается
  * @example

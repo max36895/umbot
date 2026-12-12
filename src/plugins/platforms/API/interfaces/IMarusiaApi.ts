@@ -1,3 +1,7 @@
+/**
+ * Интерфейсы API Маруси: загрузка изображений и звуков.
+ * @see https://dev.vk.ru/ru/marusia/api
+ */
 import { IVkApi } from './IVkApi';
 
 /**

@@ -120,7 +120,7 @@ export type TBotControllerClass<
  * Максимальная длина пользовательской команды, урезанная до 7000 символов
  * (лимит Viber — максимум среди поддерживаемых платформ). Защита от ReDoS:
  * без обрезки текст любой длины попадает в `.test()` регулярных выражений.
- * Бизнес-логика по-прежнему видит полный текст в `originalUserCommand`.
+ * Бизнес-логика видит полный текст в `originalUserCommand`.
  */
 const MAX_USER_COMMAND_LENGTH = 7000;
 
@@ -167,7 +167,10 @@ interface IRequestState {
     isNewUser: boolean | null;
     /** Хранилище сессии в памяти процесса; `null` — сессия в памяти не используется */
     memoryStore: MemorySessionStorage<IUserData> | null;
-    /** Ключ в хранилище сессии — id пользователя */
+    /**
+     * Ключ в хранилище сессии — ключ разговорной сессии: `userId` в личном
+     * диалоге, `userId_chatId[_threadId]` в группе/треде.
+     */
     memoryKey: string | null;
 }
 
@@ -223,123 +226,53 @@ export type TPlatformResolver = (
 ) => TAppType | null;
 
 /**
- * Мультиплатформенный фреймворк для разработки голосовых навыков и чат-ботов. Он даёт единую бизнес-логику для всех платформ и одинаково эффективен, даже если вы работаете только с одной.
+ * Мультиплатформенный фреймворк для голосовых навыков и чат-ботов: один контроллер
+ * и один набор команд работают на всех подключённых платформах.
  *
- * **`Bot` — главный класс**, управляющий всем жизненным циклом приложения:
- *  - регистрацией платформ (Алиса, Telegram, VK, Маруся, Max и др.);
- *  - обработкой входящих запросов;
- *  - маршрутизацией команд;
- *  - middleware;
- *  - работой с базой данных;
- *  - логированием
- *  - метриками.
+ * `Bot` управляет жизненным циклом приложения: регистрирует адаптеры через
+ * {@link Bot.use}, принимает запросы ({@link Bot.start}, {@link Bot.webhookHandle},
+ * {@link Bot.webhookEvent}, {@link Bot.startPolling}), ищет команды и шаги,
+ * пропускает запрос через middleware, загружает и сохраняет `userData` и возвращает
+ * ответ платформе. Преобразование запроса и ответа выполняют адаптеры: вы пишете
+ * бизнес-логику против `BotController`, а не против API конкретной платформы.
+ * Хранение `userData` настраивается DB-адаптером (MongoDB, файлы), локальным
+ * хранилищем платформы или сессией в памяти процесса.
  *
- * Фреймворк построен на **адаптерах** — каждый адаптер отвечает за преобразование
- * специфичного для платформы запроса в унифицированный `BotController`, который
- * содержит всю информацию о пользователе, текст команды, NLU, состояние и методы ответа
- * (кнопки, карточки, TTS). Вы пишете **один код**, а фреймворк доставляет его
- * на все поддерживаемые платформы.
- *
- * ## 📖 КРАТКОЕ РУКОВОДСТВО
- *
- * 1. **Создайте приложение:** `const bot = new Bot();`
- * 2. **Настройте токены:** `bot.setAppConfig({ tokens: { telegram: {token: '...'}} });`
- * 3. **Добавьте логику при необходимости:** `bot.initBotController(MyController);`
- * 4. **Добавьте команды:** `bot.addCommand('start', ['старт'], handler);`
- * 5. **Запустите:** `bot.start();`
- *
- * ## 🎯 Ключевые возможности
- * - ✅ **Поддержка множества платформ** через подключаемые адаптеры (Алиса, Telegram, VK, Маруся и др.)
- * - ✅ **Единая логика** для голосовых навыков и ботов
- * - ✅ **Мощная система команд и интентов** с поддержкой регулярных выражений
- * - ✅ **Управление состоянием диалога** (шаги) и пользовательскими данными
- * - ✅ **Встроенная работа с БД** (MongoDB через плагины)
- * - ✅ **Middleware и плагины** для расширения функциональности
- * - ✅ **Гибкая настройка** (режимы разработки/продакшена, защита от ReDoS, кастомные резолверы команд)
- * - ✅ **Логирование и метрики** для отладки и мониторинга
- *
- * ## 🚀 БЫСТРЫЙ СТАРТ
- * Создание простого Telegram бота
+ * Минимальный запуск:
  * ```ts
  * import { Bot } from 'umbot';
  * import { botPlatforms } from 'umbot/plugins';
  *
- * // 1. Создаем бота для Telegram
  * const bot = new Bot();
- *
- * // 2. Настраиваем токен (рекомендуется через .env файл)
- * bot.setAppConfig({
- *   env: './.env'
- * });
- *
- * // 3. Говорим приложению, что нужно поддерживать только платформы для чат-ботов
+ * bot.setAppConfig({ env: './.env' }); // токены платформ из .env
  * bot.use(botPlatforms);
- *
- * // 4. Добавляем команды
- * bot.addCommand('help', ['помощь', 'справка'], (cmd, controller) => {
- *   controller.text = 'Я могу:\n• Приветствовать\n• Помогать\n• И многое другое!';
+ * bot.addCommand('help', ['помощь'], (_, ctx) => {
+ *     ctx.text = 'Я на связи.';
  * });
- *
- * // 5. Запускаем сервер
- * bot.start('localhost', 3000);
- *
- * // 6. Настройте webhook в Telegram: https://api.telegram.org/bot{YOUR_TOKEN}/setWebhook?url=https://ваш-домен/webhook
+ * bot.start();
  * ```
  *
- * Создание простого приложения со своим контроллером:
+ * Параметры типа позволяют описать `userData` и состояние платформы без `as any`:
  * ```ts
- * const bot = new Bot();
- * bot.setPlatformParams({
- *   intents: [{
- *     name: 'greeting',
- *     slots: ['привет', 'здравствуй']
- *   }]
- * });
+ * import { Bot, type IUserData, type IPlatformData } from 'umbot';
  *
- * class MyController extends BotController {
- *   public action(intentName: string | null): void {
- *     if (intentName === 'greeting') {
- *       this.text = 'Привет! Я ваш помощник 🤖';
- *       this.buttons
- *         .addBtn('Помощь')
- *         .addBtn('Настройки');
- *     }
- *   }
- * }
- *
- * bot.initBotController(MyController);
- * ```
- * Использование с базой данных:
- * ```ts
- * import { Bot } from 'umbot'
- * import { MongoAdapter } from 'umbot/plugins'
- * const bot = new Bot();
- * bot.use(new MongoAdapter({
- *     host: 'localhost',
- *     database: 'bot_db',
- *     user: 'user',
- *     pass: 'password'
- *   }));
- * ```
- * Параметры типов позволяют написать типобезопасный бот без `as any`:
- * ```ts
- * import { Bot, IUserData, IPlatformData } from 'umbot';
- *
- * interface MyUserData extends IUserData { name?: string; age?: number }
+ * interface MyUserData extends IUserData { name?: string }
  * interface MyPlatformState extends IPlatformData { cartCount?: number }
  *
  * const bot = new Bot<MyUserData, MyPlatformState>();
- * bot.addCommand('view', [], (_, ctx) => {
- *     ctx.userData.name = 'Bob';        // ✅ типизировано
- *     ctx.state!.cartCount = 5;         // ✅ типизировано
- *     ctx.userData.foo = 1;             // ✅ допустимо: у IUserData есть индексная сигнатура [key: string]: unknown
- *     ctx.userData.count += 1;          // ❌ TS error: unknown нельзя использовать в арифметике без приведения типа
+ * bot.addCommand('view', ['профиль'], (_, ctx) => {
+ *     ctx.userData.name = 'Bob';
+ *     ctx.state!.cartCount = 5;
  * });
  * ```
+ *
+ * См. также {@link BotController}, {@link Bot.addCommand}, {@link Bot.addStep},
+ * {@link Bot.addForm}, {@link Bot.defineAction} и {@link Bot.defineMenu}.
  *
  * @template TUserData - Тип пользовательских данных, по умолчанию {@link IUserData}.
  * @template TPlatformState - Тип данных в локальном хранилище платформы, по умолчанию {@link IPlatformData}.
  * @see BotController
+ * @see Bot.setAppConfig
  *
  * @group Основное
  */
@@ -521,9 +454,9 @@ export class Bot<
      * Сессии userData в памяти процесса — по одному хранилищу на платформу:
      * `isLocalStorage: true`, платформа без локального хранилища, DB-адаптер
      * не подключён. Создаются лениво — конфигурации с БД или localStorage
-     * платформы за них не платят. Вложенность (платформа → userId), а не
-     * склеенный ключ `platform:userId`: склейка на каждом запросе строила бы
-     * ConsString, и V8 считал бы её хэш через runtime.
+     * платформы за них не платят. Вложенность (платформа → ключ разговорной
+     * сессии), а не склеенный ключ `platform:sessionKey`: склейка на каждом запросе
+     * строила бы ConsString, и V8 считал бы её хэш через runtime.
      */
     readonly #memorySessions = new Map<TAppType, MemorySessionStorage<IUserData>>();
 
@@ -618,8 +551,13 @@ export class Bot<
      *
      * @example
      * ```ts
-     * import { Bot } from 'umbot';
+     * import { Bot, BotController } from 'umbot';
      * import { T_ALISA, T_TELEGRAM, T_VK } from 'umbot/plugins';
+     *
+     * // Ваш контроллер с бизнес-логикой
+     * class MyController extends BotController {
+     *     public action(): void {}
+     * }
      *
      * // Создание навыка для Алисы
      * const alisaBot = new Bot(T_ALISA, MyController);
@@ -649,12 +587,24 @@ export class Bot<
     }
 
     /**
-     * Явно устанавливает тип платформы для всего приложения. Стоит использовать в крайнем случае
-     * @param {TAppType | 'auto'} appType - Тип платформы или 'auto' для автоматического определения
+     * Жёстко задаёт платформу для всех запросов приложения.
+     *
+     * По умолчанию — `'auto'`: платформа определяется по полям запроса.
+     * Явное значение отключает автоопределение: все запросы пойдут в адаптер этой
+     * платформы, остальные адаптеры перестанут выбираться. Используйте, если
+     * приложение обслуживает одну платформу; её адаптер должен быть подключён,
+     * иначе `run()` завершится ошибкой определения платформы.
+     *
+     * @param {TAppType | 'auto'} appType Тип платформы или `'auto'` для автоматического
+     *   определения
      *
      * @example
      * ```ts
+     * import { Bot } from 'umbot';
+     * import { AlisaAdapter } from 'umbot/plugins';
+     *
      * const bot = new Bot();
+     * bot.use(new AlisaAdapter());
      * bot.appType = 'alisa'; // все запросы обрабатываются адаптером Алисы
      * ```
      */
@@ -677,11 +627,16 @@ export class Bot<
     }
 
     /**
-     * Задает режим работы с регулярными выражениями.
-     * При значении auto, регулярные выражения будут группироваться в группу, благодаря чему уменьшается время обработки. Логика начинает отрабатывать после того, как добавили более 300 команд с регулярными выражениями.
-     * При значении no-group, группировка регулярных выражений производиться не будет, из-за чего каждое регулярное выражение будет обрабатываться отдельно. Указывать данное значение стоит в том случае, если вы получаете сильную деградацию при обработке групп.
-     * При значении group, все регулярные выражения будут добавляться в группу. Перед использованием данного значения, перепроверьте производительность, так как при группировке определенных регулярных выражений, производительность может быть ниже.
-     * @param {TCommandGroupMode} mode - Определяет режим работы с регулярными выражениями.
+     * Режим группировки регулярных выражений.
+     *
+     * - `auto` — включить группировку после 300 команд с RegExp: обычно это
+     *   ускоряет поиск.
+     * - `no-group` — не группировать: каждая RegExp проверяется отдельно.
+     *   Используйте, если группировка заметно замедляет обработку.
+     * - `group` — группировать всегда. Сначала проверьте производительность:
+     *   на части шаблонов группа может работать медленнее.
+     *
+     * @param {TCommandGroupMode} mode Режим работы с регулярными выражениями
      * @returns {this} Текущий экземпляр Bot для цепочки вызовов
      *
      * @example
@@ -755,13 +710,28 @@ export class Bot<
     }
 
     /**
-     * Позволяет установить свою реализацию для логирования
-     * @param {ILogger | null} logger - Экземпляр логгера или null для отключения
+     * Заменяет встроенное логирование своим.
+     *
+     * `null` не отключает логирование: кастомный логгер снимается, и снова работает
+     * встроенный (консоль и файлы в `logs/`). Методы `error`/`warn`/`metric` получают
+     * секреты уже замаскированными; маскировку можно отключить только явно
+     * (`maskSecrets: false`). Метод `log` маскировку не выполняет — не передавайте
+     * в него токены и пароли.
+     *
+     * @param {ILogger | null} logger Экземпляр логгера или `null`, чтобы вернуться
+     *   ко встроенному логированию
      * @returns {this} Текущий экземпляр Bot для цепочки вызовов
      *
      * @example
      * ```ts
-     * bot.setLogger({ error: (msg, meta) => console.error(msg, meta) });
+     * import { Bot, type ILogger } from 'umbot';
+     *
+     * const bot = new Bot();
+     * const logger: ILogger = {
+     *     error: (msg, meta) => console.error(msg, meta),
+     *     warn: (msg, meta) => console.warn(msg, meta),
+     * };
+     * bot.setLogger(logger);
      * ```
      */
     public setLogger(logger: ILogger | null): this {
@@ -781,6 +751,8 @@ export class Bot<
      * @param {string} commandName - Уникальное имя команды (например, `'greeting'`). Используется для логирования и отладки.
      * @param {TSlots} slots - Массив шаблонов для сопоставления:
      *   - Если элемент — строка → ищется как подстрока (`text.includes(...)`).
+     *     Для обычной команды сравнение идёт с `userCommand` в нижнем регистре: слот с заглавными буквами
+     *     не сработает — при регистрации выводится предупреждение.
      *   - Если элемент — RegExp → проверяется как регулярное выражение (`.test(text)`).
      *   - При `isPattern = true` строковые слоты компилируются в одно объединённое
      *     регулярное выражение с флагом `ium`.
@@ -793,7 +765,7 @@ export class Bot<
      *
      *   Поддерживает `async`.
      * @param {boolean} isPattern - Если `true` и в `slots` **нет RegExp**, все строки преобразуются в регулярные выражения.
-     *                   ⚠️ Используйте с осторожностью: возможен ReDoS. Все RegExp проверяются на уязвимости.
+     *                   Используйте с осторожностью: возможен ReDoS. Все RegExp проверяются на уязвимости.
      *
      * @example
      * Простая текстовая команда:
@@ -908,7 +880,7 @@ export class Bot<
     /**
      * Удаляет **все** зарегистрированные команды
      *
-     * > ⚠️ Это **глобальная операция**: все сценарии станут недоступны.
+     * > Это **глобальная операция**: все сценарии станут недоступны.
      * > Используйте с осторожностью (например, при перезагрузке логики приложения).
      *
      * @returns {this} Текущий экземпляр Bot для цепочки вызовов
@@ -1185,7 +1157,7 @@ export class Bot<
      * После вызова `ctx.thisIntentName = 'myStep'` в команде или другом шаге,
      * следующее сообщение пользователя будет обработано этим обработчиком.
      *
-     * > 💡 Обработчик получает полный `BotController`, как и в командах:
+     * > Обработчик получает полный `BotController`, как и в командах:
      * > доступны `this.text`, `this.userData`, `this.buttons` и т.д.
      *
      * @param stepName — Уникальное имя шага (например, `'enter_email'`).
@@ -1260,8 +1232,9 @@ export class Bot<
      * - имена шагов — `__form_<formName>_<idx>`
      * - ключи `userData` — `__formdata_<formName>` (ответы) и `__formctx_<formName>` (контекст)
      *
-     * Не создавайте свои команды, шаги или поля `userData` с такими префиксами —
-     * они будут перезаписаны или удалены при `removeForm`.
+     * Не создавайте свои команды, шаги или поля `userData` с такими префиксами: шаги
+     * формы удаляются при `removeForm`, а её ключи в `userData` перезаписываются при
+     * повторном запуске и очищаются значением `null` после завершения.
      *
      * @param formName — Уникальное имя формы. Используется как префикс для шагов
      *   и для ключа `__formdata_<formName>` в `userData`. Рекомендуется формат
@@ -1386,7 +1359,7 @@ export class Bot<
      * форма живёт на шагах, и `startForm` после очистки честно вернёт `false`, а не задаст
      * вопрос, на который некому ответить.
      *
-     * > ⚠️ Это **глобальная операция**: все сценарии станут недоступны.
+     * > Это **глобальная операция**: все сценарии станут недоступны.
      * > Используйте с осторожностью (например, при перезагрузке логики приложения).
      *
      * @returns {this} Текущий экземпляр `Bot`.
@@ -1409,7 +1382,7 @@ export class Bot<
      * запущенные промисы дожидается {@link Bot.close}. Ошибка `destroy()` логируется,
      * но не прерывает очистку остальных плагинов.
      *
-     * > ⚠️ Это **глобальная операция**: все адаптеры, middleware и хуки `onTurn` станут недоступны.
+     * > Это **глобальная операция**: все адаптеры, middleware и хуки `onTurn` станут недоступны.
      * > Команды и шаги при этом **не удаляются** — для их очистки используйте `clearCommands()` / `clearSteps()`.
      *
      * @returns {this} Текущий экземпляр `Bot`.
@@ -1481,7 +1454,7 @@ export class Bot<
      * - 'prod': минимальные логи, производительность, НО небезопасные RegExp всё равно регистрируются
      * - 'strict_prod': строгая проверка безопасности — любая RegExp с потенциальным ReDoS отклоняется с ошибкой
      *
-     * ⚠️ ВАЖНО: В продакшене всегда используйте 'strict_prod' для защиты от атак через регулярные выражения.
+     * В продакшене используйте `'strict_prod'`: он отклоняет RegExp с ReDoS.
      * Выражения проверяются в момент регистрации (addCommand, setPlatformParams), поэтому вызывайте
      * метод до регистрации команд и параметров: уже зарегистрированное повторно не проверяется.
      * Без вызова режим — `strict_prod` при `NODE_ENV=production`, иначе `dev`.
@@ -1561,7 +1534,7 @@ export class Bot<
      * Задаёт **инфраструктурную конфигурацию** приложения: подключение к БД, загрузку `.env`, и другие
      * настройки, связанные с окружением выполнения (а не с бизнес-логикой приложения).
      *
-     * > 🔒 **Безопасность**: никогда не храните секреты (пароли, токены, API-ключи) прямо в коде.
+     * > **Безопасность:** никогда не храните секреты (пароли, токены, API-ключи) прямо в коде.
      * > Всегда используйте `.env`-файлы или переменные окружения.
      *
      * @param {Partial<IAppConfig>} config - Конфигурация приложения
@@ -1601,8 +1574,9 @@ export class Bot<
      *
      * По умолчанию обе реализации живут в памяти процесса. Для нескольких
      * реплик или serverless подключите внешние `IDeliveryDedup`/`ITurnQueue`
-     * (Redis, БД, общий сервис). Готовых реализаций в пакете нет — контракт
-     * описан в документации, реализации делаются отдельными проектами.
+     * (Redis, БД, общий сервис). Готовые реализации — отдельные официальные
+     * пакеты `umbot-redis-coordination` и `umbot-db-coordination`; здесь
+     * только контракт и требования к провайдеру.
      *
      * Вызывайте до первого запроса: после начала работы провайдеры не меняются,
      * иначе потеряются ожидающие задачи и соединения. Аргумент целиком или
@@ -1615,6 +1589,8 @@ export class Bot<
      *
      * @example
      * ```ts
+     * import type { Bot, IDeliveryDedup, ITurnQueue } from 'umbot';
+     *
      * declare const bot: Bot;
      * declare const deliveryDedup: IDeliveryDedup;
      * declare const turnQueue: ITurnQueue;
@@ -1645,28 +1621,31 @@ export class Bot<
     }
 
     /**
-     * Возвращает контекст приложения — центральный объект для расширенной настройки фреймворка.
+     * Возвращает контекст приложения — объект для расширенной настройки фреймворка.
      *
-     * **Когда использовать:**
-     * - Замена HTTP-клиента: `bot.getAppContext().httpClient = customFetch`
-     * - Доступ к зарегистрированным адаптерам: `bot.getAppContext().platforms`
-     * - Настройка метрик и логирования
-     *
-     * **Пример:**
-     * ```ts
-     * // Добавление таймаутов к запросам
-     * const customFetch: THttpClient = async (url, init) => {
-     *   const controller = new AbortController();
-     *   const timeout = setTimeout(() => controller.abort(), 5000);
-     *   return fetch(url, { ...init, signal: controller.signal });
-     * };
-     *
-     * bot.getAppContext().httpClient = customFetch;
-     * ```
-     *
-     * ⚠️ Важно: Не модифицируйте внутренние поля контекста напрямую (например, commands, steps). Используйте публичные методы addCommand(), addStep().
+     * Через него можно заменить HTTP-клиент (`httpClient`), получить подключённые
+     * адаптеры (`platforms`), настроить логирование и метрики. Внутренние реестры
+     * (`command`, `steps` и т.п.) меняйте только публичными методами
+     * {@link Bot.addCommand}, {@link Bot.addStep} и {@link Bot.addForm}: прямая запись
+     * обходит индексы поиска и проверку ReDoS.
      *
      * @returns {AppContext} Контекст приложения
+     *
+     * @example
+     * ```ts
+     * import { Bot } from 'umbot';
+     *
+     * const bot = new Bot();
+     * const context = bot.getAppContext();
+     *
+     * // Свой тайм-аут клиента: входящий signal сохраняем, иначе отмена
+     * // stopPolling()/close() не прервёт запрос.
+     * context.httpClient = async (input, init) => {
+     *     const timeout = AbortSignal.timeout(5000);
+     *     const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+     *     return fetch(input, { ...init, signal });
+     * };
+     * ```
      */
     public getAppContext(): AppContext {
         return this.#appContext;
@@ -1717,7 +1696,7 @@ export class Bot<
      * - модифицировать ответ глобально (например, добавить рекламу, кнопку "Оценить");
      * - применить кросс-функциональные правила (rate limiting, мутации текста и т.д.);
      *
-     * > 💡 **Рекомендация**: основную бизнес-логику размещайте в командах (`addCommand`) и шагах (`addStep`),
+     * > **Рекомендация:** основную бизнес-логику размещайте в командах (`addCommand`) и шагах (`addStep`),
      * > а в `action()` — только **сквозную** логику, которую не хочется дублировать.
      *
      * Стандартные интенты `welcome`, `help` и fallback-команда обрабатываются фреймворком автоматически
@@ -1775,24 +1754,31 @@ export class Bot<
     }
 
     /**
-     * Устанавливает контент запроса.
-     * Задаёт входящие данные запроса, которые обработает {@link run}.
-     * Не рекомендуется использовать напрямую, использовать только в крайнем случае, либо для тестов
+     * Сохраняет содержимое запроса для следующего вызова {@link run} без явного `content`.
      *
-     * @param {TBotContent} content - Контент запроса
+     * Нужен для консольных тестов (BotTest) и сценариев, где payload платформы готовится
+     * заранее. Явный второй аргумент `run()` приоритетнее сохранённого значения.
+     * Строка должна быть валидным JSON платформы: обычный текст вроде `'Привет!'` разбор
+     * не пройдёт, и `run()` завершится `BotBadRequestError`.
+     *
+     * @param content Содержимое запроса: JSON-строка или распарсенный объект
      *
      * @example
      * ```ts
-     * // Установка текстового сообщения
-     * bot.setContent('Привет!');
+     * import { Bot } from 'umbot';
      *
-     * // Установка JSON-данных
-     * bot.setContent({
-     *   request: {
-     *     command: 'привет',
-     *     original_utterance: 'Привет, мир!'
-     *   }
-     * });
+     * const bot = new Bot();
+     * // Структура объекта должна совпадать с payload выбранной платформы.
+     * const payload = {
+     *   request: { command: 'привет', original_utterance: 'Привет, мир!' },
+     *   session: { message_id: 1, user_id: 'u1' },
+     *   version: '1.0',
+     * };
+     *
+     * bot.setContent(payload);
+     *
+     * // Или исходная JSON-строка, как её присылает транспорт
+     * bot.setContent(JSON.stringify(payload));
      * ```
      */
     public setContent(content: TBotContent): void {
@@ -1846,7 +1832,7 @@ export class Bot<
     /**
      * Обогащает `controller.nlu` данными плагина.
      *
-     * Синхронный провайдер применяется сразу — прежний путь без промисов.
+     * Синхронный провайдер применяется сразу, без создания промиса.
      * Асинхронный ожидается с пределом `nluTimeoutMs`; по таймауту отменяется
      * через `context.signal`. Ошибка или таймаут не меняют платформенный NLU
      * и не прерывают запрос: платформа получит обычный ответ.
@@ -1893,7 +1879,7 @@ export class Bot<
      * Дожидается асинхронного NLU-провайдера с таймаутом.
      *
      * Промис всегда выполняется: ошибка и таймаут логируются, платформенный NLU
-     * остаётся прежним. Поздний ответ провайдера после таймаута игнорируется,
+     * не меняется. Поздний ответ провайдера после таймаута игнорируется,
      * его промис получает обработчик отказа — unhandled rejection не возникает.
      *
      * @param botController Контроллер запроса
@@ -2665,8 +2651,7 @@ export class Bot<
      * Запуск запроса с диагностикой: тонкая обёртка над {@link #runAppCore}.
      *
      * `finish` вызывается из ядра после ответа адаптера, но до освобождения
-     * очереди и счётчика close(), поэтому порядок завершения диагностики
-     * совпадает с прежним. `detach` выполняется после завершения ядра.
+     * очереди и счётчика close(); `detach` выполняется после завершения ядра.
      *
      * @param diagnostics Включённая диагностика запроса
      * @param botController Контроллер с бизнес-логикой приложения
@@ -2841,7 +2826,7 @@ export class Bot<
      * бот, не использующий userData, не занимает память под каждого пользователя.
      *
      * @param storage Хранилище сессий платформы текущего запроса
-     * @param key Ключ сессии — id пользователя
+     * @param key Ключ разговорной сессии (userId или userId_chatId[_threadId])
      * @param data Данные пользователя после обработки запроса
      */
     #saveMemorySession(
@@ -3356,8 +3341,10 @@ export class Bot<
     }
 
     /**
-     * Получение контроллера приложения
-     * Не использовать!
+     * Контроллер, созданный для последнего запроса. Внутренний API для тестов ядра.
+     *
+     * В прикладном коде не используйте: контроллер доступен в `action()` и middleware.
+     * Метод помечен `@internal` и не входит в публичные декларации пакета.
      * @internal
      */
     public getBotController(): BotController<TUserData, TPlatformState> | null {
@@ -3366,27 +3353,44 @@ export class Bot<
 
     /**
      * Выполняет непосредственную обработку входящего запроса от платформы.
-     * Этот метод **не запускает HTTP-сервер** и **не обрабатывает HTTP-запросы напрямую** —
-     * он принимает уже распарсенные данные и возвращает результат обработки.
+     * Метод не запускает HTTP-сервер и не читает сокеты: он принимает уже готовый
+     * payload платформы (объект или JSON-строку) и возвращает результат обработки.
      *
-     * Обычно вызывается **внутри {@link webhookHandle}**, но может использоваться напрямую,
-     * если вы реализуете собственный обработчик запросов, тестируете логику приложения
-     * или запускаете его вне HTTP-контекста (например, из консоли или очереди сообщений).
+     * Обычно вызывается внутри {@link webhookHandle}; напрямую полезен для собственного
+     * транспорта, очередей и тестов. Если `content` не передан, берётся значение
+     * {@link Bot.setContent}; явный аргумент всегда приоритетнее сохранённого.
      *
-     * @param {TAppType | null} [appType] - Тип приложения. Если не указан, будет определен автоматически в зависимости от запроса.
-     * @param {string | object | null} [content] - Входные данные для обработки (например, текст сообщения или объект запроса).
-     * @param {TBotAuth} [auth] - Авторизационный токен
-     * @param {string} [clientIp] - IP-адрес клиента. Заполняется автоматически при обработке
-     * запроса через {@link webhookHandle}; в {@link webhookEvent} передаётся явно параметром. Доступен middleware
-     * (например, `ipFilter`) через `controller.platformOptions.clientIp`.
+     * @param {TAppType | null} [appType] Платформа запроса. `null` — определить по
+     *   зарегистрированным адаптерам; для неизвестной платформы метод завершится ошибкой
+     * @param {string | object | null} [content] Payload платформы: распарсенный объект или
+     *   JSON-строка. Обычный текст не принимается — строка обязана быть валидным JSON,
+     *   иначе `run()` бросит `BotBadRequestError`
+     * @param {TBotAuth} [auth] Авторизационный токен
+     * @param {string} [clientIp] IP-адрес клиента. Заполняется автоматически при обработке
+     *   через {@link webhookHandle}; в {@link webhookEvent} передаётся явно. Доступен middleware
+     *   (например, `ipFilter`) через `controller.platformOptions.clientIp`
      * @returns {Promise<TRunResult>} Результат обработки запроса
-     * @throws {Error} Если не удаётся определить платформу или отсутствуют данные для обработки.
+     * @throws {BotBadRequestError} Если payload пуст, не является JSON-объектом или
+     *   платформу не удалось определить
      *
      * @example
      * ```ts
-     * // Обработка запроса
-     * const result = await bot.run();
-     * console.log(result);
+     * import { Bot } from 'umbot';
+     * import { T_ALISA } from 'umbot/plugins';
+     *
+     * declare const bot: Bot;
+     * declare const rawBody: string;
+     *
+     * // Разобранный payload Алисы (структура зависит от платформы)
+     * const result = await bot.run(T_ALISA, {
+     *     meta: { client_id: 'c', locale: 'ru-RU' },
+     *     request: { command: 'привет', original_utterance: 'Привет' },
+     *     session: { message_id: 1, session_id: 's', skill_id: 'sk', user_id: 'u1', new: true },
+     *     version: '1.0',
+     * });
+     *
+     * // Исходная JSON-строка, например из очереди или serverless-события
+     * const fromQueue = await bot.run(T_ALISA, rawBody);
      * ```
      */
     public run(
@@ -3405,7 +3409,7 @@ export class Bot<
             );
         }
         // Не async: собственный async-кадр run() стоил аллокаций на каждом запросе.
-        // Контракт прежний — ошибка всегда приходит отклонённым промисом.
+        // Ошибка всегда приходит отклонённым промисом.
         try {
             return this.#runRequest(appType, content, auth, clientIp);
         } catch (e) {
@@ -3773,65 +3777,71 @@ export class Bot<
     }
 
     /**
-     * Обрабатывает входящий webhook-запрос от поддерживаемой платформы (Telegram, VK, Алиса и др.).
-     * Метод автоматически распознаёт платформу по заголовкам или телу запроса и делегирует обработку
-     * соответствующему адаптеру. Ответ отправляется автоматически через переданный объект `res`.
+     * Обрабатывает входящий webhook-запрос от поддерживаемой платформы (Telegram, VK,
+     * Алиса и др.): определяет платформу по заголовкам или телу, передаёт запрос адаптеру
+     * и отправляет ответ через `res`.
      *
-     * @param req - Объект входящего запроса (IncomingMessage или совместимый)
-     * @param res - Объект ответа (ServerResponse или совместимый)
-     * @param responseCb - Callback, для пользовательской обработки ответа пользователю. Стоит использовать в том случае, если есть необходимость переопределить стандартный ответ фреймворка.
-     * Если передан, ВЫ ДОЛЖНЫ вызвать res.end() самостоятельно.
-     * Без колбэка фреймворк автоматически завершит ответ через res.end().
+     * @param req Объект входящего запроса (`IncomingMessage` или совместимый)
+     * @param res Объект ответа (`ServerResponse` или совместимый)
+     * @param responseCb Пользовательская отправка ответа. Если передан, callback обязан
+     *   завершить ответ сам (`res.end()`); без callback это делает фреймворк.
      *
      * @example
      * ```ts
-     * // Использование с Express
-     * // Важно: НЕ подключайте express.json() перед обработчиком —
-     * // webhookHandle сам читает тело запроса, а парсер съест стрим.
+     * // Express: не подключайте express.json() — webhookHandle сам читает поток.
+     * // Пакет express устанавливается отдельно: npm install express.
      * import express from 'express';
+     * import { Bot } from 'umbot';
+     *
+     * const bot = new Bot();
      * const app = express();
-     *
-     * const bot = new Bot();
-     *
      * app.post('/webhook', (req, res) => bot.webhookHandle(req, res));
+     * app.listen(3000);
      * ```
-     * @example
-     * // Использование с встроенным HTTP-сервером Node.js
-     * import { createServer } from 'http';
      *
-     * const bot = new Bot();
-     * const server = createServer((req, res) => {
-     *   if (req.method === 'POST' && req.url === '/webhook') {
-     *     bot.webhookHandle(req, res);
-     *   } else {
-     *     res.statusCode = 404;
-     *     res.end();
-     *   }
-     * });
-     * server.listen(3000);
      * @example
      * ```ts
-     * // Пример с переопределением ответа
-     * import { createServer } from 'http';
+     * // Встроенный http-сервер Node.js
+     * import { createServer } from 'node:http';
+     * import { Bot } from 'umbot';
      *
      * const bot = new Bot();
      * const server = createServer((req, res) => {
-     *   if (req.method === 'POST' && req.url === '/webhook') {
-     *     // В случае если вернулся статус отличный от 200, вернет содержимое какой-то страницы.
-     *     bot.webhookHandle(req, res, (_reg: IncomingMessage, _res: ServerResponse, state: IBotResponseState) => {
-     *          if (state.statusCode === 200) {
-     *              return state.defaultSend(_res, state);
-     *          }
-     *          _res.statusCode = 200;
-     *          _res.end('Страница с ошибкой'); // Какое-то содержимое страницы
-     *     });
-     *   } else {
-     *     res.statusCode = 404;
-     *     res.end();
-     *   }
+     *     if (req.method === 'POST' && req.url === '/webhook') {
+     *         bot.webhookHandle(req, res);
+     *     } else {
+     *         res.statusCode = 404;
+     *         res.end();
+     *     }
      * });
      * server.listen(3000);
+     * ```
      *
+     * @example
+     * ```ts
+     * // Свой ответ: responseCb сам завершает res.
+     * import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+     * import { Bot, type IBotResponseState } from 'umbot';
+     *
+     * const bot = new Bot();
+     * createServer((req, res) => {
+     *     if (req.method !== 'POST' || req.url !== '/webhook') {
+     *         res.statusCode = 404;
+     *         res.end();
+     *         return;
+     *     }
+     *     bot.webhookHandle(
+     *         req,
+     *         res,
+     *         (_req: IncomingMessage, response: ServerResponse, state: IBotResponseState) => {
+     *             if (state.statusCode === 200) {
+     *                 return state.defaultSend(response, state);
+     *             }
+     *             response.statusCode = 200;
+     *             response.end('Страница с ошибкой');
+     *         },
+     *     );
+     * }).listen(3000);
      * ```
      */
     public webhookHandle(
@@ -3863,18 +3873,28 @@ export class Bot<
      *        Регистр имён не важен: они приводятся к нижнему регистру (serverless-платформы
      *        передают заголовки как `X-Telegram-Bot-Api-Secret-Token`).
      * @param {string} [clientIp] - IP-адрес клиента (опционально, для middleware и логирования).
-     * @param {IWebhookEventOptions} [options] - HTTP-метод и URL исходного запроса. Передача объекта
-     *        включает ingress-путь (`handleIngress`): form-urlencoded, GET-challenge, подпись по байтам.
-     *        Без опций тело разбирается как JSON.
+     * @param {IWebhookEventOptions} [options] - HTTP-метод и URL исходного запроса. Нужны для GET-challenge
+     *        и платформ, которые различают маршруты по URL. Для POST ingress (`handleIngress`) включается
+     *        автоматически, если его реализует хотя бы один адаптер: без опций запрос получает URL `/`.
+     *        Без `options`, если платформа распознана и её адаптер реализует `handleIngress`,
+     *        но ingress не принял запрос с URL `/`, вызов завершается ошибкой 500 — тихого
+     *        перехода в JSON-путь без проверки подписи нет. С переданными `options`
+     *        непринятый ingress запрос уходит в JSON-путь.
      * @returns {Promise<IWebhookEventResult>} Объект с HTTP-статусом, телом и заголовками ответа
      *          (заголовки задаёт ingress-хук, например для challenge).
      *
      * @remarks
      * Ранний ack, batch и `splitDelivery` в `webhookEvent` не выполняются: после возврата ответа
      * serverless-процесс может быть заморожен. Эти возможности доступны через {@link webhookHandle}.
+     * Передавайте тело строкой или `Buffer`: подпись ingress считается по исходным байтам, а
+     * `JSON.stringify` разобранного объекта может дать другие байты.
      *
      * @example
      * ```ts
+     * import { Bot } from 'umbot';
+     *
+     * declare const bot: Bot;
+     *
      * // Обработчик Yandex Cloud Function
      * export const handler = async (event: Record<string, unknown>) => {
      *     const requestContext = event.requestContext as { identity?: { sourceIp?: string } } | undefined;
@@ -3907,6 +3927,9 @@ export class Bot<
     /**
      * Запускает встроенный HTTP-сервер на указанном хосте и порте для приёма webhook-запросов
      * от поддерживаемых платформ. Сервер использует нативный `http.createServer`.
+     * Кроме вебхуков он отвечает на `GET /health`: `200` и JSON
+     * `{ "status": "ok", "timestamp": ... }` — маршрут подходит для балансировщика
+     * и Kubernetes-пробы. Повторный `start()` закрывает предыдущий сервер этого бота.
      *
      * Метод возвращает экземпляр `http.Server`, что позволяет, например, корректно
      * остановить сервер или добавить обработчики событий (`'listening'`, `'error'` и т.д.).
@@ -3916,14 +3939,15 @@ export class Bot<
      *
      * @see webhookHandle
      *
-     * @param {string} hostname - Имя хоста
-     * @param {number} port - Порт
-     * @param responseCb - Callback, для пользовательской обработки ответа пользователю. Стоит использовать в том случае, если есть необходимость переопределить стандартный ответ фреймворка.
+     * @param {string} [hostname='localhost'] Имя хоста
+     * @param {number} [port=3000] Порт
+     * @param responseCb Пользовательская отправка ответа; заменяет стандартный ответ фреймворка
      * @returns {Server} Экземпляр http.Server для управления сервером
      * @throws {Error} Если начат close(): для нового запуска нужен новый Bot.
      *
      * @example
      * ```ts
+     * // express устанавливается отдельно: npm install express.
      * import express from 'express';
      * import { Bot } from 'umbot';
      *
@@ -4123,8 +4147,9 @@ export class Bot<
     /**
      * Корректно завершает работу встроенного HTTP-сервера (если он был запущен через {@link start})
      * и long polling (если он был запущен через {@link startPolling}).
-     * Ожидает завершения всех текущих запросов, освобождает сетевые ресурсы и отменяет
-     * все активные асинхронные операции, связанные с жизненным циклом приложения.
+     * Приём новых запросов прекращается сразу; уже принятые запросы и доставки
+     * дожидаются завершения, после чего освобождаются сетевые ресурсы, плагины
+     * и соединение с БД.
      *
      * Порядок завершения:
      * 1. флаг закрытия устанавливается синхронно — новые внешние операции
@@ -4233,9 +4258,22 @@ export class Bot<
         }
     }
 
-    /** Подписывает на безопасные диагностические события; сбор включается конфигурацией.
-     * @param handler Обработчик, промис отслеживается до close(). @returns Отписка.
-     * @example `const off = bot.onDiagnostic(event => console.log(event.name));`
+    /**
+     * Подписывает на безопасные диагностические события.
+     *
+     * События приходят, только если диагностика включена конфигурацией:
+     * `bot.setAppConfig({ diagnostics: { enabled: true } })`. Подписка сама сбор
+     * не включает. Асинхронный обработчик учитывается в `close()`.
+     *
+     * @param handler Обработчик безопасного события
+     * @returns Идемпотентная функция отписки
+     *
+     * @example
+     * ```ts
+     * const off = bot.onDiagnostic((event) => console.log(event.name));
+     * // ...
+     * off();
+     * ```
      */
     public onDiagnostic(
         handler: (event: ISafeDiagnosticEvent) => void | Promise<void>,
@@ -4243,17 +4281,42 @@ export class Bot<
         return this.#appContext.ensureDiagnostics().subscribe(handler);
     }
 
-    /** Подписывает на ошибки, сохраняя стандартную обработку ответа.
-     * @param handler Доверенный обработчик; для внешних систем используйте safeError. @returns Отписка.
-     * @example `bot.onError(report => console.error(report.safeError));`
+    /**
+     * Подписывает на ошибки, не заменяя стандартную обработку ответа.
+     *
+     * Как и остальные диагностические подписки, работает при включённой диагностике
+     * (`diagnostics.enabled: true`). Отчёт содержит `safeError` — безопасное для
+     * внешних систем представление; оригинал ошибки доступен только доверенному коду.
+     *
+     * @param handler Обработчик отчёта об ошибке
+     * @returns Идемпотентная функция отписки
+     *
+     * @example
+     * ```ts
+     * const off = bot.onError((report) => console.error(report.safeError));
+     * // ...
+     * off();
+     * ```
      */
     public onError(handler: (report: IErrorReport) => void | Promise<void>): () => void {
         return this.#appContext.ensureDiagnostics().onError(handler);
     }
 
-    /** Подписывает на медленные запросы.
-     * @param handler Получатель времени и контекста. @returns Отписка.
-     * @example `bot.onSlowRequest(report => console.log(report.totalMs));`
+    /**
+     * Подписывает на запросы, превысившие порог длительности.
+     *
+     * Работает при включённой диагностике (`diagnostics.enabled: true`). Порог задаёт
+     * `diagnostics.slowRequestMs` (по умолчанию 2000 мс, `0` отключает).
+     *
+     * @param handler Получатель отчёта: время, стадии и контекст запроса
+     * @returns Идемпотентная функция отписки
+     *
+     * @example
+     * ```ts
+     * const off = bot.onSlowRequest((report) => console.log(report.totalMs));
+     * // ...
+     * off();
+     * ```
      */
     public onSlowRequest(handler: (report: ISlowReport) => void | Promise<void>): () => void {
         return this.#appContext.ensureDiagnostics().onSlow(handler);
@@ -4275,7 +4338,7 @@ export class Bot<
      *
      * Состав подписок фиксируется на входе turn: подписка/отписка во время
      * обработки применяется к следующим запросам, а начатый turn завершает
-     * стадии прежним набором.
+     * все стадии тем же набором.
      *
      * @param hooks Стадии turn; каждая необязательна
      * @returns Идемпотентная функция отписки
@@ -4330,11 +4393,11 @@ export class Bot<
      * Этот метод используется для активных рассылок — когда голосовой навык или чат-бот инициирует диалог первым (например, уведомление).
      * Метод делегирует отправку соответствующему адаптеру платформы.
      *
-     * Если платформа не поддерживает возможность начать диалог самостоятельно, то вернется false
+     * Если платформа не умеет начинать диалог сама, вернётся `false`.
      *
      * Метод адресует личный диалог: тему (`threadId`) контроллера текущего запроса он не наследует.
      * Отправка в конкретный чат или тему — {@link Bot.sendTo}.
-     * @param userId Ид пользователя, которому нужно отправить сообщение
+     * @param userId ID пользователя, которому нужно отправить сообщение
      * @param controllerOrText Текст, сообщение `{ text, tts?, buttons? }` ({@link ISendMessage}) или контроллер —
      *   для карточек, звуков и всего, что не умещается в сообщение
      * @param platform Платформа, на которую необходимо отправить запрос
@@ -4344,8 +4407,10 @@ export class Bot<
      *
      * @example
      * ```ts
+     * import { Bot } from 'umbot';
      * import { T_TELEGRAM } from 'umbot/plugins';
      *
+     * const bot = new Bot();
      * // Проактивное сообщение в Telegram (без входящего запроса)
      * const result = await bot.send('123456789', 'Привет! Это рассылка.', T_TELEGRAM);
      * if (result === false) {
@@ -4474,7 +4539,7 @@ export class Bot<
      * MAX edit — у адаптеров, реализовавших capability `editMessage`). Адрес берётся из
      * {@link IMessageRef}, новое содержимое — из сообщения или контроллера.
      *
-     * Неподдерживающая платформа получает исключение {@link BotUnsupportedError} —
+     * Неподдерживающая платформа получает исключение `BotUnsupportedError` —
      * молчаливого успеха нет. `null` возвращается, когда платформа попыталась, но не смогла
      * (отказ API, сеть) — попытка и отказ записываются в лог.
      *
@@ -4503,7 +4568,7 @@ export class Bot<
      * Удаляет ранее доставленное сообщение (Telegram `deleteMessage`, VK `messages.delete`,
      * MAX delete — у адаптеров, реализовавших capability `deleteMessage`).
      *
-     * Неподдерживающая платформа получает исключение {@link BotUnsupportedError}.
+     * Неподдерживающая платформа получает исключение `BotUnsupportedError`.
      *
      * @param ref Ссылка на сообщение
      * @returns `true`, если платформа подтвердила удаление; `false` — сообщение уже
@@ -4532,7 +4597,7 @@ export class Bot<
      * адреса), чат и тред остаются контекстом канала, в котором сообщение видно
      * только ему.
      *
-     * Платформа без capability получает исключение {@link BotUnsupportedError}:
+     * Платформа без capability получает исключение `BotUnsupportedError`:
      * скрытый ответ сознательно НЕ заменяется публичным сообщением — молчаливая
      * деградация видимости была бы утечкой. Если публичная отправка допустима,
      * вызовите {@link Bot.sendTo} сами.
