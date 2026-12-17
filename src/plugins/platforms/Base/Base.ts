@@ -95,14 +95,16 @@ export abstract class BasePlatform<TQuery = unknown>
     implements IPlatformAdapter<TQuery>
 {
     /**
-     * Порог предупреждения в миллисекундах: при его превышении в лог записывается warning
+     * Порог предупреждения в миллисекундах (по умолчанию 2500): при его превышении в лог записывается warning
      */
-    protected WARNING_TIME_REQUEST = 2000;
+    protected WARNING_TIME_REQUEST = 2500;
     /**
      * Максимальное время обработки запроса в миллисекундах: при его превышении в лог
-     * записывается ошибка (ответ платформе при этом не модифицируется)
+     * записывается ошибка (ответ платформе при этом не модифицируется). Порог 3,9 с
+     * оставляет запас на сеть до ответа голосовых платформ (Алиса ждёт 4,5 с, Маруся — 5 с,
+     * SmartApp — 7 с)
      */
-    protected MAX_TIME_REQUEST = 2900;
+    protected MAX_TIME_REQUEST = 3900;
 
     /**
      * Токен из конструктора адаптера (`new MyAdapter(token)`). Во время работы берите токен из
@@ -172,7 +174,9 @@ export abstract class BasePlatform<TQuery = unknown>
      */
     platformName: string = 'unknown';
     /**
-     * Голосовая ли платформа (TTS-ответ в теле HTTP). Чат-платформы переопределяют на false.
+     * Голосовая ли платформа (TTS-ответ в теле HTTP). Единственный источник
+     * классификации: ядро и наборы botPlatforms/voicePlatforms читают это поле
+     * экземпляра. Чат-платформы переопределяют на false.
      */
     isVoice = true;
 
@@ -799,8 +803,8 @@ export abstract class BasePlatform<TQuery = unknown>
      * При превышении допустимого времени обработки запроса логирует информацию.
      * Вызывается вручную в конце `getContent()` голосовых адаптеров (Alisa, Marusia, SmartApp);
      * адаптеры чат-платформ его не вызывают.
-     * - `>= WARNING_TIME_REQUEST` (по умолчанию 2000 мс) — warning в лог.
-     * - `>= MAX_TIME_REQUEST` (по умолчанию 2900 мс) — текст ошибки пишется
+     * - `>= WARNING_TIME_REQUEST` (по умолчанию 2500 мс) — warning в лог.
+     * - `>= MAX_TIME_REQUEST` (по умолчанию 3900 мс) — текст ошибки пишется
      *   в controller.platformOptions.error (не в лог).
      *
      * Пороги вынесены в `protected` поля — при необходимости переопределите в потомке.
@@ -887,6 +891,8 @@ export abstract class BasePlatform<TQuery = unknown>
 
     /**
      * Метод-флаг: указывает, что платформа голосовая (например, Алиса, Маруся).
+     * @deprecated Совместимый legacy-шим для старого кода. Наборы botPlatforms/voicePlatforms
+     * и ядро классифицируют адаптер по экземплярному полю {@link isVoice}; переопределяйте поле.
      */
     static isVoice(): boolean {
         return true;

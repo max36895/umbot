@@ -473,4 +473,19 @@ describe('MaxRequest', () => {
         expect(result).toBeNull();
         expect(global.fetch).not.toHaveBeenCalled();
     });
+
+    it('getPlatformError отдаёт retryAfterMs из 429', async () => {
+        (global.fetch as jest.Mock).mockResolvedValueOnce(
+            new Response('{"code":"too_many_requests"}', {
+                status: 429,
+                headers: { 'retry-after': '30' },
+            }),
+        );
+
+        expect(await max.call('messages')).toBeNull();
+        const error = max.getPlatformError();
+
+        expect(error?.kind).toBe('rate_limit');
+        expect(error?.retryAfterMs).toBe(30_000);
+    });
 });

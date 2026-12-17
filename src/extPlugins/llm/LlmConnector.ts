@@ -7,9 +7,12 @@
  * @group Дополнительные плагины
  */
 import type { Bot } from '../../core/Bot';
+import type { AppContext } from '../../core/AppContext';
 import type { BotController } from '../../controller';
 import type { IPluginFn } from '../../core/interfaces/IBot';
 import { BotPlatformError } from '../../core/utils/errors';
+import { MemorySessionStorage } from '../../core/utils/MemorySessionStorage';
+import { formatSessionKey } from '../../core/utils/sessionKey';
 import { createPlugin } from '../../core/plugin';
 import type { IMessageHistory } from '../messageHistory/types';
 import {
@@ -36,6 +39,8 @@ const DEFAULT_RETRY_ATTEMPTS = 2;
 const DEFAULT_RETRY_BASE_DELAY_MS = 500;
 const DEFAULT_RETRY_MAX_DELAY_MS = 8000;
 const DEFAULT_TYPING_INTERVAL_MS = 4000;
+const BUDGET_MAX_CONVERSATIONS = 10_000;
+const BUDGET_CONVERSATION_TTL_MS = 24 * 60 * 60 * 1000;
 
 /** Нормализованные настройки коннектора. */
 interface IResolvedLlmOptions {
@@ -57,6 +62,11 @@ interface IResolvedLlmOptions {
     readonly typing: boolean;
     readonly typingIntervalMs: number;
     readonly recordToolMessages: boolean;
+    readonly preLlmGuard: ILlmConnectorOptions['preLlmGuard'];
+    readonly toolsAllow: ILlmConnectorOptions['toolsAllow'];
+    readonly maxTokensPerTurn: number | null;
+    readonly maxTokensPerConversation: number | null;
+    readonly budgetWarning: string | null;
 }
 
 /** Дедлайн одного reply. */
@@ -375,12 +385,85 @@ function toLlmError(error: unknown, info: IRetryInfo): LlmError {
 }
 
 /**
+ * Приблизительная оценка токенов по сериализованному значению: `Math.ceil(длина / 4)`.
+ * Используется, когда провайдер не вернул `usage`.
+ * @param value Сообщения, описания инструментов или ответ модели
+ * @returns Приблизительное число токенов
+ */
+function estimateTokens(value: unknown): number {
+    let text = '';
+    try {
+        text = JSON.stringify(value) ?? '';
+    } catch {
+        // Несериализуемое значение не отправится провайдеру; оценка 0 не раздувает бюджет.
+    }
+    return Math.ceil(text.length / 4);
+}
+
+/**
+ * Разбирает лимит токенов: `undefined`/`0` — без лимита, положительное число — лимит,
+ * остальное — некорректное значение.
+ * @param value Значение опции
+ * @returns Лимит или признак некорректности
+ */
+function parseTokenLimit(value: unknown): { value: number | null; valid: boolean } {
+    if (value === undefined || value === 0) {
+        return { value: null, valid: true };
+    }
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+        return { value: null, valid: false };
+    }
+    const limit = Math.floor(value);
+    return limit > 0 ? { value: limit, valid: true } : { value: null, valid: false };
+}
+
+/**
+ * Нормализует `budget` и собирает одно предупреждение о некорректных значениях.
+ * @param budget Значение опции `budget`
+ * @returns Лимиты и предупреждение для лога
+ */
+function resolveBudget(budget: unknown): {
+    maxTokensPerTurn: number | null;
+    maxTokensPerConversation: number | null;
+    warning: string | null;
+} {
+    if (budget === undefined) {
+        return { maxTokensPerTurn: null, maxTokensPerConversation: null, warning: null };
+    }
+    if (budget === null || typeof budget !== 'object' || Array.isArray(budget)) {
+        return {
+            maxTokensPerTurn: null,
+            maxTokensPerConversation: null,
+            warning: 'LLM-коннектор: опция budget должна быть объектом — лимиты токенов отключены.',
+        };
+    }
+    const record = budget as Record<string, unknown>;
+    const invalid: string[] = [];
+    const turn = parseTokenLimit(record.maxTokensPerTurn);
+    if (!turn.valid) {
+        invalid.push('budget.maxTokensPerTurn');
+    }
+    const conversation = parseTokenLimit(record.maxTokensPerConversation);
+    if (!conversation.valid) {
+        invalid.push('budget.maxTokensPerConversation');
+    }
+    return {
+        maxTokensPerTurn: turn.value,
+        maxTokensPerConversation: conversation.value,
+        warning: invalid.length
+            ? `LLM-коннектор: некорректные значения (${invalid.join(', ')}) — соответствующие лимиты токенов отключены.`
+            : null,
+    };
+}
+
+/**
  * Нормализует настройки.
  * @param options Настройки фабрики
  * @returns Полные настройки
  */
 function resolveOptions(options: ILlmConnectorOptions): IResolvedLlmOptions {
     const retry = options.retry ?? {};
+    const budget = resolveBudget(options.budget);
     const numberOr = (value: number | undefined, fallback: number, min: number): number =>
         typeof value === 'number' && value >= min ? Math.floor(value) : fallback;
     return {
@@ -402,6 +485,11 @@ function resolveOptions(options: ILlmConnectorOptions): IResolvedLlmOptions {
         typing: options.typing !== false,
         typingIntervalMs: numberOr(options.typingIntervalMs, DEFAULT_TYPING_INTERVAL_MS, 1000),
         recordToolMessages: options.recordToolMessages === true,
+        preLlmGuard: options.preLlmGuard,
+        toolsAllow: options.toolsAllow,
+        maxTokensPerTurn: budget.maxTokensPerTurn,
+        maxTokensPerConversation: budget.maxTokensPerConversation,
+        budgetWarning: budget.warning,
     };
 }
 
@@ -411,16 +499,272 @@ function resolveOptions(options: ILlmConnectorOptions): IResolvedLlmOptions {
 class LlmConnector implements ILlmConnector {
     readonly plugin: IPluginFn;
     readonly #options: IResolvedLlmOptions;
+    readonly #budgetConversations = new MemorySessionStorage<number>({
+        maxSize: BUDGET_MAX_CONVERSATIONS,
+        ttl: BUDGET_CONVERSATION_TTL_MS,
+    });
     #bot: Bot | null = null;
+    #budgetWarned = false;
 
     /**
      * @param options Настройки коннектора
      */
     constructor(options: ILlmConnectorOptions) {
         this.#options = resolveOptions(options);
-        this.plugin = createPlugin((_appContext, bot) => {
+        this.plugin = createPlugin((appContext, bot) => {
             this.#bot = bot;
+            this.#warnBudgetOnce(appContext);
         });
+    }
+
+    /**
+     * Пишет одно предупреждение о некорректных опциях бюджета.
+     * @param appContext Контекст приложения
+     */
+    #warnBudgetOnce(appContext: AppContext): void {
+        if (this.#budgetWarned || !this.#options.budgetWarning) {
+            return;
+        }
+        this.#budgetWarned = true;
+        appContext.logWarn(this.#options.budgetWarning);
+    }
+
+    /**
+     * Гейт `preLlmGuard`: выполняется до истории, бюджета и запроса к провайдеру.
+     * @param controller Контроллер запроса
+     * @param deadline Дедлайн reply
+     * @returns Текст готового ответа или `null`, если нужно продолжить
+     */
+    async #runPreLlmGuard(controller: BotController, deadline: IDeadline): Promise<string | null> {
+        this.#throwIfAborted(deadline);
+        const guard = this.#options.preLlmGuard;
+        if (!guard) {
+            return null;
+        }
+        let result: boolean | string | null | undefined;
+        try {
+            result = await this.#raceDeadline(
+                Promise.resolve().then(() => guard(controller)),
+                deadline,
+            );
+        } catch (error) {
+            if (deadline.signal.aborted) {
+                throw this.#abortError(deadline);
+            }
+            throw new LlmError('Гейт preLlmGuard завершился ошибкой.', {
+                kind: 'input',
+                cause: error,
+            });
+        }
+        if (typeof result === 'string' && result.trim() !== '') {
+            return result;
+        }
+        if (result === false) {
+            throw new LlmError('Запрос отклонён гейтом preLlmGuard.', { kind: 'input' });
+        }
+        return null;
+    }
+
+    /**
+     * Разрешает имена инструментов из `toolsAllow` (статический список или функция).
+     * @param controller Контроллер запроса
+     * @param deadline Дедлайн reply
+     * @returns Множество имён или `null`, если опция не задана
+     */
+    async #resolveToolsAllow(
+        controller: BotController,
+        deadline: IDeadline,
+    ): Promise<ReadonlySet<string> | null> {
+        const allow = this.#options.toolsAllow;
+        if (allow === undefined) {
+            return null;
+        }
+        try {
+            let value: unknown;
+            if (typeof allow === 'function') {
+                this.#throwIfAborted(deadline);
+                value = await this.#raceDeadline(
+                    Promise.resolve().then(() => allow(controller)),
+                    deadline,
+                );
+            } else {
+                value = allow;
+            }
+            if (!Array.isArray(value)) {
+                throw new TypeError('toolsAllow должен быть массивом имён инструментов.');
+            }
+            const names = new Set<string>();
+            for (const name of value) {
+                if (typeof name === 'string') {
+                    names.add(name);
+                }
+            }
+            return names;
+        } catch (error) {
+            if (deadline.signal.aborted) {
+                throw this.#abortError(deadline);
+            }
+            throw new LlmError('Не удалось получить разрешённые инструменты toolsAllow.', {
+                kind: 'tool',
+                cause: error,
+            });
+        }
+    }
+
+    /**
+     * Ключ разговора для бюджета: платформа + ключ сессии ядра или `conversationKey`.
+     * @param controller Контроллер запроса
+     * @returns Ключ или `null`, если разговор не определяется
+     */
+    #conversationKey(controller: BotController): string | null {
+        const custom = controller.appContext?.appConfig?.conversationKey;
+        let base: string;
+        if (custom) {
+            base = custom(controller);
+        } else {
+            const userId = controller.userId;
+            if (userId === null || userId === undefined || userId === '') {
+                return null;
+            }
+            base = formatSessionKey(userId, controller.chatId, controller.threadId);
+        }
+        if (!base) {
+            return null;
+        }
+        const platform = controller.appType ?? '';
+        // NUL не встречается в идентификаторах и не даёт склеить разные платформы.
+        return platform ? platform + '\0' + base : base;
+    }
+
+    /**
+     * Потраченные токены разговора (с обновлением LRU/TTL).
+     * @param key Ключ разговора
+     * @returns Сумма токенов
+     */
+    #conversationSpent(key: string): number {
+        return this.#budgetConversations.touch(key) ?? 0;
+    }
+
+    /**
+     * Учитывает потраченные токены разговора.
+     * @param key Ключ разговора
+     * @param tokens Токены ответа
+     */
+    #addConversationTokens(key: string, tokens: number): void {
+        if (tokens <= 0) {
+            return;
+        }
+        this.#budgetConversations.set(key, this.#conversationSpent(key) + tokens);
+    }
+
+    /**
+     * Токены ответа: из `usage` провайдера или приблизительной оценкой.
+     * @param response Ответ модели
+     * @returns Число токенов
+     */
+    #tokensForResponse(response: ILlmResponse): number {
+        const usage = asRecord(response.usage);
+        const input = usage?.inputTokens;
+        const output = usage?.outputTokens;
+        const inputValid =
+            input === undefined ||
+            (typeof input === 'number' && Number.isFinite(input) && input >= 0);
+        const outputValid =
+            output === undefined ||
+            (typeof output === 'number' && Number.isFinite(output) && output >= 0);
+        if (inputValid && outputValid) {
+            const inputTokens = typeof input === 'number' ? Math.ceil(input) : 0;
+            const outputTokens = typeof output === 'number' ? Math.ceil(output) : 0;
+            if (inputTokens > 0 || outputTokens > 0) {
+                return inputTokens + outputTokens;
+            }
+        }
+        return estimateTokens({
+            text: response.text,
+            ...(response.toolCalls ? { toolCalls: response.toolCalls } : {}),
+        });
+    }
+
+    /**
+     * Проверяет бюджет до вызова провайдера.
+     * @param turnTokens Потрачено токенов за ход
+     * @param conversationKey Ключ разговора
+     * @param messages Контекст запроса
+     * @param tools Описания инструментов
+     * @throws LlmError kind `'budget'`, если лимит исчерпан или вход не помещается
+     */
+    #assertBudget(
+        turnTokens: number,
+        conversationKey: string | null,
+        messages: readonly ILlmMessage[],
+        tools: readonly ILlmToolDefinition[],
+    ): void {
+        const turnLimit = this.#options.maxTokensPerTurn;
+        const conversationLimit = this.#options.maxTokensPerConversation;
+        const trackConversation = conversationLimit !== null && conversationKey !== null;
+        if (turnLimit === null && !trackConversation) {
+            return;
+        }
+        const estimatedInput = estimateTokens({
+            messages,
+            ...(tools.length > 0 ? { tools } : {}),
+        });
+        if (turnLimit !== null) {
+            if (turnTokens >= turnLimit) {
+                throw new LlmError('Превышен бюджет токенов на ход (maxTokensPerTurn).', {
+                    kind: 'budget',
+                });
+            }
+            if (turnTokens + estimatedInput > turnLimit) {
+                throw new LlmError(
+                    'Бюджет токенов на ход не позволяет выполнить запрос к модели (maxTokensPerTurn).',
+                    { kind: 'budget' },
+                );
+            }
+        }
+        if (trackConversation) {
+            const spent = this.#conversationSpent(conversationKey);
+            if (spent >= conversationLimit) {
+                throw new LlmError(
+                    'Превышен бюджет токенов разговора (maxTokensPerConversation).',
+                    { kind: 'budget' },
+                );
+            }
+            if (spent + estimatedInput > conversationLimit) {
+                throw new LlmError(
+                    'Бюджет токенов разговора не позволяет выполнить запрос к модели (maxTokensPerConversation).',
+                    { kind: 'budget' },
+                );
+            }
+        }
+    }
+
+    /**
+     * Проверяет, что лимит исчерпан после ответа с tool calls: инструменты ещё не выполнялись.
+     * @param turnTokens Потрачено токенов за ход
+     * @param conversationKey Ключ разговора
+     * @throws LlmError kind `'budget'`
+     */
+    #assertBudgetExhausted(turnTokens: number, conversationKey: string | null): void {
+        const turnLimit = this.#options.maxTokensPerTurn;
+        const conversationLimit = this.#options.maxTokensPerConversation;
+        if (turnLimit === null && (conversationLimit === null || conversationKey === null)) {
+            return;
+        }
+        if (turnLimit !== null && turnTokens >= turnLimit) {
+            throw new LlmError('Превышен бюджет токенов на ход (maxTokensPerTurn).', {
+                kind: 'budget',
+            });
+        }
+        if (
+            conversationLimit !== null &&
+            conversationKey !== null &&
+            this.#conversationSpent(conversationKey) >= conversationLimit
+        ) {
+            throw new LlmError('Превышен бюджет токенов разговора (maxTokensPerConversation).', {
+                kind: 'budget',
+            });
+        }
     }
 
     /**
@@ -584,32 +928,52 @@ class LlmConnector implements ILlmConnector {
 
     /**
      * Ограничивает контекст по символам, сохраняя system и последний ввод.
+     *
+     * Срез истории может начинаться с середины реплики (лимит записей или
+     * предшествующая обрезка): реплики контекста провайдера обязаны начинаться
+     * с user, иначе строгие API отклоняют запрос. Поэтому удаляются только
+     * полные реплики пользователя — от user до следующего user.
      * @param messages Сообщения (мутируются)
      */
     #trimHistory(messages: ILlmMessage[]): void {
         const limit = this.#options.maxHistoryChars;
-        const total = (): number =>
-            messages.reduce((sum, message) => sum + message.content.length, 0);
-        let lastUserIndex = -1;
-        for (let index = messages.length - 1; index >= 0; index -= 1) {
-            if (messages[index]?.role === 'user') {
-                lastUserIndex = index;
+        // system — отдельная инструкция, она не является частью реплик.
+        let firstConversationIndex = 0;
+        while (messages[firstConversationIndex]?.role === 'system') {
+            firstConversationIndex += 1;
+        }
+        for (;;) {
+            const first = messages[firstConversationIndex];
+            if (!first || first.role === 'user') {
                 break;
             }
-        }
-        while (total() > limit) {
-            let removeIndex = -1;
-            for (let index = 0; index < lastUserIndex; index += 1) {
-                if (messages[index]?.role !== 'system') {
-                    removeIndex = index;
-                    break;
-                }
+            if (first.role === 'system') {
+                firstConversationIndex += 1;
+                continue;
             }
-            if (removeIndex < 0) {
+            messages.splice(firstConversationIndex, 1);
+        }
+        const total = (): number =>
+            messages.reduce((sum, message) => sum + message.content.length, 0);
+        while (total() > limit) {
+            const start = messages.findIndex((message) => message.role !== 'system');
+            if (start < 0 || messages[start]?.role !== 'user') {
                 return;
             }
-            messages.splice(removeIndex, 1);
-            lastUserIndex -= 1;
+            const nextUser = messages.findIndex(
+                (message, index) => index > start && message.role === 'user',
+            );
+            if (nextUser < 0) {
+                // Последняя реплика — текущий ввод: его нельзя удалить даже
+                // при превышении лимита.
+                return;
+            }
+            // Удаляем старую реплику целиком, но не системные инструкции.
+            for (let index = nextUser - 1; index >= start; index -= 1) {
+                if (messages[index]?.role !== 'system') {
+                    messages.splice(index, 1);
+                }
+            }
         }
     }
 
@@ -712,10 +1076,6 @@ class LlmConnector implements ILlmConnector {
                 reject(this.#abortError(deadline));
             };
             deadline.signal.addEventListener('abort', onAbort, { once: true });
-            if (deadline.signal.aborted) {
-                onAbort();
-                return;
-            }
             pending.then(
                 (value) => {
                     if (settled) {
@@ -734,6 +1094,9 @@ class LlmConnector implements ILlmConnector {
                     reject(error);
                 },
             );
+            if (deadline.signal.aborted) {
+                onAbort();
+            }
         });
     }
 
@@ -776,10 +1139,11 @@ class LlmConnector implements ILlmConnector {
     /**
      * Выполняет tool call с memo и обработкой ошибок.
      * @param call Вызов
-     * @param tools Доступные инструменты
+     * @param tools Доступные инструменты (уже отфильтрованные по `toolsAllow`)
      * @param controller Контроллер
      * @param deadline Дедлайн
      * @param memo Кэш результатов одного reply
+     * @param allowedTools Разрешённые имена или `null`, если `toolsAllow` не задан
      * @returns Текст результата для модели
      */
     async #executeTool(
@@ -788,39 +1152,46 @@ class LlmConnector implements ILlmConnector {
         controller: BotController,
         deadline: IDeadline,
         memo: Map<string, string>,
+        allowedTools: ReadonlySet<string> | null,
     ): Promise<string> {
         const key = call.name + '\0' + stableStringify(call.arguments);
         const cached = memo.get(key);
         if (cached !== undefined) {
             return cached;
         }
-        const tool = tools.find((item) => item.name === call.name);
         let output: string;
-        if (!tool) {
-            output = JSON.stringify({ error: `Инструмент "${call.name}" не найден.` });
+        if (allowedTools !== null && !allowedTools.has(call.name)) {
+            // Защита в глубину: определения запрещённых инструментов уже не уходили
+            // провайдеру, но модель может назвать имя сама — выполнять нельзя.
+            output = JSON.stringify({ error: `Инструмент "${call.name}" не разрешён.` });
         } else {
-            this.#throwIfAborted(deadline);
-            try {
-                const result = await this.#raceDeadline(
-                    Promise.resolve(
-                        tool.execute(call.arguments, controller, {
-                            signal: deadline.signal,
-                        }),
-                    ),
-                    deadline,
-                );
-                output = this.#serializeToolResult(result);
-            } catch (error) {
-                if (error instanceof LlmError) {
-                    throw error;
+            const tool = tools.find((item) => item.name === call.name);
+            if (!tool) {
+                output = JSON.stringify({ error: `Инструмент "${call.name}" не найден.` });
+            } else {
+                this.#throwIfAborted(deadline);
+                try {
+                    const result = await this.#raceDeadline(
+                        Promise.resolve(
+                            tool.execute(call.arguments, controller, {
+                                signal: deadline.signal,
+                            }),
+                        ),
+                        deadline,
+                    );
+                    output = this.#serializeToolResult(result);
+                } catch (error) {
+                    if (error instanceof LlmError) {
+                        throw error;
+                    }
+                    if (this.#options.toolError === 'throw') {
+                        throw new LlmError(`Инструмент "${call.name}" завершился ошибкой.`, {
+                            kind: 'tool',
+                            cause: error,
+                        });
+                    }
+                    output = this.#truncate(JSON.stringify({ error: errorMessage(error) }));
                 }
-                if (this.#options.toolError === 'throw') {
-                    throw new LlmError(`Инструмент "${call.name}" завершился ошибкой.`, {
-                        kind: 'tool',
-                        cause: error,
-                    });
-                }
-                output = this.#truncate(JSON.stringify({ error: errorMessage(error) }));
             }
         }
         memo.set(key, output);
@@ -848,10 +1219,6 @@ class LlmConnector implements ILlmConnector {
                 reject(this.#abortError(deadline));
             };
             deadline.signal.addEventListener('abort', onAbort, { once: true });
-            if (deadline.signal.aborted) {
-                onAbort();
-                return;
-            }
             pending.then(
                 (value) => {
                     if (settled) {
@@ -870,6 +1237,9 @@ class LlmConnector implements ILlmConnector {
                     reject(error);
                 },
             );
+            if (deadline.signal.aborted) {
+                onAbort();
+            }
         });
     }
 
@@ -948,6 +1318,187 @@ class LlmConnector implements ILlmConnector {
         return { stop };
     }
 
+    /**
+     * Собирает контекст, инструменты и запускает tool-цикл.
+     * @param controller Контроллер запроса
+     * @param input Ввод пользователя
+     * @param deadline Дедлайн reply
+     * @returns Финальный текст ответа
+     */
+    async #replyWithTools(
+        controller: BotController,
+        input: string | undefined,
+        deadline: IDeadline,
+    ): Promise<string> {
+        const messages = await this.#buildMessages(controller, input, deadline);
+        const allowedTools = await this.#resolveToolsAllow(controller, deadline);
+        const configuredTools = this.#options.tools;
+        const tools =
+            allowedTools === null
+                ? configuredTools
+                : configuredTools.filter((tool) => allowedTools.has(tool.name));
+        const definitions = tools.map((tool): ILlmToolDefinition => ({
+            name: tool.name,
+            ...(tool.description ? { description: tool.description } : {}),
+            ...(tool.parameters ? { parameters: tool.parameters } : {}),
+        }));
+        const conversationKey =
+            this.#options.maxTokensPerConversation !== null
+                ? this.#conversationKey(controller)
+                : null;
+        return await this.#runToolLoop(
+            controller,
+            messages,
+            tools,
+            definitions,
+            allowedTools,
+            conversationKey,
+            deadline,
+        );
+    }
+
+    /**
+     * Цикл «модель → инструменты → модель» с проверкой бюджета на каждом шаге.
+     * @param controller Контроллер запроса
+     * @param messages Контекст (мутируется в ходе цикла)
+     * @param tools Разрешённые инструменты
+     * @param definitions Описания инструментов для провайдера
+     * @param allowedTools Разрешённые имена или `null`
+     * @param conversationKey Ключ разговора для бюджета
+     * @param deadline Дедлайн reply
+     * @returns Финальный текст ответа
+     */
+    async #runToolLoop(
+        controller: BotController,
+        messages: ILlmMessage[],
+        tools: readonly ILlmTool[],
+        definitions: readonly ILlmToolDefinition[],
+        allowedTools: ReadonlySet<string> | null,
+        conversationKey: string | null,
+        deadline: IDeadline,
+    ): Promise<string> {
+        const memo = new Map<string, string>();
+        let calls = 0;
+        let turnTokens = 0;
+        const trackTokens = this.#options.maxTokensPerTurn !== null || conversationKey !== null;
+        for (let iteration = 0; iteration < this.#options.maxIterations; iteration += 1) {
+            this.#throwIfAborted(deadline);
+            this.#assertBudget(turnTokens, conversationKey, messages, definitions);
+            const response = await this.#completeWithRetry(messages, definitions, deadline);
+            const toolCalls = this.#validateResponse(response);
+            if (trackTokens) {
+                const tokens = this.#tokensForResponse(response);
+                turnTokens += tokens;
+                if (conversationKey !== null) {
+                    this.#addConversationTokens(conversationKey, tokens);
+                }
+            }
+            const finalText = this.#takeFinalAnswer(response, toolCalls);
+            if (finalText !== null) {
+                return finalText;
+            }
+            if (this.#options.tools.length === 0) {
+                throw new LlmError('Модель запросила инструмент, но tools не настроены.', {
+                    kind: 'tool',
+                });
+            }
+            // Лимит исчерпан ответом с tool calls — инструменты ещё не выполнялись.
+            this.#assertBudgetExhausted(turnTokens, conversationKey);
+            messages.push({
+                role: 'assistant',
+                content: response.text,
+                toolCalls,
+            });
+            for (const call of toolCalls) {
+                calls += 1;
+                if (calls > this.#options.maxToolCalls) {
+                    throw new LlmError('Превышен лимит tool-вызовов за один reply.', {
+                        kind: 'budget',
+                    });
+                }
+                await this.#runToolCall(
+                    call,
+                    messages,
+                    tools,
+                    controller,
+                    deadline,
+                    memo,
+                    allowedTools,
+                );
+            }
+        }
+        throw new LlmError(
+            `Модель не завершила ответ за ${this.#options.maxIterations} итераций.`,
+            { kind: 'budget' },
+        );
+    }
+
+    /**
+     * Финальный текст ответа, если модель не запросила инструменты.
+     * @param response Ответ модели
+     * @param toolCalls Проверенные tool calls
+     * @returns Текст или `null`, если модель запросила инструменты
+     */
+    #takeFinalAnswer(response: ILlmResponse, toolCalls: readonly ILlmToolCall[]): string | null {
+        if (toolCalls.length > 0) {
+            return null;
+        }
+        if (!response.text.trim()) {
+            throw new LlmError('Модель вернула пустой ответ.', {
+                kind: 'invalid_response',
+            });
+        }
+        return response.text;
+    }
+
+    /**
+     * Выполняет один tool call, добавляет результат в контекст и (опционально) в историю.
+     * @param call Вызов
+     * @param messages Контекст (мутируется)
+     * @param tools Разрешённые инструменты
+     * @param controller Контроллер запроса
+     * @param deadline Дедлайн
+     * @param memo Кэш результатов одного reply
+     * @param allowedTools Разрешённые имена или `null`
+     */
+    async #runToolCall(
+        call: ILlmToolCall,
+        messages: ILlmMessage[],
+        tools: readonly ILlmTool[],
+        controller: BotController,
+        deadline: IDeadline,
+        memo: Map<string, string>,
+        allowedTools: ReadonlySet<string> | null,
+    ): Promise<void> {
+        const output = await this.#executeTool(
+            call,
+            tools,
+            controller,
+            deadline,
+            memo,
+            allowedTools,
+        );
+        messages.push({
+            role: 'tool',
+            content: output,
+            name: call.name,
+            toolCallId: call.id,
+        });
+        if (!this.#options.recordToolMessages || !this.#options.history) {
+            return;
+        }
+        // Запись tool-сообщения не должна задерживать ответ за
+        // дедлайном: медленный store обрывается, как и чтение.
+        await this.#raceDeadline(
+            this.#options.history.append(controller, {
+                role: 'tool',
+                text: output,
+                meta: { toolCallId: call.id, name: call.name },
+            }),
+            deadline,
+        );
+    }
+
     /** @inheritdoc */
     async reply(
         controller: BotController,
@@ -955,73 +1506,19 @@ class LlmConnector implements ILlmConnector {
         options?: { readonly signal?: AbortSignal },
     ): Promise<string> {
         const deadline = this.#createDeadline(options?.signal);
-        const typing = this.#startTyping(controller);
         try {
-            const messages = await this.#buildMessages(controller, input, deadline);
-            const tools = this.#options.tools;
-            const definitions = tools.map((tool): ILlmToolDefinition => ({
-                name: tool.name,
-                ...(tool.description ? { description: tool.description } : {}),
-                ...(tool.parameters ? { parameters: tool.parameters } : {}),
-            }));
-            const memo = new Map<string, string>();
-            let calls = 0;
-            for (let iteration = 0; iteration < this.#options.maxIterations; iteration += 1) {
-                this.#throwIfAborted(deadline);
-                const response = await this.#completeWithRetry(messages, definitions, deadline);
-                const toolCalls = this.#validateResponse(response);
-                if (toolCalls.length === 0) {
-                    if (!response.text.trim()) {
-                        throw new LlmError('Модель вернула пустой ответ.', {
-                            kind: 'invalid_response',
-                        });
-                    }
-                    return response.text;
-                }
-                if (tools.length === 0) {
-                    throw new LlmError('Модель запросила инструмент, но tools не настроены.', {
-                        kind: 'tool',
-                    });
-                }
-                messages.push({
-                    role: 'assistant',
-                    content: response.text,
-                    toolCalls,
-                });
-                for (const call of toolCalls) {
-                    calls += 1;
-                    if (calls > this.#options.maxToolCalls) {
-                        throw new LlmError('Превышен лимит tool-вызовов за один reply.', {
-                            kind: 'budget',
-                        });
-                    }
-                    const output = await this.#executeTool(call, tools, controller, deadline, memo);
-                    messages.push({
-                        role: 'tool',
-                        content: output,
-                        name: call.name,
-                        toolCallId: call.id,
-                    });
-                    if (this.#options.recordToolMessages && this.#options.history) {
-                        // Запись tool-сообщения не должна задерживать ответ за
-                        // дедлайном: медленный store обрывается, как и чтение.
-                        await this.#raceDeadline(
-                            this.#options.history.append(controller, {
-                                role: 'tool',
-                                text: output,
-                                meta: { toolCallId: call.id, name: call.name },
-                            }),
-                            deadline,
-                        );
-                    }
-                }
+            this.#warnBudgetOnce(controller.appContext);
+            const guardAnswer = await this.#runPreLlmGuard(controller, deadline);
+            if (guardAnswer !== null) {
+                return guardAnswer;
             }
-            throw new LlmError(
-                `Модель не завершила ответ за ${this.#options.maxIterations} итераций.`,
-                { kind: 'budget' },
-            );
+            const typing = this.#startTyping(controller);
+            try {
+                return await this.#replyWithTools(controller, input, deadline);
+            } finally {
+                typing?.stop();
+            }
         } finally {
-            typing?.stop();
             deadline.dispose();
         }
     }

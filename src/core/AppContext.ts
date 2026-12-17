@@ -327,10 +327,17 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
     /** @internal Активный сервис; null сохраняет короткий выключенный путь. */
     public diagnostics: Diagnostics | null = null;
     #diagnosticsService: Diagnostics | undefined;
+    #diagnosticsSubscribeWarned = false;
     #diagnosticLoggerWarnAt = Number.NEGATIVE_INFINITY;
 
     /** @internal Создаёт сервис для подписок, не включая диагностику. */
     public ensureDiagnostics(): Diagnostics {
+        if (this.appConfig.diagnostics?.enabled !== true && !this.#diagnosticsSubscribeWarned) {
+            this.#diagnosticsSubscribeWarned = true;
+            this.logWarn(
+                'AppContext: подписка на диагностику при выключенном diagnostics.enabled не получает событий; включите diagnostics.enabled: true в конфигурации приложения.',
+            );
+        }
         return (this.#diagnosticsService ??= new Diagnostics(
             this,
             (text) => this.#maskDiagnosticText(text),
@@ -418,7 +425,7 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      * токены, env и диагностика; `tokens` содержит секреты — не сериализуйте
      * объект целиком.
      *
-     * Подробнее — `src/docs/configuration.md`.
+     * Подробнее — `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/configuration`.
      */
     public appConfig: Required<
         Omit<IAppConfig, 'memorySession' | 'turnConcurrency' | 'conversationKey' | 'diagnostics'>
@@ -714,6 +721,11 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
                 if (!silent) {
                     this.logError('AppContext: ' + errorMsg);
                 }
+                // Старый env-файл не должен оставаться источником токенов, если
+                // новый файл не прочитан и в process.env переменных нет.
+                this.#envVars = undefined;
+                this.#envVarsFromSilentEnv = silent;
+                this.#envVarsPath = null;
             } else {
                 this.#envVars = correctEnvValue;
                 this.#envVarsFromSilentEnv = silent;

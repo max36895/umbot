@@ -1,33 +1,68 @@
 /**
- * Построение кнопок Viber: rich_media-сетка 6×7, до 6 кнопок в текущей реализации адаптера.
+ * Построение кнопок Viber: сетка 6 колонок, до 24 рядов клавиатуры; для rich_media
+ * (карточки) — до 7 рядов.
  */
 import { AppContext, IButtonType } from '../../../index';
 import { IViberButton, IViberButtonObject } from './interfaces/IViberPlatform';
-import {
-    getCorrectButtons,
-    IButtonRowItem,
-    layoutButtonRows,
-    serializePlatformPayload,
-} from '../Base/utils';
+import { IButtonRowItem, layoutButtonRows, serializePlatformPayload } from '../Base/utils';
 
 /** Ширина клавиатуры Viber в колонках (ButtonsGroupColumns по умолчанию). */
 const VIBER_KEYBOARD_COLUMNS = 6;
+/** Платформенный лимит рядов клавиатуры Viber. */
+const VIBER_KEYBOARD_MAX_ROWS = 24;
 
 /**
  * Раскладывает кнопки по рядам: Viber выводит кнопки подряд, заполняя строки по
  * ширине (Columns, по умолчанию 6 — вся строка). Кнопкам ряда делится ширина
  * строки (3 кнопки — по 2 колонки); явно заданный в опциях Columns не меняется.
+ * Ряды сверх `maxRows` отбрасываются с предупреждением.
  * @param items Кнопки с группами рядов
  * @param appContext Контекст для предупреждений
+ * @param maxRows Максимум строк сетки
  * @returns Кнопки в порядке вывода
  */
 function layoutViberRows(
     items: IButtonRowItem<IViberButton>[],
-    appContext?: AppContext,
+    appContext: AppContext | undefined,
+    maxRows: number,
 ): IViberButton[] {
     const rows = layoutButtonRows(items, () => VIBER_KEYBOARD_COLUMNS, 'Viber', appContext);
+    const rowsWithHeight = rows.map((row) => {
+        // Кнопка занимает несколько строк сетки (Rows), ряд — высоту самой высокой
+        // кнопки; предел строк задаёт maxRows (24 — keyboard, 7 — rich_media).
+        let height = 1;
+        for (const button of row) {
+            if (typeof button.Rows === 'number' && button.Rows > height) {
+                const span = Math.floor(button.Rows);
+                if (Number.isFinite(span)) {
+                    height = Math.min(maxRows, span);
+                }
+            }
+        }
+        return { row, height };
+    });
+    const totalRows = rowsWithHeight.reduce((sum, item) => sum + item.height, 0);
+    const keptRows: IViberButton[][] = [];
+    let usedRows = 0;
+    for (const { row, height } of rowsWithHeight) {
+        if (usedRows + height > maxRows) {
+            break;
+        }
+        keptRows.push(row);
+        usedRows += height;
+    }
+    if (rowsWithHeight.length > keptRows.length) {
+        const totalButtons = rows.reduce((sum, row) => sum + row.length, 0);
+        const keptButtons = keptRows.reduce((sum, row) => sum + row.length, 0);
+        appContext?.logWarn(
+            `[Viber] Клавиатура превышает лимит: рядов ${totalRows} при максимуме ${maxRows} ` +
+                `(кнопок ${totalButtons}), отброшено рядов ${totalRows - usedRows} ` +
+                `(кнопок ${totalButtons - keptButtons}). ` +
+                'Сгруппируйте кнопки через buttons.row() или разбейте меню на несколько сообщений.',
+        );
+    }
     const result: IViberButton[] = [];
-    for (const row of rows) {
+    for (const row of keptRows) {
         if (row.length > 1) {
             const base = Math.floor(VIBER_KEYBOARD_COLUMNS / row.length);
             const extra = VIBER_KEYBOARD_COLUMNS % row.length;
@@ -182,15 +217,17 @@ function getViberButtonOptions(options: IButtonType['options']): Record<string, 
  *
  * @param buttons Кнопки, которые необходимо отобразить.
  * @param appContext Контекст приложения (для логирования ошибок валидации).
+ * @param options Опции раскладки (максимум рядов; по умолчанию лимит keyboard Viber).
  * @returns Объект клавиатуры Viber либо `null` при пустом списке или когда все кнопки отсеяны валидацией (пустой title, не-сериализуемый payload).
  */
 export function buttonProcessing(
     buttons: IButtonType[],
     appContext?: AppContext,
+    options?: { readonly maxRows?: number },
 ): IViberButtonObject | null {
     let object: IViberButtonObject | null = null;
     const items: IButtonRowItem<IViberButton>[] = [];
-    getCorrectButtons(buttons, 6, appContext).forEach((button) => {
+    buttons.forEach((button) => {
         // Кнопка без подписи в Viber выглядит как пустой прямоугольник и ничего
         // не сообщает пользователю — такие кнопки не отправляем.
         if (!button.title?.trim()) {
@@ -228,7 +265,11 @@ export function buttonProcessing(
 
         items.push({ group: button.options?._group, item: btn });
     });
-    const buttonsResult = layoutViberRows(items, appContext);
+    const maxRows =
+        typeof options?.maxRows === 'number' && options.maxRows > 0
+            ? Math.floor(options.maxRows)
+            : VIBER_KEYBOARD_MAX_ROWS;
+    const buttonsResult = layoutViberRows(items, appContext, maxRows);
 
     if (buttonsResult.length) {
         object = {

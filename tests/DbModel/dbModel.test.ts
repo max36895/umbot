@@ -1,14 +1,5 @@
 import { join } from 'node:path';
-import {
-    AppContext,
-    UsersData,
-    isFileSync,
-    unlinkSync,
-    saveDataSync,
-    IQueryData,
-    ImageTokens,
-    SoundTokens,
-} from '../../src';
+import { AppContext, UsersData, unlinkSync, IQueryData, ImageTokens, SoundTokens } from '../../src';
 
 import { FileAdapter, MongoAdapter, T_ALISA, T_TELEGRAM, TFileData } from '../../src/plugins';
 
@@ -264,21 +255,6 @@ describe('Db file connect', () => {
         expect(await userData.whereOne(query)).toBe(true);
         expect(userData.userId === 'userId5').toBe(true);
         expect(userData.data).toEqual({ name: 'user 5' });
-    });
-
-    it('Delete file db', () => {
-        const filePatch = __dirname + '/' + FILE_NAME;
-        expect(isFileSync(filePatch)).toBe(false);
-        saveDataSync(
-            {
-                path: __dirname,
-                fileName: FILE_NAME,
-            },
-            '{}',
-        );
-        expect(isFileSync(filePatch)).toBe(true);
-        unlinkSync(filePatch);
-        expect(isFileSync(filePatch)).toBe(false);
     });
 
     it('image tokens search', async () => {

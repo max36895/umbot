@@ -111,6 +111,40 @@ describe('VkAdapter', () => {
         expect(sendMessage.mock.calls[0]![1]).toBe('Первая');
     });
 
+    it('одиночная карточка с кнопкой без текста получает message из подписи кнопки', async () => {
+        const sendMessage = jest
+            .spyOn(VkRequest.prototype, 'messagesSend')
+            .mockResolvedValue(vkSendResult());
+        controller.text = '';
+        controller.card.addImage('photo1_1', '', '', 'Купить');
+
+        const adapter = new VkAdapter();
+        adapter.init(appContext);
+        await adapter.getContent(controller);
+
+        expect(sendMessage).toHaveBeenCalledWith(
+            12345,
+            'Купить',
+            expect.objectContaining({
+                template: expect.objectContaining({ type: 'carousel' }),
+            }),
+        );
+    });
+
+    it('предупреждает, если клавиатура не помещается вместе с шаблоном карусели', async () => {
+        jest.spyOn(VkRequest.prototype, 'messagesSend').mockResolvedValue(vkSendResult());
+        const warn = jest.spyOn(appContext, 'logWarn').mockImplementation(() => {});
+        controller.buttons.addBtn('Глобальная');
+        controller.card.addImage('photo1_1', 'Первая', 'Описание', 'Открыть');
+        controller.card.addImage('photo1_2', 'Вторая', 'Описание', 'Открыть');
+
+        const adapter = new VkAdapter();
+        adapter.init(appContext);
+        await adapter.getContent(controller);
+
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('keyboard'));
+    });
+
     describe('isCorrectQuery', () => {
         it('returns true when secret_key is not configured', () => {
             const adapter = new VkAdapter();
@@ -322,6 +356,9 @@ describe('VkAdapter', () => {
                 ),
             ).toBe(true);
             expect(controller.skipAutoReply).toBe(true);
+            // Без sendInInit служебное событие дошло бы до middleware/fallback и
+            // отправило бы messages.send с пустым адресатом.
+            expect(controller.platformOptions.sendInInit).toBe('ok');
         });
 
         it('отвечает токеном подтверждения из опций конструктора', async () => {
@@ -574,6 +611,7 @@ describe('VkAdapter', () => {
 
             expect(result).toBe(true);
             expect(controller.skipAutoReply).toBe(true);
+            expect(controller.platformOptions.sendInInit).toBe('ok');
         });
     });
 
@@ -581,9 +619,12 @@ describe('VkAdapter', () => {
         const sendMessage = jest
             .spyOn(VkRequest.prototype, 'messagesSend')
             .mockResolvedValue(vkSendResult());
-        controller.card.addImage('/missing.jpg');
-        // Card.getCards в моке типизируется как never: тесту нужен пустой массив.
-        jest.spyOn(controller.card, 'getCards').mockResolvedValue([] as unknown as never);
+        // Загрузка картинки не удалась — реальный VkCard.cardProcessing
+        // возвращает пустой список, и адаптер не ставит пустые attachments.
+        const uploadServer = jest
+            .spyOn(VkRequest.prototype, 'photosGetMessagesUploadServer')
+            .mockResolvedValue(null);
+        controller.card.addImage('https://example.com/missing.jpg');
         const cyclic: Record<string, unknown> = {};
         cyclic.self = cyclic;
         controller.buttons.addBtn('Невалидная', null, cyclic);
@@ -592,6 +633,8 @@ describe('VkAdapter', () => {
 
         await adapter.getContent(controller);
 
+        expect(uploadServer).toHaveBeenCalledTimes(1);
+        expect(sendMessage).toHaveBeenCalledTimes(1);
         const params = sendMessage.mock.calls[0]![2];
         expect(params?.attachments).toBeUndefined();
         expect(params?.keyboard).toBeUndefined();

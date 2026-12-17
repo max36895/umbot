@@ -334,12 +334,13 @@ async function runDoctor({
         report('warn', 'umbot не найден в node_modules — выполните npm install');
     }
 
-    const resolvedEnv = envPath ? path.resolve(envPath) : path.join(cwd, '.env');
+    const resolvedEnv = envPath ? path.resolve(cwd, envPath) : path.join(cwd, '.env');
     const hasEnv = fs.existsSync(resolvedEnv);
     if (hasEnv) {
         report('ok', `.env найден (${path.relative(cwd, resolvedEnv) || '.env'})`);
-        if (!isEnvIgnored(cwd)) {
-            report('error', '.env не указан в .gitignore — токены попадут в git');
+        if (!isEnvIgnored(resolvedEnv, cwd)) {
+            const envLabel = path.relative(cwd, resolvedEnv) || '.env';
+            report('error', `${envLabel} не указан в .gitignore — токены попадут в git`);
         }
     } else {
         report('warn', '.env не найден — создайте его: npx umbot add env');

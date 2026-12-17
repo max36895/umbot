@@ -1,8 +1,9 @@
 import { AppContext, BotController, Request, Text } from '../../../index';
 import type { IControllerApi } from '../../../controller';
 import type { TEventType } from '../../../core/events';
-import type { IMessageRef } from '../../../core/interfaces/IBot';
+import type { IMessageRef, IPlatformOperationOutcome } from '../../../core/interfaces/IBot';
 import { IMaxParams, MaxRequest } from '../API';
+import { MAX_TEXT_LENGTH } from '../API/MaxRequest';
 import { BasePlatform, EMPTY_QUERY_ERROR } from '../Base/Base';
 import { buttonProcessing } from './Button';
 import { cardProcessing } from './Card';
@@ -27,6 +28,7 @@ import { queryExampleUserId } from '../Base/queryExampleUserId';
 type IMaxRequestData = Record<string, unknown> & {
     callbackId?: string;
     chatId?: number;
+    callbackAnswered?: boolean;
 };
 
 const MAX_UPDATE_TYPES = new Set<IMaxRequestContent['update_type']>([
@@ -155,13 +157,26 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
     }
 
     /**
+     * Предел текста одного сообщения для разбиения длинного ответа.
+     * @returns 4000 символов
+     */
+    getMessageTextLimit(): number {
+        return MAX_TEXT_LENGTH;
+    }
+
+    /**
      * Изменяет ранее отправленное сообщение (`PUT /messages`): новый текст и,
      * если заданы, кнопки.
      * @param ref Ссылка на сообщение (messageId — `mid` сообщения)
      * @param controller Контроллер с новым текстом и кнопками
+     * @param outcome Необязательный результат: ошибка платформы при отказе API
      * @returns Та же ссылка при успехе; `null` при отказе API
      */
-    async editMessage(ref: IMessageRef, controller: BotController): Promise<IMessageRef | null> {
+    async editMessage(
+        ref: IMessageRef,
+        controller: BotController,
+        outcome?: IPlatformOperationOutcome,
+    ): Promise<IMessageRef | null> {
         const maxApi = new MaxRequest(controller.appContext);
         const params = await this.#buildParams(controller);
         if (
@@ -171,9 +186,19 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
         ) {
             return null;
         }
-        const text = Text.resize(getChatText(controller.text, controller.tts), 4000);
+        const text = Text.resize(
+            getChatText(controller.text, controller.tts, controller),
+            MAX_TEXT_LENGTH,
+        );
         const res = await maxApi.messagesEdit(String(ref.messageId), text, params);
-        return res ? ref : null;
+        if (!res) {
+            const error = maxApi.getPlatformError();
+            if (error && outcome) {
+                outcome.error = error;
+            }
+            return null;
+        }
+        return ref;
     }
 
     /**
@@ -376,6 +401,22 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
     }
 
     /**
+     * Заполняет адрес из служебного апдейта MAX.
+     * @param query Входящее обновление
+     * @param controller Контроллер приложения
+     */
+    #setQueryAddress(query: IMaxRequestContent, controller: BotController): void {
+        if (query.user?.user_id !== undefined) {
+            controller.userId = query.user.user_id;
+        }
+        if (query.chat_id !== undefined) {
+            getPlatformRequestData<IMaxRequestData>(controller, this.platformName).chatId =
+                query.chat_id;
+            controller.chatId = query.chat_id;
+        }
+    }
+
+    /**
      * Разбирает служебный апдейт MAX: `bot_started` — событие start (в конвейере,
      * приветствие), `message_edited` — eventType для addEvent (в конвейере без
      * автоответа), остальные — подтверждение sendInInit без бизнес-логики.
@@ -402,14 +443,7 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
         if (query.update_type !== 'message_edited') {
             controller.skipAutoReply = true;
             controller.platformOptions.sendInInit = 'ok';
-            if (query.user?.user_id !== undefined) {
-                controller.userId = query.user.user_id;
-            }
-            if (query.chat_id !== undefined) {
-                getPlatformRequestData<IMaxRequestData>(controller, this.platformName).chatId =
-                    query.chat_id;
-                controller.chatId = query.chat_id;
-            }
+            this.#setQueryAddress(query, controller);
             return;
         }
         // Редактирование обрабатывается через addEvent.
@@ -434,7 +468,9 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
             controller.chatId = chatId;
         }
         const body = object.body;
-        const raw = body?.text ?? '';
+        // text приходит от отправителя: нестроковое значение считаем отсутствием
+        // текста, чтобы битый апдейт не превращался в TypeError и 5xx.
+        const raw = typeof body?.text === 'string' ? body.text : '';
         controller.userCommand = raw.toLowerCase().trim();
         controller.originalUserCommand = raw.trim();
         controller.messageId = this.#getMessageId(body);
@@ -483,7 +519,18 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
             this.#setServiceData(query, controller);
             return true;
         }
-        return this.#setMessageData(query, controller);
+        if (this.#setMessageData(query, controller)) {
+            return true;
+        }
+        // Платформа иногда присылает message_created без message. Отвечаем 200:
+        // на 4xx она повторяет доставку, а потеря голосового не должна быть тихой.
+        controller.skipAutoReply = true;
+        controller.platformOptions.sendInInit = 'ok';
+        this.#setQueryAddress(query, controller);
+        controller.appContext.logWarn(
+            'MaxAdapter.setQueryData(): message_created без message — апдейт подтверждён без обработки.',
+        );
+        return true;
     }
 
     /**
@@ -537,6 +584,10 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
      */
     async #sendContent(controller: BotController): Promise<string> {
         const params = await this.#buildParams(controller);
+        const replyTo = controller.platformOptions.replyToMessageId;
+        if (replyTo !== undefined && String(replyTo) !== '') {
+            params.link = { type: 'reply', mid: String(replyTo) };
+        }
         const maxApi = new MaxRequest(controller.appContext);
         const requestData = getPlatformRequestData<IMaxRequestData>(controller, this.platformName);
         // MAX Bot API ограничивает текст сообщения 4000 символами
@@ -555,14 +606,19 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
             controller.platformOptions.sendFailed = true;
             return 'ok';
         }
-        const text = Text.resize(getChatText(controller.text, controller.tts), 4000);
+        const text = Text.resize(
+            getChatText(controller.text, controller.tts, controller),
+            MAX_TEXT_LENGTH,
+        );
         const callbackId = requestData.callbackId;
         // Протактивную отправку через callback-edit не ведём: переиспользуемый
         // контроллер несёт callbackId исходного нажатия, POST /answers редактирует
         // сообщение в чате нажатия — адресат send() не получил бы ничего, хотя
         // send() отчитался бы успехом. Ответ уходит через messagesSend.
+        // Повторный /answers не шлём и после явного controller.api.answerCallback().
         if (
             callbackId &&
+            !requestData.callbackAnswered &&
             !controller.platformOptions.isProactive &&
             this._platformOptions?.max_callback_edit_message === true
         ) {
@@ -580,6 +636,9 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
         return 'ok';
     }
 
+    /**
+     * @deprecated Совместимый legacy-шим; классификация идёт по полю `isVoice` экземпляра.
+     */
     static isVoice(): boolean {
         return false;
     }

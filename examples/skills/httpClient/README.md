@@ -36,6 +36,6 @@ npm run http-client
 - `new Request(ctx.appContext).send(url)` — встроенный HTTP-клиент framework'а; адаптеры
   платформ, `getAttachments().download()` и `sendDocument()` идут через тот же `httpClient`;
 - `outboundRetry` — готовая обёртка над клиентом: повтор 429 с `Retry-After`, настройка
-  в `bot.use(outboundRetry({...}))`; см. `src/docs/http-client.md`.
+  в `bot.use(outboundRetry({...}))`; см. `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/http-client`.
 
-Подробности — `src/docs/http-client.md`; мок внешнего API для вложений — пример `attachments`.
+Подробности — `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/http-client`; мок внешнего API для вложений — пример `attachments`.

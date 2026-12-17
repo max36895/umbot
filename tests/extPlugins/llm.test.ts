@@ -1,5 +1,5 @@
 import { Bot, BotPlatformError } from '../../src';
-import { AlisaAdapter, T_ALISA } from '../../src/plugins';
+import { AlisaAdapter, T_ALISA, type IAlisaWebhookResponse } from '../../src/plugins';
 import {
     createLlmConnector,
     createMessageHistory,
@@ -103,6 +103,27 @@ const PROVIDER_OK: ILlmProvider = {
     complete: async (): Promise<ILlmResponse> => ({ text: 'Ответ модели' }),
 };
 
+/**
+ * Записывает готовые сообщения в историю теста, не включая автосохранение плагина.
+ * @param history История из setup
+ * @param items Сообщения в хронологическом порядке
+ */
+async function appendHistory(
+    history: ReturnType<typeof createMessageHistory>,
+    items: Array<{ role: 'user' | 'assistant' | 'tool'; text: string }>,
+): Promise<void> {
+    for (let index = 0; index < items.length; index += 1) {
+        const item = items[index];
+        if (!item) {
+            continue;
+        }
+        await history.append(
+            { platform: 'alisa', conversationKey: 'test', userId: 'test' },
+            { role: item.role, text: item.text, at: index + 1 },
+        );
+    }
+}
+
 describe('createLlmConnector', () => {
     it('передаёт system и историю без дубля текущего ввода', async () => {
         const requests: ILlmMessage[][] = [];
@@ -146,6 +167,71 @@ describe('createLlmConnector', () => {
         expect(users).toEqual(['спроси', 'другой вопрос']);
     });
 
+    it('не передаёт провайдеру историю, начавшуюся с середины реплики', async () => {
+        const requests: ILlmMessage[][] = [];
+        const provider: ILlmProvider = {
+            complete: async (request) => {
+                requests.push([...request.messages]);
+                return { text: 'Ответ модели' };
+            },
+        };
+        const { bot, history, tempDir, error } = setup(
+            provider,
+            { historyLimit: 4 },
+            { historyOptions: { record: { incoming: false, outgoing: false } } },
+        );
+        await appendHistory(history, [
+            { role: 'user', text: 'вопрос 1' },
+            { role: 'assistant', text: 'ответ 1' },
+            { role: 'tool', text: 'результат инструмента' },
+            { role: 'user', text: 'вопрос 2' },
+            { role: 'assistant', text: 'ответ 2' },
+        ]);
+        await bot.run(T_ALISA, getContent());
+        await bot.close();
+        await removeTestDir(tempDir);
+        expect(error()).toBeUndefined();
+        // latest(4) вернул ответ 1 без вопроса 1 и tool-запись: неполная
+        // реплика отбрасывается, tool-сообщение в контекст не попадает.
+        expect(requests[0]).toEqual([
+            { role: 'user', content: 'вопрос 2' },
+            { role: 'assistant', content: 'ответ 2' },
+            { role: 'user', content: 'спроси' },
+        ]);
+    });
+
+    it('обрезает историю целыми репликами пользователя', async () => {
+        const requests: ILlmMessage[][] = [];
+        const provider: ILlmProvider = {
+            complete: async (request) => {
+                requests.push([...request.messages]);
+                return { text: 'Ответ модели' };
+            },
+        };
+        const { bot, history, tempDir, error } = setup(
+            provider,
+            // 5 + 5 + 3 + 3 + 6 («спроси») = 22: лимит требует удалить
+            // старую реплику целиком, а не только её user-сообщение.
+            { maxHistoryChars: 17 },
+            { historyOptions: { record: { incoming: false, outgoing: false } } },
+        );
+        await appendHistory(history, [
+            { role: 'user', text: '11111' },
+            { role: 'assistant', text: '22222' },
+            { role: 'user', text: '333' },
+            { role: 'assistant', text: '444' },
+        ]);
+        await bot.run(T_ALISA, getContent());
+        await bot.close();
+        await removeTestDir(tempDir);
+        expect(error()).toBeUndefined();
+        expect(requests[0]).toEqual([
+            { role: 'user', content: '333' },
+            { role: 'assistant', content: '444' },
+            { role: 'user', content: 'спроси' },
+        ]);
+    });
+
     it('выполняет tool-цикл и возвращает финальный текст', async () => {
         const execute = jest.fn(async (_args: unknown) => ({ temp: 20 }));
         const tool: ILlmTool = {
@@ -154,6 +240,7 @@ describe('createLlmConnector', () => {
             execute,
         };
         let call = 0;
+        const toolContents: string[] = [];
         const provider: ILlmProvider = {
             complete: async (request) => {
                 call += 1;
@@ -164,18 +251,21 @@ describe('createLlmConnector', () => {
                     };
                 }
                 const toolMessage = request.messages.find((message) => message.role === 'tool');
-                expect(toolMessage?.content).toBe('{"temp":20}');
+                toolContents.push(String(toolMessage?.content));
                 return { text: 'Готово' };
             },
         };
         const { bot, tempDir, error } = setup(provider, { tools: [tool] });
-        await bot.run(T_ALISA, getContent());
+        const response = (await bot.run(T_ALISA, getContent())) as IAlisaWebhookResponse;
         await bot.close();
         await removeTestDir(tempDir);
 
         expect(error()).toBeUndefined();
+        expect(call).toBe(2);
         expect(execute).toHaveBeenCalledTimes(1);
         expect(execute.mock.calls[0]?.[0]).toEqual({ city: 'Москва' });
+        expect(toolContents).toEqual(['{"temp":20}']);
+        expect(response.response?.text).toBe('Готово');
     });
 
     it('не выполняет одинаковый tool call дважды в одном reply', async () => {
@@ -354,6 +444,7 @@ describe('createLlmConnector', () => {
             },
         };
         let call = 0;
+        const toolContents: string[] = [];
         const provider: ILlmProvider = {
             complete: async (request) => {
                 call += 1;
@@ -361,16 +452,20 @@ describe('createLlmConnector', () => {
                     return { text: '', toolCalls: [{ id: '1', name: 'fail', arguments: {} }] };
                 }
                 const toolMessage = request.messages.find((message) => message.role === 'tool');
-                expect(toolMessage?.content).toContain('нет данных');
+                toolContents.push(String(toolMessage?.content));
                 return { text: 'Готово' };
             },
         };
         const { bot, tempDir, error } = setup(provider, { tools: [tool] });
-        await bot.run(T_ALISA, getContent());
+        const response = (await bot.run(T_ALISA, getContent())) as IAlisaWebhookResponse;
         await bot.close();
         await removeTestDir(tempDir);
 
         expect(error()).toBeUndefined();
+        expect(call).toBe(2);
+        expect(toolContents).toHaveLength(1);
+        expect(toolContents[0]).toContain('нет данных');
+        expect(response.response?.text).toBe('Готово');
     });
 
     it('прерывает reply при toolError=throw', async () => {

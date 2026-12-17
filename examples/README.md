@@ -11,9 +11,16 @@
 
 ## Как запустить
 
-Из папки `examples`:
+Сначала соберите сам фреймворк в корне репозитория (примеры подключают `umbot` через `file:..`),
+затем — примеры:
 
 ```bash
+# в корне репозитория umbot
+npm install
+npm run build
+
+# затем в папке examples
+cd examples
 npm install
 npm run build
 npm run <имя примера>

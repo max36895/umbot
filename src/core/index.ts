@@ -30,6 +30,7 @@ export type {
     IMessageRef,
     IPlatform,
     IPlatformAdapter,
+    IPlatformOperationOutcome,
     IPlugin,
     IPluginFn,
     IPollingOptions,

@@ -46,4 +46,4 @@ npm run middleware
 - `maintenance`/`authGuard` можно комбинировать: сначала обслуживание, затем доступ;
 - `requestId` хорошо работает вместе с `diagnostics`: `ctx.traceId` переиспользуется.
 
-Справочник — `src/docs/middleware.md`; все middleware также экспортируются из `umbot/middleware`.
+Справочник — `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware`; все middleware также экспортируются из `umbot/middleware`.

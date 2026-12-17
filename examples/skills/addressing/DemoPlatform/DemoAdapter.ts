@@ -58,7 +58,7 @@ export class DemoAdapter extends BasePlatformAdapter<IDemoQuery> {
         controller.requestObject = query;
         controller.userId = query.userId;
         controller.chatId = query.chatId;
-        controller.userCommand = query.text;
+        controller.userCommand = query.text.toLowerCase();
         controller.originalUserCommand = query.text;
         controller.messageId = query.messageCount;
         controller.eventType = 'message';
@@ -90,7 +90,7 @@ export class DemoAdapter extends BasePlatformAdapter<IDemoQuery> {
         return typeof id === 'number' ? id : null;
     }
 
-    editMessage(ref: IMessageRef, controller: BotController): IMessageRef {
+    async editMessage(ref: IMessageRef, controller: BotController): Promise<IMessageRef | null> {
         const buttons = buttonTitles(controller);
         const withButtons = buttons.length ? `, кнопки: ${buttons.join(', ')}` : '';
         console.log(
@@ -99,12 +99,8 @@ export class DemoAdapter extends BasePlatformAdapter<IDemoQuery> {
         return ref;
     }
 
-    deleteMessage(ref: IMessageRef): boolean {
+    async deleteMessage(ref: IMessageRef): Promise<boolean> {
         console.log(`  [демо-платформа] удаление сообщения #${String(ref.messageId)}`);
         return true;
-    }
-
-    static isVoice(): boolean {
-        return false;
     }
 }

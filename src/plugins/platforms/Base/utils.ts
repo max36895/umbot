@@ -5,8 +5,17 @@ import { ISoundInfo } from '../../../core';
 import type { TEventType } from '../../../core/events';
 import { isFile, stripTags, Text } from '../../../utils';
 import { IButtonType, IEffect, ISound } from '../../../components';
+import * as SoundConstants from '../../../components/sound/constants';
 import { IAlisaRequest } from '../Alisa/interfaces/IAlisaPlatform';
 import { FileAdapter, fileMediaQueries } from '../../db/File/Adapter';
+
+export { encodePathSegment } from './path';
+export { resolveUploadFile } from './uploadFile';
+
+/** Разметка голосовых звуков: теги speaker, паузы sil и #pause_<[N]>#. */
+const SOUND_MARKUP_REGEXP = /<speaker[^>]*>|sil\s*<\[\d+]>|#pause_<\[\d+]>#/gi;
+/** Горизонтальные пробелы, остающиеся после удаления маркеров звука. */
+const HORIZONTAL_SPACES_REGEXP = /[ \t]+/g;
 
 /**
  * Кэширует токен загруженного медиафайла в БД (ImageTokens/SoundTokens).
@@ -275,11 +284,12 @@ export function removeSound(text: string): string {
  *
  * Ядро копирует `text` в `tts` только для голосовых платформ. Чтобы бизнес-логика,
  * заполнившая только `ctx.tts`, не молчала на Telegram, VK, Viber и MAX, при пустом
- * `text` берём `tts`, предварительно убрав из него звуковую SSML-разметку, которая
- * в чате бессмысленна.
+ * `text` берём `tts`, предварительно убрав из него звуковую SSML-разметку и
+ * звуковые ключи, которые в чате бессмысленны.
  *
  * @param text Текст ответа (`controller.text`)
  * @param tts Озвучиваемый текст (`controller.tts`)
+ * @param controller Контроллер запроса: из него берутся ключи пользовательских звуков
  * @returns Текст для отправки в чат
  *
  * @example
@@ -288,17 +298,141 @@ export function removeSound(text: string): string {
  * getChatText('Привет', 'что угодно'); // -> 'Привет'
  * ```
  */
-export function getChatText(text: string, tts: string | null): string {
+export function getChatText(text: string, tts: string | null, controller?: BotController): string {
     if (text) {
         return text;
     }
     if (!tts) {
         return '';
     }
-    // Убираем только то, что заведомо является разметкой: теги <speaker>, паузы sil
-    // и директиву #pause_<[мс]>#. Произвольные пользовательские ключи звуков вида
-    // #my_sound# здесь не известны, поэтому их не трогаем.
-    return removeSound(tts.replace(PAUSE_REG, '')).trim();
+    const soundKeys =
+        controller?.isSoundInit() === true
+            ? controller.sound.sounds.map((sound) => sound.key)
+            : undefined;
+    return stripSoundMarkup(tts, soundKeys);
+}
+
+/**
+ * Стандартные звуковые и эффектные ключи голосовых платформ. Собираются один
+ * раз из констант, чтобы очистка чат-текста не зависела от ручного списка.
+ */
+const STANDARD_SOUND_KEYS = Object.values(SoundConstants).reduce<string[]>((keys, value) => {
+    if (typeof value === 'string' && value.startsWith('#')) {
+        keys.push(value);
+    }
+    return keys;
+}, []);
+const STANDARD_SOUND_KEYS_RE =
+    STANDARD_SOUND_KEYS.length > 0
+        ? new RegExp(
+              STANDARD_SOUND_KEYS.map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join(
+                  '|',
+              ),
+              'g',
+          )
+        : null;
+
+/**
+ * Удаляет из текста разметку голосовых звуков: теги `<speaker>`, паузы `sil` и
+ * `#pause_<[...]>#`, стандартные ключи звуков/эффектов и ключи пользовательских
+ * звуков из `extraKeys`. Произвольные `#хэштеги#` не трогаются. Маркеры
+ * заменяются пробелом, чтобы соседние слова не склеивались.
+ * @param text Исходный текст
+ * @param extraKeys Ключи пользовательских звуков (например, `#bell#`)
+ * @returns Текст без звуковой разметки
+ * @example
+ * ```ts
+ * stripSoundMarkup('Привет #game_win# мир'); // -> 'Привет мир'
+ * ```
+ */
+export function stripSoundMarkup(text: string, extraKeys?: readonly string[]): string {
+    if (!text) {
+        return '';
+    }
+    let result = text.replace(SOUND_MARKUP_REGEXP, ' ');
+    if (STANDARD_SOUND_KEYS_RE && result.includes('#')) {
+        result = result.replace(STANDARD_SOUND_KEYS_RE, ' ');
+    }
+    if (extraKeys) {
+        for (const key of extraKeys) {
+            if (key) {
+                result = result.split(key).join(' ');
+            }
+        }
+    }
+    return result.replace(HORIZONTAL_SPACES_REGEXP, ' ').trim();
+}
+
+/**
+ * Резолвит пользовательские звуки голосовой платформы: пути и URL загружаются
+ * через `getSoundInDB` (кэш `SoundTokens` + upload), готовые SSML-теги и ссылки
+ * на стандартные ключи сохраняются как есть. Если файл не получен, ключ
+ * удаляется из текста, чтобы путь не попал в озвучку.
+ * @param soundInfo Исходные данные звуков
+ * @param controller Контроллер запроса
+ * @param getSoundInDB Загрузчик токена звука платформы
+ * @returns Новые данные для `defaultSoundProcessing`
+ * @example
+ * ```ts
+ * const prepared = await prepareVoiceSoundInfo(soundInfo, controller, getSoundInDB);
+ * // звуки с путями заменены на <speaker audio="…">, недоступные ключи убраны из текста
+ * ```
+ */
+export async function prepareVoiceSoundInfo(
+    soundInfo: ISoundInfo,
+    controller: BotController,
+    getSoundInDB: (controller: BotController, path: string) => Promise<string | null>,
+): Promise<ISoundInfo> {
+    const resolvedSounds: ISound[] = [];
+    let text = soundInfo.text;
+    for (const sound of soundInfo.sounds) {
+        if (!sound?.key) {
+            continue;
+        }
+        const resolved: string[] = [];
+        let hasFailed = false;
+        for (const raw of sound.sounds ?? []) {
+            const value = typeof raw === 'string' ? raw.trim() : '';
+            if (!value) {
+                continue;
+            }
+            if (value.startsWith('<') || value.startsWith('#')) {
+                resolved.push(value);
+                continue;
+            }
+            let token: string | null;
+            try {
+                token = await getSoundInDB(controller, value);
+            } catch {
+                // Ошибка загрузчика/БД не должна ронять весь ответ: звук
+                // пропускается, а ключ при полном отказе убирается из текста.
+                token = null;
+            }
+            if (token) {
+                resolved.push(`<speaker audio="${token}">`);
+            } else {
+                hasFailed = true;
+            }
+        }
+        if (resolved.length > 0) {
+            resolvedSounds.push({ key: sound.key, sounds: resolved });
+            if (hasFailed) {
+                controller.appContext.logWarn(
+                    `[Голос] Не удалось загрузить часть звуков для ключа "${sound.key}" — недоступные звуки пропущены.`,
+                );
+            }
+        } else if (hasFailed) {
+            controller.appContext.logWarn(
+                `[Голос] Не удалось загрузить собственный звук для ключа "${sound.key}" — ключ удалён из озвучки.`,
+            );
+            text = text.split(sound.key).join(' ').replace(HORIZONTAL_SPACES_REGEXP, ' ').trim();
+        }
+    }
+    return {
+        ...soundInfo,
+        text,
+        sounds: resolvedSounds,
+    };
 }
 
 /**
@@ -390,6 +524,7 @@ const SOUND_MARKER_REGEXP = /#[\w-]+#/g;
  * которую иначе SpeechKit зачитал бы вслух.
  *
  * @param text Текст TTS из контроллера
+ * @param extraKeys Ключи пользовательских звуков (в т.ч. без `#`)
  * @returns Чистый текст для синтеза (пустая строка, если озвучивать нечего)
  *
  * @example
@@ -397,11 +532,14 @@ const SOUND_MARKER_REGEXP = /#[\w-]+#/g;
  * getSpeechText('Победа! #game_win#'); // 'Победа!'
  * ```
  */
-export function getSpeechText(text: string | null | undefined): string {
+export function getSpeechText(
+    text: string | null | undefined,
+    extraKeys?: readonly string[],
+): string {
     if (!text) {
         return '';
     }
-    let result = text;
+    let result = stripSoundMarkup(text, extraKeys);
     for (const reg of PAUSE_MARKUP_REGEXPS) {
         result = result.replace(reg, ' ');
     }
@@ -452,15 +590,22 @@ export async function getBaseDataSoundProcessing(
  * @param controller Контроллер приложения
  */
 export function initUserCommand(request: IAlisaRequest, controller: BotController): void {
+    // Поля request приходят от отправителя без подписи (Алиса, Маруся, SmartApp):
+    // нестроковое значение не повод падать с TypeError на пути запроса.
+    const command = typeof request.command === 'string' ? request.command.trim() : '';
+    const originalUtterance =
+        typeof request.original_utterance === 'string' ? request.original_utterance.trim() : '';
     if (request.type === 'SimpleUtterance') {
-        controller.userCommand = request.command?.trim() || '';
-        // original_utterance может отсутствовать в malformed-запросе — `?.` обязателен.
-        controller.originalUserCommand = request.original_utterance?.trim() || '';
+        controller.userCommand = command;
+        controller.originalUserCommand = originalUtterance;
     } else {
         // ButtonPressed по протоколу НЕ содержит command/original_utterance —
         // только payload и nlu.tokens (слова надписи кнопки).
-        const buttonText = (request.nlu?.tokens ?? []).join(' ');
-        const utterance = request.original_utterance?.trim() || buttonText;
+        const tokens = Array.isArray(request.nlu?.tokens)
+            ? request.nlu.tokens.filter((token) => typeof token === 'string')
+            : [];
+        const buttonText = tokens.join(' ');
+        const utterance = originalUtterance || buttonText;
         // Как у Telegram/VK/MAX: payload 'buy' или {command|action: 'buy'} → 'buy',
         // чтобы срабатывали addAction/addCommand.
         const hasActionName =
@@ -470,7 +615,7 @@ export function initUserCommand(request: IAlisaRequest, controller: BotControlle
                 (typeof request.payload.command === 'string' ||
                     typeof request.payload.action === 'string'));
         const fromPayload = hasActionName ? normalizeActionPayload(request.payload) : '';
-        controller.userCommand = fromPayload || request.command?.trim() || buttonText;
+        controller.userCommand = fromPayload || command || buttonText;
         controller.originalUserCommand =
             typeof request.payload === 'string' ? request.payload : utterance;
         controller.payload = request.payload;

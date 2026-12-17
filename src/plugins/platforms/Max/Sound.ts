@@ -80,7 +80,10 @@ export async function soundProcessing(
             controller.appContext.logWarn('Max: speech_kit_token не настроен, TTS недоступен');
             return data.length ? data : null;
         }
-        const speechText = getSpeechText(text);
+        const speechText = getSpeechText(
+            text,
+            (soundInfo.sounds ?? []).map((sound) => sound.key),
+        );
         const sText = speechText
             ? await withSpeechKitAudio(
                   token as string,

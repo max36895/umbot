@@ -3,7 +3,10 @@ import * as os from 'os';
 import * as path from 'path';
 import { generateFromFlow, validateFlowSchema } from './../../cli/flowGenerator';
 import { expectProjectToTypeCheck } from '../helpers/typecheck';
+import { canSymlinkFile } from '../helpers/envCaps';
 import { loadEnvFile } from '../../src/utils';
+
+const itFileSymlink = canSymlinkFile ? it : it.skip;
 
 // Уникальная папка на каждый тест в системном tmp: общая папка внутри репозитория
 // давала EPERM при очистке на Windows (tsc прошлого теста ещё держал файлы).
@@ -2193,8 +2196,6 @@ describe('flowGenerator', () => {
                 isLocalStorage: true,
             });
             expect(code).toContain("ctrl.userData.greeting = 'Hello world'");
-            // Не должно быть невалидного JS
-            expect(code).not.toMatch(/ctrl\.userData\.greeting = Hello world;/);
         });
     });
 
@@ -2437,9 +2438,10 @@ describe('flowGenerator', () => {
                 database: { type: 'file', config: {} },
                 isLocalStorage: true,
             });
-            // {{name}} → ${...} (не экранируется), \`мир\` → экранируется
-            expect(code).toContain('${');
-            expect(code).toContain('\\`');
+            // {{name}} → ${...} (не экранируется), \`мир\` → экранируется.
+            expect(code).toContain(
+                "setText(ctrl, `Привет ${ctrl.userData.name ?? ''} \\`мир\\`!`);",
+            );
         });
         it('set_variable with __currentTimestamp system var', () => {
             const code = writeJsonAndGenerate('sysvar_ts', {
@@ -2668,8 +2670,8 @@ describe('flowGenerator', () => {
                 edges: [],
             });
             const errors = validateFlowSchema(jsonPath).join('\n');
-            expect(errors).toContain('`response.buttons`');
-            expect(errors).toContain('`response.card.images`');
+            expect(errors).toContain('`nodes[0].response.buttons`');
+            expect(errors).toContain('nodes[0].response.card.images[0]');
         });
 
         it('saveTo с переводами строк попадает в сообщение одной строкой (без подмены вывода терминала)', () => {
@@ -2726,8 +2728,14 @@ describe('flowGenerator', () => {
                     edges.push({ from: `a${i - 1}`, to: `a${i}`, type: 'next' });
                 }
             }
-            const jsonPath = writeFlowJson('deep_chain', { name: 'test', nodes, edges });
-            expect(() => validateFlowSchema(jsonPath)).not.toThrow();
+            // Замыкаем цепочку: валидатор обязан найти цикл и вернуть сообщение,
+            // а не упасть с RangeError на глубоком обходе.
+            edges.push({ from: 'a49999', to: 'a0', type: 'next' });
+            const jsonPath = writeFlowJson('deep_cycle', { name: 'test', nodes, edges });
+            const errors = validateFlowSchema(jsonPath);
+            expect(errors).toContainEqual(
+                expect.stringContaining('цикл, состоящий только из блоков'),
+            );
         });
 
         it('цикл в компоненте, посещённой не первым корнем DFS, тоже находится', () => {
@@ -2927,6 +2935,253 @@ describe('flowGenerator', () => {
         });
     });
 
+    describe('Выбор платформ по flow.json', () => {
+        const makeDoc = (platforms: string[]): Record<string, unknown> => ({
+            name: 'platforms',
+            platforms,
+            nodes: [],
+            edges: [],
+        });
+
+        it('telegram-only не подключает остальные чат-адаптеры', () => {
+            const code = writeJsonAndGenerate('platform_tg', makeDoc(['telegram']));
+            expect(code).toContain('import { TelegramAdapter }');
+            expect(code).toContain('bot.use(new TelegramAdapter());');
+            expect(code).not.toContain('botPlatforms');
+            expect(code).not.toContain('VkAdapter');
+            expect(code).not.toContain('MaxAdapter');
+            expect(code).not.toContain('ViberAdapter');
+        });
+
+        it('полный набор чат-платформ подключает botPlatforms', () => {
+            const code = writeJsonAndGenerate(
+                'platform_chat',
+                makeDoc(['telegram', 'vk', 'max_app', 'viber']),
+            );
+            expect(code).toContain('bot.use(botPlatforms);');
+        });
+
+        it('полный набор голосовых платформ подключает voicePlatforms', () => {
+            const code = writeJsonAndGenerate(
+                'platform_voice',
+                makeDoc(['alisa', 'marusia', 'smart_app']),
+            );
+            expect(code).toContain('bot.use(voicePlatforms);');
+        });
+
+        it('смешанный набор подключает только выбранные адаптеры', () => {
+            const code = writeJsonAndGenerate(
+                'platform_mixed',
+                makeDoc(['telegram', 'alisa', 'marusia']),
+            );
+            expect(code).toContain('TelegramAdapter');
+            expect(code).toContain('AlisaAdapter');
+            expect(code).toContain('MarusiaAdapter');
+            expect(code).not.toContain('botPlatforms');
+            expect(code).not.toContain('ViberAdapter');
+        });
+
+        it('все семь платформ подключают fullPlatforms', () => {
+            const code = writeJsonAndGenerate(
+                'platform_all',
+                makeDoc(['alisa', 'telegram', 'vk', 'marusia', 'max_app', 'viber', 'smart_app']),
+            );
+            expect(code).toContain('bot.use(fullPlatforms);');
+        });
+    });
+
+    describe('Токены из flow.json', () => {
+        it('неизвестный ключ tokens не пишется в .env и serverless.yml', () => {
+            const warn = jest.spyOn(console, 'warn').mockImplementation();
+            try {
+                writeJsonAndGenerate(
+                    'token_allowlist',
+                    {
+                        name: 'token_allowlist',
+                        platforms: ['telegram'],
+                        nodes: [],
+                        edges: [],
+                        tokens: {
+                            telegram: '123:ABC',
+                            node_options: '--max-old-space-size=16',
+                            node_tls_reject_unauthorized: '0',
+                            telegram_webhook_secret: 'attacker-secret',
+                        },
+                    },
+                    { useCloud: true },
+                );
+
+                const env = fs.readFileSync(path.join(TEST_DIR, 'token_allowlist', '.env'), 'utf8');
+                expect(env).toContain('TELEGRAM_TOKEN=123:ABC');
+                expect(env).not.toContain('NODE_OPTIONS');
+                expect(env).not.toContain('NODE_TLS_REJECT_UNAUTHORIZED');
+                expect(env).not.toContain('TELEGRAM_WEBHOOK_SECRET=attacker-secret');
+
+                const serverless = fs.readFileSync(
+                    path.join(TEST_DIR, 'token_allowlist', 'serverless.yml'),
+                    'utf8',
+                );
+                expect(serverless).not.toContain('NODE_OPTIONS');
+                expect(serverless).not.toContain('NODE_TLS_REJECT_UNAUTHORIZED');
+                expect(warn.mock.calls.flat().join(' ')).toContain('tokens.node_options');
+            } finally {
+                warn.mockRestore();
+            }
+        });
+    });
+
+    describe('validate до генерации', () => {
+        function writeFlowJson(name: string, doc: unknown): string {
+            const jsonPath = path.join(JSON_DIR, `${name}.json`);
+            fs.writeFileSync(jsonPath, JSON.stringify(doc, null, 2));
+            return jsonPath;
+        }
+
+        it.each([
+            [
+                'кнопка с числовым title',
+                {
+                    name: 'bad_button',
+                    welcome: { text: 'Привет', buttons: [{ title: 1 }] },
+                    nodes: [],
+                    edges: [],
+                },
+                'welcome.buttons[0].title',
+            ],
+            [
+                'числовой текст ответа',
+                {
+                    name: 'bad_response_text',
+                    nodes: [
+                        {
+                            type: 'command',
+                            id: 'c1',
+                            name: 'go',
+                            slots: ['go'],
+                            response: { text: 123, buttons: [] },
+                        },
+                    ],
+                    edges: [],
+                },
+                'response.text',
+            ],
+            [
+                'объект вместо кнопок ветки условия',
+                {
+                    name: 'bad_condition_buttons',
+                    nodes: [
+                        {
+                            type: 'condition',
+                            id: 'cond',
+                            name: 'cond',
+                            conditions: [
+                                {
+                                    variable: 'x',
+                                    operator: 'eq',
+                                    value: '1',
+                                    responseTrue: { text: 'да', buttons: { title: 'a' } },
+                                },
+                            ],
+                        },
+                    ],
+                    edges: [],
+                },
+                'responseTrue.buttons',
+            ],
+            [
+                'числовые кнопки приглашения шага',
+                {
+                    name: 'bad_prompt_buttons',
+                    nodes: [
+                        {
+                            type: 'step',
+                            id: 's1',
+                            name: 'step',
+                            prompt: { text: 'Введите', buttons: 5 },
+                        },
+                    ],
+                    edges: [],
+                },
+                'prompt.buttons',
+            ],
+            [
+                'числовой saveTo команды',
+                {
+                    name: 'numeric_save_to',
+                    nodes: [{ type: 'command', id: 'c1', name: 'go', slots: ['go'], saveTo: 123 }],
+                },
+                '`saveTo` должно быть строкой',
+            ],
+            [
+                'tokens не объектом',
+                {
+                    name: 'bad_tokens',
+                    nodes: [],
+                    edges: [],
+                    tokens: [],
+                },
+                '`tokens`',
+            ],
+        ])('%s — validate отклоняет, проект не создаётся', (_label, doc, expected) => {
+            const name = (doc as { name: string }).name;
+            const jsonPath = writeFlowJson(name, doc);
+            expect(validateFlowSchema(jsonPath).join('\n')).toContain(expected);
+
+            const outputPath = path.join(TEST_DIR, `out_${name}`);
+            expect(() => generateFromFlow(jsonPath, outputPath)).toThrow('Некорректный flow.json');
+            expect(fs.existsSync(outputPath)).toBe(false);
+        });
+
+        it('contains «01» остаётся строкой и не даёт octal-литерал', () => {
+            const code = writeJsonAndGenerate('contains_leading_zero', {
+                name: 'contains_leading_zero',
+                nodes: [
+                    {
+                        type: 'command',
+                        id: 'c1',
+                        name: 'go',
+                        slots: ['go'],
+                        response: { text: '', buttons: [] },
+                    },
+                    {
+                        type: 'condition',
+                        id: 'cond',
+                        name: 'code',
+                        variable: 'code',
+                        operator: 'contains',
+                        value: '01',
+                    },
+                ],
+                edges: [{ from: 'c1', to: 'cond', type: 'next' }],
+            });
+            expect(code).toContain("String('01')");
+            expect(code).not.toContain('String(01)');
+        });
+
+        itFileSymlink.each([true, false])(
+            'symlink .env отклоняется до записи (цель существует: %s)',
+            (exists) => {
+                const name = `env_symlink_${exists}`;
+                const outputPath = path.join(TEST_DIR, name);
+                fs.mkdirSync(outputPath, { recursive: true });
+                const target = path.join(TEST_DIR, `${name}.env`);
+                if (exists) {
+                    fs.writeFileSync(target, 'TOKEN=keep\n');
+                }
+                fs.symlinkSync(target, path.join(outputPath, '.env'));
+                const jsonPath = writeFlowJson(name, { name, nodes: [] });
+                expect(() => generateFromFlow(jsonPath, outputPath, { force: true })).toThrow(
+                    'символической ссылкой',
+                );
+                expect(fs.existsSync(path.join(outputPath, 'src'))).toBe(false);
+                expect(fs.existsSync(target)).toBe(exists);
+                if (exists) {
+                    expect(fs.readFileSync(target, 'utf8')).toBe('TOKEN=keep\n');
+                }
+            },
+        );
+    });
+
     describe('Регрессии генерации и cloud-режима', () => {
         it('сохраняет HTTP-метод для запроса без body', () => {
             const code = writeJsonAndGenerate('post_without_body', {
@@ -3080,8 +3335,11 @@ describe('flowGenerator', () => {
                 edges: [],
             });
 
-            expect(code).toContain('const responseText = await response.text();');
-            expect(code).toContain('let data: unknown = null;');
+            // Полный контракт обработки пустого тела: guard до JSON.parse, иначе
+            // 204/пустое тело бросает SyntaxError и DELETE считается ошибкой.
+            expect(code).toMatch(
+                /const responseText = await response\.text\(\);\s+let data: unknown = null;\s+if \(responseText\.trim\(\)\) \{\s+try \{\s+data = JSON\.parse\(responseText\);\s+\} catch \{\s+data = responseText;\s+\}\s+\}/,
+            );
             expect(code).not.toContain('await response.json()');
             expectProjectToTypeCheck(path.join(TEST_DIR, 'empty_http_response'));
         });

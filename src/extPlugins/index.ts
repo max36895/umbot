@@ -16,6 +16,7 @@ export {
 } from './messageHistory';
 export { createLlmConnector, LlmError } from './llm';
 export type {
+    ILlmBudgetOptions,
     ILlmCompleteOptions,
     ILlmConnector,
     ILlmConnectorOptions,

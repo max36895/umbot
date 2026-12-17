@@ -6,7 +6,7 @@ import type { TAppType, THttpClient } from './interfaces/IAppContext';
 
 import { BotController, IUserData, BaseBotController } from '../controller';
 import { Bot, TBotControllerClass } from './Bot';
-import type { TRunResult } from './interfaces/IBot';
+import type { TBotAuth, TBotContent, TRunResult } from './interfaces/IBot';
 import type { IButtonType } from '../components/button/Button';
 import { stdin } from '../utils/';
 import { performance } from 'node:perf_hooks';
@@ -126,6 +126,11 @@ export interface ISimulateOptions {
     count?: number;
     /** Начальное состояние платформы (`state.session` у голосовых) */
     state?: Record<string, unknown> | string;
+    /**
+     * Вернуть детали ответа (`{ result, text, tts, buttons }`) вместо одного
+     * результата `run()`. Меняет тип возвращаемого значения `simulate()`.
+     */
+    withDetails?: boolean;
     /** Не глушить отправку ответа: перехватывать HTTP-вызовы вместо реальной сети */
     captureOutgoing?: boolean;
     /** Ответы API при captureOutgoing: клиент-заглушка, который не обращается к сети */
@@ -197,6 +202,10 @@ interface IResponse {
  */
 export class BotTest extends Bot {
     protected _botController: BotController;
+    // Состояние контроллера после run() читают консольный test() и simulate():
+    // только на их время ядро не очищает контроллер. webhook-пути очищают его как у Bot.
+    // Счётчик, а не флаг: вложенные вызовы не снимают защиту друг друга.
+    #keepTurnState = 0;
 
     /**
      * Создает тестовое приложение. Контроллер опционален — если не передан,
@@ -307,7 +316,13 @@ export class BotTest extends Bot {
             // и адаптеры ушли бы в реальные API платформ из консольного теста.
             this._botController.skipAutoReply = true;
 
-            const result: IResponse = (await this.run(this.appType)) as IResponse;
+            this.#keepTurnState += 1;
+            let result: IResponse;
+            try {
+                result = (await this.run(this.appType)) as IResponse;
+            } finally {
+                this.#keepTurnState -= 1;
+            }
             const platformAdapter = this.getAppContext().platforms;
 
             let strRes;
@@ -340,8 +355,11 @@ export class BotTest extends Bot {
         } while (!isEnd);
     }
 
-    protected _clearState(): void {
-        return;
+    protected _clearState(botController: BotController): void {
+        if (this.#keepTurnState > 0) {
+            return;
+        }
+        super._clearState(botController);
     }
 
     /**
@@ -385,18 +403,26 @@ export class BotTest extends Bot {
      * Запускает обработку запроса
      * Не рекомендуется вызывать самостоятельно, ответственность за вызов метода лежит на классе.
      * @param {TAppType | null} [appType] - Тип платформы. Если не передан, принудительно используется `alisa` (автоопределение в BotTest не выполняется)
-     * @param {string | null} [content] - Содержимое запроса
+     * @param {TBotContent} [content] - Содержимое запроса: JSON-строка, объект или null
+     * @param {TBotAuth} [auth] - Авторизационный токен пользователя
+     * @param {string} [clientIp] - IP-адрес клиента для middleware (например, `ipFilter`)
      * @returns {Promise<TRunResult>} Результат обработки запроса
      *
      * @example
      * ```ts
      * const result = await botTest.run('alisa', JSON.stringify(query));
+     * const fromObject = await botTest.run('telegram', { message: { text: 'привет' } });
      * ```
      */
-    public run(appType?: TAppType | null, content?: string | null): Promise<TRunResult> {
+    public run(
+        appType?: TAppType | null,
+        content?: TBotContent,
+        auth?: TBotAuth,
+        clientIp?: string,
+    ): Promise<TRunResult> {
         this.appType = appType || 'alisa';
         this._botController.appType = appType || 'alisa';
-        return super.run(appType, content);
+        return super.run(appType, content, auth, clientIp);
     }
 
     /**
@@ -539,6 +565,7 @@ export class BotTest extends Bot {
         if (this.getAppContext().diagnostics) {
             this._botController.platformOptions.simulated = true;
         }
+        this.#keepTurnState += 1;
         try {
             const result = await this.run(
                 platform,
@@ -555,6 +582,7 @@ export class BotTest extends Bot {
                 ...(captureOutgoing ? { outgoing } : {}),
             };
         } finally {
+            this.#keepTurnState -= 1;
             this._botController.skipAutoReply = oldSkipAutoReply;
         }
     }

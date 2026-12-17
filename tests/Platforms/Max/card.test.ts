@@ -147,6 +147,9 @@ describe('Max Card', () => {
         });
 
         it('пропускает изображения без imageToken в галерее', async () => {
+            // Файл не существует: без мока upload тест ходил бы в MAX API
+            // через настоящий global.fetch.
+            const upload = jest.spyOn(MaxRequest.prototype, 'upload').mockResolvedValue(null);
             const result = await MaxCard.cardProcessing(
                 {
                     usedGallery: true,
@@ -161,6 +164,9 @@ describe('Max Card', () => {
                 controller,
             );
 
+            // Пропуск происходит через реальную попытку загрузки, а не потому что
+            // обработка imageDir исчезла.
+            expect(upload).toHaveBeenCalledWith('/local/1.jpg', 'image');
             // Только одно изображение с токеном должно попасть в результат
             expect(result).not.toBeNull();
             expect(result).toHaveLength(1);

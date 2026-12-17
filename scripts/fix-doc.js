@@ -14,17 +14,10 @@ const config = {
         'CHANGELOG.md',
         'CONTRIBUTING.md',
         'CODE_OF_CONDUCT.md',
-        'scr.js',
         'clean.js',
         'fix-doc.js',
         'jest.config.js',
         'eslint.config.js',
-        '.pretterrc',
-        // Отчёты аудита: не проектная документация, ссылки внутри них —
-        // цитаты находок с обрезанными примерами, валидировать их нельзя.
-        'docs-seo-ai-audit-report.md',
-        'docs-audit-report.md',
-        'prompt-doc-seo-audit.md',
     ],
     excludeDirs: [
         'node_modules',
@@ -333,19 +326,18 @@ function findLinksInFile(filePath) {
         .map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
         .join('|');
     const codePathRegex = new RegExp(
-        '(?:`|\'|")(' + prefixPattern + '[a-zA-Z0-9_\\-\\.\\/]+\\.md)(?:`|\'|")',
+        '(?:`|\'|")((?:' + prefixPattern + ')[a-zA-Z0-9_\\-\\.\\/]+\\.md)(?:`|\'|")',
         'g',
     );
     while ((match = codePathRegex.exec(content)) !== null) {
-        if (!config.allowedPathPrefixes.includes(match[1])) {
-            links.push({
-                type: 'path',
-                value: match[1],
-                line: content.substring(0, match.index).split('\n').length,
-                // +1: match.index указывает на открывающую кавычку, а заменяется путь внутри неё.
-                index: match.index + 1,
-            });
-        }
+        // match[1] — полный путь с одним из разрешённых префиксов (./, src/, cli/…).
+        links.push({
+            type: 'path',
+            value: match[1],
+            line: content.substring(0, match.index).split('\n').length,
+            // +1: match.index указывает на открывающую кавычку, а заменяется путь внутри неё.
+            index: match.index + 1,
+        });
     }
 
     return links;

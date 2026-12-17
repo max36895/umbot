@@ -35,7 +35,8 @@
   [сценарии из нескольких компонентов](#сценарии-из-нескольких-компонентов).
 - **Хранение и фоновые задачи** — [свои таблицы](#рецепт-18-свои-таблицы-приложения),
   [рассылка по расписанию](#рецепт-19-рассылка-по-расписанию),
-  [обновление схемы](#рецепт-25-обновление-схемы-базы-данных).
+  [обновление схемы](#рецепт-25-обновление-схемы-базы-данных),
+  [retention и удаление данных](#рецепт-30-retention-и-удаление-данных).
 - **Эксплуатация и расширения** — [метрики Prometheus](#рецепт-22-экспорт-метрик-в-prometheus),
   [внешний протокол доставки](#рецепт-29-внешний-content-протокол-discordslack-like).
 
@@ -73,7 +74,8 @@ export function addEcho(bot: Bot): void {
 ### Рецепт 2: Многошаговая регистрация
 
 Шаг — это обработчик следующего сообщения. Команда устанавливает `ctx.thisIntentName`, ядро
-сохраняет имя шага в `userData`, и следующий запрос попадает уже в `addStep`. Так собирается
+сохраняет имя шага в `userData.oldIntentName` (а если платформа прислала `state`, а `userData`
+пуст — в `state.oldIntentName`), и следующий запрос попадает уже в `addStep`. Так собирается
 анкета: вопрос, ответ, следующий вопрос. Без шагов пришлось бы держать состояние вручную
 и проверять его в каждой команде.
 
@@ -127,12 +129,14 @@ export function registerSignup(bot: Bot): void {
 от одного пользователя. Бот сначала спросит имя и возраст, затем повторит вопрос о возрасте
 и завершит регистрацию после числа.
 
-Шаги хранятся в `userData`, поэтому для продолжения диалога после рестарта нужно хранилище:
-адаптер БД или `isLocalStorage: true` (подробнее — в
+Состояние шага живёт в `userData.oldIntentName` (или `state.oldIntentName`, если `userData` пуст),
+поэтому для продолжения диалога после рестарта нужно хранилище: адаптер БД или
+`isLocalStorage: true` (подробнее — в
 [GUIDE, «Состояние разговора»](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE#состояние-разговора)).
 Если полей много и они однотипные, вместо цепочки шагов используйте
 [формы](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference#формы-addform): они дают
-проверки, лимит попыток и кнопку отмены из коробки.
+проверки и лимит попыток; отмена распознаётся как команда/текст, а кнопку отмены добавьте сами,
+если она нужна.
 
 Регистрация линейная. Следующий пример показывает сценарий, где нужно помнить число между
 запросами.
@@ -303,7 +307,7 @@ import type { Bot } from 'umbot';
 export function registerWeather(bot: Bot): void {
     bot.addCommand('weather', ['погода'], async (_, ctx) => {
         const abortController = new AbortController();
-        // 3 секунды — уже на границе ответа Алисы; для чат-ботов можно больше.
+        // 3 секунды — с запасом к порогу ошибки umbot 3,9 с; для чат-ботов можно больше.
         const timeout = setTimeout(() => abortController.abort(), 3000);
         try {
             const url = 'https://api.weather.example.com/current?city=moscow';
@@ -405,6 +409,8 @@ Backend-часть между редиректом Яндекса и возвр�
 Авторизация привязана к платформе. Кнопка с payload — кроссплатформенный способ передать
 действию данные.
 
+<a id="рецепт-9-кнопка-с-payload--кроссплатформенный-паттерн"></a>
+
 ### Рецепт 9: Кнопка с payload — кроссплатформенный паттерн
 
 Payload — данные, которые платформа возвращает вместе с нажатием. Так кнопка «Купить» передаёт
@@ -461,6 +467,8 @@ export function registerShop(bot: Bot): void {
 свои таблицы и фоновые задачи. Этот раздел подключает их по одному — от защиты входа до меню,
 которое собирает несколько экранов.
 
+<a id="рецепт-10-средство-безопасности--rate-limiter"></a>
+
 ### Рецепт 10: Средство безопасности — rate limiter
 
 Платформа ограничивает частоту вызовов API, а каждое входящее сообщение обычно требует
@@ -497,6 +505,8 @@ bot.use(rateLimiter(50, 120_000));
 
 Когда приложению нужен свой HTTP-сервер, лимитер и команды подключаются к нему без отдельного
 процесса.
+
+<a id="рецепт-11-express--umbot"></a>
 
 ### Рецепт 11: Express + umbot
 
@@ -653,7 +663,8 @@ bot.use(T_TELEGRAM, logMiddleware('telegram'));
 
 Для запроса Алисы порядок будет `[global] →` → `[global] ←` → `[alisa] →` → `[alisa] ←`;
 для Telegram — с меткой `telegram`. Middleware другой платформы в этом запросе не выполняется.
-Текст ответа логируйте в `responseCb` у `bot.start()` — только там он уже готов. Если middleware
+Текст ответа логируйте в `onTurn.afterResponse` (`ctx.content`) или в `responseCb` у
+`bot.start()` — только там он уже готов. Если middleware
 не вызывает `next()`, обработка запроса останавливается: это способ сделать проверку, но не
 способ «продолжить потом».
 
@@ -743,8 +754,9 @@ export const i18nPlugin = createPlugin((appContext: AppContext, _bot: Bot): void
 ### Рецепт 17: Telegram inline mode
 
 Inline-режим — когда пользователь вызывает бота в строке ввода Telegram и получает список
-результатов. Это событие `inline`, и отвечать на него нужно не сообщением, а методом
-`answerInlineQuery()`. Если отправить обычный текст, Telegram покажет пустой список.
+результатов. Это событие `inline`, и для произвольных результатов отвечают методом
+`answerInlineQuery()`. Если заполнить `ctx.text`/`ctx.tts`, адаптер сам отправит текстовую статью;
+ручной вызов нужен, когда результаты отличаются от простого текста.
 
 ```ts
 import { TelegramRequest } from 'umbot/plugins';
@@ -826,6 +838,9 @@ bot.setAppConfig({ dbTables: [ROOMS_TABLE] });
 bot.use(async (ctx, next) => {
     // Поле сохранится вместе с userData в конце запроса.
     ctx.userData.lastVisit = Date.now();
+    // userId в UsersData — ключ разговора, для группы это userId_chatId.
+    // Для рассылки сохраняем платформенный id отдельно.
+    ctx.userData.notifyId = ctx.userId ?? '';
     await next();
 });
 ```
@@ -868,12 +883,16 @@ async function main(): Promise<void> {
         const res = await new UsersData(bot.getAppContext()).where({ platform: T_TELEGRAM });
         const rows = res.status && Array.isArray(res.data) ? res.data : [];
         const sleepers = rows
-            .filter((row) => {
+            .map((row) => {
                 const data = typeof row.data === 'string' ? JSON.parse(row.data) : row.data;
-                const lastVisit = Number(data?.lastVisit ?? 0);
-                return lastVisit > 0 && Date.now() - lastVisit > WEEK;
+                return {
+                    // row.userId — ключ разговора; для группы он не платформенный id.
+                    id: String(data?.notifyId ?? ''),
+                    lastVisit: Number(data?.lastVisit ?? 0),
+                };
             })
-            .map((row) => String(row.userId));
+            .filter((row) => row.id && row.lastVisit > 0 && Date.now() - row.lastVisit > WEEK)
+            .map((row) => row.id);
 
         // broadcast соблюдает sendLimit адаптера: рассылка не упирается в 429.
         const { sent, failed } = await bot.broadcast(
@@ -900,6 +919,17 @@ main().catch((error: unknown) => {
 # crontab: каждый день в 12:00
 0 12 * * * cd /app && node dist/jobs/comeBack.js >> logs/jobs.log 2>&1
 ```
+
+**Распределённая блокировка.** Если cron срабатывает на нескольких репликах или может
+запуститься дважды, задачу защищает блокировка на время выполнения: Redis `SET key value NX PX
+ttl`, lease-строка в БД (`UPDATE ... WHERE locked_until < now`) или `SELECT ... FOR UPDATE SKIP
+LOCKED`. Блокировка не заменяет идемпотентность: упавший процесс отпускает lease по TTL, а
+повторный запуск должен видеть по журналу/ключу выполнения, что работа уже сделана
+([рецепт 28](#рецепт-28-заявка-с-ttl-и-конкурентным-подтверждением)). Официальные пакеты
+координации `umbot-redis-coordination` и `umbot-db-coordination` реализуют `IDeliveryDedup` и
+`ITurnQueue` для вебхука и очереди запросов (`bot.setCoordination`), но планировщик в ядре не
+входит и задачи по времени не запускает — блокировку для них берите из БД, Redis или
+отдельного сервиса.
 
 - Скрипт завершается сам: `broadcast` дожидается всех отправок, `close()` закрывает БД.
   `process.exit()` не нужен.
@@ -952,7 +982,8 @@ const menu = bot.defineMenu('main', {
 bot.addCommand('menu', ['меню', '/start'], (_, ctx) => menu.show(ctx));
 ```
 
-- Нажатие работает всегда: экран, куда ведёт кнопка, записан в её payload. Меню не ломается,
+- Нажатие работает, если запрос не перехвачен активным шагом или формой: экран, куда ведёт
+  кнопка, записан в её payload, но приоритет у шага. Меню не ломается,
   если пользователь между нажатиями написал что-то другое.
 - Название кнопки («тарифы», «назад») узнаётся только среди кнопок показанного экрана; остальной
   текст уходит обычным командам — «назад» в меню и «назад» в форме не мешают друг другу.
@@ -1183,8 +1214,9 @@ move.handle(async (data, ctx) => {
 ### Редактирование отправленного сообщения
 
 В едином API ссылку на доставленное сообщение возвращают `bot.sendTo()` и `bot.replyTo()`, а
-правят её `bot.editMessage()` и `bot.deleteMessage()`. Telegram и VK поддерживают текст, MAX —
-текст и клавиатуру; платформа без возможности честно отклоняется `BotUnsupportedError`. Для
+правят её `bot.editMessage()` и `bot.deleteMessage()`. Telegram правит текст и inline-клавиатуру,
+VK — только текст, MAX — текст и клавиатуру; платформа без возможности честно отклоняется
+`BotUnsupportedError`. Для
 сообщения, с которым пользователь взаимодействует прямо сейчас (нажатие кнопки), готовая ссылка —
 `ctx.messageRef`. В играх и счётчиках доска меняется на месте:
 
@@ -1221,7 +1253,11 @@ inline-клавиатуру отредактированного сообщен�
 ```ts
 import { TelegramRequest } from 'umbot/plugins';
 
-const chatId = ctx.platformOptions.requestData?.telegram?.chatId ?? ctx.userId;
+// Данные входящего запроса адаптер хранит под ключом платформы.
+const telegramData = (ctx.platformOptions.requestData?.telegram ?? {}) as {
+    chatId?: string | number;
+};
+const chatId = telegramData.chatId ?? ctx.userId;
 const result = await new TelegramRequest(ctx.appContext).call('editMessageText', String(chatId), {
     message_id: ctx.messageId, // у нажатия кнопки — id сообщения с этой кнопкой
     text,
@@ -1327,12 +1363,65 @@ bot.addCommand('repost', ['репост'], async (_, ctx) => {
 [рецепте 6](#рецепт-6-пагинация), но элементы списка показаны карточками. Отдельного
 платформенного API не нужно: `Navigation` режет данные, `card` рисует текущую страницу.
 
+```ts
+import { BotController, Navigation, type Bot, type IUserData } from 'umbot';
+
+interface PlantCatalogData extends IUserData {
+    page?: number;
+}
+
+const plants = ['Монстера', 'Фикус', 'Сансевиерия', 'Алоэ', 'Кактус', 'Папоротник'];
+// Слоты команд сравниваются с userCommand в нижнем регистре, поэтому для поиска
+// регистрируем названия в нижнем регистре, а в карточках показываем оригинальные.
+const plantSlots = plants.map((plant) => plant.toLowerCase());
+// По 2 карточки на страницу — помещаются в ответ Алисы и не упираются в лимит элементов.
+const nav = new Navigation<string>(2);
+
+export function registerPlantCatalog(bot: Bot): void {
+    bot.addCommand(
+        'catalog',
+        ['каталог', 'дальше', 'назад'],
+        (userCommand, ctx: BotController<PlantCatalogData>) => {
+            ctx.userData.page ??= 0;
+            nav.thisPage = ctx.userData.page;
+            const page = nav.getPageElements(plants, userCommand || '');
+            ctx.userData.page = nav.thisPage;
+
+            ctx.text = 'Выберите растение:';
+            for (const plant of page) {
+                // На Алисе адаптер сам превратит элементы в ItemsList/ImageGallery;
+                // URL должен быть доступен платформе по HTTPS.
+                ctx.card.addImage(`https://example.com/plants/${plant}.jpg`, plant, 'В наличии');
+            }
+            for (const caption of nav.getPageNav()) {
+                ctx.buttons.addBtn(caption);
+            }
+            const info = nav.getPageInfo();
+            if (info) ctx.buttons.addBtn(info);
+        },
+    );
+
+    bot.addCommand(
+        'plant_info',
+        plantSlots,
+        (userCommand, ctx: BotController<PlantCatalogData>) => {
+            nav.thisPage = ctx.userData.page ?? 0;
+            // Ищем только на текущей странице: название с другой страницы не выберется.
+            const selected = nav.selectedElement(plants, userCommand || '', []);
+            ctx.text = selected ? `Выбрано: ${selected}` : 'Такого растения нет на странице.';
+        },
+    );
+}
+```
+
 ## Сценарии из нескольких компонентов
 
 Некоторые задачи собираются из нескольких возможностей: потоковый ответ, метрики, локализация,
 история с LLM, миграция схемы, меню без фабрик, темы Telegram, конкурентное подтверждение и
 внешний протокол доставки. Они показывают, как компоненты стыкуются между собой, и какие
 ограничения остаются у приложения.
+
+<a id="рецепт-21-потоковый-ответ-llm-с-печатает-и-отменой"></a>
 
 ### Рецепт 21: Потоковый ответ LLM с «печатает» и отменой
 
@@ -1364,7 +1453,10 @@ bot.addCommand('ask', ['спроси'], async (_, ctx) => {
 ```
 
 - Чат-платформа без правки сообщений (например, Viber) получает buffered fallback: текст
-  уйдёт одним сообщением в `finish()`, код обработчика не меняется.
+  уйдёт в `finish()` одним или несколькими сообщениями по лимиту, код обработчика не меняется.
+- Финальный текст длиннее лимита платформы `finish()` делит на несколько сообщений. Отказ
+  финальной правки или отправки (текста или куска) бросает `BotPlatformError`, а не теряется
+  молча.
 - В голосовом навыке `bot.streaming(ctx)` пишет буфер в текущий ответ (`ctx.text`), а
   `finish()` возвращает `null`: дождитесь его до возврата из обработчика.
 - Сбой API приходит типизированной ошибкой `BotPlatformError` (`kind`, `retryAfterMs`) — см.
@@ -1581,8 +1673,9 @@ bot.addCommand('cart', ['корзина'], (_, ctx) => {
   резолвер. Слот `plugins.i18n` при этом не занимается, перевод выполняется один раз. Резолвер
   получает контроллер (`userData`, `requestObject`, `userId`, `appType`). `null`/`undefined` —
   перевод в `defaultLocale`; ошибка резолвера логируется, ответ уходит без перевода. Помните,
-  что `userData` — данные разговора: в группе язык будет общим для чата, личный язык пользователя
-  храните отдельно по `ctx.userId`.
+  что `userData` — данные разговора: в группе у каждого участника свой ключ `userId_chatId`,
+  поэтому «общий» язык группы получится только при явном `conversationKey`. Личный язык
+  пользователя храните отдельно по `ctx.userId`.
 - **Без `getLocale`**: авто-перевод идёт через слот `plugins.i18n` и всегда в `defaultLocale` —
   слот не получает контекст запроса. Для многоязычного каталога плагин предупреждает об этом при
   подключении. Чужой слот не перезаписывается.
@@ -1648,11 +1741,33 @@ const provider: ILlmProvider = {
             }),
         });
         if (!res.ok) {
-            // kind позволяет коннектору решить, повторять ли запрос.
-            throw new BotPlatformError('LLM HTTP error', { kind: 'server' });
+            // 4xx не повторяем: kind должен отражать причину, иначе коннектор
+            // будет повторять bad_request/auth как временную ошибку.
+            const kind =
+                res.status === 429
+                    ? 'rate_limit'
+                    : res.status === 401
+                      ? 'auth'
+                      : res.status === 403
+                        ? 'permission'
+                        : res.status >= 500
+                          ? 'server'
+                          : 'bad_request';
+            throw new BotPlatformError('LLM HTTP error', { kind });
         }
-        const data = (await res.json()) as { text?: string };
-        return { text: data.text ?? '' };
+        const data = (await res.json()) as {
+            text?: string;
+            tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }>;
+        };
+        return {
+            text: data.text ?? '',
+            // Без toolCalls модель не сможет вызвать orderTool.
+            toolCalls: (data.tool_calls ?? []).map((call) => ({
+                id: call.id,
+                name: call.function.name,
+                arguments: JSON.parse(call.function.arguments) as unknown,
+            })),
+        };
     },
 };
 
@@ -1704,6 +1819,10 @@ bot.addCommand('history', ['история'], async (_, ctx) => {
 - Инструменты с побочными эффектами должны быть идемпотентны между ходами: коннектор устраняет
   дубли только внутри одного `reply`.
 - Retrieval не встроен: найденные документы подмешивайте в `system` или сообщения контекста.
+- Доступ и память: `preLlmGuard` и `toolsAllow` ограничивают вызовы модели и инструментов, а
+  ключ разговора 3.2 (платформа + `userId` + `chatId` + `threadId`) разделяет историю и бюджет
+  между чатами и арендаторами. Подробности и границы — в
+  [LLM-коннектор, «Безопасность AI-бота»](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/llm#безопасность-ai-бота).
 
 Подробности — [История сообщений](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/message-history)
 и [LLM-коннектор](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/llm).
@@ -1921,12 +2040,56 @@ README адаптера. Пример — составной ключ `UsersData
 отсутствующим таблицам завершаются ошибкой базы — данные пользователя не сохраняются. Поэтому
 после деплоя проверяйте `error.log` или применяйте схему шагом деплоя.
 
+#### Версии состояния и миграция при чтении
+
+`ensureSchema()` меняет только структуру и только additive: переименовать поле в `userData`,
+перенести значение или пересчитать ключ он не может и не должен. Для данных разговора заведите
+явную версию состояния `stateVersion` и мигрируйте при чтении в middleware до бизнес-логики.
+Миграция должна быть идемпотентной и идти цепочкой версий: повторный запрос или запуск не должен
+портить уже обновлённые данные.
+
+```ts
+bot.use(async (ctx, next) => {
+    const version = Number(ctx.userData.stateVersion ?? 1);
+    if (version < 2) {
+        // v1 -> v2: один телефон переехал в массив phones.
+        const phone = ctx.userData.phone;
+        if (typeof phone === 'string' && phone) {
+            const phones: unknown[] = Array.isArray(ctx.userData.phones) ? ctx.userData.phones : [];
+            if (!phones.includes(phone)) {
+                phones.push(phone);
+            }
+            ctx.userData.phones = phones;
+        }
+        // null, а не delete: Алиса убирает поле из state только значением null.
+        ctx.userData.phone = null;
+        ctx.userData.stateVersion = 2;
+    }
+    // Следующая версия добавляется отдельным блоком `if (version < 3)`.
+    await next();
+});
+```
+
+Перед миграцией данных сделайте резервную копию затронутых таблиц (дамп БД или экспорт через
+модель) и продумайте откат: остановить новые записи или новую версию, восстановить дамп, вернуть
+предыдущий релиз. Additive-схема откату не мешает — лишние колонки старый код игнорирует
+(проверьте это на своём адаптере). Миграцию данных выполняйте разовым скриптом с идемпотентным
+повторным запуском, а не внутри `ensureSchema()`.
+
+**Смена ключа разговора в 3.2.** В 3.2 у групп ключ стал парой `userId_chatId[_threadId]`, а
+строковые id с `_` собираются в JSON-массив (см. блок «Миграция с 3.1.x» в CHANGELOG). Записи
+под старым ключом для таких разговоров не читаются — диалог начнётся с чистого листа. Если
+сбрасывать состояние нельзя, перенесите строки старого ключа на новый разовым скриптом по тем же
+правилам, что и миграцию данных выше. Для личных диалогов с числовыми id и строками без `_`
+ключ не изменился и миграция не нужна.
+
 Схема — это данные. Дальше — управление диалогом на голых примитивах.
 
 ### Рецепт 26: Меню и форма без фабрик
 
-`defineMenu`/`defineAction`/`addForm` — рекомендуемый путь: они инкапсулируют типовой сценарий и
-дают `maxAttempts`, `escape`, `onExhausted`. Этот рецепт — для тех, кто сознательно отказывается
+`defineMenu`/`defineAction`/`addForm` — рекомендуемый путь: они инкапсулируют типовой сценарий.
+`addForm` даёт `maxAttempts`, `escape`, `onExhausted`; `defineMenu`/`defineAction` — переходы,
+кнопки и разбор payload. Этот рецепт — для тех, кто сознательно отказывается
 от обёрток и хочет только публичные примитивы: `addCommand`, `addStep`, `buttons`, `userData`,
 `thisIntentName`. Цена — прикладная логика шагов, проверок, возврата и отмены остаётся в коде
 бота.
@@ -2235,6 +2398,92 @@ class DiscordLikeAdapter extends BasePlatformAdapter<IDiscordInteraction> {
   ingress-пути ядро не вызывает. `webhookEvent` без `options` тоже пробует ingress, но если
   адаптер не распознал запрос без HTTP-метаданных, вызов завершается `500` — передавайте
   `{ method, url }`.
+
+### Рецепт 30: Retention и удаление данных
+
+Срок хранения и удаление персональных данных — не одна настройка, а несколько мест: история
+сообщений, `userData` и свои таблицы. umbot даёт для них механизмы, но политику хранения и
+правовое соответствие (152-ФЗ, GDPR и требования вашей юрисдикции) обеспечивает приложение:
+фреймворк не сертифицирован как средство защиты персональных данных и не удаляет их сам, кроме
+явно включённых TTL-политик.
+
+**История сообщений.** Задайте `maxMessages` и `maxAgeMs` при создании истории; очистка
+запускается раз в `trimEvery` записей, а чтение дополнительно фильтрует старые записи
+([История сообщений, «Приватность»](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/message-history#приватность)).
+
+```ts
+import { Bot } from 'umbot';
+import { createMessageHistory } from 'umbot/extPlugins';
+
+const bot = new Bot();
+const history = createMessageHistory({
+    maxMessages: 50,
+    maxAgeMs: 30 * 24 * 60 * 60 * 1000,
+});
+bot.use(history.plugin);
+
+bot.addCommand('forget', ['забудь'], async (_, ctx) => {
+    // Удаляет историю текущего разговора; remove(ctx, id) удаляет одну запись.
+    await history.clear(ctx);
+    ctx.text = 'История диалога очищена.';
+});
+```
+
+Для удаления всех разговоров пользователя помните: таблица `MessageHistory` хранит `platform` и
+`conversationId`, а не `userId`. Ведите свой индекс `userId -> conversationKey` или свой store и
+очищайте по известным областям; в группе у каждого участника своя область.
+
+**Свои таблицы и TTL.** Для таблиц с ограниченным сроком жизни опишите `ttl` в `IDbTableSchema`:
+MongoDB создаст TTL-индекс, FileAdapter удаляет просроченные строки при обращении; SQL-адаптер
+использует описание по-своему (проверьте README адаптера). TTL работает по полю-времени в каждой
+записи.
+
+```ts
+import type { IDbTableSchema } from 'umbot';
+
+const AUDIT_TABLE: IDbTableSchema = {
+    tableName: 'AuditEvents',
+    primaryKeyName: 'id',
+    uniqueKeys: [],
+    fields: {
+        id: { type: 'string', maxLength: 64 },
+        payload: { type: 'text' },
+        expiresAt: { type: 'string' }, // ISO-строка или epoch-мс, см. описание ttl
+    },
+    indexes: [['expiresAt']],
+    // seconds: 0 — поле хранит момент удаления, а не createdAt.
+    ttl: { field: 'expiresAt', seconds: 0 },
+};
+```
+
+**Удаление по пользователю.** Для текущего разговора удалите историю и запись `UsersData`:
+
+```ts
+import { UsersData, type BotController } from 'umbot';
+import type { IMessageHistory } from 'umbot/extPlugins';
+
+async function eraseCurrentConversation(
+    history: IMessageHistory,
+    ctx: BotController,
+): Promise<void> {
+    const scope = history.scope(ctx); // platform + conversationKey
+    await history.clear(ctx);
+    const users = new UsersData(ctx.appContext);
+    // userId в UsersData — ключ разговора (в группе userId_chatId); платформа — часть ключа.
+    if (await users.whereOne({ userId: scope.conversationKey, platform: scope.platform })) {
+        await users.remove();
+    }
+}
+```
+
+Для всех чатов пользователя удаляются записи `UsersData` по известным ключам разговоров, история
+через ваш индекс `userId -> conversationKey`/store и ваши таблицы по `userId`. Кэши токенов медиа
+(`ImageTokens`, `SoundTokens`, `DocumentTokens`) персональных данных обычно не содержат, но их
+тоже можно чистить.
+
+Граница: TTL и `clear` — инструменты, а не гарантия соответствия закону. Экспорт по запросу,
+журнал согласий, сроки и удаление в резервных копиях, а также проверка, что данные не остались в
+логах и сторонних сервисах, остаются на стороне приложения.
 
 ## Куда смотреть дальше
 

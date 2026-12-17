@@ -38,5 +38,5 @@ npm run user-db
   команды** (`isCommand`), иначе ветка `default` перетрёт ответ, сформированный callback'ом.
   Это общее правило для любого контроллера рядом с `addCommand`.
 
-Руководство по созданию DB-адаптера — `src/docs/adapter/dbAdapter.md`; контракт для внешних
-SQL/Mongo-адаптеров — `src/docs/adapter/external-db-adapter-spec.md`.
+Руководство по созданию DB-адаптера — `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter`; контракт для внешних
+SQL/Mongo-адаптеров — `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/external-db-adapter-spec`.

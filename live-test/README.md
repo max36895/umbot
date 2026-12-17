@@ -75,7 +75,7 @@ MAX (`/subscriptions`, с `MAX_WEBHOOK_SECRET`) — на адрес `LIVE_PUBLIC
 Требует внешнюю БД и пакет `pg` (`npm i --save-dev pg`); `--simulate` проверяет
 защиту без Telegram. Управляемые окна для SIGTERM/SIGKILL, содержимое таблиц —
 в комментариях в начале `live-test/restart-durable.js` и в разделе
-«Long polling и перезапуск» в `src/docs/deployment.md`. Запуск — только на
+«Long polling и перезапуск» в `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment`. Запуск — только на
 тестовом боте, все команды остановки направляйте только в этот процесс.
 
 ## Что нужно для каждой платформы

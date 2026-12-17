@@ -146,23 +146,32 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
             this.appContext?.logWarn(`AlisaAdapter.isPlatformOnQuery(): ${EMPTY_QUERY_ERROR}`);
             return false;
         }
+        // Событие привязки аккаунта приходит без session/request — тот же
+        // признак, по которому его разбирает setQueryData.
+        if (query.account_linking_complete_event && !query.session && !query.request) {
+            const clientId = query.meta?.client_id;
+            return !(typeof clientId === 'string' && clientId.includes('MailRu'));
+        }
         if (query.request && query.version && query.session) {
-            const clientId = query.meta?.client_id ?? '';
-            if (clientId.includes('yandex.searchplugin')) {
-                return true;
-            } else if (clientId.includes('MailRu')) {
-                return false;
-            } else if (query.session.application?.application_id) {
-                return (
-                    query.session.application?.application_id !==
-                    query.session.application?.application_id.toLowerCase()
-                );
-            } else {
-                this.appContext?.logWarn(
-                    'AlisaAdapter.isPlatformOnQuery(): Не удалось однозначно определить платформу (Алиса/Маруся). Используется fallback на Алису.',
-                );
-                return true;
+            // Поля meta/session приходят от отправителя без подписи: нестроковое
+            // значение не повод падать с TypeError (та же защита — в MarusiaAdapter).
+            const clientId = query.meta?.client_id;
+            if (typeof clientId === 'string') {
+                if (clientId.includes('yandex.searchplugin')) {
+                    return true;
+                }
+                if (clientId.includes('MailRu')) {
+                    return false;
+                }
             }
+            const applicationId = query.session.application?.application_id;
+            if (typeof applicationId === 'string' && applicationId) {
+                return applicationId !== applicationId.toLowerCase();
+            }
+            this.appContext?.logWarn(
+                'AlisaAdapter.isPlatformOnQuery(): Не удалось однозначно определить платформу (Алиса/Маруся). Используется fallback на Алису.',
+            );
+            return true;
         }
         return false;
     }
@@ -189,11 +198,18 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
             return true;
         }
         const body = (parsedQuery ?? query) as IAlisaWebhookRequest;
-        return (
-            typeof body === 'object' &&
-            body !== null &&
-            verifyPlainSecret(expected, body.session?.skill_id)
-        );
+        if (typeof body !== 'object' || body === null) {
+            return false;
+        }
+        // В событии привязки аккаунта нет session.skill_id — при включённом
+        // фильтре навыка проверить событие невозможно, поэтому он отклоняется.
+        if (body.account_linking_complete_event && !body.session && !body.request) {
+            this.appContext?.logWarn(
+                'AlisaAdapter.isCorrectQuery(): событие привязки аккаунта не содержит session.skill_id и отклонено при включённой проверке alisa_skill_id.',
+            );
+            return false;
+        }
+        return verifyPlainSecret(expected, body.session?.skill_id);
     }
 
     /**
@@ -218,7 +234,10 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
             if (this.appContext.platformParams.isAuthUser && session.user?.user_id !== undefined) {
                 controller.userId = session.user.user_id;
                 controller.platformOptions.isState = true;
-                controller.userToken = session.user.access_token || null;
+                // Явный auth, переданный в Bot.run(), приоритетнее токена из payload.
+                if (controller.userToken === null) {
+                    controller.userToken = session.user.access_token || null;
+                }
             } else {
                 if (session.application?.application_id === undefined) {
                     // '' вместо undefined: запрос без обоих id не попадает в один

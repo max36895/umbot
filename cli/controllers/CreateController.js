@@ -5,6 +5,43 @@ const { execFileSync } = require('node:child_process');
 const utils = require(path.join(__dirname, '..', 'utils.js')).utils;
 
 /**
+ * Приводит порт из параметров/контекста проекта к целому числу 0..65535.
+ * @param {unknown} value Значение порта
+ * @param {number} fallback Порт по умолчанию
+ * @returns {number}
+ */
+function normalizePort(value, fallback) {
+    const port = Number(value);
+    return Number.isInteger(port) && port >= 0 && port <= 65535 ? port : fallback;
+}
+
+/**
+ * Определяет порт из исходника проекта: ``bot.start(host, port)`` или
+ * ``run(config, mode, host, port)``. Нужен `add docker`/`add deploy`, когда
+ * команда запускается в уже созданном проекте без параметров create.
+ * @param {string} root Корень проекта
+ * @returns {number|undefined}
+ */
+function detectProjectPort(root) {
+    const indexFile = path.join(root, 'src', 'index.ts');
+    if (!utils.isFile(indexFile)) {
+        return undefined;
+    }
+    const source = utils.read(indexFile);
+    const patterns = [
+        /\bbot\.start\([^,)]+,\s*(\d{1,5})\s*\)/,
+        /\brun\([^;]*,\s*(\d{1,5})\s*\)\s*;/,
+    ];
+    for (const pattern of patterns) {
+        const match = pattern.exec(source);
+        if (match && match[1]) {
+            return normalizePort(match[1], undefined);
+        }
+    }
+    return undefined;
+}
+
+/**
  * Класс, создающий пустой проект, или шаблон для готового проекта.
  */
 class CreateController {
@@ -21,6 +58,12 @@ class CreateController {
 
     #path;
     #name;
+    /** Валидное имя npm-пакета (нижний регистр, только [a-z0-9_-]). */
+    #packageName;
+    /** Валидное имя Docker-образа (нижний регистр, только [a-z0-9_-]). */
+    #imageName;
+    /** Порт из параметров create или разобранный из проекта для add docker/deploy. */
+    #port;
     /**
      * Файлы, записанные генератором: prettier форматирует только их, а не весь
      * каталог — при `--force` в существующем проекте пользовательские файлы
@@ -149,6 +192,7 @@ class CreateController {
         const find = [
             '{{date}}',
             '{{time}}',
+            '{{packageName}}',
             '{{name}}',
             '{{className}}',
             '__className__',
@@ -159,20 +203,30 @@ class CreateController {
         ];
         const rawName = this.#name || 'project';
         const name = rawName.substring(0, 1).toUpperCase() + rawName.substring(1);
-        // Имя Docker-образа обязано быть в нижнем регистре
-        const imageName = rawName.toLowerCase();
+        const packageName =
+            this.#packageName || utils.slugify(rawName, { fallback: 'bot', separator: '_' });
+        // Имя Docker-образа обязано быть в нижнем регистре и состоять из [a-z0-9_-]
+        const imageName =
+            this.#imageName || utils.slugify(rawName, { fallback: 'bot', separator: '_' });
         const now = new Date();
         const date = `${now.getDate().toString().padStart(2, '0')}.${(now.getMonth() + 1).toString().padStart(2, '0')}.${now.getFullYear()}`;
         const time = `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`;
         // Параметры могут быть прочитаны из пользовательского JSON. JSON.stringify сохраняет
         // строковый литерал валидным даже при кавычках и переводах строки.
         const hostname = JSON.stringify(String(this.params?.hostname || '0.0.0.0'));
-        const requestedPort = Number(this.params?.port);
-        const port =
-            Number.isInteger(requestedPort) && requestedPort >= 0 && requestedPort <= 65535
-                ? requestedPort
-                : 3000;
-        const replace = [date, time, rawName, name, name, imageName, '', hostname, port];
+        const port = this.#port !== undefined ? this.#port : normalizePort(this.params?.port, 3000);
+        const replace = [
+            date,
+            time,
+            packageName,
+            rawName,
+            name,
+            name,
+            imageName,
+            '',
+            hostname,
+            port,
+        ];
         fileName = this._replace(find, replace, fileName);
         const content = this._replace(find, replace, templateContent);
         utils.writeProjectFile(root, fileName, content);
@@ -218,6 +272,7 @@ class CreateController {
     }
 
     createDockerFile(dirPath) {
+        this.#loadProjectContext(dirPath);
         const standardPath = path.join(__dirname, '..', 'template');
         const dockerFile = `${dirPath}/Dockerfile`;
         // .dockerignore не даёт секретам (.env), логам и node_modules попасть
@@ -238,12 +293,43 @@ class CreateController {
     }
 
     createDeployFile(dirPath) {
+        this.#loadProjectContext(dirPath);
         const standardPath = path.join(__dirname, '..', 'template');
         const deployFile = `${dirPath}/.github/workflows/deploy.yml`;
         this.#assertFileCanBeWritten(deployFile, dirPath);
         const deployContent = this._getFileContent(`${standardPath}/github/deploy.yml`);
         this._generateFile(deployContent, deployFile, dirPath);
         console.log('Создан файл deploy.yml / Created deploy.yml');
+    }
+
+    /**
+     * Читает имя пакета и порт существующего проекта для `add docker`/`add deploy`.
+     * При генерации через init() значения уже заданы, поэтому контекст не нужен.
+     * @param {string} dirPath Корень проекта
+     * @private
+     */
+    #loadProjectContext(dirPath) {
+        if (this.#name) {
+            return;
+        }
+        const packageFile = path.join(dirPath, 'package.json');
+        let projectName = '';
+        if (utils.isFile(packageFile)) {
+            try {
+                const pkg = JSON.parse(utils.read(packageFile));
+                if (pkg && typeof pkg.name === 'string') {
+                    projectName = pkg.name;
+                }
+            } catch {
+                projectName = '';
+            }
+        }
+        if (!projectName) {
+            projectName = path.basename(path.resolve(String(dirPath || '.')));
+        }
+        this.#imageName = utils.slugify(projectName, { fallback: 'project', separator: '_' });
+        this.#packageName = this.#imageName;
+        this.#port = detectProjectPort(dirPath) ?? 3000;
     }
 
     /**
@@ -445,14 +531,20 @@ class CreateController {
      * @public
      */
     async init(name = null, type = CreateController.T_DEFAULT) {
-        let correctName = name?.replace(/\W/g, '_');
-        // Идентификатор в TypeScript не может начинаться с цифры —
-        // префикс '_' делает имя валидным и для директории, и для кода.
-        if (correctName && /^\d/.test(correctName)) {
+        const rawName = typeof name === 'string' ? name : '';
+        // Буквы и цифры Unicode, допустимые в идентификаторах ECMAScript/TypeScript,
+        // сохраняем; разделители и спецсимволы заменяем на '_'.
+        let correctName = rawName.replace(/[^\p{ID_Continue}_]/gu, '_');
+        // Идентификатор не может начинаться с цифры/знака — префикс '_' делает
+        // имя валидным и для директории, и для кода.
+        if (correctName && !/^[\p{ID_Start}_]/u.test(correctName)) {
             correctName = `_${correctName}`;
         }
         if (correctName) {
             this.#name = correctName;
+            this.#packageName = utils.slugify(rawName, { fallback: 'bot', separator: '_' });
+            this.#imageName = this.#packageName;
+            this.#port = normalizePort(this.params?.port, 3000);
             this.#writtenFiles.clear();
             if (this.params && this.params.path) {
                 const projectPath = path.resolve(this.params.path);
@@ -469,6 +561,13 @@ class CreateController {
                 this.#path = projectPath;
             } else {
                 this.#path = path.resolve(correctName);
+                // Ссылка на месте имени проекта увела бы генерацию из cwd без
+                // явного указания пути: запись разрешена только через --force.
+                if (utils.isSymlink(this.#path) && !this.flags.includes('--force')) {
+                    throw new Error(
+                        `Каталог проекта "${this.#path}" является символической ссылкой. Укажите --force, чтобы писать по ссылке.`,
+                    );
+                }
             }
             this._checkOutputDir(this.#path);
             if (!utils.isDir(this.#path)) {

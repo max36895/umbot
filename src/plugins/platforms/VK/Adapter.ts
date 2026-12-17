@@ -3,6 +3,7 @@ import type { IControllerApi } from '../../../controller';
 import type { TEventType } from '../../../core/events';
 import type { IMessageRef } from '../../../core/interfaces/IBot';
 import { VkRequest, IVkParams } from '../API';
+import { VK_MESSAGE_MAX_LENGTH } from '../API/VkRequest';
 import { BasePlatform, EMPTY_QUERY_ERROR } from '../Base/Base';
 import { buttonProcessing } from './Button';
 import { cardProcessing } from './Card';
@@ -22,6 +23,7 @@ import {
     verifyPlainSecret,
 } from '../Base/utils';
 import { queryExampleUserId } from '../Base/queryExampleUserId';
+import { escapeLogText } from '../../../core/utils/logText';
 import { POLLING_REQUEST_MARGIN, describePollingError } from '../Base/polling';
 
 /** Адрес методов VK API. */
@@ -42,6 +44,26 @@ interface IVkLongPollServer {
 
 /** Результат вызова метода VK API для long polling. */
 type TVkPollingApiResult = { response: unknown } | { apiError: string };
+
+/**
+ * Приводит ID VK к целому числу.
+ * @param value ID из ссылки или адреса
+ * @returns Целое число или null, если значение не числовое
+ */
+function toVkInteger(value: string | number): number | null {
+    const parsed = typeof value === 'number' ? value : Number(value);
+    return Number.isInteger(parsed) && parsed !== 0 ? parsed : null;
+}
+
+/**
+ * Приводит положительный ID сообщения VK к целому числу.
+ * @param value ID сообщения
+ * @returns Положительное целое число или null
+ */
+function toPositiveVkInteger(value: string | number): number | null {
+    const parsed = toVkInteger(value);
+    return parsed !== null && parsed > 0 ? parsed : null;
+}
 
 type IVkRequestData = Record<string, unknown> & {
     eventId?: string;
@@ -328,6 +350,14 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
     }
 
     /**
+     * Предел текста одного сообщения для разбиения длинного ответа.
+     * @returns 4096 символов
+     */
+    getMessageTextLimit(): number {
+        return VK_MESSAGE_MAX_LENGTH;
+    }
+
+    /**
      * Изменяет текст ранее отправленного сообщения (`messages.edit`).
      * Пространство идентификатора берётся из messageIdScope ссылки.
      * @param ref Ссылка на сообщение
@@ -336,7 +366,7 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
      */
     async editMessage(ref: IMessageRef, controller: BotController): Promise<IMessageRef | null> {
         const vkApi = new VkRequest(controller.appContext);
-        const text = getChatText(controller.text, controller.tts);
+        const text = getChatText(controller.text, controller.tts, controller);
         if (!text) {
             this.appContext?.logWarn(
                 'VkAdapter.editMessage(): VK меняет только текст сообщения, а в ответе нет ни текста, ни tts.',
@@ -656,12 +686,15 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
         } else {
             content = query;
         }
-        if (!content.secret) {
+        if (!content || typeof content !== 'object' || Array.isArray(content)) {
+            return false;
+        }
+        if (!content.secret || typeof content.secret !== 'string') {
             return false;
         }
         // timingSafeEqual внутри хелпера: plain !== уязвимо к тайминг-оракулу,
         // позволяющему побайтово восстановить секрет по времени ответа.
-        if (!verifyPlainSecret(String(expectedSecret), String(content.secret))) {
+        if (!verifyPlainSecret(String(expectedSecret), content.secret)) {
             this.appContext?.logWarn(
                 'VkAdapter.isCorrectQuery(): secret в теле запроса не совпадает с secret_key из конфигурации.',
             );
@@ -686,10 +719,17 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
      * @returns `event_id` или `null`
      */
     getDeliveryId(query: IVkRequestContent): string | null {
-        if (!query?.event_id || query.type === 'confirmation') {
+        const eventId = query?.event_id;
+        // Объект вместо ID дал бы ключ, который никогда не совпадёт с повтором;
+        // нестроковое/нечисловое значение — битый запрос без ID доставки.
+        if (
+            (typeof eventId !== 'string' && typeof eventId !== 'number') ||
+            !eventId ||
+            query.type === 'confirmation'
+        ) {
             return null;
         }
-        return query.event_id;
+        return String(eventId);
     }
 
     /**
@@ -715,7 +755,9 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
         // Адрес разговора: peer_id в личном диалоге равен from_id (ключ сессии не
         // меняется), в беседе — идентификатор беседы (независимые разговоры).
         controller.chatId = message.peer_id ?? object.peer_id ?? message.from_id;
-        const rawText = message.text ?? '';
+        // text приходит от отправителя: нестроковое значение считаем отсутствием
+        // текста, чтобы битый апдейт не превращался в TypeError и 5xx.
+        const rawText = typeof message.text === 'string' ? message.text : '';
         controller.userCommand = rawText.toLowerCase().trim();
         controller.originalUserCommand = rawText.trim();
         controller.messageId = message.id;
@@ -869,7 +911,7 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
                         (object.user_id as number) ?? (object.from_id as number) ?? null;
                 }
                 this.appContext?.log(
-                    `VkAdapter.setQueryData(): событие "${query.type}" не требует ответа и было пропущено.`,
+                    `VkAdapter.setQueryData(): событие "${escapeLogText(query.type)}" не требует ответа и было пропущено.`,
                 );
                 return true;
         }
@@ -983,6 +1025,72 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
     }
 
     /**
+     * Параметры цитирования для `messages.send`.
+     *
+     * Для глобального `message_id` используется `reply_to`; для
+     * `conversation_message_id` (callback-события) VK требует `forward` с
+     * `is_reply` и массивом `conversation_message_ids`.
+     * @param controller Контроллер с целью ответа
+     * @param peerId Адресат сообщения
+     * @returns Параметры `reply_to`/`forward` или null, если цель не задана/некорректна
+     */
+    #getReplyParams(
+        controller: BotController,
+        peerId: string | number,
+    ): Pick<IVkParams, 'reply_to' | 'forward'> | null {
+        const replyTo = controller.platformOptions.replyToMessageId;
+        if (replyTo === undefined) {
+            return null;
+        }
+        const messageId = toPositiveVkInteger(replyTo);
+        if (messageId === null) {
+            controller.appContext.logWarn(
+                'VkAdapter.getContent(): replyToMessageId не является положительным целым — сообщение отправлено без цитирования.',
+            );
+            return null;
+        }
+        if (controller.platformOptions.replyToMessageIdScope === 'conversation') {
+            const peer = toVkInteger(peerId);
+            if (peer === null) {
+                controller.appContext.logWarn(
+                    'VkAdapter.getContent(): для ответа на сообщение диалога нужен числовой peer_id — сообщение отправлено без цитирования.',
+                );
+                return null;
+            }
+            return {
+                forward: JSON.stringify({
+                    peer_id: peer,
+                    conversation_message_ids: [messageId],
+                    is_reply: true,
+                }),
+            };
+        }
+        return { reply_to: messageId };
+    }
+
+    /**
+     * Добавляет параметры цитирования к сообщению, если у него есть содержимое.
+     * @param controller Контроллер с целью ответа
+     * @param peerId Адресат сообщения
+     * @param text Текст сообщения
+     * @param params Параметры, которые будут переданы в `messages.send`
+     */
+    #applyReplyParams(
+        controller: BotController,
+        peerId: string | number,
+        text: string,
+        params: IVkParams,
+    ): void {
+        if (!text && Object.keys(params).length === 0) {
+            return;
+        }
+        const replyParams = this.#getReplyParams(controller, peerId);
+        if (replyParams) {
+            Object.assign(params, replyParams);
+        }
+    }
+
+    /**
      * Отправляет ответ в VK API (часть {@link getContent}).
      * @param controller Контроллер приложения
      * @returns Тело ответа для webhook ('ok')
@@ -1030,8 +1138,14 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
             }
         }
         const keyboard = this.#buildKeyboard(controller);
-        if (keyboard && params.template === undefined) {
-            params.keyboard = keyboard;
+        if (keyboard) {
+            if (params.template === undefined) {
+                params.keyboard = keyboard;
+            } else {
+                controller.appContext.logWarn(
+                    'VkAdapter.getContent(): клавиатура не отправлена — VK не принимает keyboard вместе с шаблоном карточки (template).',
+                );
+            }
         }
         if (shouldProcessChatSound(controller, this.platformName)) {
             const attach = await controller.sound.getSounds(
@@ -1046,7 +1160,7 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
         }
         // Если заполнен только tts, используем его как текст сообщения:
         // иначе общая с голосовой платформой логика оставляла бы ВК без ответа.
-        let text = getChatText(controller.text, controller.tts);
+        let text = getChatText(controller.text, controller.tts, controller);
         if (!text && params.template !== undefined) {
             text = this.#getCarouselText(controller);
         }
@@ -1058,6 +1172,7 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
                 : (requestData.peerId ?? controller.userId)
         ) as string;
         this.#markEmptyContent(controller, text, params);
+        this.#applyReplyParams(controller, peerId, text, params);
         const sent = await vkApi.messagesSend(peerId, Text.resize(text, 4096), params);
         this.checkSendResult(controller, sent);
         return 'ok';
@@ -1067,14 +1182,22 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
      * Текст сообщения для карусели, когда ответ не содержит текста.
      *
      * VK требует непустой `message` в сообщении с каруселью и без него
-     * отклоняет всё сообщение. Берём заголовок карточки, затем заголовок
-     * первого элемента; если нет и их — предупреждаем (VK ответит ошибкой).
+     * отклоняет всё сообщение. Берём заголовок карточки, затем заголовок или
+     * описание первого элемента, затем подпись первой кнопки; если нет и их —
+     * предупреждаем (VK ответит ошибкой).
      *
      * @param controller Контроллер приложения
      * @returns Текст для сообщения с каруселью (пустой, если взять неоткуда)
      */
     #getCarouselText(controller: BotController): string {
-        const text = controller.card.title || controller.card.images[0]?.title || '';
+        const firstImage = controller.card.images[0];
+        const text =
+            controller.card.title?.trim() ||
+            firstImage?.title?.trim() ||
+            firstImage?.desc?.trim() ||
+            firstImage?.button?.buttons[0]?.title?.trim() ||
+            controller.card.button.buttons[0]?.title?.trim() ||
+            '';
         if (!text) {
             controller.appContext.logWarn(
                 'VkAdapter.getContent(): VK требует текст сообщения для карусели, а в ответе нет ни текста, ни заголовка карточки — сообщение будет отклонено.',
@@ -1083,6 +1206,9 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
         return text;
     }
 
+    /**
+     * @deprecated Совместимый legacy-шим; классификация идёт по полю `isVoice` экземпляра.
+     */
     static isVoice(): boolean {
         return false;
     }

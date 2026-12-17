@@ -2,6 +2,7 @@ import { AppContext, BotController } from '../../../index';
 import type { IControllerApi } from '../../../controller';
 import type { TEventType } from '../../../core/events';
 import { ViberRequest, IViberParams, IViberSender } from '../API';
+import { VIBER_MAX_TEXT_LENGTH } from '../API/ViberRequest';
 import { BasePlatform, EMPTY_QUERY_ERROR } from '../Base/Base';
 import { buttonProcessing } from './Button';
 import { normalizeActionPayload } from '../Base/utils';
@@ -81,6 +82,8 @@ export class ViberAdapter extends BasePlatform<IViberContent | string> {
      */
     limit = 30;
     signatureName = 'x-viber-content-signature';
+    /** Предупреждение о неподдерживаемом цитировании показывается один раз на адаптер. */
+    #replyToWarned = false;
 
     /** @inheritDoc */
     getAttachments(controller: BotController): IAttachment[] {
@@ -110,6 +113,14 @@ export class ViberAdapter extends BasePlatform<IViberContent | string> {
             return token;
         }
         return typeof token === 'string' && token.length > 0 ? token : null;
+    }
+
+    /**
+     * Предел текста одного сообщения для разбиения длинного ответа.
+     * @returns 7000 символов
+     */
+    getMessageTextLimit(): number {
+        return VIBER_MAX_TEXT_LENGTH;
     }
 
     /**
@@ -165,14 +176,22 @@ export class ViberAdapter extends BasePlatform<IViberContent | string> {
      * @returns Ключ доставки или `null`
      */
     getDeliveryId(query: IViberContent): string | null {
+        // ID и время приходят от отправителя: объект с нестроковым toString
+        // в шаблоне бросил бы TypeError — считаем такой payload битым.
+        const event = query?.event;
+        const token = query?.message_token;
+        const timestamp = query?.timestamp;
         if (
-            query?.message_token === undefined ||
-            query.event === 'webhook' ||
-            query.event === 'conversation_started'
+            typeof event !== 'string' ||
+            (typeof token !== 'string' && typeof token !== 'number') ||
+            event === 'webhook' ||
+            event === 'conversation_started'
         ) {
             return null;
         }
-        return `${query.event}:${query.message_token}:${query.timestamp ?? ''}`;
+        const stamp =
+            typeof timestamp === 'string' || typeof timestamp === 'number' ? String(timestamp) : '';
+        return `${event}:${token}:${stamp}`;
     }
 
     /**
@@ -334,7 +353,7 @@ export class ViberAdapter extends BasePlatform<IViberContent | string> {
         controller.skipAutoReply = true;
         controller.platformOptions.sendInInit = 'ok';
         this.appContext?.log(
-            `ViberAdapter.setQueryData(): событие "${query.event}" не поддерживается и было пропущено.`,
+            `ViberAdapter.setQueryData(): событие "${escapeLogText(query.event)}" не поддерживается и было пропущено.`,
         );
         return true;
     }
@@ -364,7 +383,7 @@ export class ViberAdapter extends BasePlatform<IViberContent | string> {
                 'ViberAdapter.getContent(): на conversation_started Viber принимает только одно приветственное сообщение — карточки и звуки не отправлены.',
             );
         }
-        const text = getChatText(controller.text, controller.tts);
+        const text = getChatText(controller.text, controller.tts, controller);
         if (!text) {
             return 'ok';
         }
@@ -393,11 +412,26 @@ export class ViberAdapter extends BasePlatform<IViberContent | string> {
     }
 
     /**
+     * Предупреждает о невозможности цитирования один раз на адаптер.
+     * @param controller Контроллер с целью ответа
+     */
+    #warnReplyToUnsupported(controller: BotController): void {
+        if (controller.platformOptions.replyToMessageId === undefined || this.#replyToWarned) {
+            return;
+        }
+        this.#replyToWarned = true;
+        controller.appContext.logWarn(
+            'ViberAdapter.getContent(): Viber не поддерживает ответ с цитированием — сообщение отправлено без цитирования.',
+        );
+    }
+
+    /**
      * Отправляет ответ в API платформы (часть {@link getContent}).
      * @param controller Контроллер приложения
      * @returns Тело ответа для webhook ('ok' либо JSON приветственного сообщения)
      */
     async #sendContent(controller: BotController): Promise<string | Record<string, unknown>> {
+        this.#warnReplyToUnsupported(controller);
         const viberApi = new ViberRequest(controller.appContext);
         viberApi.apiVersion = controller.platformOptions.apiVersion;
         const params: IViberParams = {};
@@ -425,7 +459,7 @@ export class ViberAdapter extends BasePlatform<IViberContent | string> {
         // отправляются отдельными API-вызовами, поэтому пустое сообщение им не требуется.
         // Если заполнен только tts (общая логика писалась под голосовую платформу),
         // используем его как текст: иначе Viber не получал вообще ничего.
-        const text = getChatText(controller.text, controller.tts);
+        const text = getChatText(controller.text, controller.tts, controller);
         if (text) {
             const sent = await viberApi.sendMessage(
                 <string>controller.userId,
@@ -486,6 +520,9 @@ export class ViberAdapter extends BasePlatform<IViberContent | string> {
         });
     }
 
+    /**
+     * @deprecated Совместимый legacy-шим; классификация идёт по полю `isVoice` экземпляра.
+     */
     static isVoice(): boolean {
         return false;
     }

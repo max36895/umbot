@@ -131,6 +131,19 @@ export interface IMaxParams {
      * Настройки для отображения вложений
      */
     attachments?: (IMaxAudio | IMaxCard | IMaxVideo | IMaxFile)[] | null;
+    /**
+     * Ссылка на сообщение: ответ (`reply`) или пересылка (`forward`).
+     */
+    link?: {
+        /**
+         * Тип связи: `reply` — ответ на сообщение, `forward` — пересылка.
+         */
+        type: 'forward' | 'reply';
+        /**
+         * ID сообщения, на которое ссылается отправка.
+         */
+        mid: string;
+    };
 }
 
 /**

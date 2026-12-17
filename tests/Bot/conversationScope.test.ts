@@ -6,7 +6,7 @@ global.fetch = jest.fn();
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { Bot, BotController } from '../../src';
-import { FileAdapter, TelegramAdapter } from '../../src/plugins';
+import { BasePlatformAdapter, FileAdapter, TelegramAdapter } from '../../src/plugins';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
 const noopLogger = { log: (): void => {}, error: (): void => {}, warn: (): void => {} };
@@ -24,6 +24,39 @@ class StepController extends BotController {
             return;
         }
         this.text = 'нет шага';
+    }
+}
+
+/** Адаптер со строковыми идентификаторами — как у внешнего пакета платформы. */
+class StringIdAdapter extends BasePlatformAdapter {
+    platformName = 'stringid';
+
+    isPlatformOnQuery(query: unknown): boolean {
+        return typeof query === 'object' && query !== null && 'user' in query;
+    }
+
+    setQueryData(query: unknown, controller: BotController): boolean {
+        const update = query as {
+            user?: string;
+            chat?: string | number;
+            thread?: string | number;
+            text?: string;
+        };
+        controller.userId = update.user ?? '';
+        if (update.chat !== undefined) {
+            controller.chatId = update.chat;
+        }
+        if (update.thread !== undefined) {
+            controller.threadId = update.thread;
+        }
+        controller.userCommand = update.text ?? '';
+        controller.originalUserCommand = update.text ?? '';
+        controller.text = update.text ?? '';
+        return true;
+    }
+
+    getContent(): string {
+        return 'ok';
     }
 }
 
@@ -227,6 +260,85 @@ describe('Ключ разговорной сессии: пользователь
         await bot.close();
         const name = await readUserData(dir, '-1001');
         expect(name).toBe('Борис');
+    });
+
+    it('строковые id с «_» не дают общей записи двум разным парам', async () => {
+        await bot.use(new StringIdAdapter());
+        // При склейке через «_» обе пары дали бы ключ ann_100_200.
+        await bot.webhookEvent(JSON.stringify({ user: 'ann_100', chat: '200', text: 'старт' }), {});
+        await bot.webhookEvent(JSON.stringify({ user: 'ann', chat: '100_200', text: 'Аня' }), {});
+        await bot.webhookEvent(JSON.stringify({ user: 'ann_100', chat: '200', text: 'Аня' }), {});
+        await bot.close();
+        expect(readUserData(dir, '["ann_100","200"]')).toBe('Аня');
+        expect(readUserData(dir, 'ann_100_200')).toBeUndefined();
+    });
+
+    it('строковая тема с «_» тоже собирается в JSON-ключ', async () => {
+        await bot.use(new StringIdAdapter());
+        const key = { user: '42', chat: '100', thread: 't_1' };
+        await bot.webhookEvent(JSON.stringify({ ...key, text: 'старт' }), {});
+        await bot.webhookEvent(JSON.stringify({ ...key, text: 'Аня' }), {});
+        await bot.close();
+        expect(readUserData(dir, '["42","100","t_1"]')).toBe('Аня');
+    });
+
+    it('личный диалог строкового id с «_» тоже собирается в JSON-ключ', async () => {
+        await bot.use(new StringIdAdapter());
+        const key = { user: 'ann_100', chat: 'ann_100' };
+        await bot.webhookEvent(JSON.stringify({ ...key, text: 'старт' }), {});
+        await bot.webhookEvent(JSON.stringify({ ...key, text: 'Аня' }), {});
+        await bot.close();
+        expect(readUserData(dir, '["ann_100"]')).toBe('Аня');
+    });
+
+    it('строковый чат с «_» не путается с темой другого разговора', async () => {
+        await bot.use(new StringIdAdapter());
+        // (42, '100_200') без темы и (42, 100, тема 200): склейка дала бы 42_100_200 обоим.
+        await bot.webhookEvent(JSON.stringify({ user: '42', chat: '100_200', text: 'старт' }), {});
+        await bot.webhookEvent(
+            JSON.stringify({ user: '42', chat: 100, thread: 200, text: 'Аня' }),
+            {},
+        );
+        await bot.webhookEvent(JSON.stringify({ user: '42', chat: '100_200', text: 'Аня' }), {});
+        await bot.close();
+        expect(readUserData(dir, '["42","100_200"]')).toBe('Аня');
+        expect(readUserData(dir, '42_100_200')).toBeUndefined();
+    });
+
+    it('строковые id без «_» сохраняют прежний ключ: личный и групповой', async () => {
+        await bot.use(new StringIdAdapter());
+        // Личный диалог: ключ — сам id, без JSON.
+        await bot.webhookEvent(JSON.stringify({ user: 'ann', text: 'старт' }), {});
+        await bot.webhookEvent(JSON.stringify({ user: 'ann', text: 'Аня' }), {});
+        // Групповой разговор: прежняя склейка через «_».
+        await bot.webhookEvent(JSON.stringify({ user: 'ann', chat: 'room', text: 'старт' }), {});
+        await bot.webhookEvent(JSON.stringify({ user: 'ann', chat: 'room', text: 'Аня' }), {});
+        await bot.close();
+        expect(readUserData(dir, 'ann')).toBe('Аня');
+        expect(readUserData(dir, 'ann_room')).toBe('Аня');
+    });
+
+    it('пустой userId: предупреждение о потере состояния — один раз на платформу', async () => {
+        const warn = jest.fn();
+        const testBot = new Bot();
+        testBot.setLogger({ log: (): void => {}, error: (): void => {}, warn });
+        testBot.setAppConfig({ isLocalStorage: true });
+        testBot.use(new StringIdAdapter());
+        testBot.initBotController(StepController);
+        try {
+            await testBot.webhookEvent(
+                JSON.stringify({ user: '', chat: '200', text: 'привет' }),
+                {},
+            );
+            await testBot.webhookEvent(
+                JSON.stringify({ user: '', chat: '201', text: 'привет' }),
+                {},
+            );
+        } finally {
+            await testBot.close();
+        }
+        const messages = warn.mock.calls.map((call) => String(call[0]));
+        expect(messages.filter((text) => text.includes('пустой userId'))).toHaveLength(1);
     });
 });
 

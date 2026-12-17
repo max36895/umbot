@@ -121,6 +121,18 @@ describe('defineCommand: разбор аргументов', () => {
             return;
         }
         expect(parsed.args).toEqual({});
+        expect(parsed.tokens).toEqual([]);
+    });
+
+    it('второй слот (алиас) тоже отрезается от аргументов', () => {
+        const parsed = weather.parse('weather london 5');
+        expect(parsed.ok).toBe(true);
+        if (!parsed.ok) {
+            return;
+        }
+        expect(parsed.tokens).toEqual(['london', '5']);
+        expect(parsed.args.city).toBe('london');
+        expect(parsed.args.days).toBe(5);
     });
 });
 

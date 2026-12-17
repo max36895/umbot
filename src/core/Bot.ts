@@ -18,6 +18,7 @@ import {
     IPollingOptions,
     ISendMessage,
     ISendToOptions,
+    ITurnConcurrency,
     TActionData,
     TBotAuth,
     TBotContent,
@@ -48,6 +49,7 @@ import {
 import { TurnQueueContext } from './utils/TurnQueueContext';
 import { PollingRunner } from './utils/PollingRunner';
 import { BotBadRequestError } from './utils/errors';
+import { formatSessionKey } from './utils/sessionKey';
 import { WebhookServer } from './utils/WebhookServer';
 import { PendingOperations } from './utils/PendingOperations';
 import {
@@ -156,6 +158,61 @@ export type MiddlewareNext = () => Promise<void>;
  * Функция промежуточной обработки
  */
 export type MiddlewareFn = (ctx: BotController, next: MiddlewareNext) => void | Promise<void>;
+
+/** Проверенная конфигурация turnConcurrency (см. `Bot.#resolveTurnConcurrency`). */
+interface TResolvedTurnConcurrency {
+    /** Значение конфигурации, из которого получены значения: с новым значением пересчитываются */
+    source: unknown;
+    /** Режим конкурентности */
+    mode: TTurnConcurrencyMode;
+    /** Предел ожидания в режиме `'wait'`, мс */
+    maxWait: number;
+    /** Потолок глубины очереди в режиме `'serial'` */
+    maxQueue: number;
+}
+
+/** Допустимые режимы очереди разговоров. */
+const TURN_CONCURRENCY_MODES = new Set<string>(['wait', 'serial', 'drop', 'latest']);
+
+/** Значение из конфигурации для текста предупреждения (BigInt и символы не бросают). */
+function describedConfigValue(value: unknown): string {
+    return typeof value === 'string' ? JSON.stringify(value) : String(value);
+}
+
+/** Конфигурация конкуренции — объект; строку или число из JS/JSON-конфига читать нельзя. */
+function isTurnConcurrencyConfig(value: unknown): value is ITurnConcurrency {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Режим очереди из конфигурации: неизвестное значение заменяется `wait`,
+ * а причина попадает в список проблем для одного предупреждения.
+ */
+function resolveConcurrencyMode(configured: unknown, problems: string[]): TTurnConcurrencyMode {
+    if (typeof configured === 'string' && TURN_CONCURRENCY_MODES.has(configured)) {
+        return configured as TTurnConcurrencyMode;
+    }
+    problems.push(`mode: ${describedConfigValue(configured)}`);
+    return 'wait';
+}
+
+/** Числовой предел из конфигурации: непригодное значение заменяется стандартным. */
+function resolveConcurrencyLimit(
+    configured: number | undefined,
+    fallback: number,
+    name: string,
+    problems: string[],
+    isValid: (value: number) => boolean,
+): number {
+    if (configured === undefined) {
+        return fallback;
+    }
+    if (isValid(configured)) {
+        return configured;
+    }
+    problems.push(`${name}: ${describedConfigValue(configured)}`);
+    return fallback;
+}
 
 /**
  * Storage-состояние запроса (см. `Bot.#initRequestState`).
@@ -443,6 +500,15 @@ export class Bot<
     readonly #warnedNoEphemeralPlatforms = new Set<TAppType>();
 
     /**
+     * Платформы, для которых уже предупреждали о запросах без идентификатора
+     * пользователя — один раз на платформу за экземпляр бота.
+     */
+    readonly #warnedEmptySessionKey = new Set<TAppType>();
+
+    /** Проверенная конфигурация turnConcurrency; пересчитывается для нового значения конфигурации. */
+    #turnConcurrency: TResolvedTurnConcurrency | null = null;
+
+    /**
      * Когда последний раз писали в лог ошибку асинхронного NLU. Ограничивает
      * поток сообщений, когда внешний провайдер недоступен.
      */
@@ -485,6 +551,8 @@ export class Bot<
         IPlatformAdapter,
         (controller: BotController) => IControllerApi | null
     >();
+    /** Фабрика-заглушка для платформ без createApi: сбрасывает фасад предыдущего запроса. */
+    readonly #noApiFactory = (): IControllerApi | null => null;
 
     /**
      * Обработка доставок по HTTP и через серверлесс-вход.
@@ -540,6 +608,9 @@ export class Bot<
                 this.#apiFactories.set(platformClass, factory);
             }
             botController.setApiFactory(factory);
+        } else {
+            // Платформа без createApi не должна получить фасад предыдущего запроса.
+            botController.setApiFactory(this.#noApiFactory);
         }
     }
 
@@ -1315,12 +1386,8 @@ export class Bot<
      * После удаления форма больше не будет обрабатываться, даже если она активна у пользователя.
      * (Рекомендуется завершать активные сценарии через `ctx.thisIntentName = null` перед удалением.)
      *
-     * @remarks
-     * Сравнение идёт по префиксу `__form_<formName>_`. Осторожно: если у вас
-     * есть формы `user` и `user_2`, вызов `removeForm('user')` также удалит
-     * шаги формы `user_2` (её имя начинается с `__form_user_`).
-     * Чтобы избежать этого, выбирайте `formName` с уникальным суффиксом,
-     * не являющимся префиксом другой формы (например, `signup` vs `signupV2`).
+     * Шаги формы именуются `__form_<formName>_<число>`, поэтому удаляются только шаги
+     * именно этой формы: форма `user` не задевает шаги формы `user_2`.
      *
      * @param {string} formName — Имя формы для удаления.
      * @returns {this} Текущий экземпляр `Bot`.
@@ -1452,9 +1519,11 @@ export class Bot<
      *   всегда — в dev/prod опасные выражения логируются (error без re2 / warn с re2),
      *   но не отклоняются
      * - 'prod': минимальные логи, производительность, НО небезопасные RegExp всё равно регистрируются
-     * - 'strict_prod': строгая проверка безопасности — любая RegExp с потенциальным ReDoS отклоняется с ошибкой
+     * - 'strict_prod': строгая проверка безопасности — опасные слоты (RegExp с потенциальным ReDoS и
+     *   некомпилируемые выражения) отбрасываются с ошибкой в лог; команда остаётся с безопасными
+     *   слотами, а если безопасных не осталось — не регистрируется
      *
-     * В продакшене используйте `'strict_prod'`: он отклоняет RegExp с ReDoS.
+     * В продакшене используйте `'strict_prod'`: он отбрасывает слоты с ReDoS и пишет причину в лог.
      * Выражения проверяются в момент регистрации (addCommand, setPlatformParams), поэтому вызывайте
      * метод до регистрации команд и параметров: уже зарегистрированное повторно не проверяется.
      * Без вызова режим — `strict_prod` при `NODE_ENV=production`, иначе `dev`.
@@ -1894,62 +1963,87 @@ export class Bot<
     ): Promise<void> {
         const configured = this.#appContext.appConfig.nluTimeoutMs;
         const timeoutMs = typeof configured === 'number' && configured > 0 ? configured : 0;
+        // Ссылки на контроллер и контекст живут в изменяемом state: реакция на
+        // pending навсегда зависшего провайдера не должна удерживать их в памяти.
+        const state: {
+            botController: BotController<TUserData, TPlatformState> | null;
+            context: NluContext | null;
+            timeoutMs: number;
+            settled: boolean;
+            timer: ReturnType<typeof setTimeout> | null;
+        } = {
+            botController,
+            context,
+            timeoutMs,
+            settled: false,
+            timer: null,
+        };
         return new Promise<void>((resolve) => {
-            let settled = false;
-            let timer: ReturnType<typeof setTimeout> | null = null;
-            const settle = (): void => {
-                settled = true;
-                if (timer !== null) {
-                    clearTimeout(timer);
-                    timer = null;
+            const release = (): void => {
+                state.botController = null;
+                state.context = null;
+                if (state.timer !== null) {
+                    clearTimeout(state.timer);
+                    state.timer = null;
                 }
             };
             if (timeoutMs > 0) {
-                timer = setTimeout(() => {
-                    if (settled) {
+                state.timer = setTimeout(() => {
+                    if (state.settled) {
                         return;
                     }
-                    settle();
+                    const contextToAbort = state.context;
+                    const timeout = state.timeoutMs;
+                    state.settled = true;
+                    release();
                     try {
-                        context.abort();
-                        this.#reportNluFailure('timeout', undefined, timeoutMs);
+                        contextToAbort?.abort();
+                        this.#reportNluFailure('timeout', undefined, timeout);
                     } finally {
                         // Turn обязан завершиться, даже если логгер или abort бросили:
                         // иначе ожидание NLU повиснет навсегда.
                         resolve();
                     }
                 }, timeoutMs);
-                timer.unref();
+                state.timer.unref();
             }
             pending.then(
                 (nlu) => {
-                    if (settled) {
+                    if (state.settled) {
                         return;
                     }
-                    settle();
+                    const controller = state.botController;
+                    const timeout = state.timeoutMs;
+                    state.settled = true;
+                    release();
                     try {
+                        if (!controller) {
+                            return;
+                        }
                         if (nlu === null || typeof nlu !== 'object') {
                             this.#reportNluFailure(
                                 'error',
                                 new Error('провайдер вернул не INlu'),
-                                timeoutMs,
+                                timeout,
                             );
                             return;
                         }
-                        botController.nlu.setNlu(nlu, true);
+                        controller.nlu.setNlu(nlu, true);
                     } catch (error) {
-                        this.#reportNluFailure('error', error, timeoutMs);
+                        this.#reportNluFailure('error', error, timeout);
                     } finally {
                         resolve();
                     }
                 },
                 (error: unknown) => {
-                    if (settled) {
+                    if (state.settled) {
                         return;
                     }
-                    settle();
+                    const timeout = state.timeoutMs;
+                    state.settled = true;
+                    release();
                     try {
-                        this.#reportNluFailure('error', error, timeoutMs);
+                        this.#reportNluFailure('error', error, timeout);
                     } finally {
                         resolve();
                     }
@@ -2168,12 +2262,14 @@ export class Bot<
     /**
      * Ключ разговорной сессии запроса: пользователь и чат.
      *
-     * Личные диалоги и голосовые платформы: ключ прежнего формата (`userId`),
-     * поэтому старые записи БД и memory-сессий читаются без миграции. Группы и
-     * треды: пара «пользователь + чат» (`userId_chatId[_threadId]`) — состояние
+     * Личные диалоги с числовыми id и строковыми без «_»: ключ прежнего формата
+     * (`userId`), поэтому старые записи БД и memory-сессий читаются без миграции.
+     * Группы и треды: пара «пользователь + чат» (`userId_chatId[_threadId]`) — состояние
      * одного человека в разных чатах независимо, а настоящий `userId` контроллера
-     * не меняется. Склейка выполняется только когда chatId отличается от userId:
-     * числовые идентификаторы платформ не содержат '_', конфликтов форматов нет.
+     * не меняется. Склейка выполняется только когда chatId отличается от userId.
+     * Числовые идентификаторы платформ не содержат '_'. Строковые id с '_' (любая
+     * платформа, включая встроенные) собираются в JSON-массив, включая личный диалог:
+     * склейка через разделитель дала бы один ключ разным разговорам, а JSON-массив — нет.
      *
      * Ключ вычисляется один раз после разбора запроса адаптером и передаётся
      * и в очередь конкурентности, и в хранилище состояния: очередь и состояние
@@ -2186,34 +2282,32 @@ export class Bot<
         }
         const userId = botController.userId;
         if (userId === null || userId === undefined || userId === '') {
+            this.#warnEmptySessionKey(botController);
             return null;
         }
-        const chatId = botController.chatId;
-        if (chatId !== null && chatId !== undefined && chatId !== '') {
-            // Личный чат с id одного типа — без преобразований.
-            if (chatId === userId) {
-                return typeof userId === 'string' ? userId : String(userId);
-            }
-            // Разнотипные id (число и строка) в личном чате: сравниваем строки,
-            // а не повторяем String() в массиве и join.
-            const userKey = typeof userId === 'string' ? userId : String(userId);
-            const chatKey = typeof chatId === 'string' ? chatId : String(chatId);
-            if (chatKey !== userKey) {
-                const threadId = botController.threadId;
-                if (threadId === null || threadId === undefined) {
-                    return userKey + '_' + chatKey;
-                }
-                return (
-                    userKey +
-                    '_' +
-                    chatKey +
-                    '_' +
-                    (typeof threadId === 'string' ? threadId : String(threadId))
-                );
-            }
-            return userKey;
+        return formatSessionKey(userId, botController.chatId, botController.threadId);
+    }
+
+    /**
+     * Предупреждает один раз на платформу, что у запроса нет ключа разговорной
+     * сессии: адаптер оставил `userId` пустым, поэтому очередь конкурентности и
+     * состояние (БД, сессия в памяти) для таких запросов не работают, а handler
+     * может записать userData, которое негде сохранить. Пустой ключ от своего
+     * `conversationKey` — намеренный и сюда не попадает.
+     * @param botController Контроллер запроса
+     */
+    #warnEmptySessionKey(botController: BotController<TUserData, TPlatformState>): void {
+        const appType = botController.appType;
+        if (!appType || this.#warnedEmptySessionKey.has(appType)) {
+            return;
         }
-        return typeof userId === 'string' ? userId : String(userId);
+        this.#warnedEmptySessionKey.add(appType);
+        this.#appContext.logWarn(
+            `Bot:run(): у запроса платформы "${appType}" пустой userId, поэтому нет ключа разговорной ` +
+                'сессии: очередь конкурентности и состояние (БД, сессия в памяти) для него отключены, ' +
+                'userData не сохранится. Проверьте payload или setQueryData() адаптера.',
+            { platform: appType },
+        );
     }
 
     /**
@@ -2484,11 +2578,13 @@ export class Bot<
                 this.#appContext.logError(botController.platformOptions.error);
             }
             onCompleted?.(shouldProceed);
+            return content;
+        } finally {
+            // Контроллер общий для тестовых запросов: сбрасываем его и при ошибке,
+            // иначе следующий человек унаследует userData предыдущего.
             if (this.#$botController) {
                 this._clearState(botController);
             }
-            return content;
-        } finally {
             // Очередь освобождается до того, как вызывающий код получит ответ:
             // следующий запрос пользователя пойдёт без ожидания.
             if (typeof release === 'function') {
@@ -3692,23 +3788,17 @@ export class Bot<
                 return direct;
             }
         }
-        const concurrency = this.#appContext.appConfig.turnConcurrency;
+        const concurrency = this.#resolveTurnConcurrency();
         // Срок ответа читается один раз: голосовые адаптеры возвращают константу,
         // но повторный вызов в #getTurnWait — лишняя работа на каждом запросе.
         const responseTimeout = platformClass.getResponseTimeout?.() ?? null;
-        const mode: TTurnConcurrencyMode =
-            responseTimeout !== null ? 'wait' : (concurrency?.mode ?? 'wait');
+        const mode: TTurnConcurrencyMode = responseTimeout !== null ? 'wait' : concurrency.mode;
         const context = new TurnQueueContext(
             appType,
             sessionKey,
             mode,
-            this.#getTurnWait(
-                platformClass,
-                botController,
-                responseTimeout,
-                concurrency?.maxWait ?? USER_QUEUE_MAX_WAIT,
-            ),
-            concurrency?.maxQueue ?? USER_QUEUE_MAX_DEPTH,
+            this.#getTurnWait(platformClass, botController, responseTimeout, concurrency.maxWait),
+            concurrency.maxQueue,
             this.#appContext,
             platformClass,
             this.#appContext.diagnostics?.host(botController),
@@ -3727,6 +3817,59 @@ export class Bot<
                 sessionKey,
             );
         });
+    }
+
+    /**
+     * Конфигурация turnConcurrency с проверкой значений: опечатка в режиме,
+     * неподходящее число или конфигурация не-объект не должны молча превращать
+     * строгую очередь в режим по умолчанию — неверное значение заменяется
+     * стандартным, о подмене предупреждаем один раз на объект конфигурации.
+     * Читается только для занятого разговора: свободный идёт горячим путём
+     * без разбора конфигурации.
+     * @returns Режим и пределы, пригодные для очереди
+     */
+    #resolveTurnConcurrency(): TResolvedTurnConcurrency {
+        const source: unknown = this.#appContext.appConfig.turnConcurrency;
+        const resolved = this.#turnConcurrency;
+        if (resolved !== null && resolved.source === source) {
+            return resolved;
+        }
+        const problems: string[] = [];
+        // Строку или число из JS/JSON-конфига прочитать нельзя: поля отсутствуют,
+        // поэтому действуют стандартные значения. Но подмену не скрываем.
+        const config = isTurnConcurrencyConfig(source) ? source : undefined;
+        if (source !== undefined && source !== null && config === undefined) {
+            problems.push(`turnConcurrency: ${describedConfigValue(source)}`);
+        }
+        const mode = resolveConcurrencyMode(
+            config?.mode === undefined ? 'wait' : config.mode,
+            problems,
+        );
+        const maxWait = resolveConcurrencyLimit(
+            config?.maxWait,
+            USER_QUEUE_MAX_WAIT,
+            'maxWait',
+            problems,
+            // Верхняя граница — предел таймера Node: большее значение он заменяет на 1 мс.
+            (value) => Number.isFinite(value) && value >= 0 && value <= MAX_SHUTDOWN_TIMEOUT_MS,
+        );
+        const maxQueue = resolveConcurrencyLimit(
+            config?.maxQueue,
+            USER_QUEUE_MAX_DEPTH,
+            'maxQueue',
+            problems,
+            (value) => Number.isSafeInteger(value) && value >= 0,
+        );
+        if (problems.length > 0) {
+            this.#appContext.logWarn(
+                `Bot: неверная конфигурация turnConcurrency (${problems.join(', ')}) — ` +
+                    'значение заменено стандартным. Режимы: wait, serial, drop, latest; ' +
+                    `maxWait — число миллисекунд от 0 до ${MAX_SHUTDOWN_TIMEOUT_MS}, maxQueue — целое от 0 (по умолчанию ${USER_QUEUE_MAX_WAIT} и ${USER_QUEUE_MAX_DEPTH}).`,
+            );
+        }
+        const next: TResolvedTurnConcurrency = { source, mode, maxWait, maxQueue };
+        this.#turnConcurrency = next;
+        return next;
     }
 
     /**
@@ -4263,7 +4406,8 @@ export class Bot<
      *
      * События приходят, только если диагностика включена конфигурацией:
      * `bot.setAppConfig({ diagnostics: { enabled: true } })`. Подписка сама сбор
-     * не включает. Асинхронный обработчик учитывается в `close()`.
+     * не включает; без `enabled: true` при подписке один раз пишется предупреждение
+     * в лог. Асинхронный обработчик учитывается в `close()`.
      *
      * @param handler Обработчик безопасного события
      * @returns Идемпотентная функция отписки
@@ -4285,7 +4429,8 @@ export class Bot<
      * Подписывает на ошибки, не заменяя стандартную обработку ответа.
      *
      * Как и остальные диагностические подписки, работает при включённой диагностике
-     * (`diagnostics.enabled: true`). Отчёт содержит `safeError` — безопасное для
+     * (`diagnostics.enabled: true`); подписка на выключенную диагностику один раз
+     * предупреждает в лог. Отчёт содержит `safeError` — безопасное для
      * внешних систем представление; оригинал ошибки доступен только доверенному коду.
      *
      * @param handler Обработчик отчёта об ошибке
@@ -4306,7 +4451,8 @@ export class Bot<
      * Подписывает на запросы, превысившие порог длительности.
      *
      * Работает при включённой диагностике (`diagnostics.enabled: true`). Порог задаёт
-     * `diagnostics.slowRequestMs` (по умолчанию 2000 мс, `0` отключает).
+     * `diagnostics.slowRequestMs` (по умолчанию 2000 мс, `0` отключает). При подписке
+     * на выключенную диагностику один раз пишется предупреждение в лог.
      *
      * @param handler Получатель отчёта: время, стадии и контекст запроса
      * @returns Идемпотентная функция отписки
@@ -4514,9 +4660,9 @@ export class Bot<
 
     /**
      * Ответ с цитированием на ранее доставленное сообщение — сахар над
-     * {@link Bot.sendTo} с опцией `replyTo`. Поддерживается адаптерами платформ
-     * с нативным reply (Telegram `reply_parameters`); на остальных
-     * сообщение уходит без цитирования.
+     * {@link Bot.sendTo} с опцией `replyTo`. Поддерживается Telegram (`reply_parameters`),
+     * VK (`reply_to`/`forward`) и MAX (`link`); на платформе без нативного reply (Viber)
+     * сообщение уходит без цитирования, адаптер один раз предупреждает в лог.
      *
      * @param ref Ссылка на сообщение, на которое отвечаем
      * @param controllerOrText Текст, сообщение или контроллер
@@ -4662,17 +4808,21 @@ export class Bot<
     }
 
     /**
-     * Создаёт обновляемый ответ: один пост + правки вместо потока отдельных
-     * сообщений. `append`/`update` копят текст в буфере, платформа видит его не
-     * чаще `updateIntervalMs` (по умолчанию 2000 мс); `finish()` доставляет
-     * последний текст и возвращает {@link IMessageRef}, если у сообщения есть ID. Потоку можно передать
-     * `AbortSignal`: после отмены новые эффекты не выполняются, «печатает» гаснет.
+     * Создаёт обновляемый ответ: один обновляемый пост + правки вместо потока
+     * отдельных сообщений. `append`/`update` копят текст в буфере, платформа
+     * видит его не чаще `updateIntervalMs` (по умолчанию 2000 мс); `finish()`
+     * доставляет последний текст и возвращает {@link IMessageRef}, если у
+     * сообщения есть ID. Если финальный текст длиннее лимита платформы и адаптер
+     * сообщает `getMessageTextLimit()`, `finish()` делит его на несколько
+     * сообщений. Потоку можно передать `AbortSignal`: после отмены новые эффекты
+     * не выполняются, «печатает» гаснет.
      *
      * На чат-платформе без capability `editMessage` (например, Viber) включается
-     * buffered fallback: текст копится и уходит одним сообщением в `finish()`;
-     * индикатор «печатает» работает, если у адаптера есть `sendTyping`.
-     * В голосовом обработчике используйте `bot.streaming(ctx)` и дождитесь
-     * `finish()`: текст попадёт в текущий ответ, результат метода — `null`.
+     * buffered fallback: текст копится и уходит в `finish()` одним или несколькими
+     * сообщениями по лимиту; индикатор «печатает» работает, если у адаптера есть
+     * `sendTyping`. В голосовом обработчике используйте `bot.streaming(ctx)` и
+     * дождитесь `finish()`: текст попадёт в текущий ответ, результат метода — `null`.
+     * Отказ финальной доставки `finish()` бросает `BotPlatformError`.
      *
      * @param destinationOrController Адрес (`platform` обязательно, далее `chatId`/`userId`)
      *   или контроллер текущего запроса

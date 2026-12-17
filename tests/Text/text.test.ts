@@ -66,10 +66,16 @@ describe('Text', () => {
         expect(Text.isSayTrue('даю согласие')).toBe(true);
         expect(Text.isSayTrue('подтверждаю')).toBe(true);
         expect(Text.isSayTrue('не знаю но да наверное')).toBe(true);
-        expect(Text.isSayTrue('конечно не дам тебе')).toBe(true);
 
         expect(Text.isSayTrue('наша дама пошла')).toBe(false);
         expect(Text.isSayTrue('неа')).toBe(false);
+        // Отрицание перед согласием или после «конечно» — не подтверждение.
+        expect(Text.isSayTrue('конечно не дам тебе')).toBe(false);
+        expect(Text.isSayTrue('конечно, не дам тебе')).toBe(false);
+        expect(Text.isSayTrue('конечно нет')).toBe(false);
+        expect(Text.isSayTrue('не согласен')).toBe(false);
+        expect(Text.isSayTrue('не  согласен')).toBe(false);
+        expect(Text.isSayTrue('не подтверждаю')).toBe(false);
     });
 
     it('Is say true: ответы с пунктуацией распознаются', () => {

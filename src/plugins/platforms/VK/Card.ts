@@ -11,6 +11,7 @@ import {
     cacheMediaToken,
     consumeUploadRate,
 } from '../Base/utils';
+import { resolveUploadFile } from '../Base/uploadFile';
 import { IVkButton, IVkButtonObject, IVkCard, IVkCardElement } from './interfaces/IVkPlatform';
 import { T_VK, VK_MAX_CAROUSEL_ELEMENTS } from './constants';
 
@@ -34,11 +35,11 @@ export async function getImageInDB(
             controller,
             T_VK,
         );
-        // Адресат протактивной отправки — аргумент send(): peerId входящего
-        // запроса принадлежит чату этого запроса, а не получателю рассылки.
+        // Адресат проактивной отправки лежит в options.chatId (sendTo), а не
+        // в userId: входящий peer этого контроллера относится к другому адресу.
         const peerId = (
             controller.platformOptions.isProactive
-                ? controller.userId
+                ? (controller.platformOptions.chatId ?? controller.userId)
                 : (requestData.peerId ?? controller.userId)
         ) as string;
         const server = await api.photosGetMessagesUploadServer(peerId);
@@ -46,8 +47,14 @@ export async function getImageInDB(
             return null;
         }
 
-        // Сервер загрузки фото VK принимает файл только в поле `photo`.
-        const upload = await api.upload(server.upload_url, path, 'photo');
+        const uploadFile = await resolveUploadFile(controller, path, {
+            fallbackName: 'image.jpg',
+        });
+        if (!uploadFile) {
+            return null;
+        }
+        // upload сам выбирает поле: нужное для сервера VK (photo или file1).
+        const upload = await api.upload(server.upload_url, uploadFile, 'photo');
         if (!upload?.photo || !upload.server || !upload.hash) {
             return null;
         }
@@ -60,6 +67,36 @@ export async function getImageInDB(
         }
         return null;
     });
+}
+
+/**
+ * Возвращает обработанные кнопки карточки: кнопки элемента, а при их отсутствии —
+ * общие кнопки карточки, если fallback разрешён (одиночная карточка или список
+ * без собственных кнопок элементов).
+ * @param image Изображение карточки
+ * @param cardInfo Данные карточки
+ * @param controller Контроллер приложения
+ * @param allowCardFallback Разрешить общую кнопку карточки
+ * @returns Кнопки VK или null
+ */
+function getCardButton(
+    image: ICardInfo['images'][number],
+    cardInfo: ICardInfo,
+    controller: BotController,
+    allowCardFallback: boolean = true,
+): IVkButtonObject | null {
+    const source =
+        image.button && image.button.buttons.length > 0
+            ? image.button
+            : allowCardFallback
+              ? cardInfo.buttons
+              : null;
+    if (!source || source.buttons.length === 0) {
+        return null;
+    }
+    return source.getButtons<IVkButtonObject, IVkButton>((buttons) =>
+        buttonProcessing(buttons, controller.appContext),
+    );
 }
 
 /**
@@ -86,6 +123,14 @@ async function getElements(
         );
     }
     const elements = [];
+    const hasOwnButtons = cardInfo.images
+        .slice(0, maxImages)
+        .some((image) => Boolean(image?.button && image.button.buttons.length > 0));
+    if (hasOwnButtons && cardInfo.buttons.buttons.length > 0) {
+        controller.appContext.logWarn(
+            '[VK] У части элементов карусели есть собственные кнопки — общая кнопка карточки не подмешивается, чтобы не потерять явные кнопки.',
+        );
+    }
     for (let i = 0; i < maxImages; i++) {
         const image = cardInfo.images[i];
         if (!image) {
@@ -104,53 +149,21 @@ async function getElements(
             );
             break;
         }
-        if (cardInfo.usedGallery) {
-            const element: IVkCardElement = {
-                title: Text.resize(image.title, 80),
-                description: Text.resize(image.desc, 80),
-                photo_id: image.imageToken.replace('photo', ''),
-            };
-            const button = image.button?.getButtons<IVkButtonObject, IVkButton>((buttons) =>
-                buttonProcessing(buttons, controller.appContext),
-            );
-            // Карусель VK требует минимум одну кнопку на элемент (см. не-gallery
-            // ветку ниже), иначе VK отклоняет всю карусель. Элемент без кнопок
-            // не попадает в карусель, разработчик получает warn.
-            if (button?.buttons?.length) {
-                element.buttons = button.buttons.flat().slice(0, 3) as IVkButton[];
-                element.action = { type: 'open_photo' };
-                elements.push(element);
-            } else {
-                controller.appContext.logWarn(
-                    `[VK] Элемент карусели ${i} без валидной кнопки — пропущен: ` +
-                        'VK требует минимум одну кнопку на элемент галереи.',
-                );
-            }
+        const element: IVkCardElement = {
+            title: Text.resize(image.title || cardInfo.title || '', 80),
+            description: Text.resize(image.desc || cardInfo.description || '', 80),
+            photo_id: image.imageToken.replace('photo', ''),
+        };
+        const button = getCardButton(image, cardInfo, controller, !hasOwnButtons);
+        if (button?.buttons?.length) {
+            element.buttons = button.buttons.flat().slice(0, 3) as IVkButton[];
+            element.action = { type: 'open_photo' };
+            elements.push(element);
         } else {
-            const element: IVkCardElement = {
-                title: Text.resize(image.title, 80),
-                description: Text.resize(image.desc, 80),
-                photo_id: image.imageToken.replace('photo', ''),
-            };
-            const button = image.button?.getButtons<IVkButtonObject, IVkButton>((buttons) =>
-                buttonProcessing(buttons, controller.appContext),
+            controller.appContext.logWarn(
+                `[VK] Элемент карусели ${i} без валидной кнопки — пропущен: ` +
+                    'VK требует минимум одну кнопку на элемент карусели.',
             );
-            /*
-             * Карусель VK требует минимум одну кнопку на элемент —
-             * без валидной кнопки элемент не попадает в карусель.
-             * Максимальное количество кнопок 3
-             */
-            if (button?.one_time && button.buttons?.length) {
-                element.buttons = button.buttons.flat().slice(0, 3) as IVkButton[];
-                element.action = { type: 'open_photo' };
-                elements.push(element);
-            } else {
-                // Как и в gallery-ветке: пропуск карточки должен быть виден в логах.
-                controller.appContext.logWarn(
-                    `[VK] Элемент карусели ${i} без валидной кнопки — пропущен: ` +
-                        'VK требует минимум одну кнопку на элемент карусели.',
-                );
-            }
         }
     }
     return alignElementButtons(elements, controller);
@@ -227,6 +240,26 @@ export async function cardProcessing(
                 firstImage.imageToken = await getImageInDB(controller, firstImage.imageDir);
             }
             if (firstImage.imageToken) {
+                const button = getCardButton(firstImage, cardInfo, controller);
+                if (button?.buttons?.length) {
+                    // Одиночная карточка с кнопкой уходит каруселью из одного элемента:
+                    // обычное фото-вложение VK не умеет заголовок, описание и кнопку.
+                    return {
+                        type: 'carousel',
+                        elements: [
+                            {
+                                title: Text.resize(firstImage.title || cardInfo.title || '', 80),
+                                description: Text.resize(
+                                    firstImage.desc || cardInfo.description || '',
+                                    80,
+                                ),
+                                photo_id: firstImage.imageToken.replace('photo', ''),
+                                buttons: button.buttons.flat().slice(0, 3) as IVkButton[],
+                                action: { type: 'open_photo' },
+                            },
+                        ],
+                    };
+                }
                 object.push(firstImage.imageToken);
                 return object;
             }

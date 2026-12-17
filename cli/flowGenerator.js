@@ -9,7 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const packageJson = require('../package.json');
 const utils = require(__dirname + '/utils.js').utils;
-const { KNOWN_ENV_NAMES } = require('./envTemplate.js');
+const { KNOWN_ENV_NAMES, PLATFORM_TOKEN_ENV_NAMES } = require('./envTemplate.js');
 
 /** Версия umbot, частью которого является этот CLI. */
 const UMBOT_VERSION = `^${packageJson.version}`;
@@ -62,8 +62,8 @@ function escapeComment(text) {
 
 /**
  * Проверяет, является ли строка валидным JS-идентификатором.
- * @param {string} name — проверяемое имя
- * @returns {string|undefined} JS-выражение системной переменной или falsy, если имя не системное true если имя соответствует /^[a-zA-Z_$][a-zA-Z0-9_$]*$/
+ * @param {unknown} name — проверяемое имя
+ * @returns {boolean} true, если имя соответствует /^[a-zA-Z_$][a-zA-Z0-9_$]*$/
  * и не является __proto__/prototype/constructor
  */
 function isValidJSIdentifier(name) {
@@ -184,6 +184,21 @@ function platformAdapterNames(platforms) {
         }
     }
     return [...new Set(names)];
+}
+
+/**
+ * Платформы проекта с учётом семантики `platforms: []`: пустой массив
+ * подключает все платформы (fullPlatforms), поэтому README и .env должны
+ * перечислять те же семь платформ, а не «ни одной».
+ * @param {object} doc — FlowDocument
+ * @returns {string[]} эффективный список платформ
+ */
+function getEffectivePlatforms(doc) {
+    const platforms = Array.isArray(doc.platforms) ? doc.platforms : [];
+    if (platforms.length === 0) {
+        return [...FLOW_PLATFORMS];
+    }
+    return platforms.filter((platform) => FLOW_PLATFORMS.includes(platform));
 }
 
 /**
@@ -389,45 +404,43 @@ function getBlockFunctionName(block) {
  * @returns {string} имя Cloud Function
  */
 function getCloudFunctionName(name) {
-    const normalized = String(name || 'my-bot')
-        .toLowerCase()
-        .replace(/[^a-z0-9-]/g, '-')
-        .replace(/-+/g, '-')
-        .replace(/^-|-$/g, '');
+    let normalized = utils.slugify(name, { fallback: 'my-bot', separator: '-' });
+    // Имя функции Yandex Cloud должно начинаться с латинской буквы и быть не длиннее 63 символов.
+    if (!/^[a-z]/.test(normalized)) {
+        normalized = `f-${normalized}`;
+    }
+    normalized = normalized.slice(0, 63).replace(/-+$/, '');
     return normalized || 'my-bot';
 }
 
 /**
- * Переносит креды MongoDB (user/pass из flow.json) в .env генерируемого проекта.
+ * Готовит креды MongoDB (user/pass из flow.json) для записи в .env генерируемого проекта.
  *
  * MongoAdapter читает логин/пароль из переменных окружения DB_USER/DB_PASSWORD
- * (см. AppContext), поэтому в коммит-файл src/index.ts их писать нельзя
- * (в create-ветке CLI — ConsoleController — тот же сценарий).
+ * (см. AppContext), поэтому в коммит-файл src/index.ts их писать нельзя.
+ * Переводы строк вычищаются из значений (защита .env от инъекции дополнительных
+ * переменных); если значение из-за санитизации изменилось, выводится предупреждение.
  *
- * Семантика — как у записи токенов: существующий .env не перезаписывается,
- * дописываются только отсутствующие переменные. Переводы строк вычищаются из
- * значений (защита .env от инъекции дополнительных переменных).
- *
- * @param {string} outputPath — корень генерируемого проекта
- * @param {object} dbConfig — объект doc.database.config из flow.json
+ * @param {object|null} dbConfig — объект doc.database.config из flow.json
+ * @returns {Array<{envName: string, value: string}>} переменные для mergeEnvFile
  */
-function appendMongoCredentialsToEnv(outputPath, dbConfig) {
-    const credentials = [
-        { envName: 'DB_USER', value: dbConfig.user },
-        { envName: 'DB_PASSWORD', value: dbConfig.pass },
-    ].filter(
-        (entry) =>
-            typeof entry.value === 'string' && entry.value.trim().replace(/[\r\n]+/g, '') !== '',
-    );
-    if (credentials.length === 0) {
-        return;
+function getMongoCredentialEntries(dbConfig) {
+    if (!dbConfig || typeof dbConfig !== 'object') {
+        return [];
     }
-    for (const entry of credentials) {
+    const entries = [];
+    for (const [envName, raw] of [
+        ['DB_USER', dbConfig.user],
+        ['DB_PASSWORD', dbConfig.pass],
+    ]) {
+        if (typeof raw !== 'string' || raw.trim().replace(/[\r\n]+/g, '') === '') {
+            continue;
+        }
+        const original = raw;
         // Переводы строк вычищаем, иначе значение из flow.json допишет в .env
         // произвольные переменные. «=» внутри значения безопасен: парсер .env
         // режет по первому «=».
-        const original = entry.value;
-        entry.value = entry.value
+        const value = raw
             .trim()
             .replace(/[\r\n\0]/g, '')
             // eslint-disable-next-line no-control-regex -- управляющие символы вычищаются намеренно (защита .env)
@@ -439,98 +452,19 @@ function appendMongoCredentialsToEnv(outputPath, dbConfig) {
         // пароль — источник трудно диагностируемого «Authentication failed»,
         // поэтому молчать нельзя: предупреждаем, что в .env попало не то, что
         // было в flow.json.
-        if (entry.value !== original.trim()) {
+        if (value !== original.trim()) {
             console.warn(
-                `  ВНИМАНИЕ: значение ${entry.envName} изменено при санитизации ` +
+                `  ВНИМАНИЕ: значение ${envName} изменено при санитизации ` +
                     '(вырезаны кавычки/управляющие символы) — оно отличается от flow.json. ' +
                     'Проверьте .env: если пароль БД содержал кавычки, подключение упадёт с ' +
                     '«Authentication failed». Измените пароль в БД либо введите значение в .env вручную.',
             );
         }
-    }
-    const envPath = path.join(outputPath, '.env');
-    let existingNames = new Set();
-    let existing = '';
-    if (fs.existsSync(envPath)) {
-        existing = fs.readFileSync(envPath, 'utf8');
-        existingNames = new Set(
-            existing
-                .split(/\r?\n/)
-                .map((l) => l.trim())
-                .filter(Boolean)
-                .map((l) => l.split('=')[0]),
-        );
-    }
-    const missing = credentials.filter((entry) => !existingNames.has(entry.envName));
-    if (missing.length === 0) {
-        return;
-    }
-    const addition =
-        (existing === '' ? '' : existing.endsWith('\n') ? '' : '\n') +
-        missing.map((entry) => `${entry.envName}=${entry.value}`).join('\n') +
-        '\n';
-    // append под 0600: файл с кредами мог быть создан ранее с правами по умолчанию
-    utils.writeEnvSecure(envPath, addition, { append: true });
-    console.warn(
-        `  .env: дописаны креды MongoDB (${missing.map((e) => e.envName).join(', ')}). ` +
-            'Храните их только в .env (он в .gitignore), в flow.json — лишь черновик.',
-    );
-}
-
-/**
- * Записывает переменные в .env проекта, не затирая пользовательские значения.
- *
- * - файла нет — создаётся с комментарием-подсказкой;
- * - переменной нет — дописывается (в том числе с пустым значением: место для токена);
- * - переменная есть, но пустая — заполняется значением из flow.json;
- * - переменная есть и заполнена — остаётся как есть.
- *
- * @param {string} envPath — путь к .env
- * @param {{envName: string, value: string}[]} entries — переменные (значения уже санитизированы)
- * @returns {{created: boolean, added: string[], filled: string[]}} что изменено
- */
-function mergeEnvFile(envPath, entries) {
-    const created = !fs.existsSync(envPath);
-    const lines = created
-        ? [
-              '# Токены платформ и другие секреты бота. Файл не коммитится (.gitignore).',
-              '# Впишите значение после «=» без пробелов и кавычек: ИМЯ=значение',
-          ]
-        : fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
-    if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
-
-    const indexByName = new Map();
-    lines.forEach((line, index) => {
-        const trimmed = line.trim();
-        if (!trimmed || trimmed.startsWith('#')) return;
-        const eq = trimmed.indexOf('=');
-        const name = (eq === -1 ? trimmed : trimmed.slice(0, eq)).trim();
-        if (!indexByName.has(name)) indexByName.set(name, index);
-    });
-
-    const added = [];
-    const filled = [];
-    for (const { envName, value } of entries) {
-        if (indexByName.has(envName)) {
-            const index = indexByName.get(envName);
-            const line = lines[index].trim();
-            const eq = line.indexOf('=');
-            const current = eq === -1 ? line : line.slice(eq + 1).trim();
-            if (eq !== -1 && current === '' && value !== '') {
-                lines[index] = `${envName}=${value}`;
-                filled.push(envName);
-            }
-            continue;
+        if (value) {
+            entries.push({ envName, value: utils.formatEnvValue(value) });
         }
-        lines.push(`${envName}=${value}`);
-        indexByName.set(envName, lines.length - 1);
-        added.push(envName);
     }
-    if (created || added.length > 0 || filled.length > 0) {
-        // Права 0600: в .env попадают токены платформ и секреты HTTP-запросов
-        utils.writeEnvSecure(envPath, lines.join('\n') + '\n');
-    }
-    return { created, added, filled };
+    return entries;
 }
 
 /**
@@ -702,19 +636,6 @@ function forEachHttpAction(doc, callback) {
     }
 }
 
-/**
- * Значение для строки .env: в кавычках, если без них `loadEnvFile` исказил бы его
- * (« #» начинает комментарий, кавычки по краям снимаются, пробелы по краям обрезаются).
- * @param {string} value — значение
- * @returns {string} значение для записи после «=»
- */
-function formatEnvValue(value) {
-    const clean = String(value).replace(/[\r\n\0]+/g, '');
-    const needsQuotes = /\s#|^\s|\s$|^["']|["']$/.test(clean);
-    if (!needsQuotes) return clean;
-    return clean.includes('"') ? `'${clean}'` : `"${clean}"`;
-}
-
 /** decodeURIComponent без броска: битая последовательность остаётся как есть. */
 function decodeURIComponentSafely(value) {
     try {
@@ -750,7 +671,7 @@ function extractHttpSecrets(doc) {
         }
         if (!valuesByName.has(envName)) {
             valuesByName.set(envName, value);
-            secrets.push({ envName, value: formatEnvValue(value) });
+            secrets.push({ envName, value: utils.formatEnvValue(value) });
         }
         console.warn(
             `  Блок "${sanitizeLogValue(node.name || node.id)}": ${where} «${sanitizeLogValue(fieldName)}» — секрет, он перенесён в .env как ${envName}.`,
@@ -1210,9 +1131,14 @@ function generateConditionFunc(
         if (rawValue && varNames.includes(rawValue)) {
             condVal = userDataAccess(rawValue);
         } else {
-            // Если значение число, не оборачиваем в String() в условии
-            const isNum = !isNaN(Number(rawValue)) && rawValue.trim() !== '';
-            condVal = isNum ? rawValue : `'${escapeStr(rawValue)}'`;
+            // Числовой литерал допустим только в канонической записи: String(01)
+            // не компилируется (TS1121), а «01» в contains ищет другую подстроку.
+            const numValue = Number(rawValue);
+            const isCanonicalNumber =
+                rawValue.trim() !== '' &&
+                Number.isFinite(numValue) &&
+                rawValue.trim() === String(numValue);
+            condVal = isCanonicalNumber ? String(numValue) : `'${escapeStr(rawValue)}'`;
         }
     } else if (rawValue && varNames.includes(rawValue)) {
         condVal = userDataAccess(rawValue);
@@ -1782,10 +1708,9 @@ function usesHttpEnv(doc) {
  * Главная функция генерации. Создаёт полный src/index.ts из FlowDocument.
  * @param {Object} doc — FlowDocument с узлами, рёбрами и настройками
  * @param {boolean} [useCloud=false] — генерировать Yandex Cloud Function handler вместо bot.start()
- * @param {string} [outputPath='.'] — корень генерируемого проекта (для переноса Mongo-кредов в .env)
  * @returns {string} содержимое src/index.ts
  */
-function generateIndexTs(doc, useCloud = false, outputPath = '.') {
+function generateIndexTs(doc, useCloud = false) {
     const lines = [];
     const varNames = collectVarNames(doc);
 
@@ -1919,15 +1844,22 @@ function generateIndexTs(doc, useCloud = false, outputPath = '.') {
 
     // Обработка платформ. Не-массив отсекает валидатор; защита повтором — на
     // случай вызова генератора в обход validateFlowSchema.
-    const platforms = Array.isArray(doc.platforms) ? doc.platforms : [];
+    const rawPlatforms = Array.isArray(doc.platforms) ? doc.platforms : [];
+    const platforms = getEffectivePlatforms(doc);
 
     // Определяем, какие платформы подключать. Полный набор — только когда
     // каждая запись известна и уникальна: 7 неизвестных ключей не должны
     // превращаться в fullPlatforms при вызове генератора в обход валидации.
     const selectedAdapters = platformAdapterNames(platforms);
-    const allSelected = platforms.length === 0 || selectedAdapters.length === FLOW_PLATFORMS.length;
-    const voiceOnly = platforms.length > 0 && platforms.every((p) => VOICE_PLATFORMS.includes(p));
-    const chatOnly = platforms.length > 0 && platforms.every((p) => CHAT_PLATFORMS.includes(p));
+    // Групповой пресет подключает весь набор платформ, поэтому выбирается только
+    // когда выбранные платформы совпадают с группой целиком: иначе Telegram-only
+    // проект регистрировал бы VK/MAX/Viber и принимал их поддельные вебхуки.
+    const platformSet = new Set(platforms);
+    const hasPlatforms = (group) =>
+        platforms.length === group.length && group.every((platform) => platformSet.has(platform));
+    const allSelected = rawPlatforms.length === 0 || hasPlatforms(FLOW_PLATFORMS);
+    const voiceOnly = hasPlatforms(VOICE_PLATFORMS);
+    const chatOnly = hasPlatforms(CHAT_PLATFORMS);
 
     if (allSelected) {
         lines.push(`import { fullPlatforms } from 'umbot/plugins';`);
@@ -2016,9 +1948,7 @@ function generateIndexTs(doc, useCloud = false, outputPath = '.') {
         lines.push(`bot.use(new FileAdapter());`);
     } else if (mongoConfig) {
         // user/pass MongoAdapter читает из DB_USER/DB_PASSWORD (env), литералами
-        // в коммит-файл их писать нельзя — переносим в .env вместе с токенами
-        // (в create-ветке CLI тот же сценарий — см. ConsoleController).
-        appendMongoCredentialsToEnv(outputPath, mongoConfig);
+        // в коммит-файл их писать нельзя — креды уходят в .env в generateFromFlow.
         lines.push(`bot.use(new MongoAdapter({ host: '${dbHost}', database: '${dbName}' }));`);
     }
     lines.push(``);
@@ -2425,13 +2355,17 @@ function generateIndexTs(doc, useCloud = false, outputPath = '.') {
         // Тело с не-JSON Content-Type Cloud Functions присылает в base64
         // (isBase64Encoded: true) — декодируем, иначе JSON.parse получит мусор.
         lines.push(`    const rawBody = typeof event.body === 'string' ? event.body : '';`);
+        // GET-запрос без тела: пустая строка, а не JSON-литерал '""' — иначе
+        // ingress/challenge получает мусорное тело.
         lines.push(`    const content =`);
-        lines.push(`        typeof event.body !== 'string'`);
-        lines.push(`            ? JSON.stringify(event.body ?? '')`);
-        lines.push(`            : event.isBase64Encoded === true`);
+        lines.push(`        event.isBase64Encoded === true`);
         // Buffer, а не строка: ingress-хуки считают HMAC от исходных байтов.
-        lines.push(`              ? Buffer.from(rawBody, 'base64')`);
-        lines.push(`              : rawBody;`);
+        lines.push(`            ? Buffer.from(rawBody, 'base64')`);
+        lines.push(`            : typeof event.body === 'string'`);
+        lines.push(`              ? event.body`);
+        lines.push(`              : event.body === undefined || event.body === null`);
+        lines.push(`                ? ''`);
+        lines.push(`                : JSON.stringify(event.body);`);
         lines.push(`    const headers = (event.headers ?? {}) as Record<string, unknown>;`);
         // IP клиента нужен middleware ipFilter: без него фильтр пропускает
         // все запросы (IP неизвестен → fail-open).
@@ -2490,7 +2424,7 @@ function generatePackageJson(doc, useCloud) {
         dependencies.mongodb = require('../package.json').peerDependencies.mongodb;
     }
     const pkg = {
-        name: (doc.name || 'my-bot').replace(/[^a-z0-9-]/gi, '-').toLowerCase(),
+        name: utils.slugify(doc.name, { fallback: 'my-bot', separator: '-' }),
         version: doc.version || '1.0.0',
         main: './dist/index.js',
         scripts: { start: 'node ./dist/index.js', build: 'tsc' },
@@ -2605,7 +2539,7 @@ const PLATFORM_README = {
         env: 'TELEGRAM_TOKEN',
         steps: [
             'Создайте бота у [@BotFather](https://t.me/botfather) и впишите токен в `TELEGRAM_TOKEN` в `.env`.',
-            'Зарегистрируйте вебхук (подставьте токен и адрес): `curl "https://api.telegram.org/bot<ТОКЕН>/setWebhook" -d "url=https://ваш-домен/"`.',
+            'Зарегистрируйте вебхук с секретом в папке проекта: `npx umbot webhook telegram https://ваш-домен/`. Команда вызовет `setWebhook` с `secret_token` и сохранит секрет в `.env`.',
         ],
     },
     vk: {
@@ -2621,7 +2555,7 @@ const PLATFORM_README = {
         env: 'MAX_TOKEN',
         steps: [
             'Создайте бота на платформе MAX для партнёров и впишите токен в `MAX_TOKEN`.',
-            'Подпишите бота на вебхук с публичным адресом бота.',
+            'Подпишите бота на вебхук с секретом: `npx umbot webhook max https://ваш-домен/`. Секрет сохранится в `.env`.',
         ],
     },
     viber: {
@@ -2642,7 +2576,7 @@ const PLATFORM_README = {
  * @returns {string} содержимое README.md
  */
 function generateReadme(doc, useCloud, httpEnvNames = []) {
-    const platforms = (Array.isArray(doc.platforms) ? doc.platforms : []).filter(
+    const platforms = getEffectivePlatforms(doc).filter(
         // Только собственные ключи: ключ __proto__ из flow.json иначе проходит
         // через унаследованное Object.prototype и роняет generateReadme
         (p) => Object.hasOwn(PLATFORM_README, p),
@@ -2897,7 +2831,7 @@ function generateFromFlow(flowJsonPath, outputPath, options = {}) {
         throw new Error('В JSON отсутствует поле "nodes"');
     }
 
-    const schemaErrors = validateFlowSchema(flowJsonPath);
+    const schemaErrors = validateFlowDocument(doc);
     if (schemaErrors.length) {
         throw new Error(`Некорректный flow.json: ${schemaErrors.join('; ')}`);
     }
@@ -2958,13 +2892,25 @@ function generateFromFlow(flowJsonPath, outputPath, options = {}) {
         fs.mkdirSync(outputPath, { recursive: true });
     }
 
+    // .env пишется после файлов проекта: ссылку проверяем до первой записи,
+    // иначе отказ оставляет полуготовый проект.
+    const envPath = path.join(outputPath, '.env');
+    // Проверка без existsSync: висячая ссылка для existsSync выглядит отсутствующей,
+    // и запись по ней создала бы файл за пределами проекта.
+    if (utils.isSymlink(envPath)) {
+        throw new Error(`Файл "${envPath}" является символической ссылкой — запись отклонена.`);
+    }
+    if (fs.existsSync(envPath) && !utils.isFile(envPath)) {
+        throw new Error(`Путь "${envPath}" должен указывать на обычный файл.`);
+    }
+
     const srcDir = path.join(outputPath, 'src');
     utils.ensureDir(outputPath, srcDir);
 
     utils.writeProjectFile(
         outputPath,
         path.join(srcDir, 'index.ts'),
-        generateIndexTs(doc, options.useCloud, outputPath),
+        generateIndexTs(doc, options.useCloud),
     );
     utils.writeProjectFile(
         outputPath,
@@ -2995,19 +2941,12 @@ function generateFromFlow(flowJsonPath, outputPath, options = {}) {
         generateReadme(doc, !!options.useCloud, httpEnv.envNames),
     );
 
-    // Генерация .env файла если есть токены
-    // ALISA_TOKEN — каноническое имя для Алисы (ранее был YANDEX_TOKEN,
-    // он поддерживается через fallback в AppContext для обратной совместимости).
-    const TOKEN_ENV_NAMES = {
-        telegram: 'TELEGRAM_TOKEN',
-        vk: 'VK_TOKEN',
-        alisa: 'ALISA_TOKEN',
-        marusia: 'MARUSIA_TOKEN',
-        smart_app: 'SMARTAPP_TOKEN',
-        max_app: 'MAX_TOKEN',
-        viber: 'VIBER_TOKEN',
-    };
-    const tokens = doc.tokens || {};
+    // Генерация .env файла если есть токены. ALISA_TOKEN — каноническое имя
+    // для Алисы; YANDEX_TOKEN поддерживается через fallback в AppContext.
+    const tokens =
+        doc.tokens && typeof doc.tokens === 'object' && !Array.isArray(doc.tokens)
+            ? doc.tokens
+            : {};
     // Поддержка двух форматов tokens:
     //   - плоский: { telegram: "abc123" }
     //   - вложенный (как в README): { telegram: { token: "abc123" } }
@@ -3020,47 +2959,61 @@ function generateFromFlow(flowJsonPath, outputPath, options = {}) {
             return v.token.trim().replace(/[\r\n]+/g, '');
         return '';
     };
-    // Ключ платформы из flow.json попадает в имя переменной окружения. flow.json
-    // приходит из внешнего редактора, поэтому ключ санитизируется до allowlist
-    // [A-Z0-9_]: иначе ключ с переводами строк ломал структуру serverless.yml
-    // (YAML-инъекция) и .env.
-    const sanitizeEnvName = (platform) => {
-        // Только собственные ключи: ключ __proto__ из tokens иначе проходит как
-        // «известная платформа» через унаследованное Object.prototype и пишет
-        // в .env мусорную строку '[object Object]=…'
-        if (Object.hasOwn(TOKEN_ENV_NAMES, platform)) return TOKEN_ENV_NAMES[platform];
-        return String(platform)
-            .toUpperCase()
-            .replace(/[^A-Z0-9_]/g, '_');
-    };
-    const tokenEntries = Object.entries(tokens)
-        .map(([platform, tokenRaw]) => ({
-            envName: sanitizeEnvName(platform),
-            value: getTokenValue(tokenRaw),
-        }))
-        .filter((entry) => entry.envName !== '' && entry.value !== '');
+    // Ключ tokens — имя env-переменной. Белый список не даёт недоверенному flow
+    // внедрить NODE_OPTIONS, NODE_TLS_REJECT_UNAUTHORIZED или чужой webhook-секрет.
+    const tokenEntries = [];
+    for (const [platform, tokenRaw] of Object.entries(tokens)) {
+        const envName = Object.hasOwn(PLATFORM_TOKEN_ENV_NAMES, platform)
+            ? PLATFORM_TOKEN_ENV_NAMES[platform]
+            : null;
+        if (!envName) {
+            console.warn(
+                `  .env: ключ tokens.${sanitizeLogValue(platform)} не соответствует платформе и пропущен.`,
+            );
+            continue;
+        }
+        const value = getTokenValue(tokenRaw);
+        if (value !== '') {
+            tokenEntries.push({ envName, value });
+        }
+    }
     // .env создаётся всегда: переменные токенов выбранных платформ (пустые, если токена
     // нет во flow.json) — пользователь вписывает токен в готовый файл, а не создаёт его сам.
     // Существующий .env не перезаписывается: пользовательские значения сохраняются,
     // недостающие переменные дописываются, пустые — заполняются токеном из flow.json.
-    const platformEntries = (Array.isArray(doc.platforms) ? doc.platforms : [])
-        .filter((platform) => Object.hasOwn(TOKEN_ENV_NAMES, platform))
-        .map((platform) => ({ envName: TOKEN_ENV_NAMES[platform], value: '' }));
-    const envResult = mergeEnvFile(path.join(outputPath, '.env'), [
+    const platformEntries = getEffectivePlatforms(doc)
+        .filter((platform) => Object.hasOwn(PLATFORM_TOKEN_ENV_NAMES, platform))
+        .map((platform) => ({ envName: PLATFORM_TOKEN_ENV_NAMES[platform], value: '' }));
+    const mongoEntries =
+        doc.database && doc.database.type === 'mongo'
+            ? getMongoCredentialEntries(doc.database.config || {})
+            : [];
+    const envResult = utils.mergeEnvFile(path.join(outputPath, '.env'), [
         ...tokenEntries,
         ...platformEntries,
         ...httpEnv.secrets,
+        ...mongoEntries,
         ...httpEnv.envNames.map((envName) => ({ envName, value: '' })),
     ]);
     if (envResult.created) {
         console.log('  .env');
     } else if (envResult.added.length > 0 || envResult.filled.length > 0) {
         console.warn(
-            `  .env: дописаны переменные (${[...envResult.added, ...envResult.filled].join(', ')}), ` +
-                'существующие значения не изменены.',
+            `  .env: обновлены переменные (${[...envResult.added, ...envResult.filled].join(', ')}), ` +
+                'непустые значения не изменены.',
         );
     } else if (tokenEntries.length > 0) {
         console.log('  .env уже существует — токены из flow.json не перезаписаны.');
+    }
+    const mongoNames = new Set(mongoEntries.map((entry) => entry.envName));
+    const writtenMongo = [...envResult.added, ...envResult.filled].filter((name) =>
+        mongoNames.has(name),
+    );
+    if (writtenMongo.length > 0) {
+        console.warn(
+            `  .env: записаны креды MongoDB (${writtenMongo.join(', ')}). ` +
+                'Храните их только в .env (он в .gitignore), в flow.json — лишь черновик.',
+        );
     }
 
     // Генерация для Yandex Cloud Functions
@@ -3281,33 +3234,167 @@ try {
 }
 
 /**
- * Валидирует flow.json перед генерацией проекта.
- * Возвращает массив ошибок (пустой массив = valid).
- *
- * Проверяет:
- * - Наличие обязательных полей (name, nodes)
- * - Что каждый node имеет id, type
- * - Что рёбра edges ссылаются на существующие узлы (from/to) и имеют допустимый type
- * - Что saveTo узлов — валидный идентификатор или dotted path ([a-zA-Z0-9_.]+)
- * - Что нет циклов только из блоков action/condition/response (генерируются как
- *   рекурсивные вызовы и переполнили бы стек); циклы через command/step допустимы
- *
- * @param {string} flowJsonPath — Путь к flow.json
+ * Проверяет поля кнопки, которые генератор читает как строки.
+ * @param {unknown} button Кнопка
+ * @param {string} where Путь поля в сообщении об ошибке
+ * @param {string[]} errors Массив ошибок
+ * @returns {void}
+ */
+function validateButtonItem(button, where, errors) {
+    if (!button || typeof button !== 'object' || Array.isArray(button)) {
+        errors.push(`${where}: кнопка должна быть объектом`);
+        return;
+    }
+    for (const field of ['title', 'url', 'type']) {
+        const value = button[field];
+        if (value !== undefined && value !== null && typeof value !== 'string') {
+            errors.push(`${where}.${field}: должно быть строкой`);
+        }
+    }
+    if (
+        button.options !== undefined &&
+        button.options !== null &&
+        (typeof button.options !== 'object' || Array.isArray(button.options))
+    ) {
+        errors.push(`${where}.options: должно быть объектом`);
+    }
+}
+
+/**
+ * Проверяет массив кнопок и типы полей каждой кнопки.
+ * @param {unknown} buttons Массив кнопок
+ * @param {string} where Путь поля в сообщении об ошибке
+ * @param {string[]} errors Массив ошибок
+ * @returns {void}
+ */
+function validateButtonList(buttons, where, errors) {
+    if (buttons === undefined || buttons === null) {
+        return;
+    }
+    if (!Array.isArray(buttons)) {
+        errors.push(`Поле \`${where}\` должно быть массивом`);
+        return;
+    }
+    buttons.forEach((button, idx) => validateButtonItem(button, `${where}[${idx}]`, errors));
+}
+
+/**
+ * Проверяет объект карточки: заголовок, тип и список изображений.
+ * @param {unknown} card Объект карточки
+ * @param {string} where Путь поля в сообщении об ошибке
+ * @param {string[]} errors Массив ошибок
+ * @returns {void}
+ */
+function validateCardFields(card, where, errors) {
+    if (card === undefined || card === null) {
+        return;
+    }
+    if (typeof card !== 'object' || Array.isArray(card)) {
+        errors.push(`Поле \`${where}\` должно быть объектом`);
+        return;
+    }
+    for (const field of ['title', 'type']) {
+        if (card[field] !== undefined && card[field] !== null && typeof card[field] !== 'string') {
+            errors.push(`Поле \`${where}.${field}\` должно быть строкой`);
+        }
+    }
+    if (card.images === undefined || card.images === null) {
+        return;
+    }
+    if (!Array.isArray(card.images)) {
+        errors.push(`Поле \`${where}.images\` должно быть массивом`);
+        return;
+    }
+    card.images.forEach((image, idx) => {
+        const imageWhere = `${where}.images[${idx}]`;
+        if (!image || typeof image !== 'object' || Array.isArray(image)) {
+            errors.push(`${imageWhere}: изображение должно быть объектом`);
+            return;
+        }
+        for (const field of ['src', 'title', 'description']) {
+            if (
+                image[field] !== undefined &&
+                image[field] !== null &&
+                typeof image[field] !== 'string'
+            ) {
+                errors.push(`${imageWhere}.${field}: должно быть строкой`);
+            }
+        }
+        if (image.button !== undefined && image.button !== null) {
+            validateButtonItem(image.button, `${imageWhere}.button`, errors);
+        }
+    });
+}
+
+/**
+ * Проверяет поля объекта действия, которые генератор читает как строки.
+ * @param {object} action Действие узла
+ * @param {string} where Путь поля в сообщении об ошибке
+ * @param {string[]} errors Массив ошибок
+ * @returns {void}
+ */
+function validateActionFields(action, where, errors) {
+    if (!action || typeof action !== 'object' || Array.isArray(action)) {
+        return;
+    }
+    for (const field of ['type', 'field', 'saveResponseTo', 'url', 'method']) {
+        const value = action[field];
+        if (value !== undefined && value !== null && typeof value !== 'string') {
+            errors.push(`${where}.${field}: должно быть строкой`);
+        }
+    }
+    for (const field of ['headers', 'body']) {
+        const value = action[field];
+        if (value === undefined || value === null) {
+            continue;
+        }
+        if (typeof value === 'string') {
+            continue;
+        }
+        // Тело запроса может быть JSON-массивом; заголовки — только объектом.
+        if (typeof value === 'object' && (field === 'body' || !Array.isArray(value))) {
+            continue;
+        }
+        errors.push(`${where}.${field}: должно быть строкой или объектом`);
+    }
+}
+
+/**
+ * Проверяет поля ответа/приглашения, которые генератор разбирает как строки.
+ * @param {unknown} value Объект ответа или приглашения
+ * @param {string} where Путь поля в сообщении об ошибке
+ * @param {string[]} errors Массив ошибок
+ * @returns {void}
+ */
+function validateContentFields(value, where, errors) {
+    if (value === undefined || value === null) {
+        return;
+    }
+    if (typeof value !== 'object' || Array.isArray(value)) {
+        errors.push(`Поле \`${where}\` должно быть объектом`);
+        return;
+    }
+    for (const field of ['text', 'tts']) {
+        if (
+            value[field] !== undefined &&
+            value[field] !== null &&
+            typeof value[field] !== 'string'
+        ) {
+            errors.push(`Поле \`${where}.${field}\` должно быть строкой`);
+        }
+    }
+    validateButtonList(value.buttons, `${where}.buttons`, errors);
+    validateCardFields(value.card, `${where}.card`, errors);
+}
+
+/**
+ * Валидирует разобранный flow.json перед генерацией проекта.
+ * @param {object} doc Разобранный flow.json
  * @returns {string[]} Массив ошибок (пустой = OK)
  */
-function validateFlowSchema(flowJsonPath) {
+function validateFlowDocument(doc) {
     const errors = [];
-    let doc;
-    try {
-        const raw = fs.readFileSync(flowJsonPath, 'utf8');
-        doc = JSON.parse(raw);
-    } catch (e) {
-        return [
-            `Не удалось прочитать ${sanitizeLogValue(flowJsonPath)}: ${sanitizeLogValue(e.message)}`,
-        ];
-    }
-
-    if (!doc || typeof doc !== 'object') {
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
         return ['flow.json должен быть JSON-объектом'];
     }
     if (!Array.isArray(doc.nodes)) {
@@ -3353,22 +3440,7 @@ function validateFlowSchema(flowJsonPath) {
         if (!doc.welcome || typeof doc.welcome !== 'object' || Array.isArray(doc.welcome)) {
             errors.push('Поле `welcome` должно быть объектом');
         } else {
-            if (doc.welcome.text !== undefined && typeof doc.welcome.text !== 'string') {
-                errors.push('Поле `welcome.text` должно быть строкой');
-            }
-            if (
-                doc.welcome.buttons !== undefined &&
-                doc.welcome.buttons !== null &&
-                !Array.isArray(doc.welcome.buttons)
-            ) {
-                errors.push('Поле `welcome.buttons` должно быть массивом');
-            } else if (Array.isArray(doc.welcome.buttons)) {
-                doc.welcome.buttons.forEach((button, idx) => {
-                    if (!button || typeof button !== 'object' || Array.isArray(button)) {
-                        errors.push(`welcome.buttons[${idx}]: кнопка должна быть объектом`);
-                    }
-                });
-            }
+            validateContentFields(doc.welcome, 'welcome', errors);
         }
     }
 
@@ -3377,6 +3449,12 @@ function validateFlowSchema(flowJsonPath) {
             errors.push('Поле `helpText` должно быть объектом');
         } else if (doc.helpText.text !== undefined && typeof doc.helpText.text !== 'string') {
             errors.push('Поле `helpText.text` должно быть строкой');
+        }
+    }
+
+    if (doc.tokens !== undefined && doc.tokens !== null) {
+        if (!doc.tokens || typeof doc.tokens !== 'object' || Array.isArray(doc.tokens)) {
+            errors.push('Поле `tokens` должно быть объектом');
         }
     }
 
@@ -3412,46 +3490,40 @@ function validateFlowSchema(flowJsonPath) {
                     errors.push(`nodes[${idx}]: элементы \`${field}\` должны быть объектами`);
                 }
             }
-            // Поля ответа: строка вместо массива или null вместо объекта проходили
-            // валидацию, но роняли генерацию с TypeError в generateButtonCode/generateCardCode.
-            const response = n.response;
-            if (response && typeof response === 'object' && !Array.isArray(response)) {
-                if (
-                    response.buttons !== undefined &&
-                    response.buttons !== null &&
-                    !Array.isArray(response.buttons)
-                ) {
-                    errors.push(`nodes[${idx}]: поле \`response.buttons\` должно быть массивом`);
-                }
-                const card = response.card;
-                if (card && typeof card === 'object' && !Array.isArray(card)) {
-                    if (
-                        card.images !== undefined &&
-                        card.images !== null &&
-                        !Array.isArray(card.images)
-                    ) {
-                        errors.push(
-                            `nodes[${idx}]: поле \`response.card.images\` должно быть массивом`,
-                        );
-                    } else if (
-                        Array.isArray(card.images) &&
-                        card.images?.some((img) => !img || typeof img !== 'object')
-                    ) {
-                        errors.push(
-                            `nodes[${idx}]: элементы \`response.card.images\` должны быть объектами`,
-                        );
-                    }
-                }
+            // Поля ответа, приглашения и ветвей условия генератор читает как
+            // строки/массивы: неверный тип даёт сырой TypeError в генераторе.
+            if (n.text !== undefined && n.text !== null && typeof n.text !== 'string') {
+                errors.push(`nodes[${idx}]: поле \`text\` должно быть строкой`);
             }
-            if (n.saveTo && !/^[\w.]+$/.test(n.saveTo)) {
+            validateContentFields(n.response, `nodes[${idx}].response`, errors);
+            validateContentFields(n.prompt, `nodes[${idx}].prompt`, errors);
+            validateButtonList(n.buttons, `nodes[${idx}].buttons`, errors);
+            validateCardFields(n.card, `nodes[${idx}].card`, errors);
+            if (Array.isArray(n.conditions)) {
+                n.conditions.forEach((cond, condIdx) => {
+                    if (!cond || typeof cond !== 'object' || Array.isArray(cond)) {
+                        return;
+                    }
+                    const where = `nodes[${idx}].conditions[${condIdx}]`;
+                    if (cond.operator !== undefined && typeof cond.operator !== 'string') {
+                        errors.push(`Поле \`${where}.operator\` должно быть строкой`);
+                    }
+                    validateContentFields(cond.responseTrue, `${where}.responseTrue`, errors);
+                    validateContentFields(cond.responseFalse, `${where}.responseFalse`, errors);
+                });
+            }
+            if (n.saveTo !== undefined && n.saveTo !== null && typeof n.saveTo !== 'string') {
+                errors.push(`nodes[${idx}]: поле \`saveTo\` должно быть строкой`);
+            } else if (n.saveTo && !/^[\w.]+$/.test(n.saveTo)) {
                 errors.push(
                     `nodes[${idx}]: saveTo="${sanitizeLogValue(n.saveTo)}" — некорректный идентификатор (используйте [a-zA-Z0-9_.]+)`,
                 );
             }
             if (Array.isArray(n.actions)) {
                 n.actions.forEach((action, actionIdx) => {
-                    if (!action || action.type !== 'http_request') return;
                     const where = `nodes[${idx}].actions[${actionIdx}]`;
+                    validateActionFields(action, where, errors);
+                    if (!action || action.type !== 'http_request') return;
                     if (typeof action.url === 'string') {
                         const originError = getUrlOriginError(action.url);
                         if (originError) errors.push(`${where}: ${sanitizeLogValue(originError)}`);
@@ -3612,6 +3684,24 @@ function validateFlowSchema(flowJsonPath) {
     }
 
     return errors;
+}
+
+/**
+ * Читает flow.json и валидирует его перед генерацией проекта.
+ * @param {string} flowJsonPath Путь к flow.json
+ * @returns {string[]} Массив ошибок (пустой = OK)
+ */
+function validateFlowSchema(flowJsonPath) {
+    let doc;
+    try {
+        const raw = fs.readFileSync(flowJsonPath, 'utf8');
+        doc = JSON.parse(raw);
+    } catch (e) {
+        return [
+            `Не удалось прочитать ${sanitizeLogValue(flowJsonPath)}: ${sanitizeLogValue(e.message)}`,
+        ];
+    }
+    return validateFlowDocument(doc);
 }
 
 module.exports = { generateFromFlow, validateFlowSchema };

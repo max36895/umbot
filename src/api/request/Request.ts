@@ -23,9 +23,19 @@ const SENSITIVE_RESPONSE_HEADERS = new Set([
     'proxy-authorization',
 ]);
 
+/** Предел тела текстового/JSON-ответа (5 МБ): защита от раздутого ответа чужого endpoint. */
+const MAX_RESPONSE_TEXT_BYTES = 5 * 1024 * 1024;
+
+/** Сколько байт тела ошибки читать: в лог попадает только начало ответа. */
+const MAX_ERROR_BODY_BYTES = 4096;
+
 /**
  * Класс для отправки HTTP-запросов к API различных платформ. Используется внутри адаптеров для взаимодействия с внешними сервисами.
- * Поддерживает различные типы запросов, заголовки и отправку файлов
+ * Поддерживает различные типы запросов, заголовки и отправку файлов.
+ *
+ * Экземпляр хранит параметры одного вызова и не рассчитан на параллельные
+ * запросы: после `send()` поля сбрасываются. Для параллельных вызовов
+ * создавайте отдельный `Request`.
  *
  * @class Request
  * @group Основное
@@ -133,7 +143,8 @@ export class Request {
      * ошибкой запроса: секреты в заголовках и URL не покидают доверенный хост.
      * `'follow'` — переходить по `Location`, но только на хосты из
      * {@link allowRedirectHosts}; при смене origin заголовки `Authorization`,
-     * `Cookie` и `Proxy-Authorization` снимаются — они выданы исходному серверу.
+     * `Cookie`, `Proxy-Authorization` и `Referer` снимаются — они выданы исходному
+     * серверу.
      * @defaultValue 'manual'
      */
     public redirect: 'manual' | 'follow' = 'manual';
@@ -289,11 +300,21 @@ export class Request {
      * @returns {string} Полный URL с параметрами
      */
     protected _getUrl(): string {
-        let url: string = this.url || '';
-        if (this.get) {
-            url += '?' + httpBuildQuery(this.get);
+        const url: string = this.url || '';
+        const query = this.get ? httpBuildQuery(this.get) : '';
+        if (!query) {
+            return url;
         }
-        return url;
+        // Параметры дописываются до фрагмента, а существующая query сохраняется:
+        // второй '?' превратил бы значение первого параметра в мусор.
+        const hashIndex = url.indexOf('#');
+        const base = hashIndex === -1 ? url : url.slice(0, hashIndex);
+        const fragment = hashIndex === -1 ? '' : url.slice(hashIndex);
+        let separator = '?';
+        if (base.includes('?')) {
+            separator = base.endsWith('?') || base.endsWith('&') ? '' : '&';
+        }
+        return `${base}${separator}${query}${fragment}`;
     }
 
     /**
@@ -348,13 +369,7 @@ export class Request {
                     });
                 }
                 if (response.ok) {
-                    if (this.isConvertJson) {
-                        return await response.json();
-                    }
-                    if (this.isBinaryResponse) {
-                        return (await response.arrayBuffer()) as T;
-                    }
-                    return await response.text();
+                    return (await this.#readSuccessResponse(response)) as T;
                 }
                 // Платформы отдают причину отказа в теле ответа (Telegram — description,
                 // VK — error_msg). Без него в логах остаётся только код статуса,
@@ -573,6 +588,74 @@ export class Request {
     }
 
     /**
+     * Читает успешный ответ в формате, заданном флагами запроса.
+     * @param response Ответ сервера
+     * @returns Разобранный JSON, ArrayBuffer или текст
+     */
+    async #readSuccessResponse(response: Response): Promise<unknown> {
+        if (this.isConvertJson) {
+            // Потоковый Response читается с байтовым пределом; duck-typed клиент
+            // без body (fetch-заглушки) остаётся на response.json().
+            const stream = response.body;
+            return stream && typeof stream.getReader === 'function'
+                ? JSON.parse(await this.#readResponseText(response, MAX_RESPONSE_TEXT_BYTES))
+                : await response.json();
+        }
+        if (this.isBinaryResponse) {
+            return response.arrayBuffer();
+        }
+        return this.#readResponseText(response, MAX_RESPONSE_TEXT_BYTES);
+    }
+
+    /**
+     * Читает тело ответа потоком с байтовым пределом.
+     *
+     * `response.text()`/`json()` буферизуют ответ целиком: скомпрометированный
+     * или чужой endpoint мог раздуть память процесса. Для тела ошибки предел
+     * не является ошибкой — возвращается прочитанное начало.
+     * @param response Ответ сервера
+     * @param limit Предел в байтах
+     * @param truncate Не бросать при превышении, а вернуть прочитанное
+     * @returns Текст ответа
+     */
+    async #readResponseText(response: Response, limit: number, truncate = false): Promise<string> {
+        const body = response.body;
+        if (!body || typeof body.getReader !== 'function') {
+            return response.text();
+        }
+        const reader = body.getReader();
+        const decoder = new TextDecoder();
+        const chunks: string[] = [];
+        let received = 0;
+        try {
+            for (;;) {
+                const { done, value } = await reader.read();
+                if (done) {
+                    break;
+                }
+                if (!value) {
+                    continue;
+                }
+                received += value.byteLength;
+                if (received > limit) {
+                    await reader.cancel().catch(() => undefined);
+                    if (!truncate) {
+                        throw new Error(`Ответ превышает предел ${limit} байт.`);
+                    }
+                    const keep = Math.max(0, value.byteLength - (received - limit));
+                    chunks.push(decoder.decode(value.subarray(0, keep), { stream: true }));
+                    break;
+                }
+                chunks.push(decoder.decode(value, { stream: true }));
+            }
+            chunks.push(decoder.decode());
+            return chunks.join('');
+        } finally {
+            reader.releaseLock();
+        }
+    }
+
+    /**
      * Безопасно читает тело ошибочного ответа для диагностики.
      * Тело обрезается, чтобы большой HTML страницы ошибки не раздул лог.
      *
@@ -582,7 +665,8 @@ export class Request {
      */
     async #readErrorBody(response: Response, token: string | undefined): Promise<string> {
         try {
-            const body = redactUrlsInText(this.#redactToken(await response.text(), token));
+            const text = await this.#readResponseText(response, MAX_ERROR_BODY_BYTES, true);
+            const body = redactUrlsInText(this.#redactToken(text, token));
             if (!body) {
                 return '<пустое тело>';
             }
@@ -751,12 +835,13 @@ export class Request {
     /**
      * Добавляет файл в FormData
      *
-     * При ошибке чтения файл не добавляется — ошибка пишется в лог (appContext.logError),
-     * FormData возвращается без файла.
+     * При ошибке чтения файл не добавляется — ошибка пишется в лог (appContext.logError).
+     * Вызывающий код может проверить наличие поля `formData.has(имя)` и не отправлять
+     * multipart без вложения.
      *
      * @param {FormData} formData - Объект FormData для добавления файла
      * @param {string} filePath - Путь к файлу
-     * @param {string} [fileName='file'] - Имя файла для отправки (опционально; по умолчанию 'file')
+     * @param {string} [fileName='file'] - Имя поля формы для отправки (опционально; по умолчанию 'file')
      */
     public async addAttachFile(
         formData: FormData,
@@ -764,15 +849,15 @@ export class Request {
         fileName?: string,
     ): Promise<void> {
         const fileData = await fread(filePath);
-        if (fileData.success) {
-            const fileResult = fileData.data as unknown as BufferSource;
-            const fileBlob = new Blob([fileResult]);
-            formData.append(fileName || 'file', fileBlob, basename(filePath));
-        } else {
+        if (!fileData.success) {
             this.#appContext?.logError(`Ошибка чтения файла: "${filePath}"`, {
                 error: fileData.error,
             });
+            return;
         }
+        const fileResult = fileData.data as unknown as BufferSource;
+        const fileBlob = new Blob([fileResult]);
+        formData.append(fileName || 'file', fileBlob, basename(filePath));
     }
 
     /**
@@ -780,13 +865,14 @@ export class Request {
      *
      * @param {string} filePath - Путь к файлу
      * @param {string} [fileName] - Имя файла
-     * @returns {FormData|null} FormData с файлом; при ошибке чтения возвращается FormData без файла (ошибка логируется), null — только при исключении
+     * @returns {Promise<FormData|null>} FormData с файлом; null при ошибке чтения (ошибка логируется)
      */
     public async getAttachFile(filePath: string, fileName?: string): Promise<FormData | null> {
         try {
             const formData = new FormData();
+            const fieldName = fileName || 'file';
             await this.addAttachFile(formData, filePath, fileName);
-            return formData;
+            return formData.has(fieldName) ? formData : null;
         } catch (e) {
             this.#appContext?.logError('Ошибка при чтении файла:', e as Record<string, unknown>);
         }

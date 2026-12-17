@@ -45,15 +45,14 @@ afterEach(async () => {
 describe('safeStringify', () => {
     it('сериализует обычный объект', () => {
         const result = safeStringify({ a: 1, b: 2 });
-        expect(result).toContain('"a"');
-        expect(result).toContain('"b"');
+        expect(result).toBe('{"a":1,"b":2}');
     });
 
     it('возвращает String(data) при циклической ссылке', () => {
         const obj: Record<string, unknown> = { a: 1 };
         obj.self = obj;
         const result = safeStringify(obj);
-        expect(typeof result).toBe('string');
+        expect(result).toBe('[object Object]');
     });
 
     it('принимает кастомный replacer', () => {
@@ -83,6 +82,13 @@ describe('rand', () => {
 describe('keysCount', () => {
     it('считает количество собственных ключей', () => {
         expect(keysCount({ a: 1, b: 2, c: 3 })).toBe(3);
+    });
+
+    it('не считает унаследованные перечислимые ключи', () => {
+        const obj = Object.create({ inherited: true }) as Record<string, unknown>;
+        obj.a = 1;
+        obj.b = 2;
+        expect(keysCount(obj)).toBe(2);
     });
 
     it('возвращает 0 для пустого объекта', () => {
@@ -143,6 +149,8 @@ describe('similarText', () => {
         const long2 = base + 'bbbb';
         const result = similarText(long1, long2);
         expect(result).toBeGreaterThan(50);
+        // Разные хвосты не должны давать 100%: именно этот дефект закрыт в similarText.
+        expect(result).toBeLessThan(100);
     });
 });
 
@@ -168,8 +176,7 @@ describe('httpBuildQuery', () => {
 
     it('использует кастомный разделитель', () => {
         const result = httpBuildQuery({ a: '1', b: '2' }, ';');
-        expect(result).toContain('a=1');
-        expect(result).toContain(';');
+        expect(result).toBe('a=1;b=2');
     });
 
     it('возвращает пустую строку для пустого объекта', () => {
@@ -468,7 +475,7 @@ describe('saveData (async)', () => {
         expect(fs.readFileSync(path.join(TMP_DIR, 'plain.txt'), 'utf-8')).toBe('plain text data');
     });
 
-    it('возвращает false при ошибке записи', async () => {
+    it('возвращает false при ошибке записи и сообщает в errorLogger', async () => {
         const errorLogger = jest.fn();
         const dir = {
             path: TMP_DIR,
@@ -476,6 +483,8 @@ describe('saveData (async)', () => {
         };
         const result = await saveData(dir, JSON.stringify({ a: 1 }), undefined, errorLogger);
         expect(result).toBe(false);
+        expect(errorLogger).toHaveBeenCalledTimes(1);
+        expect(String(errorLogger.mock.calls[0]?.[0])).toContain('nonexistent');
     });
 
     it('создаёт директорию, если её нет (один уровень)', async () => {

@@ -45,5 +45,5 @@ npm run addressing
   контракт, что у Telegram/VK/MAX; `getContent` читает `replyToMessageId` для цитирования;
 - «печатает» и обновляемый ответ поверх той же адресации — пример `npm run streaming`.
 
-Поддержка по платформам — `src/docs/platform-integration.md`; сигнатуры —
-`src/docs/api-reference.md`, раздел «Адресация сообщений».
+Поддержка по платформам — `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration`; сигнатуры —
+`https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference`, раздел «Адресация сообщений».

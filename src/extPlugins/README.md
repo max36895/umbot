@@ -9,7 +9,7 @@
 | `MemoryMessageHistoryStore`     | История в памяти с LRU по разговорам                                        | [message-history.md](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/message-history) |
 | `DbMessageHistoryStore`         | История в подключённой БД; таблица `MessageHistory` создаётся лениво        | [message-history.md](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/message-history) |
 | `MESSAGE_HISTORY_TABLE`         | Схема таблицы истории для миграций приложения (`ensureSchema`)              | [message-history.md](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/message-history) |
-| `createLlmConnector(options)`   | LLM-агент: история, tools, бюджет, отмена, повторы                          | [llm.md](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/llm)                         |
+| `createLlmConnector(options)`   | LLM-агент: история, tools, гейт, allowlist, бюджет, отмена, повторы         | [llm.md](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/llm)                         |
 | `LlmError`                      | Категории ошибок коннектора с нативной причиной                             | [llm.md](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/llm)                         |
 
 ## Почему отдельная точка входа

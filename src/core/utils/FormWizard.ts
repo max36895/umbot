@@ -167,19 +167,27 @@ export class FormWizard {
     }
 
     /**
-     * Удаляет форму по имени вместе с её шагами. Сравнение идёт по префиксу
-     * `__form_<formName>_` — см. предупреждение в `Bot.removeForm`.
+     * Удаляет форму по имени вместе с её шагами. Шаги формы — только
+     * `__form_<formName>_<число>`: форма `user` не задевает шаги формы `user_2`.
      * @param formName Имя формы
      */
     remove(formName: string): void {
         this.#keyMap.delete(formName);
         this.#forms.delete(formName);
         const stepPrefix = `__form_${formName}_`;
+        const formSteps: string[] = [];
         this.#appContext.steps.forEach((step) => {
-            if (step.stepName.startsWith(stepPrefix)) {
-                this.#hooks.removeStep(step.stepName);
+            if (!step.stepName.startsWith(stepPrefix)) {
+                return;
+            }
+            const suffix = step.stepName.slice(stepPrefix.length);
+            if (/^\d+$/.test(suffix)) {
+                formSteps.push(step.stepName);
             }
         });
+        for (const stepName of formSteps) {
+            this.#hooks.removeStep(stepName);
+        }
     }
 
     /**

@@ -25,18 +25,31 @@ interface IMakeBotResult {
     answers: string[];
     /** Задвижка: первый выполненный обработчик ждёт release() теста */
     release: () => void;
+    /** Предупреждения логгера: проверка диагностики конфигурации */
+    warnings: string[];
 }
 
 function makeBot(
     mode: NonNullable<ITurnConcurrency['mode']>,
     extra: Pick<ITurnConcurrency, 'maxWait' | 'maxQueue'> = {},
 ): IMakeBotResult {
+    return makeBotWithConfig({ mode, ...extra });
+}
+
+/** Бот с произвольным, в том числе неверным, значением `turnConcurrency`. */
+function makeBotWithConfig(turnConcurrency: ITurnConcurrency): IMakeBotResult {
     const bot = new Bot();
-    bot.setLogger(noopLogger);
+    const warnings: string[] = [];
+    bot.setLogger({
+        ...noopLogger,
+        warn: (message: string): void => {
+            warnings.push(String(message));
+        },
+    });
     bot.setAppConfig({
         isLocalStorage: true,
         memorySession: { maxSize: 1000, ttl: 0 },
-        turnConcurrency: { mode, ...extra },
+        turnConcurrency,
         tokens: { telegram: { token: '1:x' } },
     });
     bot.use(new TelegramAdapter());
@@ -60,7 +73,7 @@ function makeBot(
     bot.initBotController(BaseBotController);
     bot.getAppContext().httpClient = (async () =>
         new Response(JSON.stringify({ ok: true, result: {} }), { status: 200 })) as typeof fetch;
-    return { bot, executions, answers, release };
+    return { bot, executions, answers, release, warnings };
 }
 
 function groupUpdate(chatId: number, userId: number, updateId: number): object {
@@ -148,6 +161,54 @@ describe('turnConcurrency: режимы очереди разговоров', ()
         await bot.close();
     });
 
+    it('опечатка в mode: предупреждение и режим wait, а не молчаливая подмена', async () => {
+        const { bot, executions, release, warnings } = makeBot('serail' as never, { maxWait: 40 });
+        const run1 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 1)));
+        await new Promise((r) => setTimeout(r, 10));
+        const run2 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 2)));
+        // Неизвестный режим заменён стандартным wait: после maxWait параллельно.
+        await new Promise((r) => setTimeout(r, 120));
+        expect(executions.length).toBe(2);
+        expect(warnings.filter((text) => text.includes('turnConcurrency'))).toHaveLength(1);
+        expect(warnings.some((text) => text.includes('"serail"'))).toBe(true);
+        release();
+        await Promise.all([run1, run2]);
+        await bot.close();
+    });
+
+    it('неверные maxWait и maxQueue: предупреждение и стандартные пределы', async () => {
+        const { bot, executions, release, warnings } = makeBot('serial', {
+            maxWait: Number.NaN,
+            maxQueue: 1.9,
+        });
+        const run1 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 1)));
+        await new Promise((r) => setTimeout(r, 10));
+        const run2 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 2)));
+        await new Promise((r) => setTimeout(r, 40));
+        // Пределы заменены стандартными: serial ждёт, а не бросает запрос.
+        expect(executions.length).toBe(1);
+        expect(warnings.some((text) => text.includes('maxWait'))).toBe(true);
+        expect(warnings.some((text) => text.includes('maxQueue'))).toBe(true);
+        release();
+        await Promise.all([run1, run2]);
+        await bot.close();
+    });
+
+    it('конфигурация не объект: предупреждение и стандартные значения', async () => {
+        const { bot, executions, release, warnings } = makeBotWithConfig('serial' as never);
+        const run1 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 1)));
+        await new Promise((r) => setTimeout(r, 10));
+        const run2 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 2)));
+        // Строку из JS/JSON-конфига прочитать нельзя: действует стандартный wait (10 с).
+        await new Promise((r) => setTimeout(r, 40));
+        expect(executions.length).toBe(1);
+        expect(warnings.filter((text) => text.includes('turnConcurrency'))).toHaveLength(1);
+        expect(warnings.some((text) => text.includes('"serial"'))).toBe(true);
+        release();
+        await Promise.all([run1, run2]);
+        await bot.close();
+    });
+
     it('serial: FIFO — порядок выполнения совпадает с порядком прихода', async () => {
         const { bot, answers, release } = makeBot('serial');
         const runs = [
@@ -164,14 +225,42 @@ describe('turnConcurrency: режимы очереди разговоров', ()
 
     it('serial: ошибка первого запроса не блокирует следующие', async () => {
         const { bot } = makeBot('serial');
-        bot.addCommand('падай', ['падай'], async () => {
-            throw new Error('сбой handler');
+        const attempts: number[] = [];
+        let releaseFailure!: () => void;
+        const failureGate = new Promise<void>((resolve) => {
+            releaseFailure = resolve;
         });
+        let markStarted!: () => void;
+        const firstStarted = new Promise<void>((resolve) => {
+            markStarted = resolve;
+        });
+        bot.addCommand('падай', ['падай'], async (_text, ctx) => {
+            const attempt = attempts.length + 1;
+            attempts.push(attempt);
+            if (attempt === 1) {
+                markStarted();
+                await failureGate;
+                throw new Error('сбой handler');
+            }
+            ctx.text = 'после ошибки';
+        });
+        const sent: string[] = [];
+        bot.getAppContext().httpClient = (async (_url, options) => {
+            sent.push(String(options?.body ?? ''));
+            return Response.json({ ok: true, result: { message_id: sent.length } });
+        }) as typeof fetch;
+
         const run1 = bot.run(null, JSON.stringify(failUpdate()));
-        await new Promise((r) => setTimeout(r, 10));
+        await firstStarted;
         const run2 = bot.run(null, JSON.stringify(failUpdate()));
-        await run2;
-        await run1;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        releaseFailure();
+        await Promise.all([run1, run2]);
+
+        expect(attempts).toEqual([1, 2]);
+        expect(sent).toHaveLength(2);
+        expect(sent[0]).toContain('Не удалось выполнить команду');
+        expect(sent[1]).toContain('после ошибки');
         await bot.close();
     });
 

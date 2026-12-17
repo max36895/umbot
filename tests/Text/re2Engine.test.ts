@@ -86,6 +86,14 @@ mockedRe2Suite('getRegExp с установленным re2 (виртуальн�
         const { getRegExp } = loadWithRe2();
         expect(() => getRegExp(['([unclosed'], 'ium')).toThrow(SyntaxError);
     });
+
+    it('строковый шаблон компилируется через re2, а не штатным RegExp', () => {
+        const { getRegExp, __$usedRe2 } = loadWithRe2();
+        expect(__$usedRe2).toBe(true);
+        const re = getRegExp('(a+)+$', 'i');
+        expect(re).toBeInstanceOf(FakeRe2);
+        expect(re.flags).toBe('i');
+    });
 });
 
 realRe2Suite('тот же контракт на настоящем re2', () => {
@@ -114,6 +122,13 @@ realRe2Suite('тот же контракт на настоящем re2', () => {
         // откат на нативный движок, а не проброс ошибки.
         expect(re).toBeInstanceOf(RegExp);
         expect(re.test('код 42 готово')).toBe(true);
+    });
+
+    it('строковый шаблон компилируется через re2, а не штатным RegExp', () => {
+        const { getRegExp } = require('../../src/utils/standard/RegExp') as TRegExpModule;
+        const re = getRegExp('(a+)+$', 'i');
+        expect(re instanceof RegExp).toBe(false);
+        expect(isRegex(re)).toBe(true);
     });
 });
 

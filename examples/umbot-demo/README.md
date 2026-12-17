@@ -116,7 +116,7 @@ npm run dev
 
 ## Документация
 
-- Руководство: [`src/docs/GUIDE.md`](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE)
-- Справочник API: [`src/docs/api-reference.md`](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference)
-- Тестирование: [`src/docs/testing.md`](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing)
-- Сгенерированная TypeDoc-документация: папка [`docs/`](../../docs) в корне репозитория
+- [Руководство](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE)
+- [Справочник API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference)
+- [Тестирование](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing)
+- [Документация пакета](https://www.maxim-m.ru/docs/umbot/v-3.2/)

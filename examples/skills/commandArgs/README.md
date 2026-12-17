@@ -39,4 +39,4 @@ npm run command-args
   нормализован в нижний регистр — для значений берите первый;
 - `help()` — готовая справка для команды «справка погода».
 
-Полное описание — `src/docs/api-reference.md`, раздел «Аргументы команды (`defineCommand`)».
+Полное описание — `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference`, раздел «Аргументы команды (`defineCommand`)».

@@ -146,11 +146,13 @@ function blockHash(block) {
 
 /**
  * Нужно ли переводить блок: без кириллицы он одинаков на всех языках (код, ссылки, таблицы API).
+ * Чистый HTML без текста (якоря `<a id>`) тоже не переводится: в нём нет языка.
  * @param {string} block Блок
  * @returns {boolean}
  */
 function needsTranslation(block) {
-    return CYRILLIC_RE.test(block);
+    const { code, prose } = splitCode(block);
+    return CYRILLIC_RE.test(code) || CYRILLIC_RE.test(prose.replace(/<[^>]*>/g, ''));
 }
 
 /**

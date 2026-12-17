@@ -41,7 +41,7 @@ npm run llm-agent
 - `createMessageHistory({ store, maxMessages, trimEvery })` + `bot.use(history.plugin)` —
   история хранится отдельно от `userData`, не смешивает платформы/чаты/треды;
 - `history.list(ctx, { limit })` — страница сообщений; `latest`, `append`, `flush`, retention
-  (`maxAgeMs`, `maxTextChars`) — в `src/docs/message-history.md`;
+  (`maxAgeMs`, `maxTextChars`) — в `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/message-history`;
 - `createLlmConnector({ provider, history, system, tools, timeoutMs, typing })` — контекст,
   tool-цикл, общий дедлайн, повторы и `LlmError`;
 - `provider.complete(request)` — единственный метод провайдера: адаптер к OpenAI/Anthropic/
@@ -49,4 +49,4 @@ npm run llm-agent
 - для постоянного хранения замените `MemoryMessageHistoryStore` на `DbMessageHistoryStore`
   (таблица `MessageHistory` создаётся лениво) или свой `IMessageHistoryStore`.
 
-Реальный провайдер и постоянное хранилище — `src/docs/llm.md` и `src/docs/message-history.md`.
+Реальный провайдер и постоянное хранилище — `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/llm` и `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/message-history`.

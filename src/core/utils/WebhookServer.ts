@@ -50,7 +50,9 @@ export class WebhookServer {
      */
     start(hostname: string, port: number, responseCb?: TBotResponseCb): Server {
         if (this.#serverInst) {
-            this.#serverInst.close();
+            const previous = this.#serverInst;
+            previous.close();
+            previous.closeIdleConnections();
             this.#serverInst = undefined;
         }
 
@@ -93,8 +95,9 @@ export class WebhookServer {
     /**
      * Закрывает HTTP-сервер: `server.close()` вызывается синхронно, до первого
      * await у вызывающего, — сервер перестаёт принимать соединения сразу, даже
-     * если вызывающий не ждёт возвращённый промис. Без запущенного сервера
-     * возвращает `undefined`.
+     * если вызывающий не ждёт возвращённый промис. Idle keep-alive соединения
+     * закрываются отдельно: иначе `close()` ждёт их до keepAliveTimeout.
+     * Без запущенного сервера возвращает `undefined`.
      * @returns Промис завершения закрытия (сервер отпустил сокеты)
      */
     close(): Promise<void> | undefined {
@@ -105,6 +108,7 @@ export class WebhookServer {
         this.#serverInst = undefined;
         return new Promise<void>((resolve) => {
             server.close(() => resolve());
+            server.closeIdleConnections();
         });
     }
 

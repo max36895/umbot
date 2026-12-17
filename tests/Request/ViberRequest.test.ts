@@ -167,6 +167,66 @@ describe('ViberRequest', () => {
         expect(global.fetch).not.toHaveBeenCalled();
     });
 
+    it('урезает клавиатуру по рядам, чтобы сообщение уложилось в лимит 30 КБ', async () => {
+        const warn = jest.spyOn(appContext, 'logWarn').mockImplementation(() => {});
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({ status: 0, status_message: 'ok' }),
+        });
+        const keyboard = {
+            DefaultHeight: true,
+            BgColor: '#FFFFFF',
+            Buttons: Array.from({ length: 60 }, (_, index) => ({
+                Text: `Кнопка ${index} ${'x'.repeat(600)}`,
+                ActionType: 'reply',
+                ActionBody: String(index),
+                Columns: 1,
+            })),
+        };
+
+        await viber.sendMessage('user123', 'BotName', 'Текст сообщения', { keyboard });
+
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        const raw = (global.fetch as jest.Mock).mock.calls[0][1].body as string;
+        expect(Buffer.byteLength(raw, 'utf8')).toBeLessThanOrEqual(30 * 1024);
+        const body = JSON.parse(raw) as {
+            text: string;
+            keyboard?: { Buttons: unknown[] };
+        };
+        expect(body.text).toBe('Текст сообщения');
+        expect(body.keyboard?.Buttons.length).toBeGreaterThan(0);
+        expect(body.keyboard?.Buttons.length).toBeLessThan(60);
+        // Исходная клавиатура вызывающего не мутируется урезанием.
+        expect(keyboard.Buttons).toHaveLength(60);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('отброшено рядов'));
+        warn.mockRestore();
+    });
+
+    it('урезает клавиатуру в приветственном сообщении по тому же лимиту', () => {
+        const warn = jest.spyOn(appContext, 'logWarn').mockImplementation(() => {});
+        const keyboard = {
+            DefaultHeight: true,
+            BgColor: '#FFFFFF',
+            Buttons: Array.from({ length: 60 }, (_, index) => ({
+                Text: `Кнопка ${index} ${'x'.repeat(600)}`,
+                ActionType: 'reply',
+                ActionBody: String(index),
+                Columns: 1,
+            })),
+        };
+
+        const body = viber.buildWelcomeMessage('BotName', 'Привет', { keyboard });
+
+        expect(body).not.toBeNull();
+        expect(Buffer.byteLength(JSON.stringify(body), 'utf8')).toBeLessThanOrEqual(30 * 1024);
+        const buttons = (body?.keyboard as { Buttons?: unknown[] } | undefined)?.Buttons ?? [];
+        expect(buttons.length).toBeGreaterThan(0);
+        expect(buttons.length).toBeLessThan(60);
+        expect(keyboard.Buttons).toHaveLength(60);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('buildWelcomeMessage'));
+        warn.mockRestore();
+    });
+
     // === setWebhook ===
     it('should set webhook with default event types', async () => {
         (global.fetch as jest.Mock).mockResolvedValueOnce({

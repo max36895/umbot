@@ -194,13 +194,9 @@
         "typescript-eslint": "^8.72.1"
     },
     "peerDependencies": {
-        "mongodb": "^7.7.0",
-        "typescript": ">=5.0.0"
+        "mongodb": "^7.7.0"
     },
     "peerDependenciesMeta": {
-        "typescript": {
-            "optional": true
-        },
         "mongodb": {
             "optional": true
         }

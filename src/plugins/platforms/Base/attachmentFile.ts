@@ -2,7 +2,7 @@ import { lookup } from 'node:dns';
 import { Agent as HttpAgent, get as httpGet, type IncomingMessage } from 'node:http';
 import { Agent as HttpsAgent, get as httpsGet } from 'node:https';
 import { isIP, type LookupFunction } from 'node:net';
-import { Readable } from 'node:stream';
+import { Readable, type Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import {
@@ -25,6 +25,8 @@ const DEFAULT_MAX_BYTES = 20 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
 /** Предел числа декодеров для одного HTTP-ответа. */
 const MAX_CONTENT_ENCODINGS = 5;
+/** Префикс ошибок кодировки тела, которые безопасно писать в лог. */
+const ATTACHMENT_ENCODING_ERROR_PREFIX = 'getAttachments(): ';
 
 const contentDecoders = new Map([
     ['br', createBrotliDecompress],
@@ -81,15 +83,35 @@ function attachmentBodyReader(
     response: IncomingMessage,
     signal: AbortSignal | undefined,
 ): TAttachmentReader {
-    const encodings = response.headers['content-encoding']?.toLowerCase().split(',') ?? [];
+    const header = response.headers['content-encoding'];
+    const encodings = header
+        ? header
+              .toLowerCase()
+              .split(',')
+              .map((encoding) => encoding.trim())
+              .filter((encoding) => encoding !== '')
+        : [];
     if (encodings.length > MAX_CONTENT_ENCODINGS) {
         response.destroy();
-        throw new Error('Слишком много кодировок тела файла.');
+        throw new Error(`${ATTACHMENT_ENCODING_ERROR_PREFIX}слишком много кодировок тела файла.`);
     }
-    const decoders = encodings.map((encoding) => contentDecoders.get(encoding.trim())).reverse();
-    const transforms = decoders.every((decode) => decode !== undefined)
-        ? decoders.map((decode) => decode())
-        : [];
+    const decoders: Array<() => Transform> = [];
+    for (const encoding of encodings) {
+        // identity означает отсутствие сжатия и не требует декодера.
+        if (encoding === 'identity') {
+            continue;
+        }
+        const decode = contentDecoders.get(encoding);
+        if (!decode) {
+            response.destroy();
+            const safeEncoding = encoding.replace(/[^a-z0-9._+-]/gi, '').slice(0, 64) || 'unknown';
+            throw new Error(
+                `${ATTACHMENT_ENCODING_ERROR_PREFIX}неподдерживаемая кодировка тела файла "${safeEncoding}".`,
+            );
+        }
+        decoders.push(decode);
+    }
+    const transforms = decoders.reverse().map((decode) => decode());
     const body = transforms.at(-1) ?? response;
     if (transforms.length > 0) {
         // pipeline передаёт ошибку читающему потоку и закрывает всю цепочку при отмене.
@@ -297,10 +319,14 @@ export async function downloadAttachmentFile(
             requestInit,
         );
         return response ? await readAttachmentBody(appContext, response, maxBytes) : null;
-    } catch {
-        // Причина не интерполируется: текст ошибки HTTP-клиента может содержать
-        // URL с секретом, который нельзя печатать.
-        appContext.logWarn('getAttachments(): запрос файла не выполнен.');
+    } catch (error) {
+        // Текст ошибки HTTP-клиента может содержать URL с секретом, поэтому
+        // в лог попадает только собственная безопасная диагностика кодировки.
+        appContext.logWarn(
+            error instanceof Error && error.message.startsWith(ATTACHMENT_ENCODING_ERROR_PREFIX)
+                ? error.message
+                : 'getAttachments(): запрос файла не выполнен.',
+        );
         return null;
     }
 }

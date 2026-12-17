@@ -19,10 +19,10 @@ import { T_VK } from './constants';
  */
 function getPeerId(controller: BotController): string | number {
     const requestData = getPlatformRequestData<{ peerId?: string | number }>(controller, T_VK);
-    // Адресат протактивной отправки — аргумент send(): peerId входящего запроса
-    // принадлежит чату этого запроса, а не получателю рассылки.
+    // Адресат проактивной отправки лежит в options.chatId (sendTo), а не в
+    // userId: входящий peer этого контроллера относится к другому адресу.
     return controller.platformOptions.isProactive
-        ? (controller.userId as string | number)
+        ? ((controller.platformOptions.chatId ?? controller.userId) as string | number)
         : (requestData.peerId ?? (controller.userId as string | number));
 }
 
@@ -131,7 +131,10 @@ export async function soundProcessing(
             controller.appContext.logWarn('VK: speech_kit_token не настроен, TTS недоступен');
             return data;
         }
-        const speechText = getSpeechText(text);
+        const speechText = getSpeechText(
+            text,
+            (soundInfo.sounds ?? []).map((sound) => sound.key),
+        );
         const sText = speechText
             ? await withSpeechKitAudio(
                   token as string,

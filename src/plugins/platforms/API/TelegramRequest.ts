@@ -5,7 +5,11 @@ import {
     TTelegramChatId,
 } from '../Telegram/interfaces/ITelegramPlatform';
 import { AppContext, IRequestSend, isFile, Request, Text, stripTags } from '../../../index';
-import { extractRetryAfterSeconds } from '../../../api/request/PlatformError';
+import {
+    extractRetryAfterSeconds,
+    platformErrorFromRequest,
+} from '../../../api/request/PlatformError';
+import type { BotPlatformError } from '../../../core/utils/errors';
 import { T_TELEGRAM } from '../Telegram/constants';
 import { getApiErrorLogMeta, getErrorMsg, getErrorToken } from './constants';
 
@@ -13,7 +17,8 @@ import { getApiErrorLogMeta, getErrorMsg, getErrorToken } from './constants';
  * Базовый URL для всех методов Telegram API
  */
 const API_ENDPOINT = 'https://api.telegram.org/bot';
-const TELEGRAM_MESSAGE_MAX_LENGTH = 4096;
+/** Предел текста одного сообщения Bot API. */
+export const TELEGRAM_MESSAGE_MAX_LENGTH = 4096;
 const TELEGRAM_CAPTION_MAX_LENGTH = 1024;
 const TELEGRAM_CALLBACK_TEXT_MAX_LENGTH = 200;
 const TELEGRAM_POLL_QUESTION_MAX_LENGTH = 300;
@@ -127,6 +132,11 @@ export function prepareTelegramMessageText(
 /**
  * Класс для взаимодействия с API Telegram.
  * Предоставляет методы для отправки сообщений, файлов и других типов контента.
+ *
+ * Экземпляр хранит состояние одного запроса (`Request` с телом, заголовками и
+ * последней ошибкой) и не рассчитан на параллельные вызовы: создавайте новый
+ * экземпляр на операцию (встроенные адаптеры так и делают).
+ *
  * @see https://core.telegram.org/bots/api
  *
  * @example
@@ -186,6 +196,12 @@ export class TelegramRequest {
      */
     #error: object | string | null | undefined;
 
+    /** Последний неуспешный ответ HTTP-клиента: из него собирается BotPlatformError. */
+    #lastFailure: IRequestSend<ITelegramResult> | null = null;
+
+    /** Метод последнего вызова — попадает в `action` типизированной ошибки. */
+    #lastMethod: string | null = null;
+
     /**
      * Токен доступа к Telegram API
      */
@@ -237,9 +253,9 @@ export class TelegramRequest {
      * Подготавливает данные для отправки файла
      * @param type Тип отправляемого файла
      * @param file Путь к локальному файлу, URL или file_id ранее загруженного файла
-     *
+     * @returns false, если локальный файл медиагруппы не прочитан
      */
-    async #initPostFile(type: string, file: string | ITelegramMedia[]): Promise<void> {
+    async #initPostFile(type: string, file: string | ITelegramMedia[]): Promise<boolean> {
         this.#request.post = {};
         if (type === 'media' && typeof file !== 'string') {
             const formData = new FormData();
@@ -257,6 +273,12 @@ export class TelegramRequest {
                         item.media.replace('attach://', ''),
                         key,
                     );
+                    if (!formData.has(key)) {
+                        this.#appContext.logError(
+                            `TelegramRequest.sendMediaGroup(): не удалось прочитать файл "${item.media.replace('attach://', '')}" — медиагруппа не отправлена.`,
+                        );
+                        return false;
+                    }
                     mediaItem = `attach://${key}`;
                 }
                 media.push({
@@ -277,6 +299,7 @@ export class TelegramRequest {
             // локальный путь, и проверять его через Request.isFile() нельзя.
             this.#request.post[type] = file;
         }
+        return true;
     }
 
     /**
@@ -323,6 +346,9 @@ export class TelegramRequest {
         userId: TTelegramChatId | null = null,
         params: Record<string, unknown> | null = null,
     ): Promise<ITelegramResult | null> {
+        this.#lastMethod = method;
+        this.#lastFailure = null;
+        this.#error = null;
         this.#request.maxTimeQuery =
             /^(sendPhoto|sendDocument|sendAudio|sendVoice|sendVideo|sendMediaGroup)$/u.test(method)
                 ? TELEGRAM_UPLOAD_TIMEOUT
@@ -345,17 +371,50 @@ export class TelegramRequest {
                 if (data.status && data.data) {
                     if (!data.data.ok) {
                         this.#error = data;
+                        this.#lastFailure = data;
                         this.#log('call() Запрос к платформе завершился с ошибкой.');
                         return null;
                     }
                     return data.data;
                 }
+                this.#error = data;
+                this.#lastFailure = data;
                 this.#log(data.err);
             }
         } else {
             this.#log(getErrorToken(T_TELEGRAM, 'call'));
         }
         return null;
+    }
+
+    /**
+     * Типизированная ошибка последнего неуспешного вызова.
+     *
+     * `call()` по контракту возвращает `null`, поэтому `retry_after` из ответа
+     * 429 иначе теряется. Адаптер передаёт ошибку ядру через
+     * `IPlatformOperationOutcome`, и `StreamingReply` учитывает паузу.
+     *
+     * Ошибка относится к последнему вызову этого экземпляра; для параллельных
+     * операций создавайте отдельный `TelegramRequest`.
+     * @returns Ошибка платформы или `null`, если последний вызов успешен
+     *
+     * @example
+     * ```ts
+     * const error = api.getPlatformError();
+     * if (error?.kind === 'rate_limit') {
+     *     await delay(error.retryAfterMs ?? 1000);
+     * }
+     * ```
+     */
+    public getPlatformError(): BotPlatformError | null {
+        const failure = this.#lastFailure;
+        if (!failure || failure.status) {
+            return null;
+        }
+        return platformErrorFromRequest(failure, {
+            platform: T_TELEGRAM,
+            ...(this.#lastMethod === null ? {} : { action: this.#lastMethod }),
+        });
     }
 
     /**
@@ -617,7 +676,9 @@ export class TelegramRequest {
         params: ITelegramParams | null = null,
     ): Promise<ITelegramResult | null> {
         this.#request.post ??= {};
-        await this.#initPostFile('photo', file);
+        if (!(await this.#initPostFile('photo', file))) {
+            return null;
+        }
         if (desc) {
             (this.#request.post as Record<string, unknown>).caption = Text.resize(
                 desc,
@@ -694,7 +755,9 @@ export class TelegramRequest {
             this.#request.post = body;
             return this.call('sendDocument', userId);
         }
-        await this.#initPostFile('document', file);
+        if (!(await this.#initPostFile('document', file))) {
+            return null;
+        }
         if (params) {
             this.#request.post = {
                 ...params,
@@ -727,7 +790,9 @@ export class TelegramRequest {
         file: string,
         params: ITelegramParams | null = null,
     ): Promise<ITelegramResult | null> {
-        await this.#initPostFile('audio', file);
+        if (!(await this.#initPostFile('audio', file))) {
+            return null;
+        }
         if (params) {
             this.#request.post = {
                 ...params,
@@ -762,7 +827,9 @@ export class TelegramRequest {
         file: string,
         params: ITelegramParams | null = null,
     ): Promise<ITelegramResult | null> {
-        await this.#initPostFile('voice', file);
+        if (!(await this.#initPostFile('voice', file))) {
+            return null;
+        }
         if (params) {
             this.#request.post = {
                 ...params,
@@ -795,7 +862,9 @@ export class TelegramRequest {
         file: string,
         params: ITelegramParams | null = null,
     ): Promise<ITelegramResult | null> {
-        await this.#initPostFile('video', file);
+        if (!(await this.#initPostFile('video', file))) {
+            return null;
+        }
         if (params) {
             this.#request.post = {
                 ...params,
@@ -835,7 +904,9 @@ export class TelegramRequest {
                 ? { caption: Text.resize(item.caption, TELEGRAM_CAPTION_MAX_LENGTH) }
                 : {}),
         }));
-        await this.#initPostFile('media', normalizedMedia);
+        if (!(await this.#initPostFile('media', normalizedMedia))) {
+            return null;
+        }
         if (params) {
             if (this.#request.post instanceof FormData) {
                 const formData = this.#request.post;

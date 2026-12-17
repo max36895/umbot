@@ -28,6 +28,7 @@ import {
     MAX_REQUEST_SIZE,
     normalizeWebhookHeaders,
     readRequestData,
+    RequestBodyTooLargeError,
     send,
     type IRequestData,
 } from './http';
@@ -126,6 +127,58 @@ interface IWebhookExchange {
 
 type TDetectPlatform = (query: unknown, headers: Record<string, unknown>) => TAppType | null;
 
+/** Независимая копия тела ответа: строка — как есть, объект — через JSON-круговорот. */
+function copyJsonBody(body: TRunResult): TRunResult {
+    return typeof body === 'string' ? body : (JSON.parse(JSON.stringify(body)) as TRunResult);
+}
+
+/**
+ * Проверяет, что значение — JSON-данные: после JSON-круговорота оно не меняет тип
+ * (числа конечны, нет Buffer, Date, экземпляров классов и методов toJSON).
+ */
+function isPlainJsonData(value: unknown): boolean {
+    if (value === null) {
+        return true;
+    }
+    const type = typeof value;
+    if (type === 'string' || type === 'boolean') {
+        return true;
+    }
+    if (type === 'number') {
+        return Number.isFinite(value);
+    }
+    if (typeof value !== 'object') {
+        return false;
+    }
+    const proto = Object.getPrototypeOf(value) as unknown;
+    if (proto !== Object.prototype && proto !== Array.prototype) {
+        return false;
+    }
+    const record = value as Record<string, unknown>;
+    for (const key of Object.keys(record)) {
+        if (!isPlainJsonData(record[key])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * Готовит тело ответа к повтору, когда ответ формирует `responseCb`: копия
+ * JSON-данных; тело с типом (Buffer, Date, экземпляр класса) или ошибка
+ * копирования — невоспроизводимо. Тогда повтор получит 503 и обработается
+ * заново, а не колбэк с JSON-копией вместо исходного тела.
+ */
+function snapshotReplayBody(body: TRunResult): { ok: true; body: TRunResult } | { ok: false } {
+    try {
+        return isPlainJsonData(body) ? { ok: true, body: copyJsonBody(body) } : { ok: false };
+    } catch {
+        // Глубокое тело или бросающий toJSON: ответ всё равно отправляем,
+        // а для повтора он недоступен.
+        return { ok: false };
+    }
+}
+
 type TRunTurn = (
     appType: TAppType | null,
     content: TBotContent,
@@ -145,6 +198,8 @@ export class WebhookDelivery {
     readonly #detectPlatform: TDetectPlatform;
     readonly #runTurn: TRunTurn;
     readonly #webhookResponses = new WeakSet<ServerResponse>();
+    /** Предупреждение о непригодном webhookAckTimeout пишется один раз за экземпляр. */
+    #warnedAckTimeout = false;
     #deliveryDedup: IDeliveryDedup;
     #usesBuiltInDedup = true;
     #dedupUsed = false;
@@ -403,6 +458,9 @@ export class WebhookDelivery {
             {
                 statusCode,
                 body,
+                // Тело не дочитано до конца: соединение закрывается после ответа,
+                // иначе клиент продолжает слать данные в открытый сокет.
+                ...(code === 413 ? { headers: { Connection: 'close' } } : {}),
                 defaultSend,
             },
             responseCb,
@@ -804,18 +862,24 @@ export class WebhookDelivery {
             // константу. Content-ответ и кастомный responseCb сохраняем.
             const isDefault = statusCode === 200 && result === 'ok' && !exchange.responseCb;
             if (!isDefault) {
-                exchange.response = { statusCode, body: result };
-            }
-            this.#sendWebhookResponse(exchange.req, exchange.res, state, exchange.responseCb);
-            if (exchange.response) {
-                // responseCb мог синхронно поправить статус/тело/заголовки —
-                // для повтора сохраняем фактически отправленное состояние.
-                exchange.response.statusCode = state.statusCode;
-                exchange.response.body = state.body;
-                if (state.headers) {
-                    exchange.response.headers = { ...state.headers };
+                if (exchange.responseCb) {
+                    // Снимок нужен только для повтора: без зарегистрированной доставки
+                    // повтор невозможен, и копировать тело незачем.
+                    if (exchange.delivery !== null) {
+                        // Снимок до responseCb: повтор вызывает колбэк снова с сохранённым
+                        // состоянием, и преобразование колбэка (обёртка тела, счётчик,
+                        // заголовки) должно примениться к нему один раз. Копия, а не ссылка:
+                        // колбэк может менять тело объекта на месте.
+                        const snapshot = snapshotReplayBody(result);
+                        exchange.response = snapshot.ok
+                            ? { statusCode, body: snapshot.body }
+                            : null;
+                    }
+                } else {
+                    exchange.response = { statusCode, body: result };
                 }
             }
+            this.#sendWebhookResponse(exchange.req, exchange.res, state, exchange.responseCb);
             return;
         }
         if (!exchange.acked) {
@@ -850,6 +914,15 @@ export class WebhookDelivery {
                     exchange.responseCb,
                     'Bad Request',
                 );
+            }
+            return false;
+        }
+        if (error instanceof RequestBodyTooLargeError) {
+            exchange.response = canRespond
+                ? { statusCode: 413, body: 'Request entity too large' }
+                : null;
+            if (canRespond) {
+                this.#webhookHandleError(exchange.req, exchange.res, 413, exchange.responseCb);
             }
             return false;
         }
@@ -904,7 +977,20 @@ export class WebhookDelivery {
      */
     #getAckDeadlineFor(adapter: IPlatformAdapter | undefined, receiptMs: number): number | null {
         const config = this.#appContext.appConfig.webhookAckTimeout;
-        let deadline = typeof config === 'number' && config > 0 ? receiptMs + config : null;
+        let deadline: number | null = null;
+        // 0 — срок выключен. Другое непригодное значение (NaN, отрицательное, не число) срока
+        // тоже не задаёт, но молча отключало подтверждение, разрешённое адаптером.
+        if (typeof config === 'number' && Number.isFinite(config) && config > 0) {
+            deadline = receiptMs + config;
+        } else if (config !== 0 && config !== undefined && !this.#warnedAckTimeout) {
+            this.#warnedAckTimeout = true;
+            const shown = typeof config === 'string' ? `"${config}"` : String(config);
+            this.#appContext.logWarn(
+                `Bot:webhookHandle(): webhookAckTimeout задан как ${shown}, а не положительным числом — ` +
+                    'срок раннего подтверждения из конфигурации отключён. Число миллисекунд больше 0 ' +
+                    'задаёт срок, 0 — отключает.',
+            );
+        }
         const protocol = adapter?.getAckDeadline?.() ?? null;
         if (protocol !== null && protocol > 0) {
             deadline =

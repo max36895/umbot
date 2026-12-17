@@ -134,38 +134,41 @@ describe('Bot.addForm', () => {
         expect((ctrl.userData as Record<string, unknown>).__formdata_feedback).toBeNull();
     });
 
-    it('prompt может быть функцией', async () => {
+    it('prompt-функция вызывается при переходе к следующему полю и получает контекст', async () => {
         const bot = makeBot();
-        let promptCalled = false;
+        const promptCalls: Array<{ room: unknown }> = [];
 
         bot.addForm('dyn', {
             fields: [
+                { name: 'kind', prompt: 'Что заказать?' },
                 {
                     name: 'color',
-                    prompt: (): string => {
-                        promptCalled = true;
-                        return 'Выберите цвет:';
+                    prompt: (_ctx, context): string => {
+                        promptCalls.push({ room: (context as Record<string, unknown>).roomId });
+                        return `Цвет для заказа в комнате ${String((context as Record<string, unknown>).roomId)}?`;
                     },
                 },
             ],
-            onComplete: (ctx) => {
-                ctx.text = 'Готово';
-            },
+            onComplete: () => {},
         });
 
         const steps = bot.getAppContext().command.steps;
         const ctrl = makeCtx(bot);
-        ctrl.userCommand = 'синий';
+        expect(bot.startForm(ctrl, 'dyn', { roomId: 'K7' })).toBe(true);
+        expect(ctrl.text).toBe('Что заказать?');
 
+        ctrl.oldIntentName = ctrl.thisIntentName;
+        ctrl.userCommand = 'чай';
+        ctrl.originalUserCommand = 'чай';
+        ctrl.text = '';
         const result = steps.get('__form_dyn_0')!.cb(ctrl);
         if (result instanceof Promise) {
             await result;
         }
 
-        // Промт-функция не вызывается в шаге — результат идёт в onComplete
-        expect(ctrl.text).toBe('Готово');
-        // promptFunction будет вызвана при следующем запросе (когда бот покажет следующий вопрос)
-        expect(promptCalled).toBe(false);
+        expect(promptCalls).toEqual([{ room: 'K7' }]);
+        expect(ctrl.text).toBe('Цвет для заказа в комнате K7?');
+        expect(ctrl.thisIntentName).toBe('__form_dyn_1');
     });
 
     it('validate, возвращающий `false` (без текста), просто повторяет prompt', async () => {
@@ -330,13 +333,12 @@ describe('Bot.addForm', () => {
                 onComplete: () => {},
             });
 
-            // Удаляем первую форму — вторая тоже удалится (известное поведение, задокументировано в JsDoc)
+            // Удаляем первую форму — вторая с похожим префиксом имени должна остаться.
             bot.removeForm('user');
 
             const steps = bot.getAppContext().command.steps;
             expect(steps.has('__form_user_0')).toBe(false);
-            // __form_user_extra_0 тоже удаляется — потому что имя начинается с __form_user_
-            expect(steps.has('__form_user_extra_0')).toBe(false);
+            expect(steps.has('__form_user_extra_0')).toBe(true);
         });
 
         it('не ломает другие шаги, не связанные с формой', () => {

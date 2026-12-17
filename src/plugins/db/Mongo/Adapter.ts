@@ -18,6 +18,24 @@ import type { MongoClient, MongoClientOptions, Db, Document, Filter, OptionalId 
 type TMongoModule = typeof import('mongodb');
 
 /**
+ * Приводит хост из конфигурации к виду, который принимает драйвер MongoDB:
+ * `localhost:27017` → `mongodb://localhost:27017`. Строки со схемой
+ * `mongodb://` и `mongodb+srv://` возвращаются как есть.
+ * @param host Хост из appConfig.db.host
+ * @returns Строка подключения MongoDB
+ */
+function normalizeMongoHost(host: string): string {
+    const value = (host || '').trim();
+    if (!value) {
+        return 'mongodb://localhost:27017';
+    }
+    if (/^mongodb(?:\+srv)?:\/\//i.test(value)) {
+        return value;
+    }
+    return `mongodb://${value}`;
+}
+
+/**
  * Интерфейс для сохранения информации работы базы данных
  */
 export interface IMongoDbInfo extends IDatabaseInfo {
@@ -48,6 +66,7 @@ export interface IMongoDbInfo extends IDatabaseInfo {
  * import { MongoAdapter } from 'umbot/plugins';
  *
  * const bot = new Bot();
+ * // Хост можно указывать без схемы — адаптер добавит mongodb:// сам.
  * bot.use(new MongoAdapter({ host: 'localhost', user: 'root', pass: 'secret', database: 'bot' }));
  * ```
  *
@@ -211,7 +230,10 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
     ): Promise<{ client: MongoClient; connect: MongoClient }> {
         let lastError: Error | null = null;
         for (let tryNum = 0; tryNum < 2; tryNum++) {
-            const client = new mongo.MongoClient(this._appContext.appConfig.db!.host, options);
+            const client = new mongo.MongoClient(
+                normalizeMongoHost(this._appContext.appConfig.db!.host),
+                options,
+            );
             try {
                 const connected = await client.connect();
                 // Проверяем подключение сразу после установки

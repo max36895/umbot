@@ -586,6 +586,46 @@ describe('Контракты загрузки: VK photo-поле, MAX dialogId �
         );
     });
 
+    it('VK sendPhoto поддерживает v2/bulk_upload и сохраняет фото из files.file1', async () => {
+        const context = createContext();
+        context.appConfig.tokens[T_VK] = { token: 'vk-token', v: '5.199' };
+        const controller = new TestController(context);
+        controller.appType = 'vk';
+        controller.userId = 42;
+        (global.fetch as jest.Mock)
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({
+                    response: {
+                        upload_url: 'https://pu.vk.com/gu/photo/v2/bulk_upload?token=x',
+                    },
+                }),
+            })
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({
+                    files: { file1: { sha: '7e3f', secret: '-179' } },
+                    hash: 'bd59',
+                    server: 999,
+                }),
+            })
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({ response: [{ id: 7, owner_id: 3 }] }),
+            })
+            .mockResolvedValueOnce({ ok: true, json: async () => ({ response: 1 }) });
+        const api = makePlatformApi(controller) as IControllerApi;
+        await api.sendPhoto(__filename);
+        const calls = (global.fetch as jest.Mock).mock.calls;
+        const uploadBody = calls[1]?.[1]?.body as FormData;
+        expect(uploadBody.has('file1')).toBe(true);
+        expect(uploadBody.has('photo')).toBe(false);
+        const saveBody = new URLSearchParams(String(calls[2]?.[1]?.body));
+        expect(saveBody.get('photo')).toBe('7e3f_-179');
+        expect(saveBody.get('server')).toBe('999');
+        expect(saveBody.get('hash')).toBe('bd59');
+    });
+
     it('MAX answerCallback в личке использует userId как ключ диалога', async () => {
         const context = createContext();
         context.appConfig.tokens[T_MAX_APP] = { token: 'max-token' };

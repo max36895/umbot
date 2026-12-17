@@ -1,7 +1,7 @@
 import { AppContext, BotController, Request, Text } from '../../../index';
 import type { IControllerApi } from '../../../controller';
 import type { TEventType } from '../../../core/events';
-import type { IMessageRef } from '../../../core/interfaces/IBot';
+import type { IMessageRef, IPlatformOperationOutcome } from '../../../core/interfaces/IBot';
 import { BasePlatform, EMPTY_QUERY_ERROR } from '../Base/Base';
 import { buttonProcessing, getTextButtonTitle } from './Button';
 import { cardProcessing } from './Card';
@@ -15,10 +15,12 @@ import {
     TTelegramChatId,
 } from './interfaces/ITelegramPlatform';
 import { TelegramRequest, prepareTelegramMessageText } from '../API';
+import { TELEGRAM_MESSAGE_MAX_LENGTH } from '../API/TelegramRequest';
 import { makeTelegramApi } from './apiFacade';
 import { telegramAttachments } from './attachments';
 import type { IAttachment } from '../../../core/interfaces/IAttachment';
 import { getMessageAddressParams } from './utils';
+import { escapeLogText } from '../../../core/utils/logText';
 import {
     getChatText,
     getPlatformRequestData,
@@ -231,18 +233,33 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
     }
 
     /**
+     * Предел текста одного сообщения для разбиения длинного ответа.
+     * При включённом `telegram_parse_mode` возвращает `0`: разрез ломает
+     * HTML/Markdown-сущность, и Telegram отклоняет сообщение целиком.
+     * @returns 4096 без разметки или `0`, если делить нельзя
+     */
+    getMessageTextLimit(): number {
+        return this._platformOptions?.telegram_parse_mode ? 0 : TELEGRAM_MESSAGE_MAX_LENGTH;
+    }
+
+    /**
      * Изменяет ранее отправленное сообщение (`editMessageText`): новый текст и,
      * если заданы кнопки, inline-клавиатура. Медиа (фото/карточки) редактирование
      * текста не затрагивает.
      * @param ref Ссылка на сообщение
      * @param controller Контроллер с новым текстом и кнопками
+     * @param outcome Необязательный результат: ошибка платформы при отказе API
      * @returns Та же ссылка при успехе; `null` при отказе API
      */
-    async editMessage(ref: IMessageRef, controller: BotController): Promise<IMessageRef | null> {
+    async editMessage(
+        ref: IMessageRef,
+        controller: BotController,
+        outcome?: IPlatformOperationOutcome,
+    ): Promise<IMessageRef | null> {
         const telegramApi = new TelegramRequest(controller.appContext);
         const chatId = (ref.chatId ?? ref.userId ?? null) as TTelegramChatId;
         const params: Record<string, unknown> = { message_id: ref.messageId };
-        const text = getChatText(controller.text, controller.tts);
+        const text = getChatText(controller.text, controller.tts, controller);
         const hasButtons = controller.isButtonsInit() && controller.buttons.buttons.length > 0;
         if (!text) {
             // editMessageText требует text: без него API отклоняет запрос, и
@@ -258,7 +275,14 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
                 buttonProcessing(controller.buttons.buttons, this.appContext),
             );
             const markup = await telegramApi.call('editMessageReplyMarkup', chatId, params);
-            return markup ? ref : null;
+            if (!markup) {
+                const error = telegramApi.getPlatformError();
+                if (error && outcome) {
+                    outcome.error = error;
+                }
+                return null;
+            }
+            return ref;
         }
         const { text: safeText, parseMode } = prepareTelegramMessageText(
             text,
@@ -275,7 +299,14 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
             );
         }
         const res = await telegramApi.call('editMessageText', chatId, params);
-        return res ? ref : null;
+        if (!res) {
+            const error = telegramApi.getPlatformError();
+            if (error && outcome) {
+                outcome.error = error;
+            }
+            return null;
+        }
+        return ref;
     }
 
     /**
@@ -349,6 +380,7 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         const text = getChatText(
             typeof controllerOrText === 'string' ? controllerOrText : controllerOrText.text,
             controller?.tts ?? null,
+            controller ?? undefined,
         );
         if (!text) {
             this.appContext.logWarn(
@@ -741,7 +773,9 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         if (!result) {
             return false;
         }
-        controller.userId = result.from.id;
+        const fromId = result.from?.id;
+        controller.userId =
+            typeof fromId === 'number' || typeof fromId === 'string' ? fromId : null;
         controller.skipAutoReply = true;
         controller.platformOptions.sendInInit = 'ok';
         return true;
@@ -774,8 +808,22 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         controller.chatId = message.chat.id;
         controller.threadId = message.message_thread_id ?? null;
         // Для медиа текст приходит в caption: команда в подписи к фото должна
-        // находиться так же, как обычный текст.
-        const messageText = message.text ?? message.caption ?? '';
+        // находиться так же, как обычный текст. Нестроковое поле — битый апдейт:
+        // подтверждаем его, но логику не запускаем, иначе Telegram повторяет доставку.
+        const rawMessageText = message.text ?? message.caption;
+        if (
+            rawMessageText !== undefined &&
+            rawMessageText !== null &&
+            typeof rawMessageText !== 'string'
+        ) {
+            this.appContext?.logWarn(
+                'TelegramAdapter.setQueryData(): у message поле text/caption не строка, апдейт пропущен как некорректный.',
+            );
+            controller.skipAutoReply = true;
+            controller.platformOptions.sendInInit = 'ok';
+            return true;
+        }
+        const messageText = rawMessageText ?? '';
         controller.userCommand = messageText.toLowerCase().trim();
         // || '' — для сообщений без текста (стикер, фото), чтобы поле всегда было строкой.
         controller.originalUserCommand = messageText;
@@ -809,11 +857,30 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         post: NonNullable<ITelegramContent['channel_post']>,
         controller: BotController,
     ): boolean {
-        controller.userId = post.chat?.id;
-        controller.chatId = post.chat?.id ?? null;
+        // Апдейт без chat или с нестроковым текстом — битый: подтверждаем 200
+        // без логики, иначе Telegram повторяет его бесконечно.
+        if (!post?.chat) {
+            this.appContext?.logWarn(
+                'TelegramAdapter.setQueryData(): channel_post без объекта chat пропущен как некорректный.',
+            );
+            controller.skipAutoReply = true;
+            controller.platformOptions.sendInInit = 'ok';
+            return true;
+        }
+        const rawText = post.text ?? post.caption;
+        if (rawText !== undefined && rawText !== null && typeof rawText !== 'string') {
+            this.appContext?.logWarn(
+                'TelegramAdapter.setQueryData(): у channel_post поле text/caption не строка, апдейт пропущен как некорректный.',
+            );
+            controller.skipAutoReply = true;
+            controller.platformOptions.sendInInit = 'ok';
+            return true;
+        }
+        controller.userId = post.chat.id;
+        controller.chatId = post.chat.id ?? null;
         controller.threadId = post.message_thread_id ?? null;
         // В канале текст поста с медиа тоже приходит в caption.
-        const postText = post.text ?? post.caption ?? '';
+        const postText = rawText ?? '';
         controller.userCommand = postText.toLowerCase().trim();
         controller.originalUserCommand = postText;
         controller.messageId = post.message_id;
@@ -887,7 +954,7 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         controller.skipAutoReply = true;
         controller.platformOptions.sendInInit = 'ok';
         this.appContext?.log(
-            `TelegramAdapter.setQueryData(): апдейт update_id=${query.update_id} не содержит поддерживаемого события. Ответ не отправляется.`,
+            `TelegramAdapter.setQueryData(): апдейт update_id=${escapeLogText(query.update_id)} не содержит поддерживаемого события. Ответ не отправляется.`,
         );
         return true;
     }
@@ -991,7 +1058,7 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
     ): Promise<void> {
         // Если заполнен только tts (общая логика писалась под голосовую платформу),
         // используем его как текст: иначе Telegram не получал вообще ничего.
-        const text = getChatText(controller.text, controller.tts);
+        const text = getChatText(controller.text, controller.tts, controller);
         const ephemeral = this.#ephemeralMessageParams(controller);
         // Флаг скрытости без числового получателя (канал, битый id) — отправлять
         // публично нельзя: деградация видимости была бы утечкой, поэтому отказ.
@@ -1165,7 +1232,7 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
             await this.#answerInlineQuery(
                 telegramApi,
                 requestData.inlineQueryId,
-                getChatText(controller.text, controller.tts),
+                getChatText(controller.text, controller.tts, controller),
             );
             return 'ok';
         }
@@ -1219,7 +1286,7 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         if (hasCards || hasSounds) {
             return null;
         }
-        const text = getChatText(controller.text, controller.tts);
+        const text = getChatText(controller.text, controller.tts, controller);
         if (!text) {
             return null;
         }
@@ -1242,6 +1309,9 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         };
     }
 
+    /**
+     * @deprecated Совместимый legacy-шим; классификация идёт по полю `isVoice` экземпляра.
+     */
     static isVoice(): boolean {
         return false;
     }

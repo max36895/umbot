@@ -155,7 +155,10 @@ describe('Bot: ensureSchema после подключения', () => {
         }) as unknown as typeof adapter.ensureSchema;
         const { bot } = makeBot(adapter);
         await Promise.all([bot.run(T_ALISA, request(1)), bot.run(T_ALISA, request(2))]);
+        // Схема готовится один раз и до первого select; оба запроса дошли до БД.
         expect(order[0]).toBe('schema');
+        expect(order.filter((item) => item === 'schema')).toHaveLength(1);
+        expect(order.filter((item) => item === 'select').length).toBeGreaterThanOrEqual(2);
         await bot.close();
     });
 
@@ -382,7 +385,9 @@ describe('MongoAdapter.ensureSchema', () => {
         };
         await expect(adapter._insert(row)).resolves.toBe(true);
         expect(insertOne).toHaveBeenCalledWith(
-            expect.objectContaining({ expiresAt: expect.any(Date) }),
+            expect.objectContaining({
+                expiresAt: new Date('2030-01-01T00:00:00.000Z'),
+            }),
         );
     });
 
@@ -404,7 +409,9 @@ describe('MongoAdapter.ensureSchema', () => {
         };
         await expect(adapter._insert(row)).resolves.toBe(true);
         expect(insertOne).toHaveBeenCalledWith(
-            expect.objectContaining({ expiresAt: expect.any(Date) }),
+            expect.objectContaining({
+                expiresAt: new Date('2030-01-01T00:00:00.000Z'),
+            }),
         );
     });
 

@@ -113,7 +113,7 @@ export class UserAdapter extends BasePlatformAdapter<IUserResponse> {
         // разговорной сессии и `controller.messageRef`. У демо-платформы чаты
         // только личные, поэтому chatId совпадает с userId.
         controller.chatId = content.chatId ?? content.userId;
-        controller.userCommand = content.data.text;
+        controller.userCommand = content.data.text.toLowerCase();
         controller.originalUserCommand = content.data.text;
         controller.messageId = content.data.messageCount;
 
@@ -172,14 +172,6 @@ export class UserAdapter extends BasePlatformAdapter<IUserResponse> {
             card: controller.card.getCards(cardProcessing, controller),
             store: controller.userData,
         };
-    }
-
-    /**
-     * Возвращает признак того, что платформа является чат ботом
-     * @returns
-     */
-    static isVoice(): boolean {
-        return false;
     }
 
     /**

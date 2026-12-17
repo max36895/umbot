@@ -104,8 +104,8 @@ Fastify и отдельный роутинг. Метод возвращает `h
   ingress-адаптеров получает `404` — у такого запроса нет тела, и разбирать нечего.
 
 Тело запроса ограничено 2 МБ. При валидном `Content-Length` больше лимита сервер сразу отвечает
-`413`; при потоковой передаче лишние байты отбрасываются, и соединение обрывается — платформа
-получит сетевую ошибку, а не ответ. Лимит защищает память процесса от гигантских тел, но означает,
+`413`; при потоковой передаче без `Content-Length` остаток тела отбрасывается, сервер отвечает
+`413` и закрывает соединение. Лимит защищает память процесса от гигантских тел, но означает,
 что файлы и большие JSON нужно передавать не через вебхук, а через API платформы.
 
 Адрес прослушивания выбирается по схеме установки: за nginx бот слушает loopback, а в контейнере —
@@ -597,10 +597,11 @@ docker run -p 3000:3000 --env-file .env -v umbot-data:/app/json my-bot
 Файловые логи остаются в `/app/logs`, но жить дольше контейнера им помогает только том.
 
 Код, сгенерированный `create`, по умолчанию слушает `0.0.0.0`, поэтому опубликованный порт
-доступен извне. Свой хост и порт задаются параметрами `create` (`--hostname`, `--port`); если в JSON
-проекта выбран `mode: 'build'`, те же host и port передаются в `run()`. У проекта из `flow.json`
-значение `hostname` по умолчанию — `localhost`; для контейнера укажите `"hostname": "0.0.0.0"` в
-flow.json, иначе опубликованный порт не дойдёт до процесса.
+доступен извне. Свой хост и порт задаются полями `hostname`/`port` JSON-конфига `create` (или
+файла, переданного в `create config.json`); если выбран `mode: 'build'`, те же host и port
+передаются в `run()`. У проекта из `flow.json` значение `hostname` по умолчанию — `localhost`;
+для контейнера укажите `"hostname": "0.0.0.0"` в flow.json, иначе опубликованный порт не дойдёт
+до процесса.
 
 В образе `.env` нет. Если конфиг не задаёт `env`, фреймворк тихо прочитает известные переменные
 (`TELEGRAM_TOKEN`, `ALISA_TOKEN`, `VK_TOKEN`, ...) из окружения контейнера и заполнит только
@@ -655,7 +656,8 @@ npx umbot create from-flow flow.json --usecloud
 состояния выберите внешнюю БД (`database.type: "mongo"`); перенос файлов в `/tmp` проблему не
 решает: каталог привязан к экземпляру и пропадает вместе с ним.
 
-Для локальной сборки CLI-проекта нужен Node.js 24. Облачный бандл собирается с `target: 'node22'`,
+Для локальной сборки CLI-проекта нужен Node.js 24 (сам CLI работает на 20.20.2). Облачный бандл
+собирается с `target: 'node22'`,
 а `scripts/deploy.js` развёртывает его в `nodejs22`: Yandex Cloud Functions пока не предоставляет
 nodejs24, поэтому весь код обработчика и его зависимости должны быть совместимы с этой версией.
 Список сред выполнения приведён в
@@ -710,11 +712,13 @@ export const handler = async (event: Record<string, unknown>) => {
     // Тело с не-JSON Content-Type приходит в base64 (isBase64Encoded: true).
     // Buffer сохраняет исходные байты — от них считается HMAC в ingress.
     const content =
-        typeof event.body !== 'string'
-            ? JSON.stringify(event.body ?? '')
-            : event.isBase64Encoded === true
-              ? Buffer.from(rawBody, 'base64')
-              : rawBody;
+        event.isBase64Encoded === true
+            ? Buffer.from(rawBody, 'base64')
+            : typeof event.body === 'string'
+              ? event.body
+              : event.body === undefined || event.body === null
+                ? ''
+                : JSON.stringify(event.body);
     const headers = (event.headers ?? {}) as Record<string, unknown>;
     // У HTTP-триггера Yandex Cloud Functions нет готового поля url: путь и
     // query-строка собираются из path/queryStringParameters.
@@ -946,9 +950,9 @@ bot.setCoordination({ deliveryDedup, turnQueue });
 Готовые реализации — отдельные официальные пакеты:
 [`umbot-redis-coordination`](https://github.com/max36895/umbot-redis-coordination) (Redis) и
 [`umbot-db-coordination`](https://github.com/max36895/umbot-db-coordination) (PostgreSQL,
-MySQL/MariaDB и SQLite через Knex). Оба пакета готовятся к публикации в npm вместе с umbot 3.2.0;
-до этого несколько инстансов без своего провайдера остаются best-effort. Установка — после
-публикации:
+MySQL/MariaDB и SQLite через Knex). Пакеты лежат в отдельных репозиториях и публикуются в npm отдельно от
+`umbot`; перед установкой проверяйте наличие в npm. Без своего провайдера несколько инстансов
+остаются best-effort. Установка после публикации:
 
 ```bash
 npm install umbot umbot-redis-coordination ioredis

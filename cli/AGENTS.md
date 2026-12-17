@@ -79,7 +79,9 @@ my-bot/
 | `generateUtils(options?)`                      | Генерирует `src/utils.ts` с setText/setTTS/fetchWithTimeout; `needsEnv` — хелпер `env()` поверх `loadEnvFile`.                                                     |
 | `generatePackageJson(doc, useCloud)`           | Генерирует `package.json`. В cloud-режиме добавляет esbuild, `build:cloud` и `deploy`.                                                                             |
 | `generateTsConfig()`                           | Генерирует `tsconfig.json`.                                                                                                                                        |
-| `generateFromFlow(flowJsonPath, outputPath)`   | Точка входа: читает JSON, вызывает все генераторы, записывает файлы.                                                                                               |
+| `generateFromFlow(flowJsonPath, outputPath)`   | Точка входа: читает JSON, валидирует, вызывает все генераторы, записывает файлы.                                                                                      |
+| `validateFlowDocument(doc)`                    | Единая проверка схемы и типов вложенных полей; её же использует `generateFromFlow` до создания каталога.                                                            |
+| `mergeEnvFile(envPath, entries)` (`utils.js`)  | Дописывает переменные в `.env`, заполняет пустые значения, не затирая непустые; общий для `create` и `from-flow`.                                                   |
 
 ### Поток генерации
 
@@ -163,6 +165,11 @@ Cloud-режим `from-flow --usecloud` оставляет обычную сбо
     запрос после запуска или `bot.connect()`, — а не «при старте»: `bot.start()` базу не подключает.
     Каркас платформы показывает служебное событие (`message_edited`) через
     `platformOptions.eventHandlersOnly` и проверяет, что без обработчика команды не запускаются.
+    Неизвестное событие подтверждается `sendInInit = 'ok'` до middleware и команд (как в
+    Telegram/VK), чтобы не запускались `addEvent('message')`, шаги и fallback. Импорт middleware в
+    тесте идёт под алиасом (`middlewareUnderTest`), а базовые классы в каркасах платформы/БД —
+    под алиасом (`PlatformAdapterBase`/`DbAdapterBase`): имена `test`, `assert`, `createBot`,
+    `reply`, `base-platform`, `base` не должны давать дублей идентификаторов.
 20. **Бандл-скрипты без `keepNames`.** esbuild с `keepNames` превращает восстановление имён в
     per-instance `__name(this, ...)` и `__name(стрелки)` в конструкторах и class-field'ах —
     `Object.defineProperty` на каждый создаваемый объект в пути запроса: замер на обработке
@@ -186,8 +193,9 @@ Cloud-режим `from-flow --usecloud` оставляет обычную сбо
     через junction/symlink. `Dockerfile` и `.dockerignore` проверяются оба до первой записи. Prettier
     запускается по списку сгенерированных файлов, а не по каталогу: `create --force` не переформатирует
     пользовательский код. `writeEnvSecure` дополнительно открывает файл с `O_NOFOLLOW` (POSIX).
-24. **`.env` в `.gitignore`.** `isEnvIgnored` спрашивает git только в собственном репозитории проекта
-    (`.git` в cwd): иначе `git check-ignore` поднимается к родительскому репозиторию. Без git —
+24. **`.env` в `.gitignore`.** `isEnvIgnored(envPath, cwd)` проверяет фактический env-файл
+    (`--env config/.env.local` проверяется по пути `config/.env.local`). Для вложенного файла
+    `git check-ignore` запускается из ближайшего репозитория в пределах проекта. Без git —
     консервативный разбор локального `.gitignore`: `.env.*` НЕ покрывает `.env`, negation учитывается.
 
 ### Исправленные баги
@@ -235,6 +243,13 @@ Cloud-режим `from-flow --usecloud` оставляет обычную сбо
 - **Импорт `IAttachment` в каркасе адаптера** — пример вложений импортировал тип из `umbot`, где его нет
   (`IAttachment` живёт в `umbot/plugins`), и не компилировался после раскомментирования. Тест
   `scaffoldController` проверяет правильный модуль импорта.
+- **Коллизии имён в каркасах `add`** — `add middleware test|assert|createBot|reply` давал
+  `import { test }` из `node:test` и из сгенерированного модуля (TS2300), а `add platform base-platform`
+  / `add db base` — класс с именем импортируемого базового класса. Импорты модуля и базовых классов
+  переведены на алиасы; тесты `scaffoldController` генерируют эти имена и запускают их `node:test`.
+- **Неизвестное событие в каркасе платформы** — `skipAutoReply` подавлял только отправку, но
+  конвейер всё равно запускался (обработчик `addEvent('message')`, команды, fallback). Теперь
+  событие подтверждается `sendInInit = 'ok'` до middleware и логики, как в Telegram/VK.
 
 - **Пустой `.gitignore` из npm-пакета** — npm никогда не публикует файлы с именем `.gitignore` (и `.npmrc`, `.npmignore`),
   поэтому шаблон называется `template/gitignore.text`. Без шаблона `create` и `from-flow` падают с ошибкой, а не пишут
@@ -242,7 +257,9 @@ Cloud-режим `from-flow --usecloud` оставляет обычную сбо
 - **`.env` в `create`** — конфиг проекта читает `.env` всегда (`env: './.env'`), иначе секрет от `umbot webhook`
   не подхватывался. `.env` создаётся из общего шаблона `ENV_TEMPLATE` (`cli/envTemplate.js`) с пустыми значениями:
   заглушка вроде `VK_SECRET_KEY=your-vk-secret-key` стала бы настоящим секретом и отклоняла все запросы VK.
-  Существующий `.env` не перезаписывается. `isEnv` отвечает только за перенос значений из JSON-конфига.
+  Существующий `.env` не перезаписывается: отсутствующие переменные дописываются, пустые
+  значения (`TELEGRAM_TOKEN=`) заполняются значением из JSON, непустые остаются. `isEnv` отвечает
+  только за перенос значений из JSON-конфига.
 - **textExpr** — экранирование `` ` `` и `${` в шаблонных литералах.
 - **set_variable** — выражения разбираются ограниченным парсером, поэтому значения flow не могут внедрить произвольный TypeScript.
 - **HTTP headers** — передаются в fetch через fetchOpts.
@@ -303,8 +320,9 @@ Cloud-режим `from-flow --usecloud` оставляет обычную сбо
   в `.env` осознанно (подстановка фиксировалась бы литералом), но теперь предупреждает, что значение
   останется в `src/index.ts` открытым текстом. Секрет в пути URL без имени поля распознать нельзя —
   задокументировано в json-format.md. Аудит 3.1.7.
-- **Own-check lookup-таблиц** — `SYSTEM_VARS`, `TOKEN_ENV_NAMES`, `PLATFORM_README` и `PLATFORMS`
-  вебхук-контроллера читались без `Object.hasOwn`: ключ `__proto__` из flow.json проходил как «системная
+- **Own-check lookup-таблиц** — `SYSTEM_VARS`, `PLATFORM_TOKEN_ENV_NAMES`, `PLATFORM_README`
+  (`flowGenerator.js`/`envTemplate.js`) и `PLATFORMS` (`WebhookController.js`) читались без
+  `Object.hasOwn`: ключ `__proto__` из flow.json проходил как «системная
   переменная»/«известная платформа», вставлял `[object Object]` в исполняемый код (сломанная компиляция)
   или писал мусор в `.env`. Аудит 3.1.7.
 - **Валидация полей ответа и подстановок** — `response.buttons` строкой и `response.card.images: [null]`
@@ -341,6 +359,31 @@ Cloud-режим `from-flow --usecloud` оставляет обычную сбо
   создаваемый объект), и обработка запроса замедлялась на 40–60% (профиль: 38% CPU хот-цикла
   в `__name`/`defineProperty`). Флаг убран из всех бандл-скриптов генератора; ошибка подробнее
   описана в правиле 20. Эксперимент с цифрами — песочница `%TEMP%/bundle-audit-20261119`.
+
+- **Выбор адаптеров по `platforms`.** Групповой пресет (`botPlatforms`/`voicePlatforms`) выбирается
+  только когда выбран весь набор группы. Раньше `platforms: ["telegram"]` подключал ещё VK/MAX/Viber:
+  их вебхуки без настроенного секрета принимали поддельные запросы. Тест —
+  `flowGenerator.test.ts`, «Выбор платформ по flow.json».
+- **`tokens` из недоверенного JSON.** Имя env-переменной берётся только из белого списка платформ
+  (`PLATFORM_TOKEN_ENV_NAMES`); неизвестные ключи пропускаются с предупреждением и не
+  попадают в `.env`/`serverless.yml`/`deploy.js`. Раньше `tokens.node_options`,
+  `tokens.telegram_webhook_secret` внедряли `NODE_OPTIONS`, `NODE_TLS_REJECT_UNAUTHORIZED` и чужой
+  секрет подписи. Тесты — `flowGenerator.test.ts`, «Токены из flow.json»; `consoleController.test.ts`.
+- **Валидатор до генерации.** `validateFlowDocument(doc)` проверяет типы вложенных полей (кнопки,
+  `text`/`tts`, карточки, ветви условий) и вызывается из `generateFromFlow` до создания каталога;
+  `.env`-ссылка проверяется до первой записи. Раньше `validate` говорил «валиден», а генерация
+  падала с `btn.title.trim is not a function`, оставляя частичный проект. Тесты —
+  `flowGenerator.test.ts`, «validate до генерации».
+- **Числовые значения `contains`.** Литерал вставляется только в канонической записи
+  (`String(Number(value))`); `"01"` остаётся строкой. Раньше генерировался `String(01)` — TS1121.
+- **Коды возврата usage-ошибок.** `create` без имени, `from-flow`/`validate`/`stats` без пути дают
+  exit 1, а не 0: CI больше не считает неудачную генерацию успешной.
+- **Имя проекта — ссылка.** `create <name>` с junction/symlink на месте имени требует `--force`;
+  явный `params.path` сохраняет прежнее поведение.
+- **Заполнение пустого `.env`.** `utils.mergeEnvFile` разбирает снимок `prepareEnvUpdate` через
+  `node:util.parseEnv`, учитывая `export`, кавычки и комментарии. Тот же снимок проверяется перед заменой.
+- **Проверки `from-flow` перед записью.** Общая схема проверяет тип `saveTo`. `checkEnvTarget` через
+  `lstat` видит в том числе висячую ссылку `.env`.
 
 ## Тесты
 

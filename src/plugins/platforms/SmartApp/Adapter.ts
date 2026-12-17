@@ -2,7 +2,7 @@ import { Text, BotController, Request, IRequestSend } from '../../../index';
 import type { TEventType } from '../../../core/events';
 import { BasePlatform, EMPTY_QUERY_ERROR } from '../Base/Base';
 import { buttonProcessing, SMART_APP_DEFAULT_ACTION_ID } from './Button';
-import { normalizeActionPayload, verifyPlainSecret } from '../Base/utils';
+import { encodePathSegment, normalizeActionPayload, verifyPlainSecret } from '../Base/utils';
 import { soundProcessing } from './Sound';
 import { cardProcessing } from './Card';
 import { T_SMART_APP, DEVICE, ANNOTATIONS, SMART_APP_STORAGE_URL } from './constants';
@@ -260,6 +260,14 @@ export class SmartAppAdapter extends BasePlatform<string | ISberSmartAppWebhookR
                         'SmartAppAdapter.setQueryData(): в запросе отсутствуют обязательные поля payload или uuid.';
                     return false;
                 }
+                // app_info приходит в payload без подписи: тип проверяется до
+                // чтения, иначе кривой запрос превращается в TypeError и 500.
+                const appInfo = query.payload.app_info;
+                if (!appInfo || typeof appInfo !== 'object' || Array.isArray(appInfo)) {
+                    controller.platformOptions.error =
+                        'SmartAppAdapter.setQueryData(): в payload отсутствует объект app_info.';
+                    return false;
+                }
                 this.#initUserCommand(query, controller);
 
                 controller.platformOptions.session = {
@@ -283,7 +291,9 @@ export class SmartAppAdapter extends BasePlatform<string | ISberSmartAppWebhookR
 
                 controller.userMeta = query.payload.meta || {};
 
-                controller.platformOptions.appId = query.payload.app_info.applicationId;
+                if (typeof appInfo.applicationId === 'string') {
+                    controller.platformOptions.appId = appInfo.applicationId;
+                }
                 if (query.payload.device?.capabilities?.screen) {
                     controller.isScreen = query.payload.device.capabilities.screen.available;
                 } else {
@@ -419,11 +429,31 @@ export class SmartAppAdapter extends BasePlatform<string | ISberSmartAppWebhookR
             uuid: (controller.platformOptions.session as ISberSmartAppSession).uuid,
         };
 
-        if (controller.isSoundInit() && controller.sound.sounds.length) {
+        const hasSounds = controller.isSoundInit() && controller.sound.sounds.length > 0;
+        const usedStandardSound = controller.isSoundInit()
+            ? controller.sound.isUsedStandardSound
+            : true;
+        const sounds = controller.isSoundInit() ? controller.sound.sounds : [];
+        if (controller.text) {
+            controller.text = soundProcessing({
+                text: controller.text,
+                usedStandardSound,
+                sounds,
+            });
+        }
+        if (controller.tts === null || controller.tts === undefined) {
+            if (hasSounds) {
+                controller.tts = soundProcessing({
+                    text: controller.text ?? '',
+                    usedStandardSound,
+                    sounds,
+                });
+            }
+        } else {
             controller.tts = soundProcessing({
-                text: controller.tts ?? controller.text,
-                usedStandardSound: controller.sound.isUsedStandardSound,
-                sounds: controller.sound.sounds,
+                text: controller.tts,
+                usedStandardSound,
+                sounds,
             });
         }
         result.payload = this.#getPayload(controller);
@@ -469,7 +499,7 @@ export class SmartAppAdapter extends BasePlatform<string | ISberSmartAppWebhookR
             );
         }
         const storageUrl = configuredUrl || SMART_APP_STORAGE_URL;
-        return `${storageUrl}/${encodeURIComponent(String(controller.userId ?? ''))}`;
+        return `${storageUrl}/${encodePathSegment(controller.userId)}`;
     }
 
     /**

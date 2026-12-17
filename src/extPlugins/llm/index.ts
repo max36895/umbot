@@ -6,6 +6,7 @@
 export { createLlmConnector } from './LlmConnector';
 export { LlmError } from './types';
 export type {
+    ILlmBudgetOptions,
     ILlmCompleteOptions,
     ILlmConnector,
     ILlmConnectorOptions,

@@ -16,6 +16,7 @@ import type { AppContext } from '../../core/AppContext';
 import type { IPluginFn } from '../../core/interfaces/IBot';
 import type { IAfterSaveContext, IBeforeTurnContext } from '../../core/interfaces/ITurnHooks';
 import { BotUnsupportedError } from '../../core/utils/errors';
+import { formatSessionKey } from '../../core/utils/sessionKey';
 import { isPromise } from '../../utils/isPromise';
 import { DbMessageHistoryStore } from './DbMessageHistoryStore';
 import { MemoryMessageHistoryStore } from './MemoryMessageHistoryStore';
@@ -66,23 +67,10 @@ const EMPTY_PAGE: IHistoryPage = Object.freeze({
  */
 function defaultConversationKey(controller: BotController): string {
     const userId = controller.userId;
-    const userKey = userId === null || userId === undefined ? '' : String(userId);
-    // Нет пользователя — нет разговора: пустой ключ отбрасывается вызывающим.
-    if (!userKey) {
+    if (userId === null || userId === undefined || userId === '') {
         return '';
     }
-    const chatId = controller.chatId;
-    if (chatId === null || chatId === undefined || String(chatId) === '') {
-        return userKey;
-    }
-    const chatKey = String(chatId);
-    if (chatKey === userKey) {
-        return userKey;
-    }
-    const threadId = controller.threadId;
-    return threadId === null || threadId === undefined
-        ? userKey + '_' + chatKey
-        : userKey + '_' + chatKey + '_' + String(threadId);
+    return formatSessionKey(userId, controller.chatId, controller.threadId);
 }
 
 /**

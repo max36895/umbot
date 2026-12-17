@@ -1,5 +1,5 @@
 import { Sound, BaseBotController, SoundConstants } from '../../src';
-import { T_ALISA, AlisaSound, pUtils } from '../../src/plugins';
+import { T_ALISA, AlisaSound, MarusiaSound, pUtils } from '../../src/plugins';
 
 const botController = new BaseBotController();
 botController.appContext.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
@@ -26,6 +26,18 @@ describe('sound', () => {
         expect(pUtils.removeSound(`${speakEffect}1${speakEffect}`)).toEqual('1');
         expect(pUtils.removeSound(`${pause}1${pause}`)).toEqual('1');
         expect(pUtils.removeSound(`${speakEffect}1${speakAudio}1${pause}`)).toEqual('11');
+    });
+
+    it('soundProcessing без контроллера остаётся синхронной строкой', () => {
+        const makeInfo = (): { text: string; usedStandardSound: boolean; sounds: [] } => ({
+            text: 'Привет #game_win#',
+            usedStandardSound: true,
+            sounds: [],
+        });
+        const alisa = AlisaSound.soundProcessing(makeInfo());
+        expect(alisa).toMatch(/^Привет <speaker audio="alice-sounds-game-win-[123]\.opus">$/);
+        const marusia = MarusiaSound.soundProcessing(makeInfo());
+        expect(marusia).toMatch(/^Привет <speaker audio="marusia-sounds\/game-win-[123]">$/);
     });
 
     it('getSounds', async () => {

@@ -44,5 +44,5 @@ npm run menu
 - `menu.payload('catalog')` — payload перехода для кнопок вне меню (`ctx.buttons`, `bot.send`);
 - кнопка `{ url: ... }` — обычная кнопка-ссылка, меню её не перехватывает.
 
-Полный разбор — рецепт «Меню из экранов» в `src/docs/recipes.md` и раздел
-«Кнопки с данными — метод `Bot.defineAction()`» в `src/docs/api-reference.md`.
+Полный разбор — рецепт «Меню из экранов» в `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/recipes` и раздел
+«Кнопки с данными — метод `Bot.defineAction()`» в `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference`.

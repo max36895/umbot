@@ -1,6 +1,10 @@
+import { spawnSync } from 'node:child_process';
 import * as fs from 'fs';
 import * as path from 'path';
+import { hasGit } from '../helpers/envCaps';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
+
+const itGit = hasGit ? it : it.skip;
 
 const { runDoctor, satisfiesMinVersion } = require('../../cli/controllers/DoctorController.js') as {
     satisfiesMinVersion: (version: string, requirement: string) => boolean;
@@ -200,6 +204,40 @@ describe('umbot doctor', () => {
     it('.env вне .gitignore — ошибка', async () => {
         const { output, result } = await doctor('', undefined, { gitignore: 'node_modules\n' });
         expect(output).toContain('.env не указан в .gitignore');
+        expect(result.errors).toBe(1);
+    });
+
+    itGit('--env проверяет вложенный файл по правилам репозитория проекта', async () => {
+        const init = spawnSync('git', ['init', '--quiet'], { cwd: dir });
+        expect(init.status).toBe(0);
+        fs.mkdirSync(path.join(dir, 'config'));
+        const envPath = path.join('config', '.env.local');
+        fs.writeFileSync(path.join(dir, envPath), 'TELEGRAM_TOKEN=\n');
+        fs.writeFileSync(path.join(dir, '.gitignore'), '/config/.env.local\n');
+        const lines: string[] = [];
+        const result = await runDoctor({
+            cwd: dir,
+            envPath,
+            offline: true,
+            print: (line) => lines.push(line),
+        });
+        expect(lines.join('\n')).toContain('.env найден');
+        expect(result.errors).toBe(0);
+    });
+
+    it('--env .env.local проверяет покрытие именно этого файла', async () => {
+        fs.writeFileSync(path.join(dir, '.env.local'), 'TELEGRAM_TOKEN=\n');
+        fs.writeFileSync(path.join(dir, '.gitignore'), 'node_modules\n.env\n');
+
+        const lines: string[] = [];
+        const result = await runDoctor({
+            cwd: dir,
+            envPath: path.join(dir, '.env.local'),
+            offline: true,
+            print: (line) => lines.push(line),
+        });
+
+        expect(lines.join('\n')).toContain('.env.local не указан в .gitignore');
         expect(result.errors).toBe(1);
     });
 

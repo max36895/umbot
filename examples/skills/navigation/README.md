@@ -43,5 +43,5 @@ npm run navigation
 - `getPageNav()` — готовые подписи кнопок, `getPageInfo()` — «N страница из M»;
 - `thisPage` после вызовов содержит актуальную страницу — её и сохраняем в `userData`.
 
-Методы и настройки — `src/docs/api-reference.md`, раздел «Navigation»;
+Методы и настройки — `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference`, раздел «Navigation»;
 полный пример с карточками — GUIDE, «Карточки, изображения и звук».

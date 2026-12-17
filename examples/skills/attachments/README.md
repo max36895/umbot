@@ -40,5 +40,5 @@ npm run attachments
 - мок `httpClient` — тот же приём, что в примере `http-client`: в тестах и демо внешние API
   заменяются без monkey-patching.
 
-Настоящие платформы требуют токены; ограничения и SSRF-политика — `src/docs/platform-integration.md`
+Настоящие платформы требуют токены; ограничения и SSRF-политика — `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration`
 (разделы «Входящие вложения» и «Исходящие документы»).

@@ -4,6 +4,7 @@
  * только страховка на случай, если цикл продолжают держать чужие дескрипторы.
  */
 import { once } from 'node:events';
+import * as http from 'node:http';
 import { Bot } from '../../src';
 import { ShutdownSignals } from '../../src/core/utils/ShutdownSignals';
 
@@ -43,6 +44,34 @@ describe('Bot: graceful shutdown', () => {
         // выхода быть не должно — при чистом цикле процесс выйдет сам.
         await new Promise((resolve) => setTimeout(resolve, 600));
         expect(exitSpy).not.toHaveBeenCalled();
+    }, 15000);
+
+    it('close() закрывает idle keep-alive соединения, не ожидая keepAliveTimeout', async () => {
+        const server = bot.start('127.0.0.1', 0);
+        await once(server, 'listening');
+        const address = server.address();
+        if (!address || typeof address === 'string') {
+            throw new Error('Не удалось получить порт сервера');
+        }
+
+        const agent = new http.Agent({ keepAlive: true });
+        try {
+            const response = await new Promise<http.IncomingMessage>((resolve, reject) => {
+                http.get(
+                    { host: '127.0.0.1', port: address.port, path: '/health', agent },
+                    resolve,
+                ).on('error', reject);
+            });
+            response.resume();
+            await once(response, 'end');
+
+            const started = Date.now();
+            await bot.close();
+            // Порог отделяет исправленное поведение от ожидания keepAliveTimeout (5 с).
+            expect(Date.now() - started).toBeLessThan(3000);
+        } finally {
+            agent.destroy();
+        }
     }, 15000);
 
     it.each([

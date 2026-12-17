@@ -3,13 +3,90 @@
  * и похожие на секреты сегменты пути. Сам запрос не изменяется.
  */
 
-const SENSITIVE_PARAM_NAMES =
-    'token|secret|password|passwd|pass|api[-_]?key|access[-_]?key|private[-_]?key|' +
-    'authorization|cookie|hash|rhash|sig|signature|response[-_]?url|credential|' +
-    'client[-_]?secret|salt';
-const SENSITIVE_PARAM = new RegExp(`^(?:${SENSITIVE_PARAM_NAMES})$`, 'i');
-const SENSITIVE_PARAM_IN_TEXT = new RegExp(`([?&#](?:${SENSITIVE_PARAM_NAMES})=)[^&#\\s]*`, 'gi');
+const SENSITIVE_PARAM_PATTERNS = [
+    'token',
+    'secret',
+    'password',
+    'passwd',
+    'pass',
+    'api[-_]?key',
+    'access[-_]?key',
+    'private[-_]?key',
+    'authorization',
+    'cookie',
+    'hash',
+    'rhash',
+    'sig',
+    'signature',
+    'response[-_]?url',
+    'credential',
+    'client[-_]?secret',
+    'salt',
+];
+const SENSITIVE_PARAM = new RegExp(`^(?:${SENSITIVE_PARAM_PATTERNS.join('|')})$`, 'i');
+const SENSITIVE_WORDS = new Set([
+    'token',
+    'secret',
+    'password',
+    'passwd',
+    'pass',
+    'authorization',
+    'cookie',
+    'hash',
+    'rhash',
+    'sig',
+    'signature',
+    'credential',
+    'salt',
+]);
 const URL_IN_TEXT = /https?:\/\/[^\s"'<>]+/gi;
+const FALLBACK_PARAM = /([?&#])([^=&?#\s]+)=([^&#\s]*)/g;
+
+/**
+ * Декодирует имя параметра, не падая на битой percent-последовательности.
+ * @param name Имя параметра
+ * @returns Декодированное имя или исходное при ошибке
+ */
+function decodeParamName(name: string): string {
+    try {
+        return decodeURIComponent(name);
+    } catch {
+        return name;
+    }
+}
+
+/**
+ * Похоже ли имя параметра на секретное: точное совпадение или составное
+ * (`secret_key`, `access_token`, `accessToken`, `x-api-key`, `client_secret`).
+ * Имя декодируется из percent-формы, camelCase разбивается на слова; проверяются
+ * отдельные секретные слова и соседние пары слов. Без сложных регулярок.
+ * @param name Имя query-параметра или поля
+ * @returns true, если значение параметра нужно скрыть
+ */
+export function isSensitiveParamName(name: string): boolean {
+    const decoded = decodeParamName(name);
+    const lower = decoded.toLowerCase();
+    if (SENSITIVE_PARAM.test(lower)) {
+        return true;
+    }
+    const normalized = decoded
+        .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+        .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '');
+    const parts = normalized ? normalized.split('_').filter(Boolean) : [];
+    if (parts.some((part) => SENSITIVE_WORDS.has(part))) {
+        return true;
+    }
+    // Составные из двух слов: api-key/x-api-key, access_key, client-secret и т.п.
+    for (let i = 0; i + 1 < parts.length; i++) {
+        if (SENSITIVE_PARAM.test(`${parts[i]}_${parts[i + 1]}`)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 /** Декодирует сегмент пути, не падая на битой последовательности. */
 function decodeSegment(segment: string): string {
@@ -40,7 +117,12 @@ function isSecretPathSegment(segment: string): boolean {
 
 /** Редакция без разбора URL: userinfo и секретные параметры регуляркой. */
 function redactUrlFallback(raw: string): string {
-    return raw.replace(/\/\/[^/@\s]+@/g, '//***@').replace(SENSITIVE_PARAM_IN_TEXT, '$1***');
+    const withoutUserinfo = raw.replace(/\/\/[^/@\s]+@/g, '//***@');
+    return withoutUserinfo.replace(
+        FALLBACK_PARAM,
+        (_match, separator: string, key: string, value: string) =>
+            isSensitiveParamName(key) ? `${separator}${key}=***` : `${separator}${key}=${value}`,
+    );
 }
 
 /**
@@ -50,8 +132,8 @@ function redactUrlFallback(raw: string): string {
  *
  * @example
  * ```ts
- * redactUrl('https://user:pass@api.example.com/v1/KEY123/run?token=abc');
- * // 'https://***:***@api.example.com/v1/<hidden>/run?token=***'
+ * const safe = redactUrl('https://user:pass@api.example.com/v1/KEY123/run?token=abc');
+ * // userinfo, секретный сегмент пути и token заменяются на '***'
  * ```
  */
 export function redactUrl(raw: string): string {
@@ -68,7 +150,7 @@ export function redactUrl(raw: string): string {
         }
     }
     for (const key of new Set(parsed.searchParams.keys())) {
-        if (SENSITIVE_PARAM.test(key)) {
+        if (isSensitiveParamName(key)) {
             parsed.searchParams.set(key, '***');
         }
     }
@@ -83,7 +165,7 @@ export function redactUrl(raw: string): string {
     if (parsed.hash.includes('=')) {
         const fragment = new URLSearchParams(parsed.hash.slice(1));
         for (const key of new Set(fragment.keys())) {
-            if (SENSITIVE_PARAM.test(key)) {
+            if (isSensitiveParamName(key)) {
                 fragment.set(key, '***');
             }
         }

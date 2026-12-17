@@ -671,14 +671,17 @@ describe('TelegramAdapter', () => {
         it('не отправляет ничего при skipAutoReply = true', async () => {
             controller.skipAutoReply = true;
 
-            jest.spyOn(TelegramRequest.prototype, 'sendMessage').mockResolvedValue({
-                ok: true,
-                result: null,
-            });
+            const sendMessage = jest
+                .spyOn(TelegramRequest.prototype, 'sendMessage')
+                .mockResolvedValue({
+                    ok: true,
+                    result: null,
+                });
 
             const result = await adapter.getContent(controller);
 
             expect(result).toBe('ok');
+            expect(sendMessage).not.toHaveBeenCalled();
         });
 
         it('вызывает answerCallbackQuery при наличии callbackQueryId', async () => {
@@ -726,18 +729,27 @@ describe('TelegramAdapter', () => {
         });
 
         it('отправляет звуки через soundProcessing', async () => {
-            const getSoundsMock = jest.spyOn(controller.sound, 'getSounds').mockResolvedValue('');
-
+            controller.text = 'Привет #test#';
+            controller.tts = 'Привет #test#';
+            controller.sound.sounds = [
+                { key: '#test#', sounds: ['https://example.com/voice.mp3'] },
+            ];
+            const sendAudio = jest.spyOn(TelegramRequest.prototype, 'sendAudio').mockResolvedValue({
+                ok: true,
+                result: { audio: { file_id: 'audio-1' } },
+            } as never);
             jest.spyOn(TelegramRequest.prototype, 'sendMessage').mockResolvedValue({
                 ok: true,
                 result: null,
             });
 
-            controller.sound.sounds = [{ key: '#test#', sounds: [] }];
-
             await adapter.getContent(controller);
 
-            expect(getSoundsMock).toHaveBeenCalled();
+            // Реальный Sound → soundProcessing → sendAudio, без подмены getSounds:
+            // URL из слота звука уходит в Telegram как аудио.
+            expect(sendAudio).toHaveBeenCalledTimes(1);
+            expect(sendAudio).toHaveBeenCalledWith(12345, 'https://example.com/voice.mp3', null);
+            expect(controller.platformOptions.sendFailed).toBeFalsy();
         });
 
         it('sound-only ответ: сбой слоя звука отмечает sendFailed', async () => {

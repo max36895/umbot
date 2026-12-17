@@ -48,6 +48,8 @@ interface PlatformState {
      * уже отклонены, а новый запрос того же ключа создаёт отдельную запись.
      */
     dead: boolean;
+    /** Причина остановки записи: вытеснение или destroyRateLimiter */
+    deadReason: 'evicted' | 'destroyed' | null;
     /** Платформа записи */
     platform: string;
     /** Ключ счётчика внутри платформы (userId или результат getKey) */
@@ -146,6 +148,100 @@ function removeState(store: IStateStore, st: PlatformState): void {
 }
 const limiterInstances = new Set<IRateLimiterInstance>();
 
+/** Текст ошибки отклонения задачи вытесненной записи. */
+const EVICTION_ERROR = 'rateLimiter: eviction due to overflow';
+
+/**
+ * Отклоняет элементы очереди начиная с индекса `from`. Ошибка пользовательского
+ * обработчика `reject` не должна ломать цикл отклонения остальных задач.
+ * @param items Массив или очередь задач
+ * @param from Первый индекс для отклонения
+ * @param error Причина отказа
+ */
+function rejectItems(items: readonly QueueItem[], from: number, error: Error): void {
+    for (let i = from; i < items.length; i++) {
+        const item = items[i];
+        if (!item) {
+            continue;
+        }
+        try {
+            item.reject(error);
+        } catch {
+            // По контракту rejected-promise не должен ронять обработку очереди.
+        }
+    }
+}
+
+/**
+ * Исполняет пачку запросов из очереди в пределах лимита окна.
+ * Необработанный остаток пачки отклоняется в finally, чтобы вызывающий не завис.
+ * @param store Хранилище состояний
+ * @param st Запись пользователя
+ * @param batch Задачи, взятые из очереди
+ * @param limit Лимит запросов за секунду
+ * @param appContext Контекст для логирования ошибок
+ */
+async function processBatch(
+    store: IStateStore,
+    st: PlatformState,
+    batch: QueueItem[],
+    limit: number,
+    appContext: AppContext,
+): Promise<void> {
+    let nextIndex = 0;
+    try {
+        for (let i = 0; i < batch.length; i++) {
+            const item = batch[i];
+            if (!item) {
+                nextIndex = i + 1;
+                continue;
+            }
+            if (st.dead) {
+                break;
+            }
+            // Свежие запросы, приходящие параллельно с пачкой, занимают тот же
+            // счётчик. Без проверки за окно исполнялось до limit задач из пачки +
+            // до limit свежих — реальный rps вдвое превышал лимит платформы.
+            if (st.count >= limit) {
+                st.queue.unshift(...batch.slice(i));
+                nextIndex = batch.length;
+                break;
+            }
+            st.count++;
+            nextIndex = i + 1;
+            try {
+                await item.task();
+            } catch (err) {
+                appContext.logError(
+                    `rateLimited - произошла ошибка при обработке. Ошибка: ${(err as Error).message}`,
+                    { err },
+                );
+            }
+            touch(store, st);
+            if (st.queue.length > 0) {
+                // -1 для подстраховки
+                await new Promise((r) => setTimeout(r, Math.ceil(1000 / limit) - 1).unref());
+            }
+        }
+    } finally {
+        // Задачи, уже вынутые в локальную пачку, не видны evictEntry.
+        // При вытеснении или исключении они обязаны получить reject.
+        if (nextIndex < batch.length) {
+            rejectItems(
+                batch,
+                nextIndex,
+                new Error(
+                    st.dead
+                        ? st.deadReason === 'destroyed'
+                            ? 'Rate limiter destroyed'
+                            : EVICTION_ERROR
+                        : 'rateLimiter: queue processing interrupted',
+                ),
+            );
+        }
+    }
+}
+
 async function processQueue(
     store: IStateStore,
     st: PlatformState,
@@ -156,7 +252,6 @@ async function processQueue(
         while (st.queue.length > 0 && !st.dead) {
             const now = Date.now();
             const timePassed = now - st.lastReset;
-
             // Если текущая секунда ещё не закончилась, ждём её окончания
             if (timePassed < 1000) {
                 await new Promise((r) => setTimeout(r, 1000 - timePassed).unref());
@@ -164,61 +259,20 @@ async function processQueue(
             if (st.dead) {
                 return;
             }
-
             st.count = 0;
-
             st.lastReset = Date.now();
-
-            // Счётчик только что обнулён, поэтому в этом окне доступен весь лимит.
-            // Берём из очереди потенциальную пачку.
+            // Счётчик только что обнулён: в этом окне доступен весь лимит.
             const batch = st.queue.splice(0, Math.min(limit, st.queue.length));
-
-            for (let i = 0; i < batch.length; i++) {
-                const item = batch[i];
-                if (!item || st.dead) {
-                    break;
-                }
-                // Свежие запросы, приходящие параллельно с пачкой, занимают тот же
-                // счётчик (st.count < limit в обработчике middleware). Без проверки
-                // здесь за одно окно исполнялось до limit задач из пачки + до limit
-                // свежих запросов — реальный rps вдвое превышал лимит платформы.
-                if (st.count >= limit) {
-                    st.queue.unshift(...batch.slice(i));
-                    break;
-                }
-
-                st.count++;
-                try {
-                    await item.task();
-                } catch (err) {
-                    // Ошибка уже обработана в reject, но логируем на всякий случай
-                    appContext.logError(
-                        `rateLimited - произошла ошибка при обработке. Ошибка: ${(err as Error).message}`,
-                        { err },
-                    );
-                }
-
-                // Обновляем время активности после выполнения задачи
-                touch(store, st);
-
-                // Равномерная задержка между запросами внутри пачки
-                if (st.queue.length > 0) {
-                    // -1 для подстраховки
-                    await new Promise((r) => setTimeout(r, Math.ceil(1000 / limit) - 1).unref());
-                }
-            }
+            await processBatch(store, st, batch, limit, appContext);
         }
     } finally {
         // Обновляем lastActivity после завершения обработки очереди
         touch(store, st);
 
-        // Критически важная проверка: за время пока мы выходили из цикла
-        // (между последней итерацией while и этим finally) в очередь могли
-        // подкинуть новые задачи. Если это произошло — перезапускаем обработку,
-        // не сбрасывая флаг processing. Это закрывает race condition,
-        // из-за которого Promise мог навсегда зависнуть в очереди.
-        // Для вытесненной (dead) записи перезапуск запрещён: её очередь больше
-        // никем не обслуживается, а новый запрос того же ключа создал отдельную запись.
+        // Критически важная проверка: за время выхода из цикла в очередь могли
+        // подкинуть новые задачи. Перезапускаем обработку, не сбрасывая флаг
+        // processing, иначе Promise мог навсегда зависнуть в очереди.
+        // Для вытесненной (dead) записи перезапуск запрещён.
         if (!st.dead && st.queue.length > 0) {
             processQueue(store, st, limit, appContext).catch((e) => {
                 appContext.logError(
@@ -227,7 +281,6 @@ async function processQueue(
                 );
             });
         } else if (st.queue.length === 0 || st.dead) {
-            // Очередь пуста (или запись вытеснена) — безопасно сбрасываем флаг
             st.processing = false;
         }
     }
@@ -299,13 +352,10 @@ function evictEntry(store: IStateStore, old: PlatformState): void {
     // Помечаем запись мёртвой ДО отклонения промисов: иначе работающий
     // processQueue продолжил бы исполнять задачи уже вытесненной записи.
     old.dead = true;
-    for (const item of old.queue) {
-        try {
-            item.reject(new Error('rateLimiter: eviction due to overflow'));
-        } catch {
-            // игнорируем — по политике
-        }
-    }
+    old.deadReason = 'evicted';
+    const queue = old.queue;
+    old.queue = [];
+    rejectItems(queue, 0, new Error(EVICTION_ERROR));
     removeState(store, old);
 }
 
@@ -342,6 +392,7 @@ function getOrCreateState(store: IStateStore, platform: string, key: string): Pl
             count: 0,
             lastActivity: now,
             dead: false,
+            deadReason: null,
             platform,
             key,
             prev: null,
@@ -384,7 +435,7 @@ function getOrCreateState(store: IStateStore, platform: string, key: string): Pl
  *   частота запросов **одного пользователя**, а не суммарная нагрузка на бота.
  * - Запрос, попавший в очередь, ждёт окончания текущего секундного окна — от 0 до 1 с,
  *   а при длинной очереди несколько окон. У платформ есть свой тайм-аут на ответ вебхука
- *   (у Алисы — около 2.9 секунд, MAX_TIME_REQUEST), поэтому включайте middleware осознанно:
+ *   (у Алисы — около 4,5 секунды, внутренний порог `MAX_TIME_REQUEST` — 3,9 с), поэтому включайте middleware осознанно:
  *   при срабатывании лимита платформа может не дождаться ответа.
  * - Функцию необходимо **вызвать** при подключении: `bot.use(rateLimiter())`.
  * - Все внутренние таймеры используют `unref()`, поэтому не блокируют завершение процесса.
@@ -509,12 +560,10 @@ function rejectDestroyed(state: PlatformState): void {
     // Помечаем запись мёртвой, чтобы работающий processQueue не исполнял
     // задачи уничтоженного лимитера.
     state.dead = true;
-    while (state.queue.length > 0) {
-        const item = state.queue.shift();
-        if (item) {
-            item.reject(new Error('Rate limiter destroyed'));
-        }
-    }
+    state.deadReason = 'destroyed';
+    const queue = state.queue;
+    state.queue = [];
+    rejectItems(queue, 0, new Error('Rate limiter destroyed'));
 }
 
 /**

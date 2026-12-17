@@ -52,7 +52,7 @@ prints the reply set by the handler. To see the same flow in Telegram, continue 
 `my_umbot_echo_bot`. BotFather sends you a token and a link to your new bot. Keep both for the next steps.
 The token controls your bot; treat it like a password. See the [official Telegram tutorial](https://core.telegram.org/bots/tutorial#obtain-your-bot-token).
 
-**Generate a TypeScript project.** With Node.js 24 or later, open a terminal in the parent folder where you want to create the project.
+**Generate a TypeScript project.** With Node.js 24 or later (required by the generated project), open a terminal in the parent folder where you want to create the project.
 
 ```bash
 npx umbot create echo
@@ -148,8 +148,9 @@ Register only the adapters you use. Each webhook secret verifies deliveries for 
 See [webhook setup](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/configuration) before exposing private data or privileged actions.
 You can test conversation logic offline with `BotTest`.
 
-**The shared API covers common conversation features.** Polls, payments, message editing, and other platform-specific
-operations are available through `controller.api` and platform API clients such as `TelegramRequest`, `VkRequest`,
+**The shared API covers common conversation features.** Sending media and answering callbacks go through
+`controller.api`; message editing uses `bot.editMessage()`. Polls, payments, and other platform-specific
+operations go through platform API clients such as `TelegramRequest`, `VkRequest`,
 `MaxRequest`, and `ViberRequest` from `umbot/plugins`. Each client also provides a generic `call(method)` method.
 Some voice-platform directives require extending the relevant adapter.
 
@@ -171,10 +172,11 @@ only when you need them.
 
 The full registry — versions, umbot compatibility, conformance status and the process for adding a package — is in the
 [ecosystem and plugin registry](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/ecosystem).
-The Slack and Redis adapters are ready and will be published together with umbot 3.2.0. Coordination between replicas is provided by separate
-packages as well: [umbot-redis-coordination](https://github.com/max36895/umbot-redis-coordination) (Redis) and
+The Slack and Redis adapters and the coordination packages live in separate repositories and are published to
+npm separately from `umbot`; check npm before installing. Coordination between replicas is provided by
+[umbot-redis-coordination](https://github.com/max36895/umbot-redis-coordination) (Redis) and
 [umbot-db-coordination](https://github.com/max36895/umbot-db-coordination) (PostgreSQL/MySQL/MariaDB/SQLite via
-Knex); both are being prepared for publication with umbot 3.2.0.
+Knex).
 
 ```bash
 npm install umbot umbot-knex-adapter knex pg
@@ -257,6 +259,7 @@ The English README is maintained separately.
 - [Performance and guarantees](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/performance-and-guarantees)
 - [FAQ](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/FAQ)
 - [Migration from 2.x to 3.x](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/migration-2x-to-3x)
+- [Migration from Telegraf, grammY, vk-io, yandex-dialogs-sdk](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/migration-from-frameworks)
 - [Changelog (Russian)](https://github.com/max36895/umbot/blob/main/CHANGELOG.md)
 
 The [Russian documentation](https://www.maxim-m.ru/docs/umbot/) is also available.

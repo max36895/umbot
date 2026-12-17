@@ -45,4 +45,4 @@ npm run typed-errors
 - Старые `null`/`false`-результаты не заменены исключениями: типизированные ошибки
   добавляются к новым операциям, миграция не требуется.
 
-Подробности — `src/docs/api-reference.md`, раздел «Ошибки платформ: `BotPlatformError`».
+Подробности — `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference`, раздел «Ошибки платформ: `BotPlatformError`».

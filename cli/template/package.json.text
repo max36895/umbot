@@ -1,10 +1,10 @@
 {
-    "name": "{{name}}",
+    "name": "{{packageName}}",
     "version": "1.0.0",
     "description": "{{name}} application",
     "keywords": [
         "umbot",
-        "{{name}} project"
+        "{{packageName}} project"
     ],
     "main": "./dist/index.js",
     "type": "commonjs",
@@ -12,8 +12,8 @@
         "start": "node ./dist/index.js",
         "build": "tsc && node ./scripts/bundle.js",
         "update": "npm update umbot",
-        "start:pm2": "pm2 start dist/index.js --name \"{{name}}\"",
-        "deploy": "npm run build && pm2 startOrRestart dist/index.js --name \"{{name}}\""
+        "start:pm2": "pm2 start dist/index.js --name \"{{packageName}}\"",
+        "deploy": "npm run build && pm2 startOrRestart dist/index.js --name \"{{packageName}}\""
     },
     "devDependencies": {
         "typescript": "6.0.3",

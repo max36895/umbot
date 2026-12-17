@@ -20,6 +20,8 @@ import { T_MAX_APP } from './constants';
 type IMaxApiData = Record<string, unknown> & {
     callbackId?: string;
     chatId?: number;
+    /** Обработчик уже подтвердил callback вручную — адаптер не шлёт повторный /answers. */
+    callbackAnswered?: boolean;
 };
 
 const MAX_SUPPORTED: readonly TApiMethod[] = [
@@ -83,7 +85,7 @@ function makeSendUploaded(
  */
 export function makeMaxApi(controller: BotController): IControllerApi {
     const request = (): MaxRequest => new MaxRequest(controller.appContext);
-    const data = (): IMaxApiData => getPlatformRequestData<IMaxApiData>(controller, 'max_app');
+    const data = (): IMaxApiData => getPlatformRequestData<IMaxApiData>(controller, T_MAX_APP);
     const recipient = (): string | number => data().chatId ?? controller.userId ?? 0;
     const recipientType = (): 'chat' | 'user' => (data().chatId !== undefined ? 'chat' : 'user');
     const sendUploaded = makeSendUploaded({ request, recipient, recipientType });
@@ -144,7 +146,7 @@ export function makeMaxApi(controller: BotController): IControllerApi {
             return sendUploaded(file, 'video', params?.caption);
         },
         async answerCallback(text: string): Promise<Record<string, unknown> | null> {
-            const data = getPlatformRequestData<IMaxApiData>(controller, 'max_app');
+            const data = getPlatformRequestData<IMaxApiData>(controller, T_MAX_APP);
             if (!data.callbackId) {
                 controller.appContext?.logWarn(
                     'controller.api.answerCallback(): у текущего запроса MAX нет callback_id — кнопка не была нажата.',
@@ -156,12 +158,16 @@ export function makeMaxApi(controller: BotController): IControllerApi {
             // повторные нажатия (контракт платформы, см. AGENTS.md §9).
             // Ключ диалога — как в адаптере (chatId ?? userId): в личке chatId
             // не заполняется, и без userId очередь не включалась вовсе.
-            return request().answerCallback(
+            const response = await request().answerCallback(
                 data.callbackId,
                 text,
                 null,
                 data.chatId ?? controller.userId ?? undefined,
             );
+            if (response) {
+                data.callbackAnswered = true;
+            }
+            return response;
         },
         can(method: TApiMethod): boolean {
             return (MAX_SUPPORTED as readonly string[]).includes(method);

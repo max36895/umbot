@@ -258,12 +258,40 @@ describe('Bot', () => {
                     end_session: false,
                 },
             };
-            jest.spyOn(AlisaAdapter.prototype, 'getRatingContext').mockResolvedValue(result);
 
             bot.use(new AlisaAdapter());
 
             expect(await bot.run(T_ALISA, getContent('Привет'))).toEqual(result);
-            jest.resetAllMocks();
+        });
+
+        it('возвращает ответ getRatingContext, когда контроллер запросил оценку', async () => {
+            class RatingController extends TestBotController {
+                action(): void {
+                    this.isSendRating = true;
+                    this.text = 'Оцените навык';
+                }
+            }
+            bot.initBotController(RatingController);
+            const ratingResult = {
+                version: '1.0',
+                response: {
+                    buttons: [],
+                    tts: 'Оцените',
+                    text: 'Оцените',
+                    end_session: false,
+                },
+            };
+            const getRatingContext = jest
+                .spyOn(AlisaAdapter.prototype, 'getRatingContext')
+                .mockResolvedValue(ratingResult);
+            try {
+                bot.use(new AlisaAdapter());
+
+                await expect(bot.run(T_ALISA, getContent('Привет'))).resolves.toEqual(ratingResult);
+                expect(getRatingContext).toHaveBeenCalledTimes(1);
+            } finally {
+                getRatingContext.mockRestore();
+            }
         });
 
         it('should throw error if botClass is set and init is unsuccessful', async () => {
@@ -1041,7 +1069,6 @@ describe('Bot', () => {
                     end_session: false,
                 },
             };
-            jest.spyOn(AlisaAdapter.prototype, 'getRatingContext').mockResolvedValue(result1);
 
             bot.use(new AlisaAdapter());
 
@@ -1563,7 +1590,7 @@ describe('Bot', () => {
                 },
                 true,
             );
-            await new Promise((res) => setTimeout(res, 200));
+            await new Promise((res) => setTimeout(res, 80));
             res = (await bot.run(T_ALISA, getContent('hello', 2))) as IAlisaWebhookResponse;
             expect(res.response?.text).toBe('hello');
             for (let i = 0; i < 150; i++) {
@@ -1576,7 +1603,7 @@ describe('Bot', () => {
                     true,
                 );
             }
-            await new Promise((res) => setTimeout(res, 200));
+            await new Promise((res) => setTimeout(res, 80));
             res = (await bot.run(T_ALISA, getContent('hello', 2))) as IAlisaWebhookResponse;
             expect(res.response?.text).toBe('hello');
             bot.addCommand(
@@ -1587,7 +1614,7 @@ describe('Bot', () => {
                 },
                 true,
             );
-            await new Promise((res) => setTimeout(res, 200));
+            await new Promise((res) => setTimeout(res, 80));
             res = (await bot.run(T_ALISA, getContent('by', 2))) as IAlisaWebhookResponse;
             expect(res.response?.text).toBe('by');
         });
@@ -1612,7 +1639,7 @@ describe('Bot', () => {
                     i % 50 !== 0,
                 );
             }
-            await new Promise((res) => setTimeout(res, 200));
+            await new Promise((res) => setTimeout(res, 80));
             bot.use(new AlisaAdapter());
             let res = (await bot.run(T_ALISA, getContent('cool', 2))) as IAlisaWebhookResponse;
             expect(res.response?.text).toBe('cool');
@@ -1625,7 +1652,7 @@ describe('Bot', () => {
                 },
                 true,
             );
-            await new Promise((res) => setTimeout(res, 200));
+            await new Promise((res) => setTimeout(res, 80));
             res = (await bot.run(T_ALISA, getContent('no group', 2))) as IAlisaWebhookResponse;
             expect(res.response?.text).toBe('no group');
 
@@ -1637,7 +1664,7 @@ describe('Bot', () => {
                 },
                 true,
             );
-            await new Promise((res) => setTimeout(res, 200));
+            await new Promise((res) => setTimeout(res, 80));
             res = (await bot.run(T_ALISA, getContent('hello', 2))) as IAlisaWebhookResponse;
             expect(res.response?.text).toBe('hello');
             for (let i = 0; i < 300; i++) {
@@ -1650,7 +1677,7 @@ describe('Bot', () => {
                     i % 50 !== 0,
                 );
             }
-            await new Promise((res) => setTimeout(res, 200));
+            await new Promise((res) => setTimeout(res, 80));
             res = (await bot.run(T_ALISA, getContent('hello', 2))) as IAlisaWebhookResponse;
             expect(res.response?.text).toBe('hello');
             bot.addCommand(
@@ -1661,7 +1688,7 @@ describe('Bot', () => {
                 },
                 true,
             );
-            await new Promise((res) => setTimeout(res, 200));
+            await new Promise((res) => setTimeout(res, 80));
             res = (await bot.run(T_ALISA, getContent('by', 2))) as IAlisaWebhookResponse;
             expect(res.response?.text).toBe('by');
         });
@@ -1686,7 +1713,7 @@ describe('Bot', () => {
                     i % 30 !== 0,
                 );
             }
-            await new Promise((res) => setTimeout(res, 200));
+            await new Promise((res) => setTimeout(res, 80));
             bot.use(new AlisaAdapter());
             let res = (await bot.run(T_ALISA, getContent('cool', 2))) as IAlisaWebhookResponse;
             expect(res.response?.text).toBe('cool');
@@ -1710,7 +1737,7 @@ describe('Bot', () => {
                 },
                 true,
             );
-            await new Promise((res) => setTimeout(res, 200));
+            await new Promise((res) => setTimeout(res, 80));
             res = (await bot.run(T_ALISA, getContent('hello', 2))) as IAlisaWebhookResponse;
             expect(res.response?.text).toBe('hello');
             for (let i = 0; i < 300; i++) {
@@ -1723,7 +1750,7 @@ describe('Bot', () => {
                     i % 30 !== 0,
                 );
             }
-            await new Promise((res) => setTimeout(res, 200));
+            await new Promise((res) => setTimeout(res, 80));
             res = (await bot.run(T_ALISA, getContent('hello', 2))) as IAlisaWebhookResponse;
             expect(res.response?.text).toBe('hello');
             bot.addCommand(
@@ -1734,15 +1761,31 @@ describe('Bot', () => {
                 },
                 true,
             );
-            await new Promise((res) => setTimeout(res, 200));
+            await new Promise((res) => setTimeout(res, 80));
             res = (await bot.run(T_ALISA, getContent('by', 2))) as IAlisaWebhookResponse;
             expect(res.response?.text).toBe('by');
-            bot.removeCommand('text_299_299');
-            await new Promise((res) => setTimeout(res, 200));
-            res = (await bot.run(T_ALISA, getContent('hello', 2))) as IAlisaWebhookResponse;
-            expect(res.response?.text).toBe('hello');
-            bot.removeCommand('text_291_291');
-            await new Promise((res) => setTimeout(res, 200));
+
+            res = (await bot.run(T_ALISA, getContent('test_270_270', 2))) as IAlisaWebhookResponse;
+            expect(res.response?.text).toBe('empty_270');
+            bot.removeCommand('test_270_270');
+            await new Promise((res) => setTimeout(res, 80));
+            expect(bot.getAppContext().command.commands.has('test_270_270')).toBe(false);
+            // После удаления точной команды работает более ранняя подстрока test_270.
+            res = (await bot.run(T_ALISA, getContent('test_270_270', 2))) as IAlisaWebhookResponse;
+            expect(res.response?.text).toBe('empty');
+
+            res = (await bot.run(T_ALISA, getContent('test_299_299', 2))) as IAlisaWebhookResponse;
+            expect(res.response?.text).toBe('empty');
+            expect(bot.getAppContext().command.commands.get('test_299_299')?.isPattern).toBe(true);
+            bot.removeCommand('test_299_299');
+            await new Promise((res) => setTimeout(res, 80));
+            expect(bot.getAppContext().command.commands.has('test_299_299')).toBe(false);
+            expect(
+                [...bot.getAppContext().command.regexpGroup.values()].flatMap(
+                    (group) => group.commands,
+                ),
+            ).not.toContain('test_299_299');
+
             res = (await bot.run(T_ALISA, getContent('hello', 2))) as IAlisaWebhookResponse;
             expect(res.response?.text).toBe('hello');
         });

@@ -84,7 +84,7 @@ describe('Событийный роутинг (bot.addEvent / controller.eventTy
         expect(controller.text).toBe('pong');
     });
 
-    it('skipAutoReply оставляет обработку команды на пользовательском событии', () => {
+    it('skipAutoReply не блокирует выполнение команды на событии', () => {
         const context = createContext();
         context.command.addCommand('ping', ['ping'], (_t, ctx) => {
             ctx.text = 'pong';
@@ -96,9 +96,7 @@ describe('Событийный роутинг (bot.addEvent / controller.eventTy
 
         controller.run();
 
-        // Команда выполнилась, но автоответ подавлен.
         expect(controller.text).toBe('pong');
-        expect(controller.skipAutoReply).toBe(true);
     });
 
     it('async-хендлер с false передаёт запрос конвейеру', async () => {

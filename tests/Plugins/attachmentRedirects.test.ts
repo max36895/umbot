@@ -145,6 +145,29 @@ describe('загрузка вложений: встроенный HTTP-тран�
         ).resolves.toBeNull();
         expect(response.destroyed).toBe(true);
     });
+
+    it('Content-Encoding identity не требует декодера', async () => {
+        mockResponse(200, { 'content-encoding': 'identity' }, Buffer.from('plain'));
+        await expect(
+            downloadAttachmentFile(context(), 'https://cdn.example/file'),
+        ).resolves.toEqual(Buffer.from('plain'));
+    });
+
+    it('неподдерживаемая Content-Encoding безопасно отклоняется и не попадает в лог сырой', async () => {
+        const app = context();
+        const warnLog = jest.fn();
+        app.setLogger({ warn: warnLog, error: jest.fn(), log: jest.fn() });
+        const { response } = mockResponse(
+            200,
+            { 'content-encoding': 'x-bad/../\u0000encoding' },
+            Buffer.from('file'),
+        );
+        await expect(downloadAttachmentFile(app, 'https://cdn.example/file')).resolves.toBeNull();
+        expect(response.destroyed).toBe(true);
+        const logged = JSON.stringify(warnLog.mock.calls);
+        expect(logged).toContain('неподдерживаемая кодировка');
+        expect(logged).not.toContain('\u0000');
+    });
 });
 
 describe('загрузка вложений: границы редиректов', () => {

@@ -108,13 +108,23 @@ const CONFIRM_WORD_BOUNDARY = '(?<![a-zа-яё0-9_])';
 const CONFIRM_NOT_BOUNDARY = '(?![a-zа-яё0-9_])';
 const CONFIRM_PATTERNS = new RegExp(
     `${CONFIRM_WORD_BOUNDARY}(?:да|конечно)${CONFIRM_NOT_BOUNDARY}` +
-        `|${CONFIRM_WORD_BOUNDARY}(?:соглас|подтвер)`,
+        // «конечно не дам»/«конечно нет» — отказ, а не согласие.
+        `(?!\\s+не(?:т)?${CONFIRM_NOT_BOUNDARY})` +
+        `|(?<!не\\s)${CONFIRM_WORD_BOUNDARY}(?:соглас|подтвер)`,
     'iu',
 );
 const REJECT_PATTERNS = new RegExp(
     `${CONFIRM_WORD_BOUNDARY}(?:нет|неа|не)${CONFIRM_NOT_BOUNDARY}`,
     'iu',
 );
+
+/** Нормализация текста для isSayTrue/isSayFalse: пунктуация и лишние пробелы не меняют смысл. */
+function normalizeSayText(text: string): string {
+    return text
+        .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
 
 /**
  * Класс для работы с текстом и текстовыми операциями
@@ -272,6 +282,9 @@ export class Text {
      * - "согласен"/"согласна" и производные (шаблон "соглас…")
      * - "подтверждаю"/"подтверди" и производные (шаблон "подтвер…")
      *
+     * Отрицание перед согласием («не согласен», «не подтверждаю») или после «конечно»
+     * («конечно не дам») подтверждением не считается.
+     *
      * @example
      * ```ts
      * Text.isSayTrue('да, согласен'); // -> true
@@ -279,10 +292,11 @@ export class Text {
      * ```
      */
     public static isSayTrue(text: string): boolean {
-        if (!text) {
+        const normalized = text ? normalizeSayText(text) : '';
+        if (!normalized) {
             return false;
         }
-        return Text.#isSayPattern(CONFIRM_PATTERNS, text, true);
+        return Text.#isSayPattern(CONFIRM_PATTERNS, normalized, true);
     }
 
     /**
@@ -304,10 +318,11 @@ export class Text {
      * ```
      */
     public static isSayFalse(text: string): boolean {
-        if (!text) {
+        const normalized = text ? normalizeSayText(text) : '';
+        if (!normalized) {
             return false;
         }
-        return Text.#isSayPattern(REJECT_PATTERNS, text, true);
+        return Text.#isSayPattern(REJECT_PATTERNS, normalized, true);
     }
 
     /**

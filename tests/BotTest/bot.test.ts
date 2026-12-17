@@ -1,5 +1,5 @@
-import { BotController, TAppType, SoundConstants } from '../../src';
-import { BotTest } from '../../src/core/BotTest';
+import { BotController, SoundConstants } from '../../src';
+import { BotTest, type IBotTestOutgoingDetails } from '../../src/core/BotTest';
 import {
     T_ALISA,
     T_MAX_APP,
@@ -18,43 +18,56 @@ class TestBotController extends BotController {
         super();
     }
 
+    /** Допустимый вид картинки для платформы: Marusia — числовой id, SmartApp — URL. */
+    private get imageValue(): string {
+        return this.appType === T_SMART_APP
+            ? 'https://example.com/img.jpg'
+            : this.appType === T_MARUSIA
+              ? '12345'
+              : 'photo1_1';
+    }
+
+    private prepareScreen(): void {
+        // У Маруси карточки и кнопки отдаются только экранным устройствам,
+        // а getQueryExample не несёт interfaces.screen — эмулируем экран.
+        if (this.appType === T_MARUSIA) {
+            this.isScreen = true;
+        }
+    }
+
     action(intentName: string | null, isCommand?: boolean): void {
-        this.skipAutoReply = true;
         if (isCommand) {
             this.userData.cool = true;
             return;
         }
 
-        if (intentName === 'btn') {
-            this.buttons.addBtn('1');
-            this.text = 'btn';
+        if (intentName === 'menu') {
+            this.text = 'Header';
+            this.card.addImage(this.imageValue, 'Заголовок');
+            this.buttons.addBtn('Кнопка');
+            this.prepareScreen();
             return;
-        } else if (intentName === 'card') {
-            this.card.addImage('', 'Header');
-            this.card.isOne = false;
-            this.text = 'card';
+        }
+        if (intentName === 'gallery') {
+            this.text = 'Галерея';
+            for (let i = 0; i < 5; i++) {
+                this.card.addImage(this.imageValue, `Кадр ${i + 1}`);
+            }
+            // VK требует валидную кнопку у каждого элемента карусели (кнопка карточки).
+            this.card.button.addBtn('Кнопка', 'https://example.com');
+            this.buttons.addBtn('Кнопка', 'https://example.com');
+            this.prepareScreen();
             return;
-        } else if (intentName === 'cardX') {
-            this.card.addImage('', 'Header');
-            this.card.addImage('', 'Header');
-            this.card.addImage('', 'Header');
-            this.card.addImage('', 'Header');
-            this.card.addImage('', 'Header');
-            this.text = 'cardX';
-            return;
-        } else if (intentName === 'image') {
-            this.card.addImage('', 'Header');
+        }
+        if (intentName === 'image_btn') {
+            this.text = 'Фото';
+            this.card.addImage(this.imageValue, 'Заголовок', '', {
+                title: 'Кнопка',
+                url: 'https://example.com',
+            });
             this.card.isOne = true;
-            this.text = 'image';
-            return;
-        } else if (intentName === 'setStore') {
-            this.state = {
-                data: 'test',
-            };
-            return;
-        } else if (intentName === 'image_btn') {
-            this.card.addImage('', 'Header', '', 'button');
-            this.text = 'image_btn';
+            this.buttons.addBtn('Кнопка', null, { command: 'ok' });
+            this.prepareScreen();
             return;
         }
         this.text = 'test';
@@ -74,10 +87,7 @@ class TestBot extends BotTest {
         return this._botController.text;
     }
 
-    public getTts(): string | null {
-        return this._botController.tts;
-    }
-
+    /** BotTest.run() не очищает контроллер между запросами (как в консольном test()). */
     protected _clearState(): void {
         return;
     }
@@ -89,12 +99,40 @@ class TestBot extends BotTest {
 
 const SKILLS = [T_SMART_APP, T_VIBER, T_TELEGRAM, T_MARUSIA, T_VK, T_MAX_APP, T_ALISA];
 
-function getSkills(cb: (skill: TAppType) => Promise<void>, title: string): void {
-    for (const skill of SKILLS) {
-        it(`${title}: Проверка для приложения: ${skill}`, async () => {
-            await cb(skill);
-        });
+/** Текст ответа платформы: готовый JSON голосовых или тела исходящих запросов чата. */
+async function renderedResponse(details: IBotTestOutgoingDetails, type: string): Promise<string> {
+    if (type === T_ALISA || type === T_MARUSIA || type === T_SMART_APP) {
+        return JSON.stringify(details.result);
     }
+    const parts: string[] = [];
+    for (const request of details.outgoing ?? []) {
+        const body = request.body;
+        if (typeof body === 'string') {
+            try {
+                parts.push(decodeURIComponent(body));
+            } catch {
+                parts.push(body);
+            }
+            continue;
+        }
+        if (body instanceof FormData) {
+            // Telegram media group отправляется FormData: поле media содержит JSON.
+            for (const [key, value] of body.entries()) {
+                parts.push(
+                    typeof value === 'string'
+                        ? `${key}=${value}`
+                        : `${key}=${(value as { name?: string }).name ?? ''}`,
+                );
+            }
+            continue;
+        }
+        parts.push(JSON.stringify(body ?? request.url));
+    }
+    return parts.join('\n');
+}
+
+function expectedImage(type: string): string {
+    return type === T_SMART_APP ? 'img.jpg' : type === T_MARUSIA ? '12345' : 'photo1_1';
 }
 
 const fileAdapter = new FileAdapter();
@@ -117,18 +155,11 @@ describe('umbot', () => {
         });
         bot.setAppConfig({
             tokens: {
-                vk: {
-                    token: '123',
-                },
-                telegram: {
-                    token: '123',
-                },
-                viber: {
-                    token: '123',
-                },
-                marusia: {
-                    token: '123',
-                },
+                vk: { token: '123' },
+                telegram: { token: '123' },
+                viber: { token: '123', sender: 'Bot' },
+                marusia: { token: '123' },
+                max_app: { token: '123' },
             },
         });
         bot.getAppContext().httpClient = (): Promise<Response> => {
@@ -161,184 +192,186 @@ describe('umbot', () => {
     });
 
     describe('run bot test', () => {
-        // Простое текстовое отображение
-        getSkills(async (type) => {
-            bot.initBotController(TestBotController);
-            bot.appType = type;
-            bot.setPlatformParams({
-                intents: [],
-            });
-            bot.setAppConfig({ isLocalStorage: true });
-            bot.setContent(bot.getSkillContent('0'.repeat(50)));
-            await bot.run(type);
-            expect(bot.getText()).toEqual('test');
-            bot.clearState();
-        }, `Простое текстовое отображение. Длина запроса от пользователя 50`);
-        getSkills(async (type) => {
-            bot.initBotController(TestBotController);
-            bot.appType = type;
-            bot.setPlatformParams({
-                intents: [{ name: 'btn', slots: ['кнопка'] }],
-            });
-            bot.setAppConfig({ isLocalStorage: true });
-
-            bot.setContent(bot.getSkillContent('0'.repeat(5) + ` кнопка ${'my '.repeat(10)}`));
-            await bot.run(type);
-            expect(bot.getText()).toEqual('btn');
-            bot.clearState();
-        }, `Простое текстовое отображение c кнопкой.`);
-
-        getSkills(async (type) => {
-            bot.initBotController(TestBotController);
-            bot.appType = type;
-            bot.setPlatformParams({
-                intents: [{ name: 'image', slots: ['картинка'] }],
-            });
-            bot.setAppConfig({ isLocalStorage: true });
-
-            bot.setContent(bot.getSkillContent('картинка'));
-            await bot.run(type);
-            expect(bot.getText()).toEqual('image');
-            bot.clearState();
-        }, `Отображение карточки с 1 изображением.`);
-
-        getSkills(async (type) => {
-            bot.initBotController(TestBotController);
-            bot.appType = type;
-            bot.setPlatformParams({
-                intents: [{ name: 'image_btn', slots: ['картинка', 'картинка_с_кнопкой'] }],
-            });
-            bot.setAppConfig({ isLocalStorage: true });
-
-            bot.setContent(bot.getSkillContent('картинка'));
-            await bot.run(type);
-            expect(bot.getText()).toEqual('image_btn');
-            bot.clearState();
-        }, `Отображение карточки с 1 изображением и кнопкой`);
-
-        getSkills(async (type) => {
-            bot.initBotController(TestBotController);
-            bot.appType = type;
-            bot.setPlatformParams({
-                intents: [{ name: 'card', slots: ['картинка'] }],
-            });
-            bot.setAppConfig({ isLocalStorage: true });
-
-            bot.setContent(bot.getSkillContent('картинка'));
-            await bot.run(type);
-            expect(bot.getText()).toEqual('card');
-            bot.clearState();
-        }, `Отображение галереи из 1 изображения.`);
-
-        getSkills(async (type) => {
-            bot.initBotController(TestBotController);
-            bot.appType = type;
-            bot.setPlatformParams({
-                intents: [{ name: 'cardX', slots: ['картинка'] }],
-            });
-            bot.setAppConfig({ isLocalStorage: true });
-
-            bot.setContent(bot.getSkillContent('картинка'));
-            await bot.run(type);
-            expect(bot.getText()).toEqual('cardX');
-            bot.clearState();
-        }, `Отображение галереи из 5 изображений.`);
-
-        // Обработка звуков, включая свои
-        for (let i = 1; i < 10; i++) {
-            getSkills(async (type) => {
-                bot.appType = type;
+        it.each(SKILLS)(
+            '%s: getSkillContent → Bot.run и текст доходит до контроллера',
+            async (type) => {
                 bot.initBotController(TestBotController);
-                bot.setPlatformParams({
-                    intents: [],
-                });
+                bot.appType = type;
+                bot.setPlatformParams({ intents: [] });
                 bot.setAppConfig({ isLocalStorage: true });
-                bot.addCommand('sound', ['звук'], (_, botController) => {
-                    botController.text = 'Звук';
-                    botController.tts = `${SoundConstants.S_AUDIO_GAME_WIN} `.repeat(i).trim();
-                });
-
-                bot.setContent(bot.getSkillContent('звук'));
+                bot.setContent(bot.getSkillContent('привет', 1));
                 await bot.run(type);
-                bot.removeCommand('sound');
-                await bot.run(type);
-                let res;
-                if (type === T_ALISA) {
-                    res = '<speaker audio="alice-sounds-game-win-d.opus"> '.repeat(i);
-                } else if (type === T_MARUSIA) {
-                    res = '<speaker audio="marusia-sounds/game-win-d"> '.repeat(i);
-                } else {
-                    res = '#game_win# '.repeat(i);
-                }
-                res = res.trim();
-                expect(bot.getTts()?.replace(/(win-\d)/g, 'win-d')).toEqual(res);
+                expect(bot.getText()).toEqual('test');
                 bot.clearState();
-            }, `Обработка звуков. Количество мелодий равно ${i}`);
-        }
+            },
+        );
 
-        for (let i = 1; i < 9; i++) {
-            getSkills(async (type) => {
+        it.each(SKILLS)(
+            '%s: карточка, текст и кнопка доходят до ответа платформы',
+            async (type) => {
                 bot.initBotController(TestBotController);
                 bot.appType = type;
                 bot.setPlatformParams({
-                    intents: [],
+                    intents: [{ name: 'menu', slots: ['меню'] }],
                 });
                 bot.setAppConfig({ isLocalStorage: true });
+                const details = (await bot.simulate('меню', {
+                    platform: type,
+                    withDetails: true,
+                    captureOutgoing: true,
+                })) as IBotTestOutgoingDetails;
 
+                expect(details.text).toEqual('Header');
+                // Голосовые платформы возвращают готовый JSON-ответ, чат-платформы
+                // отправляют содержимое через API — проверяем реальный вывод адаптера.
+                const rendered = await renderedResponse(details, type);
+                expect(rendered).toContain('Header');
+                expect(rendered).toContain('Кнопка');
+                expect(rendered).toContain(expectedImage(type));
+                bot.clearState();
+            },
+        );
+
+        it.each(SKILLS)(
+            '%s: галерея из 5 изображений доходит до ответа платформы',
+            async (type) => {
+                bot.initBotController(TestBotController);
+                bot.appType = type;
+                bot.setPlatformParams({
+                    intents: [{ name: 'gallery', slots: ['галерея'] }],
+                });
+                bot.setAppConfig({ isLocalStorage: true });
+                const details = (await bot.simulate('галерея', {
+                    platform: type,
+                    withDetails: true,
+                    captureOutgoing: true,
+                })) as IBotTestOutgoingDetails;
+
+                const rendered = await renderedResponse(details, type);
+                expect(details.text).toEqual('Галерея');
+                expect(rendered).toContain('Галерея');
+                if (type === T_VK) {
+                    // VK-карусель отдаёт photo_id без префикса photo.
+                    expect(rendered.match(/"photo_id":"1_1"/g)).toHaveLength(5);
+                } else {
+                    const image = expectedImage(type);
+                    expect(rendered.split(image).length - 1).toBeGreaterThanOrEqual(5);
+                }
+                bot.clearState();
+            },
+        );
+
+        it.each(SKILLS)(
+            '%s: изображение с собственной кнопкой доходит до ответа платформы',
+            async (type) => {
+                bot.initBotController(TestBotController);
+                bot.appType = type;
+                bot.setPlatformParams({
+                    intents: [{ name: 'image_btn', slots: ['фото'] }],
+                });
+                bot.setAppConfig({ isLocalStorage: true });
+                const details = (await bot.simulate('фото', {
+                    platform: type,
+                    withDetails: true,
+                    captureOutgoing: true,
+                })) as IBotTestOutgoingDetails;
+
+                const rendered = await renderedResponse(details, type);
+                expect(details.text).toEqual('Фото');
+                expect(rendered).toContain('Кнопка');
+                if (type === T_VK) {
+                    expect(rendered).toContain('"photo_id":"1_1"');
+                } else {
+                    expect(rendered).toContain(expectedImage(type));
+                }
+                bot.clearState();
+            },
+        );
+
+        it.each([T_ALISA, T_MARUSIA, T_SMART_APP])(
+            '%s: стандартный звук заменяется тегом платформы',
+            async (type) => {
+                bot.initBotController(TestBotController);
+                bot.appType = type;
+                bot.setPlatformParams({ intents: [] });
+                bot.setAppConfig({ isLocalStorage: true });
                 bot.addCommand('sound', ['звук'], (_, botController) => {
                     botController.text = 'Звук';
-                    botController.tts = ``;
-                    for (let j = 1; j <= i; j++) {
-                        botController.tts += `$s_${j} `;
-                    }
-                });
-                bot.use((botController, next) => {
-                    botController.sound.sounds = [];
-                    for (let j = 1; j < 15; j++) {
-                        botController.sound.sounds.push({
-                            key: `$s_${j}`,
-                            sounds: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'],
-                        });
-                    }
-                    botController.sound.isUsedStandardSound = false;
-                    return next();
+                    botController.tts = `${SoundConstants.S_AUDIO_GAME_WIN} `.repeat(9).trim();
                 });
 
-                bot.setContent(bot.getSkillContent('звук'));
-                await bot.run(type);
-                bot.removeCommand('sound');
+                const details = await bot.simulate('звук', {
+                    platform: type,
+                    withDetails: true,
+                });
+
                 if (type === T_SMART_APP) {
-                    expect(bot.getTts()).not.toContain('$s_');
+                    // SmartApp не поддерживает звуки: маркеры вычищаются из TTS.
+                    expect(details.tts?.trim()).toBe('');
                 } else {
-                    expect(bot.getTts()?.match(/\d+/g)?.length).toEqual(i);
+                    const marker =
+                        type === T_ALISA
+                            ? /<speaker audio="alice-sounds-game-win-\d\.opus">/g
+                            : /<speaker audio="marusia-sounds\/game-win-\d">/g;
+                    expect(details.tts).not.toContain('#game_win#');
+                    expect(details.tts?.match(marker)).toHaveLength(9);
                 }
                 bot.clearState();
-            }, `Обработка своих звуков. Количество мелодий равно ${i}`);
-        }
+            },
+        );
 
-        for (let i = 2; i <= 10; i += 2) {
-            getSkills(
-                async (type) => {
-                    bot.initBotController(TestBotController);
-                    bot.appType = type;
-                    bot.setPlatformParams({
-                        intents: [],
+        it.each([T_ALISA, T_MARUSIA])('%s: свои звуки подставляются по ключам', async (type) => {
+            bot.initBotController(TestBotController);
+            bot.appType = type;
+            bot.setPlatformParams({ intents: [] });
+            bot.setAppConfig({ isLocalStorage: true });
+
+            bot.addCommand('sound', ['звук'], (_, botController) => {
+                botController.text = 'Звук';
+                botController.tts = Array.from({ length: 8 }, (_, i) => `$s_${i + 1}`).join(' ');
+            });
+            bot.use((botController, next) => {
+                botController.sound.sounds = [];
+                for (let j = 1; j < 15; j++) {
+                    botController.sound.sounds.push({
+                        key: `$s_${j}`,
+                        // Готовые SSML-теги не загружаются: проверяется подстановка своих ключей.
+                        sounds: ['<speaker audio="audio1">'],
                     });
-                    bot.setAppConfig({ isLocalStorage: true });
-                    for (let j = 0; j < i * 100; j++) {
-                        bot.addCommand(`cmd_${j}`, [`команда${j}`], (_, botController) => {
-                            botController.text = `cmd_${j}`;
-                        });
-                    }
+                }
+                botController.sound.isUsedStandardSound = false;
+                return next();
+            });
 
-                    bot.setContent(bot.getSkillContent(`команда${i / 2}`));
-                    await bot.run(type);
-                    bot.clearCommands();
-                    expect(bot.getText()).toEqual(`cmd_${Math.floor(i / 2)}`);
-                    bot.clearState();
-                },
-                `Обработка большого количества команд в addCommand. Количество команд равно ${i * 100}`,
-            );
-        }
+            const details = await bot.simulate('звук', {
+                platform: type,
+                withDetails: true,
+            });
+
+            expect(details.tts).not.toContain('$s_');
+            expect(details.tts?.match(/<speaker audio=/g)).toHaveLength(8);
+            bot.clearState();
+        });
+
+        it.each(SKILLS)('%s: обработка большого количества команд в addCommand', async (type) => {
+            bot.initBotController(TestBotController);
+            bot.appType = type;
+            bot.setPlatformParams({ intents: [] });
+            bot.setAppConfig({ isLocalStorage: true });
+            for (let j = 0; j < 300; j++) {
+                bot.addCommand(`cmd_${j}`, [`команда${j}`], (_, botController) => {
+                    botController.text = `cmd_${j}`;
+                });
+            }
+
+            const details = await bot.simulate('команда150', {
+                platform: type,
+                withDetails: true,
+            });
+            bot.clearCommands();
+
+            expect(details.text).toEqual('cmd_150');
+            bot.clearState();
+        });
     });
 });

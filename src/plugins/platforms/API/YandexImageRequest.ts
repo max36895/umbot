@@ -8,6 +8,7 @@ import {
     IYandexRequestDownloadImagesRequest,
 } from './interfaces';
 import { AppContext, Request } from '../../../index';
+import { encodePathSegment } from '../Base/utils';
 import path from 'path';
 
 /**
@@ -61,7 +62,7 @@ export class YandexImageRequest extends YandexRequest {
      * @returns {string}
      */
     #getImagesUrl(): string {
-        return STANDARD_URL + `skills/${encodeURIComponent(this.skillId ?? '')}/images`;
+        return STANDARD_URL + `skills/${encodePathSegment(this.skillId)}/images`;
     }
 
     /**
@@ -170,7 +171,7 @@ export class YandexImageRequest extends YandexRequest {
     public async deleteImage(imageId: string): Promise<string | null> {
         if (this.skillId) {
             if (imageId) {
-                this._request.url = `${this.#getImagesUrl()}/${imageId}`;
+                this._request.url = `${this.#getImagesUrl()}/${encodePathSegment(imageId)}`;
                 this._request.customRequest = 'DELETE';
                 const query = await this.call<IYandexRemoveRequest>();
                 this._request.customRequest = null;

@@ -239,11 +239,12 @@ describe('CLI security: сообщение при переполнении ст�
     });
 
     it('RangeError превращается в сообщение с решением, а не сырой текст V8', async () => {
-        jest.spyOn(console, 'log').mockImplementation();
-        jest.spyOn(console, 'warn').mockImplementation();
+        const logSpy = jest.spyOn(console, 'log').mockImplementation();
+        const warnSpy = jest.spyOn(console, 'warn').mockImplementation();
         const errorSpy = jest.spyOn(console, 'error').mockImplementation();
         const savedExitCode = process.exitCode;
         process.exitCode = 0;
+        let exitCode: number | string | undefined;
 
         try {
             await runMain({ command: 'create' }, [
@@ -255,14 +256,22 @@ describe('CLI security: сообщение при переполнении ст�
                 '--output',
                 path.join(tmpDir, 'chain-out'),
             ]);
+            exitCode = process.exitCode;
         } finally {
             process.exitCode = savedExitCode;
+            logSpy.mockRestore();
+            warnSpy.mockRestore();
         }
 
         const errors = errorSpy.mock.calls.map((c) => c.map(String).join(' ')).join('\n');
+        errorSpy.mockRestore();
         expect(errors).toContain('сценарий слишком велик для генерации');
         expect(errors).toContain('command');
         expect(errors).not.toContain('Maximum call stack');
+        expect(exitCode).toBe(1);
+        // Аварийный путь не оставляет сгенерированных файлов проекта.
+        expect(fs.existsSync(path.join(tmpDir, 'chain-out', 'src', 'index.ts'))).toBe(false);
+        expect(fs.existsSync(path.join(tmpDir, 'chain-out', 'package.json'))).toBe(false);
     });
 });
 

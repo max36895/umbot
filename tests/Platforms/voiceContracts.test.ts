@@ -32,6 +32,10 @@ function createContext(): AppContext {
     return context;
 }
 
+afterEach(() => {
+    jest.restoreAllMocks();
+});
+
 describe('Алиса: ButtonPressed', () => {
     it('кнопка с объектным payload даёт команду из payload, а не пустую строку', () => {
         const context = createContext();
@@ -323,18 +327,82 @@ describe('Голос в чатах: достаточно tts и speech_kit_token
         tts.mockRestore();
     });
 
-    it('без speech_kit_token голос не синтезируется', async () => {
+    it('без speech_kit_token голос не синтезируется — текст уходит сообщением', async () => {
         const context = createContext();
         context.appConfig.tokens[T_TELEGRAM] = { token: 'tg' };
         const adapter = new TelegramAdapter('tg');
         adapter.init(context);
         const controller = new TestController(context);
+        await adapter.setQueryData(
+            {
+                update_id: 1,
+                message: {
+                    message_id: 1,
+                    from: { id: 42, is_bot: false, first_name: 'U' },
+                    chat: { id: 42, type: 'private' },
+                    date: 1,
+                    text: 'hi',
+                },
+            } as never,
+            controller,
+        );
+        controller.text = 'Победа!';
         controller.tts = 'Победа!';
         const tts = jest.spyOn(YandexSpeechKit.prototype, 'getTts');
+        const sendMessage = jest
+            .spyOn(TelegramRequest.prototype, 'sendMessage')
+            .mockResolvedValue({ ok: true, result: null });
         expect(controller.isSoundInit()).toBe(false);
-        // getContent может вернуть значение синхронно — оборачиваем в Promise ради catch.
-        await Promise.resolve(adapter.getContent(controller)).catch(() => undefined);
+
+        await expect(adapter.getContent(controller)).resolves.toBe('ok');
+
         expect(tts).not.toHaveBeenCalled();
-        tts.mockRestore();
+        expect(sendMessage).toHaveBeenCalledTimes(1);
+        expect(sendMessage.mock.calls[0]?.[0]).toBe(42);
+        expect(sendMessage.mock.calls[0]?.[1]).toBe('Победа!');
+    });
+});
+
+describe('Голосовые: порог времени ответа', () => {
+    class TimeLimitAdapter extends AlisaAdapter {
+        #elapsed = 0;
+
+        getProcessingTime(): number {
+            return this.#elapsed;
+        }
+
+        checkTime(controller: BotController, elapsed: number): void {
+            this.#elapsed = elapsed;
+            this._timeLimitLog(controller);
+        }
+    }
+
+    it('предупреждение с 2500 мс, ошибка с 3900 мс', () => {
+        const warns: string[] = [];
+        const context = new AppContext();
+        context.setLogger({
+            log: () => {},
+            error: () => {},
+            warn: (message) => warns.push(String(message)),
+        });
+        const adapter = new TimeLimitAdapter();
+        adapter.init(context);
+        const controller = new TestController(context);
+
+        adapter.checkTime(controller, 2499);
+        expect(warns).toHaveLength(0);
+        expect(controller.platformOptions.error).toBeUndefined();
+
+        adapter.checkTime(controller, 2500);
+        expect(warns).toHaveLength(1);
+        expect(controller.platformOptions.error).toBeUndefined();
+
+        adapter.checkTime(controller, 3899);
+        expect(controller.platformOptions.error).toBeUndefined();
+
+        adapter.checkTime(controller, 3900);
+        expect(controller.platformOptions.error).toContain('Превышено ограничение');
+        expect(controller.platformOptions.error).toContain('3.9');
+        jest.restoreAllMocks();
     });
 });

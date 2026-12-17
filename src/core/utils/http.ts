@@ -5,6 +5,17 @@ import type { IBotResponse, IBotResponseState, TBotAuth, TBotResponseCb } from '
 export const MAX_REQUEST_SIZE = 1024 * 1024 * 2;
 
 /**
+ * Тело входящего запроса превысило {@link MAX_REQUEST_SIZE}.
+ * Вебхук отвечает на неё 413: это ошибка клиента, а не сбой сервера.
+ */
+export class RequestBodyTooLargeError extends Error {
+    constructor() {
+        super('Request too large');
+        this.name = 'RequestBodyTooLargeError';
+    }
+}
+
+/**
  * Токен из заголовка Authorization (префикс `Bearer ` отбрасывается).
  * @param header Значение заголовка
  * @returns Токен или `null`, если заголовка нет
@@ -98,8 +109,13 @@ export function readRequestData(req: IncomingMessage): Promise<IRequestData> {
             totalLength += chunk.length;
             if (totalLength > MAX_REQUEST_SIZE) {
                 cleanup();
-                req.destroy(new Error('Request too large'));
-                reject(new Error('Request too large'));
+                // Остаток тела выбрасываем без буферизации: ответ 413 можно
+                // отправить, только пока сокет открыт.
+                const discard = (): void => undefined;
+                req.on('data', discard);
+                req.on('error', discard);
+                req.resume?.();
+                reject(new RequestBodyTooLargeError());
             }
         };
 

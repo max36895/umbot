@@ -3,7 +3,7 @@
 // Меняете формат запроса в адаптере — обновите getQueryExample, и тесты снова станут зелёными.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BaseBotController, Bot, BotController } from 'umbot';
+import { BaseBotController, Bot, BotController, FALLBACK_COMMAND } from 'umbot';
 import { BotTest } from 'umbot/test';
 import { {{Name}}Adapter, I{{Name}}Query } from './{{Name}}Adapter';
 
@@ -25,7 +25,7 @@ function createBot(): { bot: BotTest; calls: { userId: unknown; text: string }[]
 
 test('{{Name}}Adapter: пример запроса распознаётся адаптером', () => {
     const adapter = new {{Name}}Adapter();
-    const query = adapter.getQueryExample('привет', '1', 0) as I{{Name}}Query;
+    const query = adapter.getQueryExample('привет', '1', 0, {}) as I{{Name}}Query;
     assert.equal(adapter.isPlatformOnQuery(query), true);
 });
 
@@ -56,27 +56,42 @@ test('{{Name}}Adapter: сообщение доходит до команды', a
     assert.deepEqual(calls, [{ userId: '42', text: 'Привет' }]);
 });
 
-test('{{Name}}Adapter: неизвестное событие получает ответ без вызова команд', async () => {
+test('{{Name}}Adapter: неизвестное событие получает ответ без вызова обработчиков и команд', async () => {
     const { bot, calls } = createBot();
+    let messageEvents = 0;
+    let fallbackCalls = 0;
+    bot.addEvent('message', () => {
+        messageEvents += 1;
+    });
+    bot.addCommand(FALLBACK_COMMAND, [], () => {
+        fallbackCalls += 1;
+    });
     const query = { type: 'typing', user_id: '1', text: 'привет' };
     // Ответ обязан быть успешным: на ошибку платформа повторяет доставку.
     const result = await bot.run('{{platformName}}', JSON.stringify(query));
     assert.equal(result, 'ok');
+    assert.equal(messageEvents, 0);
+    assert.equal(fallbackCalls, 0);
     assert.deepEqual(calls, []);
 });
 
 test('{{Name}}Adapter: служебное событие выполняет addEvent и не запускает команды', async () => {
     const { bot, calls } = createBot();
     let edited = 0;
+    let fallbackCalls = 0;
     bot.addEvent('message_edited', (ctx: BotController) => {
         edited += 1;
         ctx.text = 'Событие обработано';
+    });
+    bot.addCommand(FALLBACK_COMMAND, [], () => {
+        fallbackCalls += 1;
     });
     // Текст совпадает со слотом команды: команда не должна запуститься.
     const query = { type: 'message_edited', user_id: '1', text: 'привет' };
     const result = await bot.run('{{platformName}}', JSON.stringify(query));
     assert.equal(result, 'ok');
     assert.equal(edited, 1);
+    assert.equal(fallbackCalls, 0);
     assert.deepEqual(calls, []);
 });
 

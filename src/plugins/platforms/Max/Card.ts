@@ -82,8 +82,11 @@ export async function cardProcessing(
             ];
         }
     } else {
+        const limit = 12;
         const elements: IMaxCard[] = [];
-        for (let i = 0; i < cardInfo.images.length && elements.length < 12; i++) {
+        let processed = 0;
+        for (let i = 0; i < cardInfo.images.length && elements.length < limit; i++) {
+            processed++;
             const image = cardInfo.images[i];
             if (!image) {
                 break;
@@ -99,6 +102,12 @@ export async function cardProcessing(
                     },
                 });
             }
+        }
+        if (elements.length === limit && processed < cardInfo.images.length) {
+            controller.appContext.logWarn(
+                `[MAX] Вложение с изображениями ограничено ${limit} элементами; ` +
+                    `не обработаны элементы после #${processed} (из ${cardInfo.images.length}).`,
+            );
         }
         if (elements.length) {
             return elements;

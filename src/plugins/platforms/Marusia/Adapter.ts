@@ -217,20 +217,46 @@ export class MarusiaAdapter extends BasePlatform<string | IMarusiaWebhookRequest
             this.appContext?.logWarn(`MarusiaAdapter:isPlatformOnQuery(): ${EMPTY_QUERY_ERROR}`);
             return false;
         }
+        if (this.#isAccountLinkingEvent(query)) {
+            return true;
+        }
         if (query.request && query.version && query.session) {
-            const clientId = query.meta?.client_id ?? '';
-            if (clientId.includes('MailRu')) {
-                return true;
-            } else if (clientId.includes('yandex.searchplugin')) {
-                return false;
-            } else if (query.session.application?.application_id) {
-                return (
-                    query.session.application?.application_id ===
-                    query.session.application?.application_id.toLowerCase()
-                );
+            // Поля meta/session приходят от отправителя без подписи (до проверки
+            // HMAC): нестроковое значение не повод падать с TypeError.
+            const clientId = query.meta?.client_id;
+            if (typeof clientId === 'string') {
+                if (clientId.includes('MailRu')) {
+                    return true;
+                }
+                if (clientId.includes('yandex.searchplugin')) {
+                    return false;
+                }
+            }
+            const applicationId = query.session.application?.application_id;
+            if (typeof applicationId === 'string' && applicationId) {
+                return applicationId === applicationId.toLowerCase();
             }
         }
         return false;
+    }
+
+    /**
+     * Является ли запрос событием завершения привязки аккаунта Маруси.
+     * Событие приходит без session/request; запросы с client_id Алисы отсекаются.
+     * @param query Входящий вебхук Маруси
+     * @returns true, если это account linking Маруси
+     */
+    #isAccountLinkingEvent(query: IMarusiaWebhookRequest): boolean {
+        if (!query.account_linking_complete_event || query.session || query.request) {
+            return false;
+        }
+        const clientId = query.meta?.client_id;
+        // Без явного client_id событие неоднозначно (его первым перехватит
+        // AlisaAdapter в fullPlatforms), поэтому Маруся обрабатывает только свои.
+        if (typeof clientId !== 'string' || !clientId) {
+            return false;
+        }
+        return !clientId.includes('yandex.searchplugin');
     }
 
     /**

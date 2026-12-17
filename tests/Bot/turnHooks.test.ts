@@ -125,7 +125,7 @@ describe('хуки вокруг turn', () => {
             platform: 'alisa',
             key: 'test',
         });
-        expect(result).toBeTruthy();
+        expect(result).toMatchObject({ response: { text: 'Ответ' } });
     });
 
     it('передаёт контроллер и durationMs в контекст', async () => {
@@ -135,7 +135,8 @@ describe('хуки вокруг turn', () => {
                 seen.push({ controller: ctx.controller, durationMs: ctx.durationMs });
             },
         });
-        bot.addCommand('hello', ['привет'], (_, ctx) => {
+        bot.addCommand('hello', ['привет'], async (_, ctx) => {
+            await new Promise<void>((resolve) => setTimeout(resolve, 10));
             ctx.text = 'Ответ';
         });
 
@@ -143,7 +144,7 @@ describe('хуки вокруг turn', () => {
 
         expect(seen).toHaveLength(1);
         expect(seen[0]?.controller.text).toBe('Ответ');
-        expect(seen[0]?.durationMs).toBeGreaterThanOrEqual(0);
+        expect(seen[0]?.durationMs).toBeGreaterThan(0);
     });
 
     it('после middleware без next() ставит outcome=skipped и всё равно формирует ответ', async () => {
@@ -313,7 +314,7 @@ describe('хуки вокруг turn', () => {
 
         const result = await bot.run(T_ALISA, getContent('привет'));
 
-        expect(result).toBeTruthy();
+        expect(result).toMatchObject({ response: { text: 'Ответ' } });
         expect(logError).toHaveBeenCalledTimes(2);
     });
 

@@ -9,7 +9,7 @@ import { writeFileSync } from 'fs';
 import { join } from 'path';
 import { AppContext } from '../../src';
 import { FileAdapter } from '../../src/plugins';
-import type { IQuery } from '../../src';
+import type { IModelRes, IQuery, IQueryData } from '../../src';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
 describe('FileAdapter: безопасность записи', () => {
@@ -135,15 +135,25 @@ describe('FileAdapter: безопасность записи', () => {
         const data = adapter.getFileData('UsersData');
         const row = data['42'];
         const protoBefore = Object.getPrototypeOf(row);
+        // JSON.parse, а не литерал: в литерале __proto__ задаёт прототип объекта,
+        // а нужен именно собственный перечисляемый ключ, как приходит из payload.
+        const malicious = JSON.parse(
+            '{"data":"{\\"isAdmin\\":true}","__proto__":{"isAdmin":true},"constructor":"x","prototype":"y"}',
+        ) as IQueryData;
+        expect(Object.prototype.hasOwnProperty.call(malicious, '__proto__')).toBe(true);
         adapter._update({
             tableName: 'UsersData',
             primaryKeyName: 'userId',
             query: { userId: '42' },
-            data: { data: '{"isAdmin":true}', __proto__: { isAdmin: true } } as never,
+            data: malicious,
             rules: [],
         });
         const updated = data['42']!;
         expect(Object.getPrototypeOf(updated)).toBe(protoBefore);
+        expect(Object.prototype.hasOwnProperty.call(updated, '__proto__')).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(updated, 'constructor')).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(updated, 'prototype')).toBe(false);
+        expect((updated as Record<string, unknown>).isAdmin).toBeUndefined();
         expect(updated.data).toBe('{"isAdmin":true}');
     });
 
@@ -155,8 +165,22 @@ describe('FileAdapter: безопасность записи', () => {
             JSON.stringify({ '7': { userId: '7', data: '{"step":1}' } }),
             'utf8',
         );
-        // Имитация проигранной гонки: insert этого запроса отклонён по занятому ключу
+        // Имитация проигранной гонки: select не увидел запись (параллельный запрос
+        // вставил её между select и insert), а insert отклонён по занятому ключу.
         class LostRaceAdapter extends FileAdapter {
+            public raceLost = true;
+
+            public _select(
+                selectData: IQuery,
+                where: IQueryData | null,
+                isOne: boolean = false,
+            ): IModelRes {
+                if (this.raceLost) {
+                    return { status: false };
+                }
+                return super._select(selectData, where, isOne);
+            }
+
             public _insert(): boolean {
                 return false;
             }
@@ -174,9 +198,10 @@ describe('FileAdapter: безопасность записи', () => {
                 data: { data: '{"step":2}' },
                 rules: [],
             },
-            true,
+            false,
         );
         expect(saved).toBe(true);
+        raced.raceLost = false;
         const res = raced._select(
             {
                 tableName: 'UsersData',

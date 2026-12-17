@@ -1,7 +1,7 @@
 /**
- * Хелперы верификации вебхуков для авторов адаптеров (pUtils): универсальный
- * HMAC-SHA256 (hex/base64, префикс), timing-safe сравнение секретов, безопасный
- * разбор form-urlencoded для внешних адаптеров.
+ * Хелперы для авторов адаптеров (pUtils): универсальный HMAC-SHA256
+ * (hex/base64, префикс), timing-safe сравнение секретов, безопасный разбор
+ * form-urlencoded и кодирование сегмента URL-пути.
  */
 import { createHmac } from 'crypto';
 import { pUtils } from '../../src/plugins';
@@ -125,5 +125,32 @@ describe('pUtils: хелперы верификации вебхуков', () =>
         it('пустое тело даёт пустой объект', () => {
             expect(pUtils.parseFormBody('')).toEqual({});
         });
+    });
+});
+
+describe('pUtils: сегмент URL-пути', () => {
+    it('кодирует строковый и числовой идентификатор', () => {
+        expect(pUtils.encodePathSegment('42')).toBe('42');
+        expect(pUtils.encodePathSegment(42)).toBe('42');
+        expect(pUtils.encodePathSegment('ann_100')).toBe('ann_100');
+        expect(pUtils.encodePathSegment('a b')).toBe('a%20b');
+    });
+
+    it.each([
+        ['пустая строка', ''],
+        ['null', null],
+        ['undefined', undefined],
+        ['точка', '.'],
+        ['две точки', '..'],
+        ['слеш', 'a/b'],
+        ['обратный слеш', 'a\\b'],
+        ['query', 'a?b'],
+        ['fragment', 'a#b'],
+        ['управляющий символ', 'a\nb'],
+        ['объект', {}],
+        ['объект без toString', { toString: null }],
+        ['boolean', true],
+    ])('отклоняет %s', (_label, value) => {
+        expect(() => pUtils.encodePathSegment(value)).toThrow('Недопустимый идентификатор');
     });
 });

@@ -55,7 +55,9 @@ bot.simulate('привет')
 навыке и мессенджере. Адаптеры отвечают за разбор запросов и совместимый формат ответа.
 
 При переносе на другую платформу проверьте тип доставки, лимиты и возможности ответа.
-Для платформенных функций можно использовать `controller.api` и API-клиенты из
+Отправка медиа и ответы на callback-кнопки идут через `controller.api`, редактирование
+сообщения — через `bot.editMessage()`. Опросы, платежи и другие платформенные операции —
+через API-клиенты `TelegramRequest`, `VkRequest`, `MaxRequest` и `ViberRequest` из
 `umbot/plugins`. Если нужны несколько реплик бота, заранее выберите подходящее хранилище
 состояния и способ координации доставки.
 
@@ -109,11 +111,12 @@ API сторонних платформ ставятся только тем, к
 | [umbot-slack-adapter](https://github.com/max36895/umbot-slack-adapter)   | Адаптер платформы Slack                                                                               |
 
 Полный реестр — версии, совместимость с umbot, статус conformance kit и порядок добавления своего пакета —
-в [экосистеме umbot](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/ecosystem). Адаптеры для Slack и Redis готовы и
-публикуются вместе с umbot 3.2.0. Координация между репликами — тоже отдельные пакеты:
+в [экосистеме umbot](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/ecosystem). Исходники адаптеров для Slack и
+Redis и пакетов координации готовы в отдельных репозиториях и публикуются в npm отдельно от `umbot` — перед
+установкой проверяйте наличие пакета в npm. Координация между репликами — тоже отдельные пакеты:
 [umbot-redis-coordination](https://github.com/max36895/umbot-redis-coordination) (Redis) и
 [umbot-db-coordination](https://github.com/max36895/umbot-db-coordination) (PostgreSQL/MySQL/MariaDB/SQLite через
-Knex); оба готовятся к публикации вместе с umbot 3.2.0.
+Knex).
 
 ```bash
 npm install umbot umbot-knex-adapter knex pg
@@ -163,6 +166,7 @@ const bot = new Bot()
 - [Тестирование](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing)
 - [Диагностика запросов](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/diagnostics)
 - [История сообщений](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/message-history) и [подключение модели](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/llm)
+- [Переход с других фреймворков](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/migration-from-frameworks) — Telegraf, grammY, vk-io, yandex-dialogs-sdk
 - [Развертывание](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment)
 - [Middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware)
 - [FAQ](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/FAQ)
@@ -177,6 +181,7 @@ const bot = new Bot()
 - [Примеры проектов](https://github.com/max36895/umbot/tree/main/examples)
 - [Список изменений](https://github.com/max36895/umbot/blob/main/CHANGELOG.md)
 - [Миграция с umbot 2.x на 3.0](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/migration-2x-to-3x)
+- [Переход с Telegraf, grammY, vk-io, yandex-dialogs-sdk](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/migration-from-frameworks)
 
 ## 🛠 Инструменты разработчика
 

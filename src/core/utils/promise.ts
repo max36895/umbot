@@ -26,12 +26,12 @@ export function waitWithLimit<T>(promise: Promise<T>, ms: number): Promise<T | u
  * Таймер без `unref()`: пауза между запросами обновлений должна держать процесс,
  * как держит его сам запрос long polling.
  * @param ms Длительность паузы, мс
- * @param signal Сигнал остановки
+ * @param signal Сигнал остановки; без сигнала пауза просто выдерживается
  * @returns Промис, выполненный по истечении паузы или при остановке
  */
-export function delayUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {
+export function delayUnlessAborted(ms: number, signal?: AbortSignal | null): Promise<void> {
     return new Promise((resolve) => {
-        if (signal.aborted) {
+        if (signal?.aborted) {
             resolve();
             return;
         }
@@ -40,9 +40,9 @@ export function delayUnlessAborted(ms: number, signal: AbortSignal): Promise<voi
             resolve();
         };
         const timer = setTimeout(() => {
-            signal.removeEventListener('abort', onAbort);
+            signal?.removeEventListener('abort', onAbort);
             resolve();
         }, ms);
-        signal.addEventListener('abort', onAbort, { once: true });
+        signal?.addEventListener('abort', onAbort, { once: true });
     });
 }

@@ -202,7 +202,7 @@ describe('umbot', () => {
                     });
                     bot.setAppConfig({ isLocalStorage: true, tokens: {} });
 
-                    bot.setContent(getContent('0'.repeat(i) + ` кнопка ${''.repeat(i * 2)}`));
+                    bot.setContent(getContent('0'.repeat(i) + ` кнопка ${'0'.repeat(i * 2)}`));
                     await bot.run();
                 });
             });
@@ -304,7 +304,7 @@ describe('umbot', () => {
                         for (let j = 1; j < 15; j++) {
                             botController.sound.sounds.push({
                                 key: `$s_${j}`,
-                                sounds: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'],
+                                sounds: ['<speaker audio="audio1">', '<speaker audio="audio2">'],
                             });
                         }
                         botController.sound.isUsedStandardSound = true;

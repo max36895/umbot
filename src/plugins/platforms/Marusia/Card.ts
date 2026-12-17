@@ -7,6 +7,7 @@ import { ICardInfo, BotController } from '../../../index';
 
 import { MarusiaRequest } from '../API';
 import { getImageToken, cacheMediaToken } from '../Base/utils';
+import { resolveUploadFile } from '../Base/uploadFile';
 import { IMarusiaBigImage, IMarusiaItemsList } from './interfaces/IMarusiaPlatform';
 import {
     T_MARUSIA,
@@ -35,7 +36,13 @@ export async function getImageInDB(
 
         // Картинки Маруси загружаются на ту же инфраструктуру, что и фото VK
         // (ответ {server, photo, hash}) — файл принимается только в поле `photo`.
-        const upload = await mImage.upload(uploadLink.picture_upload_link, path, 'photo');
+        const uploadFile = await resolveUploadFile(controller, path, {
+            fallbackName: 'image.jpg',
+        });
+        if (!uploadFile) {
+            return null;
+        }
+        const upload = await mImage.upload(uploadLink.picture_upload_link, uploadFile, 'photo');
         if (!upload?.photo || !upload.server || !upload.hash) {
             return null;
         }

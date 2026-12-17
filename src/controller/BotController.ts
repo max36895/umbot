@@ -167,8 +167,12 @@ export interface IUserData {
 
     /**
      * Дополнительные пользовательские данные.
-     * Может содержать любые поля, специфичные для приложения
-     * Важно! Если вы хотите, чтобы поле было удалено, то необходимо в значение передавать null.
+     * Может содержать любые поля, специфичные для приложения.
+     *
+     * Особенность платформ с локальным state (Алиса, Маруся): отсутствие поля
+     * платформа игнорирует, поэтому удаление поля выполняется значением `null`
+     * (`this.userData.field = null`). На остальных хранилищах `null` остаётся
+     * обычным значением — для удаления используйте `delete`/`undefined`.
      */
     [key: string]: unknown;
 }
@@ -324,6 +328,12 @@ export interface IPlatformOptions {
      * используют его при отправке ответа.
      */
     replyToMessageId?: string | number;
+
+    /**
+     * Пространство ID сообщения, на которое отвечает ответ (`bot.replyTo`):
+     * `conversation` — ID внутри переписки, `platform` (или не задано) — глобальный.
+     */
+    replyToMessageIdScope?: 'platform' | 'conversation';
 
     /**
      * Явно заданный текст всплывающего уведомления для callback-запроса.
@@ -779,6 +789,18 @@ export abstract class BotController<
      * ```
      */
     public get match(): RegExpExecArray | null {
+        if (this.#matchSlots !== null) {
+            const slots = this.#matchSlots;
+            const userCommand = this.#matchUserCommand;
+            const isPattern = this.#matchIsPattern;
+            const directRegExp = this.#matchDirectRegExp;
+            // «Рецепт» расходуется первым же чтением: повторные обращения
+            // получают готовое значение без повторного разбора слотов.
+            this.#matchSlots = null;
+            this.#matchReg = null;
+            this.#matchValue = this.#resolveSlotMatch(slots, userCommand, isPattern, directRegExp);
+            return this.#matchValue;
+        }
         const reg = this.#matchReg;
         if (reg === null) {
             return this.#matchValue;
@@ -799,11 +821,68 @@ export abstract class BotController<
     }
 
     /**
+     * Ищет совпадение среди слотов сработавшей команды. Для обычной команды
+     * используется порядок проверки `Text.isSayText`: первый подходящий слот;
+     * строковый литерал групп не даёт (null). Для pattern-команды выбирается
+     * совпадение с минимальным `index` (как у склейки альтернатив), при равном
+     * `index` — более ранний слот.
+     * @param slots Слоты команды
+     * @param userCommand Текст запроса
+     * @param isPattern Строковые слоты — регулярные выражения
+     * @param directRegExp Использовать RegExp напрямую без кэша
+     * @returns Результат совпадения или null
+     */
+    #resolveSlotMatch(
+        slots: TPatternRegExp[],
+        userCommand: string,
+        isPattern: boolean,
+        directRegExp: boolean,
+    ): RegExpExecArray | null {
+        if (!userCommand) {
+            return null;
+        }
+        let best: RegExpExecArray | null = null;
+        for (const slot of slots) {
+            if (!slot) {
+                continue;
+            }
+            if (typeof slot === 'string' && !isPattern) {
+                if (
+                    userCommand.length >= slot.length &&
+                    (userCommand === slot || userCommand.includes(slot))
+                ) {
+                    return null;
+                }
+                continue;
+            }
+            const reg = Text.getMatchRegExp(slot, directRegExp, this.#getCustomRegExp);
+            if (!reg) {
+                continue;
+            }
+            if (reg.lastIndex !== 0) {
+                reg.lastIndex = 0;
+            }
+            const match = reg.exec(userCommand);
+            if (!match) {
+                continue;
+            }
+            if (!isPattern) {
+                return match;
+            }
+            if (!best || match.index < best.index) {
+                best = match;
+            }
+        }
+        return best;
+    }
+
+    /**
      * Прямая запись match — сохраняет значение без ленивого вычисления.
      * @internal используется тестами и расширенными сценариями
      */
     public set match(value: RegExpExecArray | null) {
         this.#matchReg = null;
+        this.#matchSlots = null;
         this.#matchUserCommand = '';
         this.#matchValue = value;
     }
@@ -814,6 +893,18 @@ export abstract class BotController<
      * null — рецепта нет (match уже вычислен или строковая команда).
      */
     #matchReg: RegExp | null = null;
+
+    /**
+     * Ленивый «рецепт» для смешанных слотов и grouped-команд без общего RegExp:
+     * какие слоты разобрать при первом чтении `match`.
+     */
+    #matchSlots: TPatternRegExp[] | null = null;
+
+    /** Нужно ли трактовать строковые слоты `#matchSlots` как паттерны. */
+    #matchIsPattern: boolean = false;
+
+    /** Разрешено ли прямое использование RegExp-слотов при разборе `#matchSlots`. */
+    #matchDirectRegExp: boolean = false;
 
     /**
      * Текст запроса для ленивого прогона регулярки ({@link match}).
@@ -832,6 +923,7 @@ export abstract class BotController<
      */
     #scheduleMatch(reg: RegExp, userCommand: string): void {
         this.#matchReg = reg;
+        this.#matchSlots = null;
         this.#matchUserCommand = userCommand;
     }
 
@@ -1451,6 +1543,9 @@ export abstract class BotController<
         if (this.#card) {
             this.card.clear();
         }
+        // Звуки принадлежат ответу этого turn'а: лениво созданный экземпляр
+        // сбрасывается целиком, чтобы не протекать в следующий запрос.
+        this.#sound = undefined;
         if (this.isNluInit()) {
             // Второй аргумент обязателен: без него в Nlu остаётся кэш разобранных
             // сущностей предыдущего запроса и getFio()/getGeo() вернут чужие данные.
@@ -1473,8 +1568,8 @@ export abstract class BotController<
         this.payload = null;
         this.eventType = 'message';
         this.match = null;
-        // API-фасад умирает вместе с запросом: следующий запрос может прийти
-        // от другой платформы, и фабрика пересоберёт его под её адаптер.
+        // API-фасад умирает вместе с запросом; фабрику заменяет Bot при каждом
+        // запросе (для платформы без createApi — на null-фабрику).
         this.#api = undefined;
         this.userData = {} as TUserData;
         this.isAuth = false;
@@ -1952,24 +2047,29 @@ export abstract class BotController<
             this.#scheduleMatch(command.regExp, userCommand);
             return;
         }
-        if (!(command.isPattern || command.isRegExpString)) {
+        const slotsList = command.slots as TPatternRegExp[] | undefined;
+        if (!slotsList || slotsList.length === 0) {
             return;
         }
-        const slotsList = (command.slots || []) as TPatternRegExp[];
-        for (let s = 0; s < slotsList.length; s++) {
-            const slot = slotsList[s];
-            if (!slot) {
-                continue;
+        if (!command.isPattern && !command.isRegExpString) {
+            // Обычная команда только со строковыми слотами групп не даёт —
+            // рецепт не нужен, match остаётся null без аллокаций.
+            let hasRegexp = false;
+            for (const slot of slotsList) {
+                if (typeof slot !== 'string') {
+                    hasRegexp = true;
+                    break;
+                }
             }
-            // Строковые и объектные слоты идут через единый кэширующий путь
-            // Text.getMatchRegExp — компиляция на каждый совпавший запрос
-            // здесь запрещена (горячий путь, см. BENCHMARKS.md).
-            const reg = Text.getMatchRegExp(slot, directRegExp, this.#getCustomRegExp);
-            if (reg) {
-                this.#scheduleMatch(reg, userCommand);
+            if (!hasRegexp) {
                 return;
             }
         }
+        this.#matchSlots = slotsList;
+        this.#matchIsPattern = command.isPattern === true;
+        this.#matchDirectRegExp = directRegExp;
+        this.#matchUserCommand = userCommand;
+        this.#matchReg = null;
     }
 
     /**
@@ -2305,15 +2405,6 @@ export abstract class BotController<
             }
             return this._actionMetric(DEFAULT_FALLBACK_COMMAND, true);
         }
-        // if (
-        //     intent === null &&
-        //     this.originalUserCommand &&
-        //     this.userCommand !== this.originalUserCommand
-        // ) {
-        //     // Защита на случай, если сам запроса не был найден, но на самом деле должен был отработать.
-        //     // По хорошему стоит пересмотреть эту механику, и возможно удалить ее.
-        //     intent = this._getIntent(this.originalUserCommand.toLowerCase());
-        // }
         if (intent === null && this.messageId === 0) {
             intent = DEFAULT_WELCOME_INTENT_NAME;
         }

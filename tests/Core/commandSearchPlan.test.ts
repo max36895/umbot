@@ -360,4 +360,118 @@ describe('Дифференциальный тест: план поиска пр�
         }
         await h.bot.close();
     });
+
+    it('победитель совпадает с эталоном после удаления, перерегистрации и смены слотов', async () => {
+        for (const mode of ['auto', 'group'] as const) {
+            const h = createHarness(mode);
+            const regs: IReg[] = [];
+            const addReg = (reg: IReg): void => {
+                const index = regs.findIndex((item) => item.name === reg.name);
+                if (index === -1) {
+                    regs.push(reg);
+                } else {
+                    regs[index] = reg;
+                }
+                if (reg.isExact) {
+                    h.addExact(reg.name, reg.slots as string[]);
+                } else {
+                    h.add(reg.name, reg.slots as TSlots, reg.isPattern);
+                }
+            };
+            const removeReg = (name: string): void => {
+                h.bot.removeCommand(name);
+                const index = regs.findIndex((item) => item.name === name);
+                if (index !== -1) {
+                    regs.splice(index, 1);
+                }
+            };
+
+            const words = ['кот', 'котёнок', 'код', 'сок', 'нос'];
+            for (let i = 0; i < 18; i++) {
+                addReg({
+                    name: `lit_${i}`,
+                    slots: [words[i % words.length] as string],
+                    isPattern: false,
+                    isExact: false,
+                });
+            }
+            addReg({
+                name: 'act_a',
+                slots: ['купить'],
+                isPattern: false,
+                isExact: true,
+            });
+            addReg({
+                name: 'act_b',
+                slots: ['купить', 'код'],
+                isPattern: false,
+                isExact: true,
+            });
+            for (let i = 0; i < 6; i++) {
+                addReg({
+                    name: `re_${i}`,
+                    slots: [new RegExp(`число_${i}_\\d+`)],
+                    isPattern: false,
+                    isExact: false,
+                });
+            }
+            for (let i = 0; i < 6; i++) {
+                addReg({
+                    name: `pat_${i}`,
+                    slots: [`токен_${i}_\\d+`],
+                    isPattern: true,
+                    isExact: false,
+                });
+            }
+
+            // Удаление победителя literal-слота, перерегистрация exact-команд и
+            // смена слотов у существующей команды: позиция в реестре сохраняется.
+            removeReg('lit_0');
+            removeReg('act_a');
+            addReg({ name: 'act_a', slots: ['купить'], isPattern: false, isExact: true });
+            addReg({ name: 'act_b', slots: ['акция'], isPattern: false, isExact: true });
+            addReg({ name: 'lit_3', slots: ['кот'], isPattern: false, isExact: false });
+            // Пересборка групп после удаления хоста, смены слота участника и
+            // повторного добавления pattern-команды.
+            removeReg('re_0');
+            addReg({
+                name: 're_1',
+                slots: [new RegExp('число_1_\\d+_new')],
+                isPattern: false,
+                isExact: false,
+            });
+            removeReg('pat_2');
+            addReg({
+                name: 'pat_2',
+                slots: ['токен_2_\\d+'],
+                isPattern: true,
+                isExact: false,
+            });
+
+            const inputs = [
+                'кот',
+                'котёнок',
+                'код',
+                'сок',
+                'нос',
+                'купить',
+                'акция',
+                'скажи кот пожалуйста',
+                'код 123',
+                'число_1_9_new',
+                'число_2_5',
+                'токен_2_7',
+                'токен_4_8',
+                'совершенно посторонняя фраза',
+            ];
+            for (const input of inputs) {
+                expect(await h.ask(input)).toBe(referenceWinner(regs, input) ?? '*');
+            }
+            await settle();
+            for (const input of inputs) {
+                expect(await h.ask(input)).toBe(referenceWinner(regs, input) ?? '*');
+            }
+            await h.bot.close();
+        }
+    });
 });

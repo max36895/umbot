@@ -20,6 +20,7 @@
         "src/docs/message-history.md",
         "src/docs/middleware.md",
         "src/docs/migration-2x-to-3x.md",
+        "src/docs/migration-from-frameworks.md",
         "src/docs/performance-and-guarantees.md",
         "src/docs/platform-contract-comparison.md",
         "src/docs/platform-integration.md",

@@ -127,6 +127,7 @@ export type {
     INluProviderContext,
     IPlatform,
     IPlatformAdapter,
+    IPlatformOperationOutcome,
     IPlugin,
     IPluginFn,
     IPollingOptions,

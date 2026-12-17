@@ -326,7 +326,13 @@ describe('AlisaAdapter', () => {
 
             const result = (await adapter.getContent(controller)) as IAlisaWebhookResponse;
 
-            expect(getSoundsSpy).toHaveBeenCalled();
+            expect(getSoundsSpy).toHaveBeenCalledWith(
+                'Приветствие',
+                expect.any(Function),
+                controller,
+            );
+            // Результат soundProcessing обязан попасть в tts ответа, а не потеряться.
+            expect(result.response?.tts).toBe('Приветствие со звуком');
             expect(result.response?.text).toBe('Приветствие');
         });
 

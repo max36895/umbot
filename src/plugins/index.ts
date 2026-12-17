@@ -207,7 +207,7 @@ export type {
     IViberUser,
 } from './platforms/Viber/interfaces/IViberPlatform';
 /**
- * Построение кнопок Viber: rich_media-сетка 6×7, до 6 кнопок в текущей реализации адаптера.
+ * Построение кнопок Viber: клавиатура 6 колонок × 24 ряда, кнопки карточки rich_media — до 7 рядов.
  */
 export * as ViberButton from './platforms/Viber/Button';
 /**
@@ -231,7 +231,7 @@ export type {
     IMaxSender,
 } from './platforms/Max/interfaces/IMaxPlatform';
 /**
- * Построение кнопок MAX: до 30 рядов по одной кнопке, текст обязателен, URL до 2048 символов.
+ * Построение кнопок MAX: до 30 рядов, 7 в ряду (3 для link/open_app/geo/contact), текст обязателен, URL до 2048 символов.
  */
 export * as MaxButton from './platforms/Max/Button';
 /**

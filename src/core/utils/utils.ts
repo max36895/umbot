@@ -555,11 +555,10 @@ function groupSingleCharAtom(body: string): TPatternAtom | null {
  * Соседние квантификаторы по пересекающимся классам без разделителя между ними
  * дают перебор всех разбиений строки: на неудачном входе это блокировка
  * event loop на минуты. При этом:
- * - цепочка из 2 + потребляющий хвост опасна всегда (`.*.*!`, `x+x+y`);
- * - цепочка из 3+ БЕЗ хвоста опасна только с последующим якорем `$`/`\Z`/`\z`
- *   (`\w+\w+\w+$`), а без якоря V8 завершает early-exit (`.*.*.*` — 0 мс)
- *   и блокировать её незачем: цепочка «запоминается» (chain3) и детонирует
- *   только встретив конец-строчный якорь;
+ * - цепочка из 2+ без хвоста и без якоря конца строки не блокирует поток:
+ *   V8 завершает early-exit (`.*.*.*` — 0 мс), поэтому опасность фиксируется
+ *   только при хвосте или конце-строчном якоре `$`/`\Z`/`\z` (`a+a+$`,
+ *   `\w+\w+\w+$`);
  * - цепочка с непересекающимися классами (`[a-z]+[0-9]+x`) безопасна — точки
  *   разбиения принуждены литералами;
  * - фиксированные интервалы (`{n}`, `?`) цепочку рвут: они потребляют
@@ -581,16 +580,15 @@ function scanQuantifierChain(pattern: string, depth: number): IChainScan {
         runHasUnbounded: false,
         prevAtom: null,
         prevPreciseAtom: null,
-        chain3: false,
         gapLiteral: null,
     };
     let i = 0;
     while (i < pattern.length) {
         const parsed = parseAtom(pattern, i);
         if (!parsed) {
-            // Якорь конца строки детонирует отложенную цепочку 3+:
-            // `\w+\w+\w+$` перебирает все разбиения до конца текста.
-            if (state.chain3 && isEndTextAnchor(pattern, i)) {
+            // Якорь конца строки детонирует цепочку с неограниченным повтором:
+            // `a+a+$` и `\w+\w+\w+$` перебирают все разбиения до конца текста.
+            if (state.run >= 2 && state.runHasUnbounded && isEndTextAnchor(pattern, i)) {
                 return dangerousChain();
             }
             // Не атом: квантификатор без атома, якорь, `|`, `)`, пробел-разделитель.
@@ -657,7 +655,6 @@ interface IChainState {
     runHasUnbounded: boolean;
     prevAtom: TPatternAtom | null;
     prevPreciseAtom: TPatternAtom | null;
-    chain3: boolean;
     gapLiteral: TPatternAtom | null;
 }
 
@@ -681,7 +678,6 @@ function resetChain(state: IChainState, gap: TPatternAtom | null = null): void {
     state.runHasUnbounded = false;
     state.prevAtom = null;
     state.prevPreciseAtom = null;
-    state.chain3 = false;
     state.gapLiteral = gap;
 }
 
@@ -732,9 +728,6 @@ function consumeQuantifiedAtom(
     state.prevAtom = context.atom;
     state.prevPreciseAtom = context.preciseAtom;
     state.gapLiteral = null;
-    if (state.run >= 3 && state.runHasUnbounded) {
-        state.chain3 = true;
-    }
     return false;
 }
 
@@ -763,7 +756,6 @@ function consumePlainAtom(state: IChainState, context: IAtomContext): boolean {
         // `(?:.*)(?:.*)x` — по одному `.*` в каждой группе + внешний хвост.
         return true;
     }
-    state.chain3 = false;
     if (context.groupTailRun > 0) {
         // Группа с одиночной цепочкой внутри + внешний атом без
         // квантификатора: хвост группы «перезапускает» внешнюю цепочку

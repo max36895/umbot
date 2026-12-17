@@ -135,7 +135,9 @@ describe('dateParse: addDays', () => {
 
 describe('Nlu.getDate/getTime/getDateTime (сегодня подменяется на фиксированное)', () => {
     beforeEach(() => {
-        jest.useFakeTimers().setSystemTime(new Date('2026-11-17T12:00:00Z'));
+        // Локальный полдень, а не UTC: localDate() читает локальные
+        // getMonth()/getDate() и в UTC+12+ перескочил бы на 18-е число.
+        jest.useFakeTimers().setSystemTime(new Date(2026, 10, 17, 12, 0, 0));
     });
 
     afterEach(() => {
@@ -187,6 +189,10 @@ describe('Nlu.getDate/getTime/getDateTime (сегодня подменяется
 
     it('localDate даёт дату в формате YYYY-MM-DD, согласованную с «сегодня»', () => {
         expect(localDate()).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-        expect(Nlu.getDate('сегодня')).toEqual({ status: true, result: localDate() });
+        // Сравнение с полями Date, а не с тем же localDate(): иначе тест тавтологичен.
+        const now = new Date();
+        const expected = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+        expect(localDate()).toBe(expected);
+        expect(Nlu.getDate('сегодня')).toEqual({ status: true, result: expected });
     });
 });

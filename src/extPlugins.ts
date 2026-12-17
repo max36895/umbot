@@ -35,6 +35,7 @@ export {
 } from './extPlugins/index';
 export { createLlmConnector, LlmError } from './extPlugins/index';
 export type {
+    ILlmBudgetOptions,
     ILlmCompleteOptions,
     ILlmConnector,
     ILlmConnectorOptions,

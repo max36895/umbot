@@ -1083,3 +1083,57 @@ describe('DbMessageHistoryStore', () => {
         expect(page).toEqual({ messages: [], hasMore: false, nextBefore: null });
     });
 });
+
+describe('createMessageHistory: ключ разговора по умолчанию', () => {
+    class TestController extends BotController {
+        action(): void {}
+    }
+
+    function makeController(
+        userId: string,
+        chatId: string | null,
+        threadId: string | null = null,
+    ): BotController {
+        const controller = new TestController();
+        controller.userId = userId;
+        controller.chatId = chatId;
+        controller.threadId = threadId;
+        controller.appType = T_TELEGRAM;
+        return controller;
+    }
+
+    it('разные разговоры со строковыми id с «_» получают разные ключи', () => {
+        const history = createMessageHistory();
+        const first = history.scope(makeController('ann_100', '200'));
+        const second = history.scope(makeController('ann', '100_200'));
+
+        expect(first.conversationKey).not.toBe(second.conversationKey);
+        expect(first.conversationKey).toBe(JSON.stringify(['ann_100', '200']));
+    });
+
+    it('личный id с «_» не совпадает с чужим групповым ключом', () => {
+        const history = createMessageHistory();
+        const personal = history.scope(makeController('ann_100', null));
+        const group = history.scope(makeController('ann', '100'));
+
+        expect(personal.conversationKey).not.toBe(group.conversationKey);
+        expect(personal.conversationKey).toBe(JSON.stringify(['ann_100']));
+    });
+
+    it('сообщение одного разговора не читается в другом', async () => {
+        const history = createMessageHistory();
+        const bot = new Bot();
+        bot.setLogger({ error: () => {}, warn: () => {}, log: () => {} });
+        bot.use(history.plugin);
+        try {
+            const first = history.scope(makeController('ann_100', '200'));
+            const second = history.scope(makeController('ann', '100_200'));
+
+            await history.append(first, { role: 'user', text: 'secret' });
+
+            expect(await history.latest(second)).toEqual([]);
+        } finally {
+            await bot.close();
+        }
+    });
+});

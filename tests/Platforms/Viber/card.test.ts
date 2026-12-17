@@ -124,4 +124,32 @@ describe('Viber Card', () => {
         expect(result).toEqual(expect.objectContaining({ ActionType: 'none' }));
         expect((result as { Text?: string }).Text).toBeUndefined();
     });
+
+    it('в галерее передаёт заголовок и описание карточки только первой ячейке', () => {
+        const appContext = new AppContext();
+        appContext.setLogger({ warn: () => {}, error: () => {}, log: () => {} });
+        const controller = new TestController(appContext);
+
+        const result = ViberCard.cardProcessing(
+            {
+                usedGallery: true,
+                showOne: false,
+                images: partialImages([
+                    { imageDir: 'https://example.com/1.jpg' },
+                    { imageDir: 'https://example.com/2.jpg' },
+                ]),
+                buttons: controller.buttons,
+                title: 'Каталог',
+                description: 'Список',
+            },
+            controller,
+        );
+
+        expect(Array.isArray(result)).toBe(true);
+        const cards = result as Array<{ Text?: string }>;
+        expect(cards).toHaveLength(2);
+        expect(cards[0]?.Text).toContain('Каталог');
+        expect(cards[0]?.Text).toContain('Список');
+        expect(cards[1]?.Text).toBeUndefined();
+    });
 });

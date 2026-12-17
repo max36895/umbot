@@ -2,6 +2,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { execFileSync } from 'node:child_process';
 import { expectProjectToTypeCheck } from '../helpers/typecheck';
+import { canSymlinkDir } from '../helpers/envCaps';
+
+const itDirLink = canSymlinkDir ? it : it.skip;
 
 const CreateController = require('../../cli/controllers/CreateController.js').create;
 
@@ -333,6 +336,13 @@ describe('CreateController', () => {
 
             expect(() => ctrl.createDockerFile(projectDir)).toThrow('Укажите --force');
             expect(() => ctrl.createDeployFile(projectDir)).toThrow('Укажите --force');
+            // Исключение не должно оставить перезаписанные файлы.
+            expect(fs.readFileSync(path.join(projectDir, 'Dockerfile'), 'utf8')).toBe(
+                'user dockerfile',
+            );
+            expect(fs.readFileSync(path.join(workflowDir, 'deploy.yml'), 'utf8')).toBe(
+                'user workflow',
+            );
         });
 
         it('собирает сгенерированные варианты шаблонов', async () => {
@@ -492,11 +502,20 @@ describe('CreateController', () => {
             const ctrl = new CreateController();
             ctrl.params = { path: projectDir };
             await ctrl.init('format-test', CreateController.T_DEFAULT);
+            const indexFile = path.join(projectDir, 'src', 'index.ts');
+            fs.writeFileSync(indexFile, 'import { Bot } from "umbot";\nexport const value={a:1}\n');
 
             const warnSpy = jest.spyOn(console, 'warn').mockImplementation();
-            ctrl.format();
-            expect(warnSpy).not.toHaveBeenCalled();
-            warnSpy.mockRestore();
+            try {
+                ctrl.format();
+                expect(warnSpy).not.toHaveBeenCalled();
+                // Файл действительно переформатирован, а не пропущен молча.
+                const formatted = fs.readFileSync(indexFile, 'utf8');
+                expect(formatted).toContain("import { Bot } from 'umbot';");
+                expect(formatted).toContain('export const value = { a: 1 };');
+            } finally {
+                warnSpy.mockRestore();
+            }
         });
 
         it('молча пропускает форматирование, если prettier не установлен', async () => {
@@ -504,13 +523,44 @@ describe('CreateController', () => {
             const ctrl = new CreateController();
             ctrl.params = { path: projectDir };
             await ctrl.init('no-prettier', CreateController.T_DEFAULT);
+            const indexFile = path.join(projectDir, 'src', 'index.ts');
+            const raw = 'import { Bot } from "umbot";\nexport const value={a:1}\n';
+            fs.writeFileSync(indexFile, raw);
 
             ctrl._resolvePrettier = (): null => null;
             const warnSpy = jest.spyOn(console, 'warn').mockImplementation();
-            ctrl.format();
-            expect(warnSpy).not.toHaveBeenCalled();
-            warnSpy.mockRestore();
+            try {
+                expect(() => ctrl.format()).not.toThrow();
+                expect(warnSpy).not.toHaveBeenCalled();
+                // Без prettier файл остаётся нетронутым.
+                expect(fs.readFileSync(indexFile, 'utf8')).toBe(raw);
+            } finally {
+                warnSpy.mockRestore();
+            }
         });
+
+        itDirLink(
+            'имя проекта — символическая ссылка: без --force запись отклоняется',
+            async () => {
+                const root = path.join(TEST_DIR, 'junction-root');
+                const outside = path.join(root, 'outside');
+                fs.mkdirSync(outside, { recursive: true });
+                const link = path.join(root, 'leakbot');
+                fs.symlinkSync(outside, link, 'junction');
+
+                const ctrl = new CreateController();
+                ctrl.params = {};
+                const cwd = process.cwd();
+                process.chdir(root);
+                try {
+                    await expect(ctrl.init('leakbot', CreateController.T_DEFAULT)).rejects.toThrow(
+                        'символической ссылкой',
+                    );
+                } finally {
+                    process.chdir(cwd);
+                }
+            },
+        );
 
         it('предупреждает, если prettier завершился с ошибкой', async () => {
             const projectDir = path.join(TEST_DIR, 'bad-prettier');

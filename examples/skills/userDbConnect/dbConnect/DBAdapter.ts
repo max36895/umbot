@@ -119,11 +119,10 @@ export default class DBAdapter extends BaseDbAdapter {
             ) {
                 return false;
             }
-            this._appContext.database.databaseInfo ??= {};
-            this._appContext.database.databaseInfo[insertData.tableName] ??= {};
-            // @ts-expect-error
-            this._appContext.database.databaseInfo[insertData.tableName][primaryKey] =
-                insertData.data;
+            const databaseInfo = (this._appContext.database.databaseInfo ??= {});
+            const tables = databaseInfo as Record<string, Record<string, unknown>>;
+            const table = (tables[insertData.tableName] ??= {});
+            table[primaryKey] = insertData.data;
             return true;
         }
         return false;

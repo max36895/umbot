@@ -369,16 +369,33 @@ describe('outboundRetry: бюджет вызова (AbortSignal)', () => {
 
     it('сетевая ошибка и сигнал во время паузы — исходная ошибка, без повтора', async () => {
         jest.useFakeTimers({ doNotFake: ['nextTick'] });
-        const underlying = jest.fn().mockRejectedValue(new TypeError('fetch failed'));
+        // Повторяемый сбой до соединения: без сигнала клиент ушёл бы в паузу 1000 мс.
+        const underlying = jest.fn().mockRejectedValue(networkTypeError('ECONNREFUSED'));
         const { client } = makeBot(underlying, { baseDelayMs: 1000 });
         const controller = new AbortController();
+        let settled = false;
 
         const pending = client('https://api.example.com/send', { signal: controller.signal });
+        pending.then(
+            () => {
+                settled = true;
+            },
+            () => {
+                settled = true;
+            },
+        );
         const rejection = expect(pending).rejects.toThrow('fetch failed');
         await jest.advanceTimersByTimeAsync(100);
+        // Идёт пауза перед повтором: запрос ещё не завершён и второй попытки нет.
+        expect(settled).toBe(false);
+        expect(underlying).toHaveBeenCalledTimes(1);
+
         controller.abort();
         await rejection;
+        expect(settled).toBe(true);
 
+        // Отменённая пауза не оставляет взведённый таймер на повтор.
+        await jest.advanceTimersByTimeAsync(2_000);
         expect(underlying).toHaveBeenCalledTimes(1);
     });
 });

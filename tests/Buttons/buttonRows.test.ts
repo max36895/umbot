@@ -44,6 +44,9 @@ describe('Buttons.row()', () => {
         const shared = { style: 'primary' };
         buttons.addBtn('A', '', '', shared).addBtn('B', '', '', { _group: 'own' }).row();
         expect(shared).toEqual({ style: 'primary' });
+        // Первой кнопке ряд назначил группу, вторая сохранила явную.
+        expect(buttons.buttons[0]?.options._group).toBeTruthy();
+        expect(buttons.buttons[0]?.options._group).not.toBe('own');
         expect(buttons.buttons[1]?.options._group).toBe('own');
     });
 

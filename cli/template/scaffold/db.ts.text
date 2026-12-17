@@ -1,5 +1,7 @@
 import { IDbTableSchema, IModelRes, IQuery, IQueryData } from 'umbot';
-import { BaseDbAdapter } from 'umbot/plugins';
+// Алиас нужен, чтобы каркас с именем Base компилировался: иначе
+// сгенерированный класс BaseDbAdapter совпал бы с импортом.
+import { BaseDbAdapter as DbAdapterBase } from 'umbot/plugins';
 
 /** Запись таблицы. */
 type TRow = Record<string, unknown>;
@@ -21,7 +23,7 @@ type TRow = Record<string, unknown>;
  * bot.use(new {{Name}}DbAdapter({ host: process.env.DB_HOST, database: process.env.DB_NAME }));
  * ```
  */
-export class {{Name}}DbAdapter extends BaseDbAdapter {
+export class {{Name}}DbAdapter extends DbAdapterBase {
     /** Таблица → ключ записи → запись. TODO: замените на подключение к базе. */
     #tables = new Map<string, Map<string, TRow>>();
 

@@ -18,8 +18,11 @@ import { getApiErrorLogMeta, getErrorMsg, getErrorToken } from './constants';
  */
 const API_ENDPOINT = 'https://chatapi.viber.com/pa/';
 const VIBER_MAX_FILE_SIZE = 50 * 1024 * 1024;
-const VIBER_MAX_TEXT_LENGTH = 7000;
+/** Предел текста одного сообщения Viber. */
+export const VIBER_MAX_TEXT_LENGTH = 7000;
 const VIBER_MAX_REQUEST_BYTES = 30 * 1024;
+/** Ширина клавиатуры Viber в колонках (ButtonsGroupColumns по умолчанию). */
+const VIBER_KEYBOARD_COLUMNS = 6;
 
 /**
  * Приводит версию Viber API к документированному целому числу.
@@ -27,6 +30,51 @@ const VIBER_MAX_REQUEST_BYTES = 30 * 1024;
 function normalizeApiVersion(value: unknown): number {
     const version = Number(value);
     return Number.isInteger(version) && version >= 1 ? version : VIBER_DEFAULT_API_VERSION;
+}
+
+/**
+ * Сколько колонок занимает кнопка клавиатуры Viber (по умолчанию 6 — вся строка).
+ * @param button Кнопка клавиатуры
+ * @returns Ширина кнопки от 1 до 6
+ */
+function getViberButtonColumns(button: unknown): number {
+    if (button === null || typeof button !== 'object') {
+        return VIBER_KEYBOARD_COLUMNS;
+    }
+    const raw = (button as { Columns?: unknown }).Columns;
+    const columns =
+        typeof raw === 'number' && Number.isFinite(raw) ? Math.floor(raw) : VIBER_KEYBOARD_COLUMNS;
+    return columns >= 1 ? Math.min(columns, VIBER_KEYBOARD_COLUMNS) : VIBER_KEYBOARD_COLUMNS;
+}
+
+/**
+ * Делит плоский список кнопок клавиатуры Viber на ряды по ширине `Columns`.
+ * @param buttons Кнопки из `keyboard.Buttons`
+ * @returns Ряды кнопок
+ */
+function splitViberKeyboardRows(buttons: readonly unknown[]): unknown[][] {
+    const rows: unknown[][] = [];
+    let row: unknown[] = [];
+    let used = 0;
+    for (const button of buttons) {
+        const columns = getViberButtonColumns(button);
+        if (used > 0 && used + columns > VIBER_KEYBOARD_COLUMNS) {
+            rows.push(row);
+            row = [];
+            used = 0;
+        }
+        row.push(button);
+        used += columns;
+        if (used >= VIBER_KEYBOARD_COLUMNS) {
+            rows.push(row);
+            row = [];
+            used = 0;
+        }
+    }
+    if (row.length > 0) {
+        rows.push(row);
+    }
+    return rows;
 }
 
 /**
@@ -136,6 +184,7 @@ export class ViberRequest {
      * @returns Результат выполнения метода или null при ошибке
      */
     public async call<T extends IViberApi>(method: string): Promise<T | null> {
+        this.#error = null;
         if (this.token) {
             if (method) {
                 this.#request.header = {
@@ -154,19 +203,8 @@ export class ViberRequest {
                 // Request._getOptions не делает JSON.stringify повторно.
                 // Для FormData сериализация бессмысленна — он отправляется как есть.
                 if (!(this.#request.post instanceof FormData)) {
-                    let serializedPost: string;
-                    try {
-                        serializedPost = JSON.stringify(post);
-                    } catch (e) {
-                        this.#error = e as Error;
-                        this.#log((e as Error).message);
-                        return null;
-                    }
-                    const requestBytes = Buffer.byteLength(serializedPost, 'utf8');
-                    if (requestBytes > VIBER_MAX_REQUEST_BYTES) {
-                        this.#appContext.logWarn(
-                            `ViberRequest.call(): размер запроса ${requestBytes} байт превышает лимит ${VIBER_MAX_REQUEST_BYTES} байт. Запрос не отправлен.`,
-                        );
+                    const serializedPost = this.#serializePost(post, method);
+                    if (serializedPost === null) {
                         return null;
                     }
                     this.#request.postInString = serializedPost;
@@ -187,6 +225,7 @@ export class ViberRequest {
                         this.#log(data.status_message);
                     }
                 } else {
+                    this.#error = sendData;
                     this.#log(sendData.err);
                 }
             }
@@ -312,7 +351,13 @@ export class ViberRequest {
                 this.apiVersion ??
                 this.#appContext.appConfig.tokens[T_VIBER]?.api_version,
         );
-        const bytes = Buffer.byteLength(JSON.stringify(body), 'utf8');
+        let bytes = this.#requestBytes(body);
+        if (bytes > VIBER_MAX_REQUEST_BYTES) {
+            const trimmed = this.#trimKeyboardForLimit(body, 'buildWelcomeMessage');
+            if (trimmed !== null) {
+                bytes = Buffer.byteLength(trimmed, 'utf8');
+            }
+        }
         if (bytes > VIBER_MAX_REQUEST_BYTES) {
             this.#appContext.logWarn(
                 `ViberRequest.buildWelcomeMessage(): размер сообщения ${bytes} байт превышает лимит ${VIBER_MAX_REQUEST_BYTES} байт. Приветствие не отправлено.`,
@@ -320,6 +365,126 @@ export class ViberRequest {
             return null;
         }
         return body;
+    }
+
+    /**
+     * Размер тела запроса в байтах UTF-8.
+     * @param post Тело запроса
+     * @returns Размер в байтах (`Infinity`, если тело не сериализуется)
+     */
+    #requestBytes(post: Record<string, unknown>): number {
+        try {
+            return Buffer.byteLength(JSON.stringify(post), 'utf8');
+        } catch {
+            return Number.POSITIVE_INFINITY;
+        }
+    }
+
+    /**
+     * Сериализует тело запроса и при необходимости урезает клавиатуру под лимит 30 КБ.
+     * @param post Тело запроса (может быть изменено урезанием клавиатуры)
+     * @param method Имя метода — для сообщения в логе
+     * @returns Сериализованное тело либо `null` при ошибке сериализации или превышении лимита
+     */
+    #serializePost(post: Record<string, unknown>, method: string): string | null {
+        let serializedPost: string;
+        try {
+            serializedPost = JSON.stringify(post);
+        } catch (e) {
+            this.#error = e as Error;
+            this.#log((e as Error).message);
+            return null;
+        }
+        let requestBytes = Buffer.byteLength(serializedPost, 'utf8');
+        if (requestBytes > VIBER_MAX_REQUEST_BYTES) {
+            const trimmed = this.#trimKeyboardForLimit(post, method);
+            if (trimmed !== null) {
+                serializedPost = trimmed;
+                requestBytes = Buffer.byteLength(serializedPost, 'utf8');
+            }
+        }
+        if (requestBytes > VIBER_MAX_REQUEST_BYTES) {
+            this.#appContext.logWarn(
+                `ViberRequest.call(): размер запроса ${requestBytes} байт превышает лимит ${VIBER_MAX_REQUEST_BYTES} байт. Запрос не отправлен.`,
+            );
+            return null;
+        }
+        return serializedPost;
+    }
+
+    /**
+     * Урезает клавиатуру, чтобы тело сообщения уложилось в лимит Viber 30 КБ:
+     * отбрасываются последние ряды целиком, с предупреждением и числами. Исходный
+     * объект клавиатуры не меняется. Вызывается только когда тело уже больше лимита.
+     * @param post Тело сообщения (мутируется)
+     * @param method Имя метода — для сообщения в логе
+     * @returns Сериализованное урезанное тело либо `null`, если без клавиатуры оно не помещается
+     */
+    #trimKeyboardForLimit(post: Record<string, unknown>, method: string): string | null {
+        const keyboard = post.keyboard;
+        if (!keyboard || typeof keyboard !== 'object' || Array.isArray(keyboard)) {
+            return null;
+        }
+        const keyboardRecord = keyboard as Record<string, unknown>;
+        const buttons = keyboardRecord.Buttons;
+        if (!Array.isArray(buttons) || buttons.length === 0) {
+            return null;
+        }
+        const rows = splitViberKeyboardRows(buttons);
+        const withoutKeyboard: Record<string, unknown> = { ...post };
+        delete withoutKeyboard.keyboard;
+        let baseSerialized: string;
+        try {
+            baseSerialized = JSON.stringify(withoutKeyboard);
+        } catch {
+            return null;
+        }
+        let bestSerialized = baseSerialized;
+        let bestBytes = Buffer.byteLength(baseSerialized, 'utf8');
+        if (bestBytes > VIBER_MAX_REQUEST_BYTES) {
+            return null;
+        }
+        // Полное тело уже больше лимита, поэтому ищем максимум среди 1..rows.length - 1.
+        let low = 1;
+        let high = rows.length - 1;
+        let best = 0;
+        while (low <= high) {
+            const mid = (low + high) >>> 1;
+            const candidate = {
+                ...post,
+                keyboard: { ...keyboardRecord, Buttons: rows.slice(0, mid).flat() },
+            };
+            let serialized: string;
+            try {
+                serialized = JSON.stringify(candidate);
+            } catch {
+                serialized = '';
+            }
+            const bytes = serialized
+                ? Buffer.byteLength(serialized, 'utf8')
+                : Number.POSITIVE_INFINITY;
+            if (bytes <= VIBER_MAX_REQUEST_BYTES) {
+                best = mid;
+                bestSerialized = serialized;
+                bestBytes = bytes;
+                low = mid + 1;
+            } else {
+                high = mid - 1;
+            }
+        }
+        if (best === 0) {
+            delete post.keyboard;
+        } else {
+            post.keyboard = { ...keyboardRecord, Buttons: rows.slice(0, best).flat() };
+        }
+        const keptButtons =
+            best === 0 ? 0 : rows.slice(0, best).reduce((sum, row) => sum + row.length, 0);
+        this.#appContext.logWarn(
+            `ViberRequest.${method}(): тело сообщения с клавиатурой превышает лимит ${VIBER_MAX_REQUEST_BYTES} байт — ` +
+                `отброшено рядов: ${rows.length - best} (кнопок: ${buttons.length - keptButtons}), ` +
+                `осталось рядов: ${best} (кнопок: ${keptButtons}), тело ${bestBytes} байт.`,
+        );
+        return bestSerialized;
     }
 
     /**
@@ -403,7 +568,11 @@ export class ViberRequest {
             ...(params ?? {}),
             min_api_version: Math.max(
                 7,
-                normalizeApiVersion(params?.min_api_version ?? this.apiVersion),
+                normalizeApiVersion(
+                    params?.min_api_version ??
+                        this.apiVersion ??
+                        this.#appContext.appConfig.tokens[T_VIBER]?.api_version,
+                ),
             ),
             receiver,
             sender: normalizedSender,

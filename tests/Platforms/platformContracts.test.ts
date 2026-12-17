@@ -230,12 +230,17 @@ describe('Контракты платформ', () => {
         const adapter = new ViberAdapter();
         adapter.init(context);
         const controller = new TestController(context);
+        controller.text = 'Ответ';
         const sendMessage = jest
             .spyOn(ViberRequest.prototype, 'sendMessage')
             .mockResolvedValue(null);
 
-        await adapter.setQueryData({ event: 'delivered', timestamp: Date.now() }, controller);
-        await adapter.getContent(controller);
+        expect(
+            await adapter.setQueryData({ event: 'delivered', timestamp: Date.now() }, controller),
+        ).toBe(true);
+        expect(controller.skipAutoReply).toBe(true);
+        expect(controller.platformOptions.sendInInit).toBe('ok');
+        expect(await adapter.getContent(controller)).toBe('ok');
 
         expect(sendMessage).not.toHaveBeenCalled();
     });
@@ -390,7 +395,9 @@ describe('Контракты платформ', () => {
         });
 
         it('не подтверждает повторно, если обработчик уже вызвал api.answerCallback()', async () => {
-            const { adapter, controller, answerCallback, messagesSend } = setup();
+            const { adapter, controller, answerCallback, messagesSend } = setup({
+                max_callback_edit_message: true,
+            });
             await adapter.setQueryData(callbackQuery, controller);
             controller.setApiFactory((ctrl) => adapter.createApi(ctrl));
             await controller.api?.answerCallback?.('Принято');
@@ -399,6 +406,7 @@ describe('Контракты платформ', () => {
             expect(answerCallback).toHaveBeenCalledTimes(1);
             expect(answerCallback).toHaveBeenCalledWith('callback-id', 'Принято', null, 42);
             expect(messagesSend).toHaveBeenCalledTimes(1);
+            expect(messagesSend).toHaveBeenCalledWith(42, 'Подтверждено', {}, 'user');
         });
     });
 
@@ -585,7 +593,7 @@ describe('Контракты платформ', () => {
 
         // Раньше в этом сценарии не отправлялось вообще ничего: общая с голосовой
         // платформой логика оставляла чат-платформы без ответа.
-        expect(sendMessage).toHaveBeenCalledWith(1, 'Привет  мир', expect.any(Object));
+        expect(sendMessage).toHaveBeenCalledWith(1, 'Привет мир', expect.any(Object));
     });
 
     it('не отправляет кнопки без подписи в VK и Viber', () => {

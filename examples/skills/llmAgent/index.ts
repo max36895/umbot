@@ -12,8 +12,8 @@ import { DemoAdapter } from '../streaming/DemoPlatform/DemoAdapter';
  * История + LLM-агент без сети: mock-провайдер отвечает детерминированно,
  * инструмент `weather` показывает tool-цикл, история хранится в памяти.
  *
- * Реальный провайдер (OpenAI-совместимый) и store — в `src/docs/llm.md` и
- * `src/docs/message-history.md`.
+ * Реальный провайдер (OpenAI-совместимый) и store — в `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/llm` и
+ * `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/message-history`.
  */
 const bot = new BotTest();
 bot.use(new DemoAdapter());

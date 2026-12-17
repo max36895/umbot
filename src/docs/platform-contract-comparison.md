@@ -91,15 +91,15 @@
 взгляда: если кнопка не появилась, проще сначала свериться с ней, чем искать ошибку в
 обработчике.
 
-| Платформа | Кнопок в ряду                          | Всего кнопок    | Прочие лимиты                                                             |
-| --------- | -------------------------------------- | --------------- | ------------------------------------------------------------------------- |
-| Telegram  | до 8                                   | 40              | `callback_data` ≤64 байт                                                  |
-| VK        | до 5, с location/VK Pay/VK Apps до 1   | 10              | label ≤40 символов, payload ≤255                                          |
-| MAX       | до 7, с link/open_app/geo/contact до 3 | 30              | URL ≤2048 символов                                                        |
-| Viber     | до 6, сетка 6×7                        | 6 (лимит umbot) | `rich_media` допускает сетку 6×7; ограничение действует на всю клавиатуру |
-| Алиса     | список                                 | 10              | payload ≤4096 байт, URL ≤1024 байт                                        |
-| Маруся    | список                                 | 10              | payload ≤4096 байт, URL ≤1024 байт                                        |
-| SmartApp  | список suggestions                     | 8               |                                                                           |
+| Платформа | Кнопок в ряду                          | Всего кнопок       | Прочие лимиты                                                 |
+| --------- | -------------------------------------- | ------------------ | ------------------------------------------------------------- |
+| Telegram  | до 8                                   | 40                 | `callback_data` ≤64 байт                                      |
+| VK        | до 5, с location/VK Pay/VK Apps до 1   | 10                 | label ≤40 символов, payload ≤255                              |
+| MAX       | до 7, с link/open_app/geo/contact до 3 | 210 (30 рядов × 7) | URL ≤2048 символов; без `row()` — ряд на кнопку (до 30)       |
+| Viber     | 6 колонок, сетка 6×24                  | 144 (6 × 24 ряда)  | `rich_media` 6×7 (карточка — до 7 рядов); тело запроса ≤30 КБ |
+| Алиса     | список                                 | 10                 | payload ≤4096 байт, URL ≤1024 байт                            |
+| Маруся    | список                                 | 10                 | payload ≤4096 байт, URL ≤1024 байт                            |
+| SmartApp  | список suggestions                     | 8                  |                                                               |
 
 Лимит действует на трёх уровнях: сколько кнопок помещается в ряд, сколько всего кнопок
 примет платформа и какой размер данных допустим у одной кнопки. Если превышен общий лимит,
@@ -109,8 +109,11 @@
 
 У VK кнопка location, VK Pay или VK Apps занимает ряд целиком, у MAX — link, open_app, geo и
 contact: в таком ряду помещается меньше кнопок. У Алисы и Маруси клавиатура — плоский список,
-рядов нет. Viber в umbot ограничен шестью кнопками на всю клавиатуру, хотя `rich_media`
-допускает сетку 6×7; это сознательное ограничение адаптера, а не лимит платформы.
+рядов нет. MAX ограничивает клавиатуру 30 рядами по 7 кнопок (3 для широких) — это лимит
+платформы; с `buttons.row()` помещается до 210 кнопок, а без `row()` каждая кнопка занимает
+отдельный ряд, поэтому до 30 кнопок. Viber даёт 6 колонок и до 24 рядов keyboard (до 144 кнопок),
+а `rich_media` (карточки) — сетку 6×7; превышение рядов отбрасывается с предупреждением и
+числами.
 
 Проверка живёт в адаптере, а не в компоненте `Buttons`: у каждой платформы свой предел, и
 общий код не должен угадывать платформу.
@@ -313,6 +316,13 @@ callback и ждёт HTTP 200: если ответить иначе, вебху�
 отправить `send_message` ещё не подписавшемуся пользователю нельзя. В проактивной рассылке
 эта ветка пропускается, и сообщение идёт обычным `send_message`.
 
+Клавиатура (`keyboard.Type: 'keyboard'`) по документации Viber — 6 колонок и до 24 рядов
+(`Columns` кнопки 1–6, `Rows` 1–2). Адаптер делит 6 колонок между кнопками ряда и отбрасывает
+ряды сверх 24 (с учётом `Rows`) с предупреждением; кнопки карточки `rich_media` ограничены
+7 рядами. Тело запроса ≤30 КБ: если клавиатура вместе с текстом превышает лимит,
+`ViberRequest` урезает последние ряды с предупреждением, чтобы сообщение с текстом всё равно
+ушло. Источник лимитов keyboard: [Keyboards](https://developers.viber.com/docs/tools/keyboards/).
+
 ## MAX
 
 MAX принимает токен только в заголовке `Authorization: <token>`: query-параметры платформа
@@ -326,14 +336,14 @@ MAX принимает токен только в заголовке `Authorizat
 2026-08-29. Проверка webhook-секрета сверена 2026-11-30 по
 [POST /subscriptions](https://dev.max.ru/docs-api/methods/POST/subscriptions/).
 
-| Действие                 | Официальный контракт                                                                                                                              | Что отправляет umbot                                                                                                                                                                                                                                                                                                                                                                                        | Статус |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
-| Ответ на webhook         | HTTP 200                                                                                                                                          | HTTP 200, тело `ok`; неизвестные `update_type` → `skipAutoReply`                                                                                                                                                                                                                                                                                                                                            | ✅     |
-| `POST /messages` ✅      | Тело `{text, attachments[]}`; адресат `user_id`/`chat_id` (query); ≤12 вложений (клавиатура считается вложением); клавиатура ≤30 рядов × 7 кнопок | `POST /messages?{user_id\|chat_id}={id}` body `{text ≤4000 (resize), attachments ≤12 (media + inline_keyboard)}`; кнопки `{type: message\|link\|callback\|request_contact\|request_geo_location\|open_app, text обязателен}` — ряды по `options._group`/`buttons.row()` (до 7 кнопок, 3 — при link/open_app/geo/contact), без группы — каждая в отдельном ряду; интервал ≥500 мс между сообщениями в диалог | ✅     |
-| `POST /answers` ✅       | Ответ на callback                                                                                                                                 | `POST /answers?callback_id={id}` body `{message}` при `max_callback_edit_message: true` / `api.answerCallback(text)` (заменяет сообщение с кнопкой); по умолчанию ответ — через `POST /messages` без `/answers`. Пустой ответ — `null` + warn без запроса; интервал на диалог                                                                                                                               | ✅     |
-| `POST /uploads` ✅       | Возвращает `token` (и `url`); token → вложение                                                                                                    | `POST /uploads?type=image\|video\|audio\|file` → POST multipart на полученный `url` → во вложение идёт `token` (или `url` для image); таймаут загрузки 30 с                                                                                                                                                                                                                                                 | ✅     |
-| `POST /subscriptions` ✅ | `{url, update_types, secret}`; HTTPS обязателен                                                                                                   | `{url (валидация: https, порт 443), update_types, secret}`; secret дополнительно валидируется `[A-Za-z0-9_-]{5,256}`                                                                                                                                                                                                                                                                                        | ✅     |
-| Webhook secret           | Заголовок `x-max-bot-api-secret` с secret из подписки                                                                                             | `isCorrectQuery`: plain `timingSafeEqual` с `webhookSecret`, opt-in                                                                                                                                                                                                                                                                                                                                         | 📄 ✅  |
+| Действие                 | Официальный контракт                                                                                                                              | Что отправляет umbot                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Статус |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| Ответ на webhook         | HTTP 200                                                                                                                                          | HTTP 200, тело `ok`; неизвестные `update_type` → `skipAutoReply`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | ✅     |
+| `POST /messages` ✅      | Тело `{text, attachments[]}`; адресат `user_id`/`chat_id` (query); ≤12 вложений (клавиатура считается вложением); клавиатура ≤30 рядов × 7 кнопок | `POST /messages?{user_id\|chat_id}={id}` body `{text ≤4000 (resize), attachments ≤12 (media + inline_keyboard)}`; кнопки `{type: message\|link\|callback\|request_contact\|request_geo_location\|open_app, text обязателен}` — ряды по `options._group`/`buttons.row()` (до 7 кнопок, 3 — при link/open_app/geo/contact), без группы — каждая в отдельном ряду; адаптер ограничивает 30 рядами после раскладки (с `row()` — до 210 кнопок, без `row()` — до 30) и отбрасывает лишние ряды с предупреждением; интервал ≥500 мс между сообщениями в диалог | ✅     |
+| `POST /answers` ✅       | Ответ на callback                                                                                                                                 | `POST /answers?callback_id={id}` body `{message}` при `max_callback_edit_message: true` / `api.answerCallback(text)` (заменяет сообщение с кнопкой); по умолчанию ответ — через `POST /messages` без `/answers`. Пустой ответ — `null` + warn без запроса; интервал на диалог                                                                                                                                                                                                                                                                            | ✅     |
+| `POST /uploads` ✅       | Возвращает `token` (и `url`); token → вложение                                                                                                    | `POST /uploads?type=image\|video\|audio\|file` → POST multipart на полученный `url` → во вложение идёт `token` (или `url` для image); таймаут загрузки 30 с                                                                                                                                                                                                                                                                                                                                                                                              | ✅     |
+| `POST /subscriptions` ✅ | `{url, update_types, secret}`; HTTPS обязателен                                                                                                   | `{url (валидация: https, порт 443), update_types, secret}`; secret дополнительно валидируется `[A-Za-z0-9_-]{5,256}`                                                                                                                                                                                                                                                                                                                                                                                                                                     | ✅     |
+| Webhook secret           | Заголовок `x-max-bot-api-secret` с secret из подписки                                                                                             | `isCorrectQuery`: plain `timingSafeEqual` с `webhookSecret`, opt-in                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | 📄 ✅  |
 
 Секрет вебхука и токен API — разные механизмы. `x-max-bot-api-secret` проверяет входящий
 вебхук, `Authorization` авторизует исходящие запросы. Секрет берётся из
@@ -419,8 +429,9 @@ Health-check `ping` распознаётся по пустой команде и
 | TTS                                 | `POST https://tts.api.cloud.yandex.net/speech/v1/tts:synthesize`, `{text, lang, voice, format, speed, emotion}` → аудио | 1:1 (`YandexSpeechKit`), oggopus, параметр `folderId` опционально                                   | 📄 ✅  |
 
 `skill_id` приходит из запроса Алисы, а вебхук Алисы не подписан: значение полностью
-контролирует отправитель. Поэтому адаптер экранирует его в компоненте URL — иначе `../`
-вывел бы запрос за пределы пути навыка. Тот же принцип действует для `userId` в SmartApp.
+контролирует отправитель. Поэтому недопустимый сегмент (`.`/`..`, разделители пути и query)
+отклоняется до запроса, а допустимое значение кодируется — иначе `../` вывел бы запрос за пределы
+пути навыка. Тот же принцип действует для `userId` в SmartApp.
 
 ## Маруся
 
@@ -481,17 +492,17 @@ API-методам Маруси ([dev.vk.com/ru/marusia/api](https://dev.vk.com/
 автоматической проверки: редирект на `developers.sber.ru`, поэтому факты взяты из
 зафиксированной документации 📄.
 
-| Поле ответа                                   | Официальный контракт                                             | Что отдаёт umbot                                                                                                  | Статус |
-| --------------------------------------------- | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------ |
-| `messageName`                                 | `ANSWER_TO_USER` (ответ), `CALL_RATING` (оценка)                 | 1:1 (`getContent` / `getRatingContext`)                                                                           | 📄 ✅  |
-| `sessionId`, `messageId`, `uuid`              | Эхо из запроса                                                   | Эхо из `platformOptions.session`                                                                                  | 📄 ✅  |
-| `payload.pronounceText` / `pronounceTextType` | `application/text` или `application/ssml`                        | `application/ssml` только при наличии реальных SSML-тегов (регулярка `<\/?[a-z][^>]*>`), иначе `application/text` | 📄 ✅  |
-| `payload.items[].bubble.text`                 | ≤250                                                             | `Text.resize(text, 250)`                                                                                          | 📄 ✅  |
-| `payload.items[].command`                     | `close_app` при завершении                                       | Добавляется при `controller.isEnd`                                                                                | 📄 ✅  |
-| `payload.suggestions.buttons`                 | Список кнопок с `actions` (server_action/text/deep_link)         | ≤8 кнопок; payload → `server_action{action_id, parameters}`, url → `deep_link`                                    | 📄 ✅  |
-| Карточка                                      | `list_card` (cells: image_cell_view/text_cell_view)              | 1:1 (`SmartApp/Card.ts`), только URL-изображения                                                                  | 📄 ✅  |
-| Хранилище данных                              | `GET/POST {storage_url}/{userId}` (SmartApp Code tools/api/data) | URL строится с `encodeURIComponent(userId)` — защита от path traversal (недоверенный `uuid.userId`)               | 📄 ✅  |
-| Ответ на webhook                              | HTTP 200                                                         | HTTP 200, JSON-ответ                                                                                              | 📄 ✅  |
+| Поле ответа                                   | Официальный контракт                                             | Что отдаёт umbot                                                                                                                                           | Статус |
+| --------------------------------------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| `messageName`                                 | `ANSWER_TO_USER` (ответ), `CALL_RATING` (оценка)                 | 1:1 (`getContent` / `getRatingContext`)                                                                                                                    | 📄 ✅  |
+| `sessionId`, `messageId`, `uuid`              | Эхо из запроса                                                   | Эхо из `platformOptions.session`                                                                                                                           | 📄 ✅  |
+| `payload.pronounceText` / `pronounceTextType` | `application/text` или `application/ssml`                        | `application/ssml` только при наличии реальных SSML-тегов (регулярка `<\/?[a-z][^>]*>`), иначе `application/text`                                          | 📄 ✅  |
+| `payload.items[].bubble.text`                 | ≤250                                                             | `Text.resize(text, 250)`                                                                                                                                   | 📄 ✅  |
+| `payload.items[].command`                     | `close_app` при завершении                                       | Добавляется при `controller.isEnd`                                                                                                                         | 📄 ✅  |
+| `payload.suggestions.buttons`                 | Список кнопок с `actions` (server_action/text/deep_link)         | ≤8 кнопок; payload → `server_action{action_id, parameters}`, url → `deep_link`                                                                             | 📄 ✅  |
+| Карточка                                      | `list_card` (cells: image_cell_view/text_cell_view)              | 1:1 (`SmartApp/Card.ts`), только URL-изображения                                                                                                           | 📄 ✅  |
+| Хранилище данных                              | `GET/POST {storage_url}/{userId}` (SmartApp Code tools/api/data) | URL строится из проверенного сегмента (`.`/`..`/разделители отклоняются) с `encodeURIComponent` — защита от path traversal для недоверенного `uuid.userId` | 📄 ✅  |
+| Ответ на webhook                              | HTTP 200                                                         | HTTP 200, JSON-ответ                                                                                                                                       | 📄 ✅  |
 
 `userId` в SmartApp приходит из запроса и не подписан платформой, поэтому в URL хранилища он
 экранируется как компонент пути. `pronounceTextType` переключается на SSML только при
@@ -554,17 +565,17 @@ function lastPhotoFileId(response: ITelegramPhotoResponse | null): string | null
 VK API. `VkRequest.call()` возвращает `data.data.response` (или целиком `data.data`, если
 `response` пуст), ошибка `error` → `null`. ✅
 
-| Запрос                                | Ответ платформы                                | Что читает umbot                                                                      | Статус |
-| ------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------- | ------ |
-| `photos.getMessagesUploadServer`      | `{response: {upload_url, ...}}`                | `server.upload_url` → URL загрузки                                                    | 📄 ✅  |
-| Upload фото (multipart на upload_url) | `{photo: "...", server: N, hash: "..."}`       | `upload.photo`, `upload.server`, `upload.hash` → `photos.saveMessagesPhoto`           | 📄 ✅  |
-| `photos.saveMessagesPhoto`            | `response: [{id, owner_id, ...}]` — **массив** | `photo[0].id`, `photo[0].owner_id` → токен `photo{owner_id}_{id}`                     | 📄 ✅  |
-| `docs.getMessagesUploadServer`        | `{response: {upload_url}}`                     | `server.upload_url`                                                                   | 📄 ✅  |
-| Upload документа                      | `{file: "..."}`                                | `upload.file` → `docs.save`                                                           | 📄 ✅  |
-| `docs.save`                           | `{response: {type, doc \| audio_message}}`     | `saved.doc ?? saved.audio_message ?? saved` → `owner_id`, `id` → `doc{owner_id}_{id}` | 📄 ✅  |
-| `users.get`                           | `response: [{id, first_name, last_name, ...}]` | `users[0]` → `first_name`/`last_name` → кэш имён VK                                   | ✅     |
-| `messages.send`                       | `response: <message_id: number>`               | Возвращается вызывающему; `null` (ошибка) → `bot.send()` возвращает `false`           | 📄 ✅  |
-| `messages.sendMessageEventAnswer`     | `response: true`                               | Возвращается вызывающему                                                              | 📄 ✅  |
+| Запрос                                | Ответ платформы                                                                                                        | Что читает umbot                                                                                                  | Статус |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------ |
+| `photos.getMessagesUploadServer`      | `{response: {upload_url, ...}}`                                                                                        | `server.upload_url` → URL загрузки                                                                                | 📄 ✅  |
+| Upload фото (multipart на upload_url) | legacy: `{photo, server, hash}`; `v2/bulk_upload`: поле `file1`, ответ `{files: {file1: {sha, secret}}, server, hash}` | `upload.photo` (для `files` собирается `sha_secret`), `upload.server`, `upload.hash` → `photos.saveMessagesPhoto` | 📄 ✅  |
+| `photos.saveMessagesPhoto`            | `response: [{id, owner_id, ...}]` — **массив**                                                                         | `photo[0].id`, `photo[0].owner_id` → токен `photo{owner_id}_{id}`                                                 | 📄 ✅  |
+| `docs.getMessagesUploadServer`        | `{response: {upload_url}}`                                                                                             | `server.upload_url`                                                                                               | 📄 ✅  |
+| Upload документа                      | `{file: "..."}`                                                                                                        | `upload.file` → `docs.save`                                                                                       | 📄 ✅  |
+| `docs.save`                           | `{response: {type, doc \| audio_message}}`                                                                             | `saved.doc ?? saved.audio_message ?? saved` → `owner_id`, `id` → `doc{owner_id}_{id}`                             | 📄 ✅  |
+| `users.get`                           | `response: [{id, first_name, last_name, ...}]`                                                                         | `users[0]` → `first_name`/`last_name` → кэш имён VK                                                               | ✅     |
+| `messages.send`                       | `response: <message_id: number>`                                                                                       | Возвращается вызывающему; `null` (ошибка) → `bot.send()` возвращает `false`                                       | 📄 ✅  |
+| `messages.sendMessageEventAnswer`     | `response: true`                                                                                                       | Возвращается вызывающему                                                                                          | 📄 ✅  |
 
 `photos.saveMessagesPhoto` возвращает массив, а не объект: без `[0]` токен не собрался бы.
 `docs.save` отвечает обёрткой конкретного типа — `{type, doc}` или `{type, audio_message}` — и
@@ -572,6 +583,8 @@ VK API. `VkRequest.call()` возвращает `data.data.response` (или ц�
 уровне. Поэтому адаптер берёт вложенный объект с fallback на саму обёртку.
 `IVkUploadFile` объявляет поля `photo`, `file`, `server` и `hash` опциональными: у фото и
 документа наборы полей не совпадают, и тип допускает оба ответа.
+Для `v2/bulk_upload` адаптер сам выбирает поле `file1` и нормализует `files.file1` в `photo`;
+ошибки VK 6/9 повторяются один раз с паузой, потому что платформа отклонила запрос.
 
 ### Ответы Viber
 
@@ -699,7 +712,6 @@ Telegram при старте polling один раз вызывает `getMe`: u
   описывает секрет свободнее.
 - Маруся: состояние ограничено 3584 байтами; точный документированный лимит сверить не
   удалось — значение консервативное.
-- Viber: клавиатура ограничена шестью кнопками, хотя `rich_media` допускает сетку 6×7.
 - `sendDocument`: общий предел 50 МБ один для всех платформ, хотя лимиты платформ
   различаются.
 

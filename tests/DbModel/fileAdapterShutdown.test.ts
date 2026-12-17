@@ -6,7 +6,7 @@
  * shutdown убивал процесс до её завершения — последние изменения терялись.
  * Также повторный close() после сброса кэша мог перезаписать файл пустым объектом.
  */
-import { writeFileSync, readFileSync } from 'fs';
+import { writeFileSync, readFileSync, utimesSync } from 'fs';
 import { join } from 'path';
 import { AppContext } from '../../src';
 import { FileAdapter } from '../../src/plugins';
@@ -273,8 +273,11 @@ describe('FileAdapter: детекция многопроцессного дос�
         const logWarn = jest.fn();
         appContext.logWarn = logWarn;
 
-        // Файл записан тестом ДО init(), но mtime в пределах grace-порога —
+        // mtime внутри grace-порога после init (startedAt + 1 с < 5 с):
         // это нормальный сценарий старта приложения, а не второй воркер.
+        const inGrace = Date.now() + 1000;
+        const filePath = join(dir, 'UsersData.json');
+        utimesSync(filePath, new Date(inGrace), new Date(inGrace));
         adapter.init(appContext);
 
         adapter.getFileData('UsersData');

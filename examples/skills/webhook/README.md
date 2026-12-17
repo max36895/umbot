@@ -11,7 +11,7 @@ AWS Lambda, Vercel и любого serverless-хостинга:
   подключите DB-адаптер (FileAdapter в serverless не переживёт холодный старт).
 
 Встроенный сервер (`bot.start`) показан в примере `game`; `webhookHandle` для Express —
-в `src/docs/deployment.md`.
+в `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment`.
 
 ## Как запустить
 
@@ -38,5 +38,5 @@ npm run webhook
 - ранний ack, batch и `splitDelivery` в `webhookEvent` не выполняются: после возврата
   serverless-процесс может быть заморожен.
 
-Контракт и пример функции — `src/docs/deployment.md`, раздел «Serverless»; сигнатура —
-`src/docs/api-reference.md`.
+Контракт и пример функции — `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment`, раздел «Serverless»; сигнатура —
+`https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference`.

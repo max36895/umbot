@@ -526,7 +526,7 @@ describe('Buttons test', () => {
         expect(warn).toHaveBeenCalledWith(expect.stringContaining('2048'));
     });
 
-    it('Max не формирует клавиатуру больше документированных 30 рядов', () => {
+    it('Max ограничивает клавиатуру 30 рядами: без row() это 30 кнопок', () => {
         const warn = jest.spyOn(appContext, 'logWarn').mockImplementation(() => {});
         const buttons = Array.from({ length: 31 }, (_, index) => ({
             title: `Кнопка ${index}`,
@@ -537,12 +537,12 @@ describe('Buttons test', () => {
         }));
 
         expect(MaxButton.buttonProcessing(buttons, appContext).buttons).toHaveLength(30);
-        expect(warn).toHaveBeenCalledWith(expect.stringContaining('30 рядов'));
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('при максимуме 30'));
     });
 
     // === Тесты на критические сценарии ===
 
-    it('Telegram не меняет callback_data при превышении 64 байт', () => {
+    it('Telegram отклоняет кнопку с callback_data длиннее 64 байт', () => {
         // Создаём payload, который при JSON.stringify превысит 64 байта
         const longPayload = {
             action: 'very_long_action_name_that_exceeds_the_limit_of_sixty_four_bytes',

@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { spawnSync } from 'child_process';
+import { AppContext } from '../../src';
 import {
     computeLogStats,
     generateEnv,
@@ -50,33 +51,118 @@ describe('CLI stats (computeLogStats)', () => {
         }
     });
 
-    it('возвращает базовые счётчики', () => {
-        fs.writeFileSync(
-            logFile,
-            `[2026-01-01]: Command 'start' matched for user 1
-[2026-01-01]: Command 'help' matched for user 2
-[2026-01-01]: ERROR something exploded
-[2026-01-01]: WARN slow request
-`,
-        );
-        const stats = computeLogStats(logFile);
-        expect(stats.total).toBe(4);
-        expect(stats.errors).toBe(1);
-        expect(stats.warnings).toBe(1);
-        expect(stats.topCommands).toEqual([
-            ['start', 1],
-            ['help', 1],
-        ]);
+    /** Пишет реальные файлы логов встроенного AppContext в tmpDir. */
+    async function writeLogs(
+        logFormat: 'text' | 'json',
+        write: (ctx: AppContext) => void,
+    ): Promise<void> {
+        const stderrSpy = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+        const ctx = new AppContext();
+        ctx.appMode = 'prod';
+        ctx.appConfig.error_log = tmpDir;
+        ctx.appConfig.logFormat = logFormat;
+        try {
+            write(ctx);
+            await ctx.close();
+        } finally {
+            stderrSpy.mockRestore();
+        }
+    }
+
+    it('текстовые логи AppContext: записи, ошибки и предупреждения с русским текстом', async () => {
+        await writeLogs('text', (ctx) => {
+            ctx.logError('Ошибка подключения к БД', { host: 'db-host' });
+            ctx.logWarn('Текст обрезан до лимита', { original: 'long' });
+        });
+
+        // Блок meta/trace с отступами — часть записи, а не отдельные строки.
+        expect(computeLogStats(path.join(tmpDir, 'error.log'))).toEqual({
+            total: 1,
+            errors: 1,
+            warnings: 0,
+            p50: null,
+            p95: null,
+            p99: null,
+        });
+        expect(computeLogStats(path.join(tmpDir, 'warn.log'))).toEqual({
+            total: 1,
+            errors: 0,
+            warnings: 1,
+            p50: null,
+            p95: null,
+            p99: null,
+        });
     });
 
-    it('вычисляет p50/p95/p99 из Duration строк', () => {
-        const lines = Array.from({ length: 100 }, (_, i) => `Duration: ${i + 1}ms`).join('\n');
-        fs.writeFileSync(logFile, lines);
+    it('время ответа из предупреждения переводится из секунд в миллисекунды', async () => {
+        await writeLogs('text', (ctx) => {
+            ctx.logWarn(
+                'AlisaAdapter:getContent(): Время ответа составило: 2.6 сек, рекомендуется проверить нагрузку на сервер.',
+            );
+        });
+
+        const stats = computeLogStats(path.join(tmpDir, 'warn.log'));
+        expect(stats.warnings).toBe(1);
+        expect(stats.p50).toBe(2600);
+        expect(stats.p95).toBe(2600);
+        expect(stats.p99).toBe(2600);
+    });
+
+    it('JSON-логи AppContext: уровень берётся из поля level, русские сообщения не теряются', async () => {
+        await writeLogs('json', (ctx) => {
+            ctx.logError('Ошибка сети');
+            ctx.logWarn('Время ответа составило: 1.5 сек.');
+            ctx.logWarn('Предупреждение о лимите');
+        });
+
+        expect(computeLogStats(path.join(tmpDir, 'error.log'))).toEqual({
+            total: 1,
+            errors: 1,
+            warnings: 0,
+            p50: null,
+            p95: null,
+            p99: null,
+        });
+        const warn = computeLogStats(path.join(tmpDir, 'warn.log'));
+        expect(warn.total).toBe(2);
+        expect(warn.errors).toBe(0);
+        expect(warn.warnings).toBe(2);
+        expect(warn.p50).toBe(1500);
+    });
+
+    it('русские маркеры уровня распознаются в произвольном текстовом логе', () => {
+        fs.writeFileSync(
+            logFile,
+            [
+                '2026-01-01T00:00:00.000Z Ошибка отправки сообщения',
+                '2026-01-01T00:00:00.000Z Предупреждение: медленный ответ',
+                '2026-01-01T00:00:00.000Z Обычная строка',
+            ].join('\n'),
+        );
+
         const stats = computeLogStats(logFile);
-        // Math.floor(100 * 0.5) = 50 — индекс массива [0..99], там 51
-        expect(stats.p50).toBe(51);
-        expect(stats.p95).toBe(96);
-        expect(stats.p99).toBe(100);
+        expect(stats.total).toBe(3);
+        expect(stats.errors).toBe(1);
+        expect(stats.warnings).toBe(1);
+    });
+
+    it('смешанный текстовый и JSON-лог не теряет следующую JSON-запись', () => {
+        fs.writeFileSync(
+            logFile,
+            [
+                '[2026-01-01T00:00:00.000Z]: Текстовая запись',
+                JSON.stringify({
+                    time: '2026-01-01T00:00:01.000Z',
+                    level: 'warn',
+                    msg: 'Время ответа составило: 2 сек.',
+                }),
+            ].join('\n'),
+        );
+
+        const stats = computeLogStats(logFile);
+        expect(stats.total).toBe(2);
+        expect(stats.warnings).toBe(1);
+        expect(stats.p50).toBe(2000);
     });
 
     it('кидает ошибку при отсутствии файла', () => {
@@ -88,7 +174,8 @@ describe('CLI stats (computeLogStats)', () => {
         const stats = computeLogStats(logFile);
         expect(stats.total).toBe(0);
         expect(stats.p50).toBeNull();
-        expect(stats.topCommands).toEqual([]);
+        expect(stats.errors).toBe(0);
+        expect(stats.warnings).toBe(0);
     });
 
     it('не перезаписывает .env без --force', () => {
@@ -140,6 +227,42 @@ describe('CLI stats (computeLogStats)', () => {
         fs.writeFileSync(envPath, 'TELEGRAM_TOKEN=real-token\n');
         await runMain(createArgs, ['node', 'umbot', 'create', 'env_template_bot', '--force']);
         expect(fs.readFileSync(envPath, 'utf8')).toBe('TELEGRAM_TOKEN=real-token\n');
+
+        logSpy.mockRestore();
+        warnSpy.mockRestore();
+    });
+
+    it('заполняет пустой TELEGRAM_TOKEN при повторном create с isEnv', async () => {
+        const projectDir = path.join(tmpDir, 'env-fill-bot');
+        const logSpy = jest.spyOn(console, 'log').mockImplementation();
+        const warnSpy = jest.spyOn(console, 'warn').mockImplementation();
+        const createArgs = {
+            command: 'create',
+            appName: 'env_fill_bot',
+            mode: 'prod',
+            hostname: '0.0.0.0',
+            port: 3000,
+            params: { path: projectDir },
+        };
+
+        await runMain(createArgs, ['node', 'umbot', 'create', 'env_fill_bot']);
+        const envPath = path.join(projectDir, '.env');
+        expect(fs.readFileSync(envPath, 'utf8')).toMatch(/^TELEGRAM_TOKEN=$/m);
+
+        await runMain(
+            {
+                ...createArgs,
+                params: {
+                    path: projectDir,
+                    isEnv: true,
+                    params: { telegram_token: 'SECRET-TG' },
+                },
+            },
+            ['node', 'umbot', 'create', 'env_fill_bot', '--force'],
+        );
+        const envContent = fs.readFileSync(envPath, 'utf8');
+        expect(envContent).toMatch(/^TELEGRAM_TOKEN=SECRET-TG$/m);
+        expect(envContent).not.toMatch(/^TELEGRAM_TOKEN=$/m);
 
         logSpy.mockRestore();
         warnSpy.mockRestore();
@@ -348,7 +471,7 @@ describe('CLI stats (computeLogStats)', () => {
         warnSpy.mockRestore();
     });
 
-    it('санитизирует имя env-переменной из ключа платформы config.tokens (инъекция переменной)', async () => {
+    it('пропускает неизвестный ключ платформы config.tokens (инъекция переменной)', async () => {
         const projectDir = path.join(tmpDir, 'tokens-envname-bot');
         const logSpy = jest.spyOn(console, 'log').mockImplementation();
         const warnSpy = jest.spyOn(console, 'warn').mockImplementation();
@@ -365,9 +488,8 @@ describe('CLI stats (computeLogStats)', () => {
                     isEnv: true,
                     params: { welcome_text: 'Привет!' },
                     config: {
-                        // Ключ с переводом строки пытается дописать произвольную
-                        // переменную в .env; allowlist-санитизация имени это
-                        // блокирует
+                        // Ключ с переводом строки пытается стать именем env-переменной;
+                        // allowlist платформ такие ключи не записывает.
                         tokens: { 'x\nEVIL_INJECTED=1': 'v' },
                     },
                 },
@@ -376,10 +498,9 @@ describe('CLI stats (computeLogStats)', () => {
         );
 
         const envContent = fs.readFileSync(path.join(projectDir, '.env'), 'utf8');
-        // Имя переменной санитизировано: перевод строки вырезан, EVIL_INJECTED
-        // не стало отдельной переменной
         expect(envContent).not.toMatch(/^EVIL_INJECTED=1$/m);
-        expect(envContent).toContain('X_EVIL_INJECTED_1=v');
+        expect(envContent).not.toContain('X_EVIL_INJECTED_1');
+        expect(warnSpy.mock.calls.flat().join(' ')).toContain('неизвестной платформы');
 
         logSpy.mockRestore();
         warnSpy.mockRestore();
@@ -472,7 +593,7 @@ describe('CLI stats (computeLogStats)', () => {
         );
 
         expect(fs.existsSync(path.join(outputDir, 'src', 'index.ts'))).toBe(true);
-        expect(process.exitCode).not.toBe(1);
+        expect(process.exitCode ?? 0).toBe(0);
         process.exitCode = originalExitCode;
         logSpy.mockRestore();
         warnSpy.mockRestore();
@@ -523,6 +644,19 @@ describe('CLI umbot.js: разбор аргументов', () => {
         expect(result.status).toBe(1);
         expect(result.stderr).toContain('Не указано имя проекта');
         expect(fs.existsSync(path.join(tmpDir, '__minimal'))).toBe(false);
+    });
+
+    it.each([
+        ['create без имени', ['create']],
+        ['from-flow без пути', ['create', 'from-flow']],
+        ['validate без пути', ['validate']],
+        ['stats без пути', ['stats']],
+    ])('usage-ошибка: %s — код 1', (_label, args) => {
+        const result = spawnSync(process.execPath, [cliPath, ...args], {
+            cwd: tmpDir,
+            encoding: 'utf8',
+        });
+        expect(result.status).toBe(1);
     });
 });
 

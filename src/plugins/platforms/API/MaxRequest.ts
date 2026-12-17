@@ -1,6 +1,9 @@
 import { IMaxSendMessage, IMaxParams, IMaxAppApi } from './interfaces';
 import { IMaxUploadFile, TMaxUploadFile } from './interfaces/IMaxAppApi';
 import { AppContext, Request, Text } from '../../../index';
+import type { IRequestSend } from '../../../api/interfaces/IRequest';
+import { platformErrorFromRequest } from '../../../api/request/PlatformError';
+import type { BotPlatformError } from '../../../core/utils/errors';
 import { T_MAX_APP } from '../Max/constants';
 import { getApiErrorLogMeta, getErrorMsg, getErrorToken } from './constants';
 
@@ -9,7 +12,8 @@ import { getApiErrorLogMeta, getErrorMsg, getErrorToken } from './constants';
  */
 const MAX_API_ENDPOINT = 'https://platform-api2.max.ru/';
 const MAX_MESSAGE_INTERVAL_MS = 500;
-const MAX_TEXT_LENGTH = 4000;
+/** Предел текста одного сообщения MAX. */
+export const MAX_TEXT_LENGTH = 4000;
 const MAX_ATTACHMENTS = 12;
 /**
  * Тайм-аут загрузки файла на временный upload-URL MAX.
@@ -123,6 +127,11 @@ function getMaxUploadToken(uploaded: Record<string, unknown>): string | undefine
 /**
  * Класс для взаимодействия с API Max.
  * Предоставляет методы для отправки сообщений, загрузки файлов.
+ *
+ * Экземпляр хранит состояние одного запроса (`Request` с телом, заголовками и
+ * последней ошибкой) и не рассчитан на параллельные вызовы: создавайте новый
+ * экземпляр на операцию (встроенные адаптеры так и делают).
+ *
  * @see https://dev.max.ru/docs-api
  *
  * @group API платформ
@@ -139,6 +148,12 @@ export class MaxRequest {
      *
      */
     #error: object | string | null;
+
+    /** Последний неуспешный ответ HTTP-клиента: из него собирается BotPlatformError. */
+    #lastFailure: IRequestSend<unknown> | null = null;
+
+    /** Метод последнего вызова — попадает в `action` типизированной ошибки. */
+    #lastMethod: string | null = null;
 
     /**
      * Токен доступа к Max API
@@ -234,6 +249,9 @@ export class MaxRequest {
         if (attachments.length) {
             message.attachments = attachments;
         }
+        if (params.link !== undefined && params.link.mid !== '') {
+            message.link = { type: params.link.type, mid: params.link.mid };
+        }
         return message.text || message.attachments ? message : null;
     }
 
@@ -258,6 +276,8 @@ export class MaxRequest {
         method: string,
         allowNotReady: boolean,
     ): Promise<T | null | typeof NOT_READY> {
+        this.#lastMethod = method;
+        this.#lastFailure = null;
         if (this.token) {
             this.#request.header = null;
             this.#setAccessToken(this.token);
@@ -269,11 +289,42 @@ export class MaxRequest {
                 return NOT_READY;
             }
             this.#error = data;
+            this.#lastFailure = data;
             this.#log(data.err);
         } else {
             this.#log(getErrorToken(T_MAX_APP, 'call'));
         }
         return null;
+    }
+
+    /**
+     * Типизированная ошибка последнего неуспешного вызова.
+     *
+     * `call()` возвращает `null`, поэтому `Retry-After` из ответа 429 иначе
+     * теряется. Адаптер передаёт ошибку ядру через `IPlatformOperationOutcome`,
+     * и `StreamingReply` учитывает паузу перед следующей правкой.
+     *
+     * Ошибка относится к последнему вызову этого экземпляра; для параллельных
+     * операций создавайте отдельный `MaxRequest`.
+     * @returns Ошибка платформы или `null`, если последний вызов успешен
+     *
+     * @example
+     * ```ts
+     * const error = api.getPlatformError();
+     * if (error?.kind === 'rate_limit') {
+     *     await delay(error.retryAfterMs ?? 1000);
+     * }
+     * ```
+     */
+    public getPlatformError(): BotPlatformError | null {
+        const failure = this.#lastFailure;
+        if (!failure || failure.status) {
+            return null;
+        }
+        return platformErrorFromRequest(failure, {
+            platform: T_MAX_APP,
+            ...(this.#lastMethod === null ? {} : { action: this.#lastMethod }),
+        });
     }
 
     /**
@@ -512,6 +563,9 @@ export class MaxRequest {
      */
     public async messagesDelete(mid: string): Promise<boolean> {
         this.#request.get = { message_id: mid };
+        // DELETE /messages не должен зависеть от того, что конструктор положил
+        // post={}: тело в запросе на удаление не передаётся.
+        this.#request.post = null;
         this.#request.customRequest = 'DELETE';
         try {
             const res = await this.#call<IMaxAppApi>('messages', false);

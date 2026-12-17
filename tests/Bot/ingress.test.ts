@@ -235,4 +235,14 @@ describe('ingress-хук адаптера', () => {
         expect(res.statusCode).toBe(413);
         expect(adapter.ingressCalls).toHaveLength(0);
     });
+
+    it('chunked-тело сверх лимита (без content-length) отвечает 413', async () => {
+        const adapter = new IngressTestAdapter();
+        const bot = createBot(adapter);
+        const res = createMockRes();
+        const huge = 'x'.repeat(2 * 1024 * 1024 + 1);
+        await bot.webhookHandle(createMockReq(huge, { headers: { 'x-test-ingress': '1' } }), res);
+        expect(res.statusCode).toBe(413);
+        expect(adapter.ingressCalls).toHaveLength(0);
+    });
 });

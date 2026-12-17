@@ -314,6 +314,10 @@ describe('SmartAppAdapter', () => {
             expect(payload.pronounceText).not.toContain('#bell#');
             expect(payload.pronounceText).toContain('Начало');
             expect(payload.pronounceText).toContain('конец');
+            const bubbleText = payload.items?.find((item) => item.bubble)?.bubble?.text ?? '';
+            expect(bubbleText).not.toContain('#bell#');
+            expect(bubbleText).toContain('Начало');
+            expect(bubbleText).toContain('конец');
         });
     });
 

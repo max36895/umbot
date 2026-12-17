@@ -1,21 +1,18 @@
 /**
- * Построение кнопок MAX: до 30 кнопок, 7 в ряду (3 для link/open_app/geo/contact),
+ * Построение кнопок MAX: до 30 рядов, 7 в ряду (3 для link/open_app/geo/contact),
  * текст обязателен, URL до 2048 символов. Без `buttons.row()` каждая кнопка идёт отдельным рядом.
  */
 import { AppContext, IButtonType } from '../../../index';
 
 import { IMaxButtonObject, IMaxButton } from './interfaces/IMaxPlatform';
-import {
-    getCorrectButtons,
-    IButtonRowItem,
-    layoutButtonRows,
-    serializePlatformPayload,
-} from '../Base/utils';
+import { IButtonRowItem, layoutButtonRows, serializePlatformPayload } from '../Base/utils';
 
 /** Кнопок в ряду клавиатуры MAX. */
 const MAX_BUTTONS_PER_ROW = 7;
 /** Кнопок в ряду, если в нём есть link / open_app / request_geo_location / request_contact. */
 const MAX_WIDE_BUTTONS_PER_ROW = 3;
+/** Платформенный лимит рядов клавиатуры MAX. */
+const MAX_KEYBOARD_ROWS = 30;
 const MAX_WIDE_BUTTON_TYPES = new Set([
     'link',
     'open_app',
@@ -73,12 +70,7 @@ export function buttonProcessing(
     appContext?: AppContext,
 ): IMaxButtonObject {
     const items: IButtonRowItem<IMaxButton>[] = [];
-    if (buttons.length > 30) {
-        appContext?.logWarn(
-            '[MAX] клавиатура превышает лимит 30 рядов. Лишние кнопки не будут отправлены.',
-        );
-    }
-    getCorrectButtons(buttons, 30, appContext).forEach((button) => {
+    buttons.forEach((button) => {
         // text — обязательное поле кнопки MAX. Без проверки в запрос уходило
         // {"type":"message","text":null}, и API отклонял всё сообщение целиком.
         const title = button.title;
@@ -138,7 +130,18 @@ export function buttonProcessing(
         items.push({ group: button.options?._group, item: object });
     });
 
-    return {
-        buttons: layoutButtonRows(items, getMaxRowLimit, 'MAX', appContext),
-    };
+    const rows = layoutButtonRows(items, getMaxRowLimit, 'MAX', appContext);
+    if (rows.length > MAX_KEYBOARD_ROWS) {
+        const keptRows = rows.slice(0, MAX_KEYBOARD_ROWS);
+        const totalButtons = rows.reduce((sum, row) => sum + row.length, 0);
+        const keptButtons = keptRows.reduce((sum, row) => sum + row.length, 0);
+        appContext?.logWarn(
+            `[MAX] Клавиатура превышает лимит платформы: рядов ${rows.length} при максимуме ` +
+                `${MAX_KEYBOARD_ROWS} (кнопок ${totalButtons}), отброшено рядов ` +
+                `${rows.length - MAX_KEYBOARD_ROWS} (кнопок ${totalButtons - keptButtons}). ` +
+                'Сгруппируйте кнопки через buttons.row() или разбейте меню на несколько сообщений.',
+        );
+        return { buttons: keptRows };
+    }
+    return { buttons: rows };
 }

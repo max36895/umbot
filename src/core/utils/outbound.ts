@@ -6,6 +6,7 @@ import type {
     IBroadcastResult,
     IMessageDestination,
     IMessageRef,
+    IPlatformOperationOutcome,
     ISendMessage,
     ISendToOptions,
 } from '../interfaces/IBot';
@@ -32,6 +33,16 @@ interface IOutboundStateSnapshot {
     sendFailed: boolean | undefined;
     emptyResponse: boolean | undefined;
     responseSent: boolean | undefined;
+}
+
+/**
+ * Внутренний признак результата проактивной отправки. Ссылка на сообщение
+ * возвращается отдельно: `failed` отличает отказ платформы от успешной
+ * доставки без ID сообщения — последняя даёт `null` как ref, но не ошибку.
+ */
+export interface ISendToOutcome {
+    /** Признак отказа: адаптера нет, получатель не задан или `send` вернул `false`. */
+    failed: boolean;
 }
 
 /**
@@ -81,6 +92,61 @@ function restoreOutboundState(controller: BotController, snapshot: IOutboundStat
         delete options.responseSent;
     } else {
         options.responseSent = snapshot.responseSent;
+    }
+}
+
+/** Прежние поля адресации replyTo в `platformOptions`. */
+interface IReplyToOptionsState {
+    readonly replyToMessageId: string | number | undefined;
+    readonly replyToMessageIdScope: 'platform' | 'conversation' | undefined;
+}
+
+/**
+ * Применяет цель `replyTo` к временным полям отправки и возвращает прежние.
+ * @param options Поля отправки контроллера
+ * @param replyTo Цель ответа или undefined
+ * @returns Прежние `replyToMessageId` и `replyToMessageIdScope`
+ */
+function applyReplyToOptions(
+    options: BotController['platformOptions'],
+    replyTo: IMessageRef | undefined,
+): IReplyToOptionsState {
+    const previous = {
+        replyToMessageId: options.replyToMessageId,
+        replyToMessageIdScope: options.replyToMessageIdScope,
+    };
+    if (replyTo === undefined) {
+        delete options.replyToMessageId;
+        delete options.replyToMessageIdScope;
+        return previous;
+    }
+    options.replyToMessageId = replyTo.messageId;
+    if (replyTo.messageIdScope === undefined) {
+        delete options.replyToMessageIdScope;
+    } else {
+        options.replyToMessageIdScope = replyTo.messageIdScope;
+    }
+    return previous;
+}
+
+/**
+ * Возвращает поля `replyTo` после отправки.
+ * @param options Поля отправки контроллера
+ * @param previous Прежние значения из {@link applyReplyToOptions}
+ */
+function restoreReplyToOptions(
+    options: BotController['platformOptions'],
+    previous: IReplyToOptionsState,
+): void {
+    if (previous.replyToMessageId === undefined) {
+        delete options.replyToMessageId;
+    } else {
+        options.replyToMessageId = previous.replyToMessageId;
+    }
+    if (previous.replyToMessageIdScope === undefined) {
+        delete options.replyToMessageIdScope;
+    } else {
+        options.replyToMessageIdScope = previous.replyToMessageIdScope;
     }
 }
 
@@ -318,9 +384,48 @@ export class OutboundSender {
         controllerOrText: BotController | string | ISendMessage,
         options: ISendToOptions = {},
     ): Promise<IMessageRef | null> {
+        return this.#sendTo(destinationOrController, controllerOrText, options);
+    }
+
+    /**
+     * То же, что {@link sendTo}, но заполняет `outcome.failed`: `StreamingReply`
+     * по нему отличает отказ платформы от успешной доставки без ID сообщения.
+     * @param destinationOrController Адрес или контроллер текущего запроса
+     * @param controllerOrText Текст, сообщение или контроллер
+     * @param outcome Результат отправки: `failed` — платформа отказала
+     * @param options `replyTo` — сообщение, на которое отвечаем
+     * @returns Ссылка на доставленное сообщение или `null`
+     */
+    async sendToWithOutcome(
+        destinationOrController: IMessageDestination | BotController,
+        controllerOrText: BotController | string | ISendMessage,
+        outcome: ISendToOutcome,
+        options: ISendToOptions = {},
+    ): Promise<IMessageRef | null> {
+        outcome.failed = false;
+        return this.#sendTo(destinationOrController, controllerOrText, options, outcome);
+    }
+
+    /**
+     * Общая реализация `sendTo`: при переданном `outcome` отмечает отказ платформы.
+     * @param destinationOrController Адрес или контроллер текущего запроса
+     * @param controllerOrText Текст, сообщение или контроллер
+     * @param options `replyTo` — сообщение, на которое отвечаем
+     * @param outcome Необязательный результат отправки
+     * @returns Ссылка на доставленное сообщение или `null`
+     */
+    async #sendTo(
+        destinationOrController: IMessageDestination | BotController,
+        controllerOrText: BotController | string | ISendMessage,
+        options: ISendToOptions,
+        outcome?: ISendToOutcome,
+    ): Promise<IMessageRef | null> {
         const destination = this.#destinationOf(destinationOrController);
         const adapter = this.#appContext.platforms?.[destination.platform];
         if (!adapter) {
+            if (outcome) {
+                outcome.failed = true;
+            }
             this.#reportFailure(
                 destination.platform,
                 destination.userId ?? destination.chatId,
@@ -334,6 +439,9 @@ export class OutboundSender {
         }
         const recipient = destination.userId ?? destination.chatId;
         if (recipient === undefined) {
+            if (outcome) {
+                outcome.failed = true;
+            }
             this.#reportFailure(
                 destination.platform,
                 undefined,
@@ -352,7 +460,7 @@ export class OutboundSender {
         const snapshot = snapshotOutboundState(controller);
         const previousChatId = platformOptions.chatId;
         const previousThreadId = platformOptions.threadId;
-        const previousReplyTo = platformOptions.replyToMessageId;
+        const previousReplyTo = applyReplyToOptions(platformOptions, options.replyTo);
         const previousControllerThreadId = controller.threadId;
         if (destination.chatId !== undefined) {
             platformOptions.chatId = destination.chatId;
@@ -368,11 +476,6 @@ export class OutboundSender {
             delete platformOptions.threadId;
             controller.threadId = null;
         }
-        if (options.replyTo !== undefined) {
-            platformOptions.replyToMessageId = options.replyTo.messageId;
-        } else {
-            delete platformOptions.replyToMessageId;
-        }
         delete platformOptions.sentMessageId;
         delete platformOptions.sentMessageRef;
         try {
@@ -387,7 +490,7 @@ export class OutboundSender {
                           : diagnostics.addressHost(destinationOrController),
                   )
                 : adapter.send(recipient, controller));
-            return this.#acceptSentReference(destination, controller, result);
+            return this.#acceptSentReference(destination, controller, result, outcome);
         } finally {
             Object.assign(controller, { threadId: previousControllerThreadId });
             restoreOutboundState(controller, snapshot);
@@ -401,21 +504,28 @@ export class OutboundSender {
             } else {
                 platformOptions.threadId = previousThreadId;
             }
-            if (previousReplyTo === undefined) {
-                delete platformOptions.replyToMessageId;
-            } else {
-                platformOptions.replyToMessageId = previousReplyTo;
-            }
+            restoreReplyToOptions(platformOptions, previousReplyTo);
         }
     }
 
-    /** Обрабатывает отказ отправки и проверяет наличие ссылки в ответе адаптера. */
+    /**
+     * Обрабатывает отказ отправки и проверяет наличие ссылки в ответе адаптера.
+     * @param destination Адрес отправки
+     * @param controller Контроллер отправленного сообщения
+     * @param result Результат адаптера
+     * @param outcome Необязательный результат: `failed` выставляется при отказе
+     * @returns Ссылка или `null`
+     */
     #acceptSentReference(
         destination: IMessageDestination,
         controller: BotController,
         result: unknown,
+        outcome?: ISendToOutcome,
     ): IMessageRef | null {
         if (result === false) {
+            if (outcome) {
+                outcome.failed = true;
+            }
             this.#appContext.logWarn(
                 `Bot.sendTo(): платформа "${destination.platform}" отклонила отправку ` +
                     `(адаптер выставил sendFailed).`,
@@ -452,11 +562,14 @@ export class OutboundSender {
      * платформа получает исключение, а не `null`: молчаливого успеха нет.
      * @param ref Ссылка на сообщение
      * @param controllerOrText Новый текст, сообщение или контроллер
+     * @param outcome Необязательный результат: адаптер пишет ошибку платформы
+     *   при отказе API (использует `StreamingReply` для паузы `retryAfterMs`)
      * @returns Ссылка на изменённое сообщение; `null`, если платформа не смогла
      */
     async editMessage(
         ref: IMessageRef,
         controllerOrText: BotController | string | ISendMessage,
+        outcome?: IPlatformOperationOutcome,
     ): Promise<IMessageRef | null> {
         const adapter = this.#appContext.platforms?.[ref.platform];
         if (!adapter || !adapter.editMessage) {
@@ -475,6 +588,9 @@ export class OutboundSender {
             throw error;
         }
         const controller = this.#buildMessage(controllerOrText);
+        if (outcome) {
+            outcome.error = null;
+        }
         const previousUserId = controller.userId;
         const previousChatId = controller.chatId;
         const previousThreadId = controller.threadId;
@@ -493,10 +609,10 @@ export class OutboundSender {
                 ? diagnostics.operation(
                       ref.platform,
                       ref.chatId ?? ref.userId,
-                      () => adapter.editMessage!(ref, controller),
+                      () => adapter.editMessage!(ref, controller, outcome),
                       diagnostics.host(controller),
                   )
-                : adapter.editMessage(ref, controller));
+                : adapter.editMessage(ref, controller, outcome));
             if (updated === null) {
                 this.#appContext.logWarn(
                     `Bot.editMessage(): платформа "${ref.platform}" не смогла изменить сообщение ` +

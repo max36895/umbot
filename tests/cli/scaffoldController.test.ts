@@ -22,6 +22,7 @@ import {
 } from '../../cli/controllers/ScaffoldController.js';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 import { expectProjectToTypeCheck } from '../helpers/typecheck';
+import { compileTsProject, loadTypeScriptApi } from '../helpers/tsApi';
 
 const PROJECT_ROOT = resolve(__dirname, '..', '..');
 
@@ -58,11 +59,19 @@ function buildProject(dir: string): void {
     );
     const tscBin = join(PROJECT_ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
     try {
-        execFileSync(process.execPath, [tscBin, '-p', configPath], {
-            encoding: 'utf8',
-            stdio: 'pipe',
-        });
+        const ts = loadTypeScriptApi();
+        if (ts) {
+            compileTsProject(ts, configPath, dir, (filePath) => readFileSync(filePath, 'utf8'));
+        } else {
+            execFileSync(process.execPath, [tscBin, '-p', configPath], {
+                encoding: 'utf8',
+                stdio: 'pipe',
+            });
+        }
     } catch (error) {
+        if (error instanceof Error && error.message.includes('не компилируется')) {
+            throw error;
+        }
         const execError = error as { stdout?: string; stderr?: string };
         throw new Error(
             `Каркас не компилируется:\n${execError.stdout ?? ''}${execError.stderr ?? ''}`,
@@ -395,6 +404,46 @@ describe('umbot add: файлы проекта', () => {
         } finally {
             logSpy.mockRestore();
             cwdSpy.mockRestore();
+        }
+    });
+});
+
+describe('umbot add: имена каркасов не дают дублей в сгенерированном коде', () => {
+    let dir: string;
+
+    beforeAll(() => {
+        dir = createTestDir('scaffold-names');
+        createProject(dir);
+        // Имена совпадают с импортами node:test/node:assert и хелперами теста middleware.
+        for (const name of ['test', 'assert', 'createBot', 'reply']) {
+            addScaffold('middleware', name, { cwd: dir });
+        }
+        // Имена совпадают с импортируемыми базовыми классами.
+        addScaffold('platform', 'base-platform', { cwd: dir });
+        addScaffold('db', 'base', { cwd: dir });
+    });
+
+    afterAll(async () => {
+        await removeTestDir(dir);
+    });
+
+    it('компилируется под tsconfig шаблона create', () => {
+        expectProjectToTypeCheck(dir);
+    });
+
+    it('сгенерированные тесты проходят', () => {
+        buildProject(dir);
+        for (const testFile of [
+            'dist/middleware/test.test.js',
+            'dist/middleware/assert.test.js',
+            'dist/middleware/createBot.test.js',
+            'dist/middleware/reply.test.js',
+            'dist/platforms/BasePlatformAdapter.test.js',
+            'dist/db/BaseDbAdapter.test.js',
+        ]) {
+            const output = runNodeTest(dir, testFile);
+            expect(output).toMatch(/^# pass [1-9]/m);
+            expect(output).toMatch(/^# fail 0$/m);
         }
     });
 });

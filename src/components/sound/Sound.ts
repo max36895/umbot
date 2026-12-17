@@ -128,13 +128,10 @@ export class Sound {
             },
             controller,
         );
-        if (res) {
-            let stringRes;
-            if (isPromise(res)) {
-                stringRes = await res;
-            } else {
-                stringRes = res;
-            }
+        // Асинхронный обработчик проверяем после await: Promise всегда truthy,
+        // а разрешиться он может в null/undefined/'' — тогда нужен исходный текст.
+        const stringRes = isPromise(res) ? await res : res;
+        if (stringRes) {
             if (typeof stringRes === 'string') {
                 return (
                     stringRes.includes('#') ? stringRes.replace(regReplace, ' ').trim() : stringRes

@@ -48,6 +48,11 @@ describe('i18n-docs: блоки', () => {
     it('переводит только блоки с кириллицей', () => {
         expect(needsTranslation('```ts\nbot.start();\n```')).toBe(false);
         expect(needsTranslation('Текст')).toBe(true);
+        // Якорь без текста — разметка, а не язык: переводить нечего.
+        expect(needsTranslation('<a id="рецепт-1-эхо"></a>')).toBe(false);
+        expect(needsTranslation('Текст <a id="anchor"></a>')).toBe(true);
+        // Кириллица в блоке кода по-прежнему делает блок переводимым.
+        expect(needsTranslation('```ts\n// <имя>\n```')).toBe(true);
     });
 
     it('строит якорь как typedoc', () => {

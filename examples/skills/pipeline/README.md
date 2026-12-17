@@ -49,5 +49,5 @@ npm run pipeline
 - `await bot.close()` в проде дожидается асинхронных хуков; в консольном демо процесс
   завершается по `exit`.
 
-Подробности — `src/docs/diagnostics.md`; хуки стадий — `src/docs/middleware.md`,
+Подробности — `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/diagnostics`; хуки стадий — `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware`,
 раздел «Хуки вокруг всего turn».

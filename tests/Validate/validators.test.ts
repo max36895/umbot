@@ -99,17 +99,28 @@ describe('validators: yesNo', () => {
         expect(parse('нет', fakeCtx)).toEqual({ value: false });
         expect(parse('может быть', fakeCtx)).toEqual({ error: 'Ответьте «да» или «нет»' });
     });
+
+    it('отрицание перед согласием не превращается в «да»', () => {
+        const { validate, parse } = validators.yesNo();
+        expect(validate('конечно не дам тебе')).toBe(true);
+        expect(parse('конечно не дам тебе', fakeCtx)).toEqual({ value: false });
+        expect(parse('конечно, не дам тебе', fakeCtx)).toEqual({ value: false });
+        expect(parse('не  согласен', fakeCtx)).toEqual({ value: false });
+        expect(parse('не согласен', fakeCtx)).toEqual({ value: false });
+        expect(parse('конечно да', fakeCtx)).toEqual({ value: true });
+    });
 });
 
 describe('validators: date', () => {
     it('полная дата с годом и ограничения past/future/min/max', () => {
+        const today = '2026-11-17';
         expect(validators.date().validate('25.03.1990')).toBe(true);
-        expect(validators.date({ past: true }).validate('25.03.1990')).toBe(true);
-        expect(validators.date({ past: true }).validate('25.03.2030')).toBe(
+        expect(validators.date({ past: true, today }).validate('25.03.1990')).toBe(true);
+        expect(validators.date({ past: true, today }).validate('25.03.2030')).toBe(
             'Дата должна быть в прошлом',
         );
-        expect(validators.date({ future: true }).validate('25.03.2030')).toBe(true);
-        expect(validators.date({ future: true }).validate('25.03.1990')).toBe(
+        expect(validators.date({ future: true, today }).validate('25.03.2030')).toBe(true);
+        expect(validators.date({ future: true, today }).validate('25.03.1990')).toBe(
             'Дата должна быть в будущем',
         );
         expect(
@@ -147,7 +158,9 @@ describe('validators: date', () => {
 
     describe('нативная ветка NLU (сегодня подменяется на фиксированное)', () => {
         beforeEach(() => {
-            jest.useFakeTimers().setSystemTime(new Date('2026-11-17T12:00:00Z'));
+            // Локальный полдень, а не UTC: localDate() читает локальные
+            // getMonth()/getDate() и в UTC+12+ перескочил бы на 18-е число.
+            jest.useFakeTimers().setSystemTime(new Date(2026, 10, 17, 12, 0, 0));
         });
 
         afterEach(() => {

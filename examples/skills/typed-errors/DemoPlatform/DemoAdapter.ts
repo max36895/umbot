@@ -49,7 +49,7 @@ export class DemoAdapter extends BasePlatformAdapter<IDemoQuery> {
         controller.requestObject = query;
         controller.userId = query.userId;
         controller.chatId = query.chatId;
-        controller.userCommand = query.text;
+        controller.userCommand = query.text.toLowerCase();
         controller.originalUserCommand = query.text;
         controller.messageId = query.messageCount;
         controller.eventType = 'message';
@@ -103,9 +103,5 @@ export class DemoAdapter extends BasePlatformAdapter<IDemoQuery> {
     getSentMessageId(result: unknown): string | number | null {
         const id = (result as { message_id?: number } | null)?.message_id;
         return typeof id === 'number' ? id : null;
-    }
-
-    static isVoice(): boolean {
-        return false;
     }
 }

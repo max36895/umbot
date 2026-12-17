@@ -39,17 +39,6 @@ function makeBot(): { bot: Bot; messageTimes: number[] } {
     return { bot, messageTimes };
 }
 
-/** Запускает send и прокручивает часы до его завершения (fake timers активны). */
-async function sendWithTime(
-    bot: Bot,
-    userId: number,
-    content: Parameters<Bot['send']>[1],
-): Promise<void> {
-    const pending = bot.send(userId, content, T_MAX_APP);
-    await jest.advanceTimersByTimeAsync(1000);
-    await pending;
-}
-
 describe('Лимит отправки MAX учитывает загрузку медиа', () => {
     beforeEach(() => {
         jest.useFakeTimers();
@@ -62,9 +51,18 @@ describe('Лимит отправки MAX учитывает загрузку м
 
     it('карточка с незакэшированной картинкой занимает дополнительный слот', async () => {
         const { bot, messageTimes } = makeBot();
-        jest.spyOn(MaxRequest.prototype, 'upload').mockResolvedValue({
-            url: 'https://upload.example',
-            token: 'img-token',
+        let markUploaded!: () => void;
+        const uploadCalled = new Promise<void>((resolve) => {
+            markUploaded = resolve;
+        });
+        jest.spyOn(MaxRequest.prototype, 'upload').mockImplementation(async () => {
+            // Слот уже зарезервирован (consumeUploadRate вызывается до upload);
+            // даём тесту дождаться этого момента до запуска второй отправки.
+            markUploaded();
+            return {
+                url: 'https://upload.example',
+                token: 'img-token',
+            };
         });
 
         const withCard = new BaseBotController(bot.getAppContext());
@@ -73,11 +71,16 @@ describe('Лимит отправки MAX учитывает загрузку м
         const plain = new BaseBotController(bot.getAppContext());
         plain.text = 'Просто текст';
 
-        await sendWithTime(bot, 1, withCard);
-        await sendWithTime(bot, 3, plain);
+        // Важно: вторая отправка планируется на тех же часах, без advance между
+        // ними — иначе пауза лимита растворяется в искусственном +1000 мс.
+        const first = bot.send(11, withCard, T_MAX_APP);
+        await uploadCalled;
+        const second = bot.send(13, plain, T_MAX_APP);
+        await jest.advanceTimersByTimeAsync(250);
+        await Promise.all([first, second]);
 
         expect(messageTimes).toHaveLength(2);
-        // Слоты: сама отправка (100 мс) + 1 слот загрузки = 200 мс на управляемых часах.
+        // Слоты: сама отправка (100 мс) + 1 слот загрузки = 200 мс.
         expect((messageTimes[1] as number) - (messageTimes[0] as number)).toBeGreaterThanOrEqual(
             180,
         );
@@ -90,20 +93,23 @@ describe('Лимит отправки MAX учитывает загрузку м
             token: 'audio-token',
         });
 
-        await sendWithTime(bot, 1, 'первая');
         const ctx = new BaseBotController(bot.getAppContext());
-        ctx.userId = 2;
+        ctx.userId = 21;
         const soundInfo: ISoundInfo = {
             usedStandardSound: false,
             text: '',
             sounds: [{ key: '#sound1#', sounds: ['/a.mp3'] }],
         };
         await MaxSound.soundProcessing(soundInfo, ctx);
-        await sendWithTime(bot, 3, 'вторая');
 
-        expect(messageTimes).toHaveLength(2);
-        expect((messageTimes[1] as number) - (messageTimes[0] as number)).toBeGreaterThanOrEqual(
-            180,
-        );
+        // Загрузка зарезервировала слот до старта отправки: первое сообщение
+        // обязано подождать 100 мс лимита, а не уйти сразу.
+        const startedAt = Date.now();
+        const pending = bot.send(23, 'первая', T_MAX_APP);
+        await jest.advanceTimersByTimeAsync(250);
+        await pending;
+
+        expect(messageTimes).toHaveLength(1);
+        expect((messageTimes[0] as number) - startedAt).toBeGreaterThanOrEqual(90);
     });
 });

@@ -1,11 +1,13 @@
-import { BaseBotController, Bot, IImageType } from '../../src';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { BaseBotController, Bot } from '../../src';
+import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 import {
     MaxAdapter,
     TelegramAdapter,
     VkAdapter,
     MarusiaAdapter,
     T_MAX_APP,
-    T_MARUSIA,
     MaxRequest,
 } from '../../src/plugins';
 
@@ -85,12 +87,13 @@ describe('Изоляция последовательных отправок', (
 
     it('голосовая платформа не выдаёт ссылку на сообщение по номеру реплики', async () => {
         const { bot } = setup(null);
-        bot.use(new MarusiaAdapter());
+        const adapter = new MarusiaAdapter();
+        bot.use(adapter);
         const controller = new BaseBotController(bot.getAppContext());
-        controller.appType = T_MARUSIA;
-        controller.userId = 'actor';
-        controller.messageId = 1;
+        const query = adapter.getQueryExample('привет', 'actor', 1, {});
         try {
+            expect(await adapter.setQueryData(query as never, controller)).toBe(true);
+            expect(controller.messageId).toBe(1);
             expect(controller.messageRef).toBeNull();
         } finally {
             await bot.close();
@@ -98,7 +101,7 @@ describe('Изоляция последовательных отправок', (
     });
 
     it('editMessage восстанавливает адрес входящего контроллера', async () => {
-        const { bot } = setup({ ok: true, result: { message_id: 7 } });
+        const { bot, calls } = setup({ ok: true, result: { message_id: 7 } });
         bot.use(new TelegramAdapter('fake'));
         const controller = new BaseBotController(bot.getAppContext());
         controller.userId = 42;
@@ -110,6 +113,11 @@ describe('Изоляция последовательных отправок', (
                 { platform: 'telegram', userId: 99, chatId: -200, messageId: 7 },
                 controller,
             );
+            // Правка реально ушла на адрес из ref, а контроллер вернул свой адрес.
+            expect(calls).toHaveLength(1);
+            expect(calls[0]?.url).toContain('editMessageText');
+            expect(calls[0]?.params.chat_id).toBe('-200');
+            expect(calls[0]?.params.message_id).toBe('7');
             expect([controller.userId, controller.chatId, controller.threadId]).toEqual([
                 42, -100, 5,
             ]);
@@ -207,7 +215,9 @@ describe('VK: пространство ID сообщения', () => {
                 expect(calls[0]?.params[scope === 'conversation' ? 'cmids' : 'message_ids']).toBe(
                     '7',
                 );
-                expect(calls[0]?.params).not.toHaveProperty('message_id');
+                expect(calls[0]?.params).not.toHaveProperty(
+                    scope === 'conversation' ? 'message_ids' : 'cmids',
+                );
             } finally {
                 await bot.close();
             }
@@ -229,14 +239,15 @@ describe('VK: пространство ID сообщения', () => {
 
 describe('MAX: явный результат операции', () => {
     it('ошибка подготовки нового изображения не удаляет прежние вложения', async () => {
+        const dir = createTestDir('lifecycle-max');
+        const imagePath = join(dir, 'failed-image.png');
+        writeFileSync(imagePath, Buffer.from([0xff, 0xd8, 0xff]));
         const { bot, calls } = setup({ success: true });
         bot.use(new MaxAdapter('fake'));
+        const upload = jest.spyOn(MaxRequest.prototype, 'upload').mockResolvedValue(null);
         const controller = new BaseBotController(bot.getAppContext());
         controller.text = 'Новый текст';
-        // imageDir без остальных полей намеренно: проверяется сбой подготовки.
-        controller.card.images.push({ imageDir: '/failed-image.png' } as unknown as IImageType);
-        // getCards — generic-метод: spy выводит never, приводим значение мока.
-        jest.spyOn(controller.card, 'getCards').mockResolvedValue([] as unknown as never);
+        controller.card.addImage(imagePath, 'Фото');
         try {
             expect(
                 await bot.editMessage(
@@ -244,9 +255,13 @@ describe('MAX: явный результат операции', () => {
                     controller,
                 ),
             ).toBeNull();
+            // Подготовка карточки реально пыталась загрузить картинку и упала.
+            expect(upload).toHaveBeenCalledTimes(1);
+            // PUT /messages не отправлялся: старые вложения на сервере не тронуты.
             expect(calls).toHaveLength(0);
         } finally {
             await bot.close();
+            await removeTestDir(dir);
         }
     });
 

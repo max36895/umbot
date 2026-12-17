@@ -3,7 +3,6 @@ import { join } from 'node:path';
 import { AppContext, Bot, BotController } from '../../src';
 import {
     AlisaAdapter,
-    BasePlatformAdapter,
     MarusiaAdapter,
     MaxAdapter,
     SmartAppAdapter,
@@ -134,9 +133,9 @@ describe('Очередь запросов одного пользователя'
     });
 
     it('срок ответа есть только у голосовых платформ', () => {
-        expect(new AlisaAdapter().getResponseTimeout()).toBe(2900);
-        expect(new SmartAppAdapter().getResponseTimeout()).toBe(2900);
-        expect(new MarusiaAdapter().getResponseTimeout()).toBe(2900);
+        expect(new AlisaAdapter().getResponseTimeout()).toBe(3900);
+        expect(new SmartAppAdapter().getResponseTimeout()).toBe(3900);
+        expect(new MarusiaAdapter().getResponseTimeout()).toBe(3900);
         expect(new TelegramAdapter().getResponseTimeout()).toBeNull();
     });
 
@@ -420,7 +419,6 @@ describe('isSignatureSupported', () => {
             }
         }
         expect(new BodySecretAdapter().isSignatureSupported()).toBe(true);
-        expect(BasePlatformAdapter.prototype.isSignatureSupported).toBeDefined();
     });
 });
 

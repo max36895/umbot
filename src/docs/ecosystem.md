@@ -30,7 +30,7 @@
 | `sendDocument`                                                               | Исходящие документы и файлы без платформенных веток                                                             | `umbot/plugins`    | [GUIDE](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE)                                                  |
 | `getAttachments`, `downloadAttachmentFile`                                   | Нормализованные входящие вложения с ленивой загрузкой                                                           | `umbot/plugins`    | [GUIDE](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE)                                                  |
 | `createMessageHistory`, `MemoryMessageHistoryStore`, `DbMessageHistoryStore` | История сообщений: запись, пагинация, retention, память/БД/свой store                                           | `umbot/extPlugins` | [История сообщений](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/message-history)                            |
-| `createLlmConnector`, `LlmError`                                             | LLM-агент: история, tools, бюджет, отмена, повторы                                                              | `umbot/extPlugins` | [LLM-коннектор](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/llm)                                            |
+| `createLlmConnector`, `LlmError`                                             | LLM-агент: история, tools, гейт до вызова, allowlist инструментов, бюджет, отмена, повторы                      | `umbot/extPlugins` | [LLM-коннектор](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/llm)                                            |
 | API-клиенты: `TelegramRequest`, `VkRequest`, `MaxRequest`, `ViberRequest`    | Прямые вызовы API платформ, включая `call(method)`                                                              | `umbot/plugins`    | [Контракт адаптера](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter)                    |
 | Middleware                                                                   | `rateLimiter`, `authGuard`, `permissionGuard`, `commandPermissionGuard`, `requestId`, `maintenance`, `ipFilter` | `umbot/middleware` | [Middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware)                                        |
 | Conformance kit                                                              | Проверка внешнего платформенного адаптера без сети и патчей ядра                                                | `umbot/test`       | [Conformance kit](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing#conformance-kit-внешнего-адаптера-32) |
@@ -51,19 +51,17 @@
 | [umbot-ydb-adapter](https://github.com/max36895/umbot-ydb-adapter)       | YDB (Yandex Database): хранилище для навыков и ботов в Yandex Cloud Functions | `1.0.1` | `^3.1.4` | не применим (БД) | 26.11.2026 |
 | [umbot-redis-adapter](https://github.com/max36895/umbot-redis-adapter)   | Redis: общее состояние, токены медиа и TTL для нескольких экземпляров         | `1.0.0` | `^3.2.0` | не применим (БД) | 11.12.2026 |
 | [umbot-wechat-adapter](https://github.com/max36895/umbot-wechat-adapter) | WeChat Official Account (Weixin)                                              | `1.1.0` | `^3.1.0` | не заявлен       | 26.11.2026 |
-| [umbot-slack-adapter](https://github.com/max36895/umbot-slack-adapter)   | Slack — адаптер платформы (публикуется вместе с umbot 3.2.0)                  | `0.3.0` | `^3.2.0` | не заявлено      | 26.11.2026 |
+| [umbot-slack-adapter](https://github.com/max36895/umbot-slack-adapter)   | Slack — адаптер платформы (отдельный пакет)                                   | `0.3.0` | `^3.2.0` | не заявлено      | 26.11.2026 |
 
-Версия и диапазон `umbot` сверяются с npm при каждом обновлении строки. У Slack указана текущая
-версия пакета `0.3.0`: в npm он появится вместе с umbot 3.2.0. `umbot-redis-adapter` — новый пакет: код и документация
-готовы, публикация в npm ожидается вместе с umbot 3.2.0. «Не заявлен» в колонке conformance означает, что пакет не
-публиковал отчёт `runAdapterConformance`; для новых платформенных пакетов прогон обязателен (см. ниже).
-
-Вместе с umbot 3.2.0 публикуются `umbot-slack-adapter` и `umbot-redis-adapter` (строки в таблице), а также пакеты координации:
+Версия и диапазон `umbot` в таблице указаны по текущим `package.json` репозиториев пакетов. Пакеты
+`umbot-slack-adapter` (`0.3.0`) и `umbot-redis-adapter` (`1.0.0`), а также пакеты координации
 [`umbot-redis-coordination`](https://github.com/max36895/umbot-redis-coordination) — реализации `IDeliveryDedup`
 и `ITurnQueue` на Redis и [`umbot-db-coordination`](https://github.com/max36895/umbot-db-coordination) — те же
-контракты на PostgreSQL, MySQL/MariaDB и SQLite через Knex. Строки координации появятся в таблице после первой
-публикации в npm; conformance для координации — `runCoordinationConformance` в Redis-пакете (набор не зависит
-от Redis).
+контракты на PostgreSQL, MySQL/MariaDB и SQLite через Knex — лежат в отдельных репозиториях и публикуются в npm
+отдельно от `umbot`. Перед установкой проверяйте наличие и версию пакета в npm (`npm view <пакет> version`).
+«Не заявлен» в колонке conformance означает, что пакет не публиковал отчёт `runAdapterConformance`; для новых
+платформенных пакетов прогон обязателен (см. ниже). Conformance для координации — `runCoordinationConformance`
+в Redis-пакете (набор не зависит от Redis).
 
 ## Сторонние пакеты
 
@@ -87,14 +85,15 @@
 ### Совместимость с umbot
 
 - В `peerDependencies` указывается диапазон от минимальной версии umbot, на которой пакет реально проверен:
-  `"umbot": "^3.1.0"` (совместимо со всеми `3.x`). Завышать диапазон «на всякий случай» не нужно —
+  например, `"umbot": "^3.1.0"` покрывает 3.1+ (но не 3.0.x); если пакет проверен только на 3.2,
+  укажите `^3.2.0`. Завышать диапазон «на всякий случай» не нужно —
   это скрывает непроверенные версии.
 - Используйте только публичные точки входа: `umbot`, `umbot/plugins`, `umbot/extPlugins`, `umbot/middleware`,
   `umbot/test`, `umbot/utils`, `umbot/validate`, `umbot/preload`, `umbot/build`. Импорты из `dist/` и внутренних папок
   не гарантируются.
-- Публичный API umbot следует semver: в пределах `3.x` методы, классы и точки входа не удаляются и не меняют
-  сигнатуры. Поведенческие изменения, которые требуют правки кода расширения, перечисляются в блоке «Миграция»
-  CHANGELOG соответствующего релиза.
+- Публичный API umbot следует semver: В пределах `3.x` методы, классы и точки входа не удаляются.
+  Изменения, которые требуют правки кода расширения (включая типы), перечисляются в блоке «Миграция»
+  CHANGELOG соответствующего релиза — проверяйте его перед обновлением.
 - Свой пакет версионируйте по semver: ломающее изменение поведения — мажорная версия пакета.
 
 ### Бейдж совместимости

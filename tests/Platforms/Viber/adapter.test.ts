@@ -140,6 +140,32 @@ describe('ViberAdapter', () => {
         });
     });
 
+    describe('getDeliveryId', () => {
+        it('не падает на нестроковых message_token и timestamp', () => {
+            expect(
+                adapter.getDeliveryId({
+                    event: 'message',
+                    message_token: { toString: null },
+                    timestamp: 1,
+                } as never),
+            ).toBeNull();
+            expect(
+                adapter.getDeliveryId({
+                    event: 'message',
+                    message_token: 'token-1',
+                    timestamp: { toString: null },
+                } as never),
+            ).toBe('message:token-1:');
+            expect(
+                adapter.getDeliveryId({
+                    event: 'message',
+                    message_token: 'token-1',
+                    timestamp: 10,
+                } as never),
+            ).toBe('message:token-1:10');
+        });
+    });
+
     // =============================================
     // isPlatformOnQuery
     // =============================================
@@ -263,16 +289,22 @@ describe('ViberAdapter', () => {
         it('подтверждает получение delivered без бизнес-логики', async () => {
             const result = await adapter.setQueryData(makeDelivered(), controller);
             expect(result).toBe(true);
+            expect(controller.skipAutoReply).toBe(true);
+            expect(controller.platformOptions.sendInInit).toBe('ok');
         });
 
         it('подтверждает получение seen без бизнес-логики', async () => {
             const result = await adapter.setQueryData(makeSeen(), controller);
             expect(result).toBe(true);
+            expect(controller.skipAutoReply).toBe(true);
+            expect(controller.platformOptions.sendInInit).toBe('ok');
         });
 
         it('подтверждает получение failed без бизнес-логики', async () => {
             const result = await adapter.setQueryData(makeFailed(), controller);
             expect(result).toBe(true);
+            expect(controller.skipAutoReply).toBe(true);
+            expect(controller.platformOptions.sendInInit).toBe('ok');
         });
 
         it('возвращает false при пустом query', async () => {

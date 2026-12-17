@@ -2,7 +2,14 @@
  * Bot.streaming() и Bot.typing(): обновляемый ответ с правками по темпу,
  * buffered fallback на платформе без editMessage, отмена и отказ API правки.
  */
-import { BaseBotController, Bot, BotController, IPlatformAdapter } from '../../src';
+import {
+    BaseBotController,
+    Bot,
+    BotController,
+    BotPlatformError,
+    IPlatformAdapter,
+    IPlatformOperationOutcome,
+} from '../../src';
 import { AlisaAdapter, MarusiaAdapter, SmartAppAdapter } from '../../src/plugins';
 
 /** Минимальный вид контроллера, который читают send/edit заглушки. */
@@ -40,7 +47,8 @@ function makeAdapter(options: {
     name: string;
     canEdit?: boolean;
     canTyping?: boolean;
-    editResult?: () => IMessageAdapterLike | null;
+    textLimit?: number;
+    editResult?: (outcome?: IPlatformOperationOutcome) => IMessageAdapterLike | null;
     sendResult?: () => boolean;
 }): TStreamingTestAdapter {
     const adapter: TStreamingTestAdapter = {
@@ -84,10 +92,15 @@ function makeAdapter(options: {
         (adapter as unknown as { editMessage: unknown }).editMessage = async (
             ref: IMessageAdapterLike,
             controller: BotControllerLike,
+            outcome?: IPlatformOperationOutcome,
         ): Promise<IMessageAdapterLike | null> => {
             adapter.edits.push(controller.text);
-            return options.editResult ? options.editResult() : ref;
+            return options.editResult ? options.editResult(outcome) : ref;
         };
+    }
+    if (options.textLimit !== undefined) {
+        (adapter as unknown as { getMessageTextLimit: unknown }).getMessageTextLimit = (): number =>
+            options.textLimit!;
     }
     if (options.canTyping) {
         (adapter as unknown as { sendTyping: unknown }).sendTyping = async (controller: {
@@ -214,10 +227,11 @@ describe('Bot.streaming: платформа с правкой сообщений
 
         await flush(220);
         expect(attempts).toBe(2); // после интервала — ровно один повтор
-        await stream.finish();
+        // Финальная отправка тоже отклонена: поток обязан сообщить об отказе.
+        await expect(stream.finish()).rejects.toThrow('не удалось доставить финальный текст');
     });
 
-    it('отказ правки (rate limit) не роняет поток — полный текст уйдёт позже', async () => {
+    it('отказ правки (rate limit) не роняет поток — полный текст уходит при finish', async () => {
         let refused = true;
         const adapter = makeAdapter({
             name: 'edit-429',
@@ -227,18 +241,157 @@ describe('Bot.streaming: платформа с правкой сообщений
         const bot = new Bot().use(adapter);
         const stream = bot.streaming(
             { platform: 'edit-429', chatId: 'c' },
-            { updateIntervalMs: 0 },
+            { updateIntervalMs: 0, typing: false },
         );
 
         stream.append('версия 1');
         await flush();
-        expect(adapter.edits).toHaveLength(0);
+        expect(adapter.sent).toEqual([{ text: 'версия 1', chatId: 'c' }]);
+
+        stream.append(' версия 2');
+        await flush();
+        // Правка была попыткой и отклонена: нового сообщения нет, текст ждёт.
+        expect(adapter.edits).toEqual(['версия 1 версия 2']);
+        expect(adapter.sent).toHaveLength(1);
+        expect(stream.messageRef).toEqual({ platform: 'edit-429', messageId: 1, chatId: 'c' });
 
         refused = false;
-        stream.append('версия 2');
-        await flush();
-        expect(adapter.edits).toEqual(['версия 1версия 2']);
+        stream.append(' версия 3');
         await stream.finish();
+        // При finish полный текст доставлен успешной правкой, а не потерян.
+        expect(adapter.edits).toEqual(['версия 1 версия 2', 'версия 1 версия 2 версия 3']);
+    });
+
+    it('после серии отказов правки пауза растёт, а успех её сбрасывает', async () => {
+        jest.useFakeTimers();
+        try {
+            jest.setSystemTime(1_000_000);
+            const editTimes: number[] = [];
+            let refuse = true;
+            const adapter = makeAdapter({
+                name: 'edit-backoff',
+                canEdit: true,
+                editResult: () => {
+                    editTimes.push(Date.now());
+                    return refuse ? null : { platform: 'edit-backoff', messageId: 1 };
+                },
+            });
+            const bot = new Bot().use(adapter);
+            bot.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
+            const stream = bot.streaming(
+                { platform: 'edit-backoff', chatId: 'c' },
+                { updateIntervalMs: 100, typing: false },
+            );
+
+            stream.append('1');
+            await jest.advanceTimersByTimeAsync(0);
+            stream.append('2');
+            await jest.advanceTimersByTimeAsync(100);
+            expect(editTimes).toEqual([1_000_100]);
+
+            stream.append('3');
+            await jest.advanceTimersByTimeAsync(100);
+            expect(editTimes).toEqual([1_000_100, 1_000_200]);
+
+            stream.append('4');
+            await jest.advanceTimersByTimeAsync(200);
+            expect(editTimes).toEqual([1_000_100, 1_000_200, 1_000_400]);
+
+            refuse = false;
+            stream.append('5');
+            await jest.advanceTimersByTimeAsync(400);
+            expect(editTimes).toEqual([1_000_100, 1_000_200, 1_000_400, 1_000_800]);
+
+            refuse = true;
+            stream.append('6');
+            await jest.advanceTimersByTimeAsync(100);
+            expect(editTimes).toEqual([1_000_100, 1_000_200, 1_000_400, 1_000_800, 1_000_900]);
+
+            stream.append('7');
+            await jest.advanceTimersByTimeAsync(100);
+            expect(editTimes).toEqual([
+                1_000_100, 1_000_200, 1_000_400, 1_000_800, 1_000_900, 1_001_000,
+            ]);
+            stream.stop();
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
+    it('учитывает retryAfterMs из BotPlatformError при отказе правки', async () => {
+        jest.useFakeTimers();
+        try {
+            jest.setSystemTime(2_000_000);
+            const editTimes: number[] = [];
+            const adapter = makeAdapter({
+                name: 'edit-retry-after',
+                canEdit: true,
+                editResult: () => {
+                    editTimes.push(Date.now());
+                    throw new BotPlatformError('rate limit', {
+                        kind: 'rate_limit',
+                        retryAfterMs: 500,
+                    });
+                },
+            });
+            const bot = new Bot().use(adapter);
+            bot.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
+            const stream = bot.streaming(
+                { platform: 'edit-retry-after', chatId: 'c' },
+                { updateIntervalMs: 100, typing: false },
+            );
+
+            stream.append('1');
+            await jest.advanceTimersByTimeAsync(0);
+            stream.append('2');
+            await jest.advanceTimersByTimeAsync(100);
+            expect(editTimes).toEqual([2_000_100]);
+
+            stream.append('3');
+            await jest.advanceTimersByTimeAsync(499);
+            expect(editTimes).toEqual([2_000_100]);
+            await jest.advanceTimersByTimeAsync(1);
+            expect(editTimes).toEqual([2_000_100, 2_000_600]);
+            stream.stop();
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
+    it('ограничивает экспоненциальную паузу после отказов потолком 60 с', async () => {
+        jest.useFakeTimers();
+        try {
+            jest.setSystemTime(3_000_000);
+            const editTimes: number[] = [];
+            const adapter = makeAdapter({
+                name: 'edit-backoff-cap',
+                canEdit: true,
+                editResult: () => {
+                    editTimes.push(Date.now());
+                    return null;
+                },
+            });
+            const bot = new Bot().use(adapter);
+            bot.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
+            const stream = bot.streaming(
+                { platform: 'edit-backoff-cap', chatId: 'c' },
+                { updateIntervalMs: 60_000, typing: false },
+            );
+
+            stream.append('1');
+            await jest.advanceTimersByTimeAsync(0);
+            stream.append('2');
+            await jest.advanceTimersByTimeAsync(60_000);
+            stream.append('3');
+            await jest.advanceTimersByTimeAsync(60_000);
+            stream.append('4');
+            await jest.advanceTimersByTimeAsync(60_000);
+
+            expect(editTimes).toEqual([3_060_000, 3_120_000, 3_180_000]);
+            stream.stop();
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     it('AbortSignal останавливает эффекты, доставленное остаётся', async () => {
@@ -300,6 +453,275 @@ describe('Bot.streaming: платформа с правкой сообщений
         await flush(60);
         expect(adapter.typings.length).toBe(typingsAfterStop);
         expect(await stream.finish()).toBeNull();
+    });
+});
+
+describe('Bot.streaming: длинный финальный текст', () => {
+    it('делит текст по лимиту: первый кусок — правка, остальные — новые сообщения', async () => {
+        const adapter = makeAdapter({ name: 'split-ok', canEdit: true, textLimit: 5 });
+        const bot = new Bot().use(adapter);
+        const stream = bot.streaming(
+            { platform: 'split-ok', chatId: 'c' },
+            { updateIntervalMs: 0, typing: false },
+        );
+
+        stream.append('abcdefghijkl');
+        await flush();
+        const ref = await stream.finish();
+
+        expect(ref).toEqual({ platform: 'split-ok', messageId: 1, chatId: 'c' });
+        expect(adapter.edits).toEqual(['abcde']);
+        expect(adapter.sent.map((record) => record.text)).toEqual(['abcdefghijkl', 'fghij', 'kl']);
+        expect(
+            adapter.edits[0] +
+                adapter.sent
+                    .slice(1)
+                    .map((record) => record.text)
+                    .join(''),
+        ).toBe('abcdefghijkl');
+    });
+
+    it('делит 10 000 символов по лимиту Telegram 4096', async () => {
+        const adapter = makeAdapter({ name: 'split-10k', canEdit: true, textLimit: 4096 });
+        const bot = new Bot().use(adapter);
+        const stream = bot.streaming(
+            { platform: 'split-10k', chatId: 'c' },
+            { updateIntervalMs: 0, typing: false },
+        );
+        const text = 'x'.repeat(10_000);
+
+        stream.append(text);
+        await flush();
+        await stream.finish();
+
+        const chunks = [adapter.edits[0]!, ...adapter.sent.slice(1).map((record) => record.text)];
+        expect(chunks.map((chunk) => chunk.length)).toEqual([4096, 4096, 1808]);
+        expect(chunks.join('')).toBe(text);
+    });
+
+    it('делит буфер на платформе без правки', async () => {
+        const adapter = makeAdapter({ name: 'split-buffered', textLimit: 5 });
+        const bot = new Bot().use(adapter);
+        const stream = bot.streaming(
+            { platform: 'split-buffered', chatId: 'c' },
+            { typing: false },
+        );
+
+        stream.append('abcdefghijkl');
+        await flush();
+        const ref = await stream.finish();
+
+        expect(adapter.sent.map((record) => record.text)).toEqual(['abcde', 'fghij', 'kl']);
+        expect(ref).toEqual({ platform: 'split-buffered', messageId: 1, chatId: 'c' });
+    });
+
+    it('короткий текст уходит одной финальной правкой', async () => {
+        const adapter = makeAdapter({ name: 'split-short', canEdit: true, textLimit: 10 });
+        const bot = new Bot().use(adapter);
+        const stream = bot.streaming(
+            { platform: 'split-short', chatId: 'c' },
+            { updateIntervalMs: 0, typing: false },
+        );
+
+        stream.append('abc');
+        await flush();
+        stream.append('d');
+        await stream.finish();
+
+        expect(adapter.edits).toEqual(['abcd']);
+        expect(adapter.sent).toHaveLength(1);
+    });
+
+    it('не разрывает суррогатную пару на границе куска', async () => {
+        const adapter = makeAdapter({ name: 'split-emoji', canEdit: true, textLimit: 4 });
+        const bot = new Bot().use(adapter);
+        const stream = bot.streaming(
+            { platform: 'split-emoji', chatId: 'c' },
+            { updateIntervalMs: 0, typing: false },
+        );
+
+        stream.append('123😀456');
+        await flush();
+        await stream.finish();
+
+        const chunks = [adapter.edits[0]!, ...adapter.sent.slice(1).map((record) => record.text)];
+        expect(chunks.join('')).toBe('123😀456');
+        for (const chunk of chunks) {
+            expect(/[\uD800-\uDBFF]$/u.test(chunk)).toBe(false);
+        }
+    });
+
+    it('делит по абзацу и пробелу, не разрывая слово', async () => {
+        const adapter = makeAdapter({ name: 'split-boundary', canEdit: true, textLimit: 10 });
+        const bot = new Bot().use(adapter);
+        const stream = bot.streaming(
+            { platform: 'split-boundary', chatId: 'c' },
+            { updateIntervalMs: 0, typing: false },
+        );
+        const text = 'hello world\n\nsecond part';
+
+        stream.append(text);
+        await flush();
+        await stream.finish();
+
+        const chunks = [adapter.edits[0]!, ...adapter.sent.slice(1).map((record) => record.text)];
+        expect(chunks.join('')).toBe(text);
+        // Границы по абзацу/пробелу, а не жёсткий срез по 10 символов.
+        expect(chunks).toEqual(['hello ', 'world\n\n', 'second ', 'part']);
+        for (const chunk of chunks) {
+            expect(chunk.length).toBeLessThanOrEqual(10);
+        }
+    });
+
+    it('отказ правки первой части длинного ответа бросает ошибку', async () => {
+        const adapter = makeAdapter({
+            name: 'split-edit-fail',
+            canEdit: true,
+            textLimit: 5,
+            editResult: () => null,
+        });
+        const bot = new Bot().use(adapter);
+        const stream = bot.streaming(
+            { platform: 'split-edit-fail', chatId: 'c' },
+            { updateIntervalMs: 0, typing: false },
+        );
+
+        stream.append('abcdefghijkl');
+        await flush();
+        await expect(stream.finish()).rejects.toThrow('не удалось доставить финальный текст');
+    });
+
+    it('отказ отправки части на платформе с ID бросает ошибку', async () => {
+        const adapter = makeAdapter({
+            name: 'split-send-fail',
+            textLimit: 5,
+            sendResult: () => false,
+        });
+        const bot = new Bot().use(adapter);
+        const stream = bot.streaming(
+            { platform: 'split-send-fail', chatId: 'c' },
+            { typing: false },
+        );
+
+        stream.append('abcdefghijkl');
+        await flush();
+        await expect(stream.finish()).rejects.toThrow('не удалось доставить финальный текст');
+    });
+
+    it('отказ второй части длинного ответа бросает ошибку', async () => {
+        let sends = 0;
+        const adapter = makeAdapter({
+            name: 'split-tail-fail',
+            textLimit: 5,
+            sendResult: () => {
+                sends += 1;
+                return sends === 1;
+            },
+        });
+        const bot = new Bot().use(adapter);
+        const stream = bot.streaming(
+            { platform: 'split-tail-fail', chatId: 'c' },
+            { typing: false },
+        );
+
+        stream.append('abcdefghijkl');
+        await flush();
+        await expect(stream.finish()).rejects.toThrow('не удалось доставить финальный текст');
+    });
+
+    it('финальная правка отдаёт retryAfterMs через ошибку', async () => {
+        const adapter = makeAdapter({
+            name: 'split-final-outcome',
+            canEdit: true,
+            editResult: (outcome) => {
+                if (outcome) {
+                    outcome.error = new BotPlatformError('rate limit', {
+                        kind: 'rate_limit',
+                        retryAfterMs: 600,
+                    });
+                }
+                return null;
+            },
+        });
+        const bot = new Bot().use(adapter);
+        const stream = bot.streaming(
+            { platform: 'split-final-outcome', chatId: 'c' },
+            { updateIntervalMs: 0, typing: false },
+        );
+
+        stream.append('x');
+        await flush();
+        stream.append('y');
+        await expect(stream.finish()).rejects.toMatchObject({
+            kind: 'rate_limit',
+            retryAfterMs: 600,
+        });
+    });
+
+    it('отказ финальной правки бросает ошибку, а не возвращает ссылку молча', async () => {
+        const adapter = makeAdapter({
+            name: 'split-final-fail',
+            canEdit: true,
+            editResult: () => null,
+        });
+        const bot = new Bot().use(adapter);
+        const stream = bot.streaming(
+            { platform: 'split-final-fail', chatId: 'c' },
+            { updateIntervalMs: 0, typing: false },
+        );
+
+        stream.append('x');
+        await flush();
+        stream.append('y');
+        await expect(stream.finish()).rejects.toThrow('не удалось доставить финальный текст');
+    });
+
+    it('учитывает retryAfterMs из IPlatformOperationOutcome при null правки', async () => {
+        jest.useFakeTimers();
+        try {
+            jest.setSystemTime(4_000_000);
+            const editTimes: number[] = [];
+            let fail = true;
+            const adapter = makeAdapter({
+                name: 'edit-outcome',
+                canEdit: true,
+                editResult: (outcome) => {
+                    editTimes.push(Date.now());
+                    if (fail) {
+                        if (outcome) {
+                            outcome.error = new BotPlatformError('rate limit', {
+                                kind: 'rate_limit',
+                                retryAfterMs: 500,
+                            });
+                        }
+                        return null;
+                    }
+                    return { platform: 'edit-outcome', messageId: 1 };
+                },
+            });
+            const bot = new Bot().use(adapter);
+            bot.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
+            const stream = bot.streaming(
+                { platform: 'edit-outcome', chatId: 'c' },
+                { updateIntervalMs: 100, typing: false },
+            );
+
+            stream.append('1');
+            await jest.advanceTimersByTimeAsync(0);
+            stream.append('2');
+            await jest.advanceTimersByTimeAsync(100);
+            expect(editTimes).toEqual([4_000_100]);
+
+            stream.append('3');
+            await jest.advanceTimersByTimeAsync(499);
+            expect(editTimes).toEqual([4_000_100]);
+            fail = false;
+            await jest.advanceTimersByTimeAsync(1);
+            expect(editTimes).toEqual([4_000_100, 4_000_600]);
+            stream.stop();
+        } finally {
+            jest.useRealTimers();
+        }
     });
 });
 
@@ -366,13 +788,31 @@ describe('Bot.streaming: buffered fallback без editMessage', () => {
         expect(ref).toEqual({ platform: 'no-edit', messageId: 1, chatId: 'c' });
     });
 
-    it('голосовая платформа без отправки возвращает null и не падает', async () => {
+    it('финальная отправка без получателя сообщает об отказе', async () => {
+        const adapter = makeAdapter({ name: 'no-recipient' });
+        const bot = new Bot().use(adapter);
+        const stream = bot.streaming({ platform: 'no-recipient' });
+        stream.append('текст');
+
+        await expect(stream.finish()).rejects.toThrow('не удалось доставить финальный текст');
+    });
+
+    it('финальная отправка без подключённого адаптера сообщает об отказе', async () => {
+        const bot = new Bot();
+        bot.setLogger({ log: jest.fn(), error: jest.fn(), warn: jest.fn() });
+        const stream = bot.streaming({ platform: 'missing-adapter', chatId: 'c' });
+        stream.append('текст');
+
+        await expect(stream.finish()).rejects.toThrow('не удалось доставить финальный текст');
+    });
+
+    it('платформа без отправки сообщает об отказе финальной доставки', async () => {
         const adapter = makeAdapter({ name: 'voice-like', sendResult: () => false });
         const bot = new Bot().use(adapter);
         bot.setLogger({ log: jest.fn(), error: jest.fn(), warn: jest.fn() });
         const stream = bot.streaming({ platform: 'voice-like', chatId: 'c' });
         stream.append('текст');
-        expect(await stream.finish()).toBeNull();
+        await expect(stream.finish()).rejects.toThrow('не удалось доставить финальный текст');
     });
 
     it('typing: false отключает индикатор на buffered-платформе', async () => {
@@ -480,10 +920,13 @@ describe('Bot.typing', () => {
 
     it('без sendTyping, без адаптера и без адреса — false', async () => {
         const adapter = makeAdapter({ name: 'typing-none' });
-        const bot = new Bot().use(adapter);
+        const typing = makeAdapter({ name: 'typing-ok', canTyping: true });
+        const bot = new Bot().use(adapter).use(typing);
 
         expect(await bot.typing({ platform: 'typing-none', chatId: 1 })).toBe(false);
         expect(await bot.typing({ platform: 'missing', chatId: 1 })).toBe(false);
-        expect(await bot.typing({ platform: 'typing-ok', chatId: 1 })).toBe(false);
+        // Адаптер с sendTyping есть, но адресата нет — вызов не уходит.
+        expect(await bot.typing({ platform: 'typing-ok' })).toBe(false);
+        expect(typing.typings).toEqual([]);
     });
 });

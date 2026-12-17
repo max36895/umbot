@@ -76,15 +76,18 @@ export function rand(min: number, max: number): number {
 }
 
 /**
- * Метод, возвращающий количество ключей в объекте
+ * Метод, возвращающий количество собственных перечислимых ключей объекта
  * @param {object | Record<string, unknown>} obj - Объект для подсчёта ключей
- * @returns {number} Количество ключей в объекте
+ * @returns {number} Количество собственных ключей в объекте
  */
 export function keysCount(obj: object | Record<string, unknown>): number {
-    // Такой вариант быстрее Object.keys, но до тех пор, пока не был delete.
+    // for...in быстрее Object.keys, но обходит и унаследованные перечислимые
+    // свойства — для счётчика собственных ключей их нужно отсечь.
     let count = 0;
-    for (const _ in obj) {
-        count++;
+    for (const key in obj) {
+        if (Object.prototype.hasOwnProperty.call(obj, key)) {
+            count++;
+        }
     }
     return count;
 }
@@ -452,23 +455,21 @@ export function unlinkSync(fileName: string): FileOperationResult<void> {
 }
 
 /**
- * Синхронно проверяет существование пути в файловой системе
- *
- * Реализация использует fs.existsSync, поэтому вернёт true и для обычного файла,
- * а не только для директории.
+ * Синхронно проверяет, что путь существует и является директорией.
  *
  * @param {string} path - Путь для проверки
- * @returns {boolean} true, если путь существует в файловой системе (не обязательно директория), иначе false
+ * @returns {boolean} true, если путь — существующая директория, иначе false
  *
  * @example
  * ```ts
  * isDirSync('path/to/directory'); // -> true
+ * isDirSync('path/to/file.txt'); // -> false
  * isDirSync('nonexistent/dir'); // -> false
  * ```
  */
 export function isDirSync(path: string): boolean {
     try {
-        return fs.existsSync(path);
+        return fs.statSync(path).isDirectory();
     } catch {
         return false;
     }

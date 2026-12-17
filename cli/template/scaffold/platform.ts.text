@@ -1,5 +1,7 @@
 import { AppContext, BotController, Request, TEventType, Text } from 'umbot';
-import { BasePlatformAdapter, pUtils } from 'umbot/plugins';
+// Алиас нужен, чтобы каркас с именем BasePlatform компилировался: иначе
+// сгенерированный класс BasePlatformAdapter совпал бы с импортом.
+import { BasePlatformAdapter as PlatformAdapterBase, pUtils } from 'umbot/plugins';
 
 /**
  * Входящий запрос (вебхук) платформы {{Name}}.
@@ -45,7 +47,7 @@ const TEXT_LIMIT = 4096;
  * bot.use(new {{Name}}Adapter(token));
  * ```
  */
-export class {{Name}}Adapter extends BasePlatformAdapter<I{{Name}}Query> {
+export class {{Name}}Adapter extends PlatformAdapterBase<I{{Name}}Query> {
     platformName = '{{platformName}}';
     // Чат-платформа: ответ уходит запросом в API, а не телом вебхука. Голосовой платформе нужен true.
     isVoice = false;
@@ -76,7 +78,12 @@ export class {{Name}}Adapter extends BasePlatformAdapter<I{{Name}}Query> {
     isPlatformOnQuery(query: I{{Name}}Query): boolean {
         // TODO: признак, по которому запрос однозначно принадлежит платформе.
         // Слишком общий признак перехватит запросы других подключённых адаптеров.
-        return typeof query?.type === 'string' && typeof query.user_id === 'string';
+        return (
+            Boolean(query) &&
+            typeof query === 'object' &&
+            typeof query.type === 'string' &&
+            typeof query.user_id === 'string'
+        );
     }
 
     /**
@@ -86,36 +93,53 @@ export class {{Name}}Adapter extends BasePlatformAdapter<I{{Name}}Query> {
      * @returns true, если запрос разобран
      */
     setQueryData(query: I{{Name}}Query, controller: BotController): boolean {
+        // Тело вебхука приходит извне без подписи: поля проверяем по типам до
+        // чтения, иначе «грязный» запрос уронит обработчик с TypeError.
+        if (!query || typeof query !== 'object' || Array.isArray(query)) {
+            return false;
+        }
+        const type = typeof query.type === 'string' ? query.type : '';
+        const userId = typeof query.user_id === 'string' ? query.user_id.trim() : '';
+        const chatId = typeof query.chat_id === 'string' ? query.chat_id.trim() : '';
+        const text = typeof query.text === 'string' ? query.text.trim() : '';
+        const messageId =
+            typeof query.message_id === 'number' &&
+            Number.isInteger(query.message_id) &&
+            query.message_id >= 0
+                ? query.message_id
+                : 0;
         controller.requestObject = query;
-        controller.userId = query.user_id ?? '';
-        if (query.chat_id) {
-            this.#getRequestData(controller).chatId = query.chat_id;
+        controller.userId = userId;
+        if (chatId) {
+            this.#getRequestData(controller).chatId = chatId;
             // Адрес разговора: ядро строит из него ключ разговорной сессии
             // (состояние группы независимо от личного чата) и controller.messageRef.
-            controller.chatId = query.chat_id;
+            controller.chatId = chatId;
         }
-        if (query.type === 'message_edited') {
+        if (type === 'message_edited') {
             // Служебное событие: только обработчики bot.addEvent, без шагов,
             // команд и fallback. Текст события намеренно заполняет userCommand —
             // без флага команда по нему запустилась бы.
             controller.eventType = 'message_edited';
-            controller.originalUserCommand = (query.text ?? '').trim();
+            controller.originalUserCommand = text;
             controller.userCommand = controller.originalUserCommand.toLowerCase();
-            controller.messageId = query.message_id ?? 0;
+            controller.messageId = messageId;
             controller.skipAutoReply = true;
             controller.platformOptions.eventHandlersOnly = true;
             return true;
         }
-        if (query.type !== 'message') {
+        if (type !== 'message') {
             // Событие без ответа всё равно должно получить HTTP 200, иначе платформа
-            // повторяет доставку. Поэтому true и skipAutoReply, а не false.
+            // повторяет доставку. sendInInit подтверждает его до middleware и команд:
+            // skipAutoReply глушит только отправку, но не запуск обработчиков.
             controller.skipAutoReply = true;
+            controller.platformOptions.sendInInit = 'ok';
             return true;
         }
         controller.eventType = 'message';
-        controller.originalUserCommand = (query.text ?? '').trim();
+        controller.originalUserCommand = text;
         controller.userCommand = controller.originalUserCommand.toLowerCase();
-        controller.messageId = query.message_id ?? 0;
+        controller.messageId = messageId;
         return true;
     }
 
@@ -155,9 +179,15 @@ export class {{Name}}Adapter extends BasePlatformAdapter<I{{Name}}Query> {
      * @param query Текст пользователя
      * @param userId Идентификатор пользователя
      * @param count Номер сообщения
+     * @param _state Состояние сессии (пример его не использует)
      * @returns Тело запроса в формате платформы
      */
-    getQueryExample(query: string, userId: string, count: number): Record<string, unknown> {
+    getQueryExample(
+        query: string,
+        userId: string,
+        count: number,
+        _state: Record<string, unknown> | string,
+    ): Record<string, unknown> {
         return {
             type: 'message',
             user_id: userId,

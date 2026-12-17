@@ -77,13 +77,17 @@
   delete is `DELETE /messages?message_id=<mid>`; both are addressed by the string `mid`
   (`body.mid`), NOT by the numeric `seq` — `Max/Adapter.ts` puts `mid` into `controller.messageId`
   for exactly this reason. Source: tamtam-bot-api-schema (schema.yaml, `/messages` PUT/DELETE
-  operations). There is no `reply_to` in `NewMessageBody` — `bot.replyTo` cannot quote on MAX.
+  operations). Reply on MAX is `link: { type: 'reply', mid }` in `NewMessageBody` (there is no
+  `reply_to` field); `bot.replyTo` passes the target mid there. Source: MAX POST /messages `link`.
 - **VK message lifecycle** — `IMessageRef.messageIdScope` distinguishes platform IDs (default)
   and conversation IDs (`message_event.conversation_message_id`). `messages.edit` takes
   `message_id` or `cmid`; `messages.delete` takes `message_ids` or `cmids` with `peer_id` and
   `delete_for_all: 1`. The wrapper edits text only; the platform also supports attachments
   and keyboards. Delete checks the requested item (`response: 1`); legacy ID maps are accepted.
   `VkRequest.call` unwraps `response`, so sent ID extraction accepts numbers/arrays and envelopes.
+  Reply uses `reply_to` for a global `message_id`; for a conversation ID it uses
+  `forward: { peer_id, conversation_message_ids: [cmid], is_reply: true }` (VK supports no
+  `reply_to` with cmid).
   Source: VKCOM/vk-api-schema messages methods, objects and responses (5.199).
 - **Telegram threads** — `message.message_thread_id` is present on every message in a forum chat
   (`chat.is_forum`, including the General topic with id 1) and absent in regular chats; sending
@@ -104,13 +108,21 @@
   `response.text` MAY be empty — but only when `tts` is filled.
   ⚠️ When reading these docs through a summarising tool, verify field-by-field: the
   summariser has reported "Required" for fields the page never marks as required.
-- **Viber rich_media** — a button's `Columns`/`Rows` are its span inside the
-  `ButtonsGroupColumns` (1–6, default 6) × `ButtonsGroupRows` (1–7, default 7) grid,
-  NOT the number of cards. The `webhook` event sent during `set_webhook` must be
-  answered with HTTP 200 or the webhook cannot be registered. Text limit 7000.
+- **Viber rich_media / keyboard** — сетка `rich_media` — `ButtonsGroupColumns` (1–6, default 6) ×
+  `ButtonsGroupRows` (1–7, default 7) = 42 ячейки; кнопка `Columns`/`Rows` — её span в сетке, а не
+  число карточек. `keyboard` — 6 колонок на строку и до 24 рядов (144 ячейки); `Columns` кнопки
+  1–6 (default 6), `Rows` 1–2 (1–7 для rich_media). Адаптер ограничивает keyboard 24 рядами
+  (с учётом `Rows` кнопки), карточку rich_media — 7 рядами; лишние ряды отбрасываются с
+  предупреждением. Тело запроса ≤30 КБ: если клавиатура вместе с текстом не влезает, последние
+  ряды урезаются с предупреждением, чтобы сообщение ушло. `webhook`-событие при `set_webhook`
+  должно получить HTTP 200, иначе вебхук не зарегистрируется. Текст ≤7000.
+  Source: [Viber REST Bot API](https://developers.viber.com/docs/api/rest-bot-api/),
+  [Keyboards](https://developers.viber.com/docs/tools/keyboards/) (сверено 2026-12-16).
 - **MAX** — auth is `Authorization: <token>` for outgoing API requests (query-param tokens are no longer supported); the incoming webhook is verified by the `x-max-bot-api-secret` header (`secret` adapter option, `signatureName` in `Max/Adapter.ts`). Do not confuse the two mechanisms.
   `Content-Type` is required for requests with a body. Up to 12 attachments per message,
-  keyboard up to 30 rows / 7 buttons per row (3 for link/open_app/geo/contact).
+  keyboard up to 30 rows / 7 buttons per row (3 for link/open_app/geo/contact): с `buttons.row()`
+  до 210 кнопок, без `row()` каждая кнопка — отдельный ряд, поэтому до 30 кнопок. Адаптер
+  ограничивает keyboard 30 рядами после раскладки и отбрасывает лишние ряды с предупреждением.
   Max 2 callback-ответа в секунду на диалог; отправка в один диалог — не чаще 1 сообщения
   в 500 мс (очередь в `MaxRequest`; таймеры паузы держат процесс — без `unref()`, иначе
   cron-скрипт без сервера завершался бы до отправки).
@@ -165,7 +177,13 @@
   `callback`/`clipboard`/`open_app` (never on `link`). `intent` is absent from current docs and
   SDK (TamTam legacy) and is sent only for `callback`.
 - **VK uploads** — photos (`photos.getMessagesUploadServer`) must be uploaded in the multipart
-  field `photo`, documents/voice in `file`. `docs.save` returns `{type, doc | audio_message}` —
+  field `photo` on the legacy server. With a community token VK returns a `v2/bulk_upload` URL:
+  the multipart field is `file1` and the response is `{files: {file1: {sha, secret}}, hash, server}`
+  with no `photo`; `VkRequest.upload` normalizes `sha_secret` into `photo` for
+  `photos.saveMessagesPhoto` (official message-photo docs still show the legacy format).
+  VK API errors 6/9 (rate limit / flood) are retried once by `VkRequest` with a short pause;
+  retrying is safe because VK rejected the request. Documents/voice upload in `file`.
+  `docs.save` returns `{type, doc | audio_message}` —
   ids live in the nested object. Carousel elements must share one structure (same button count)
   and the message text is mandatory with a carousel. A photo or voice cache miss burns 2 extra
   `api.vk.com` slots (getMessagesUploadServer + save; the multipart POST goes to the upload
@@ -178,7 +196,9 @@
   retries it (0.5/1/2 s). `POST /answers` with `message` REPLACES the message with the pressed
   button; an empty `{}` is rejected with `400 proto.payload` (`message` or `notification` required).
   The adapter replies via `POST /messages` without a separate `/answers` call unless
-  `max_callback_edit_message: true`. Empty `MaxRequest.answerCallback` returns `null` with a warning
+  `max_callback_edit_message: true`. A manual `controller.api.answerCallback()` marks the callback
+  answered, so in edit mode the auto-reply falls back to `POST /messages` instead of a second
+  `/answers`. Empty `MaxRequest.answerCallback` returns `null` with a warning
   without an API call. An image/audio cache miss is 1 extra Bot API call
   (`POST /uploads`) — `Max/Card.ts` and `Max/Sound.ts` reserve it via
   `pUtils.consumeUploadRate(controller, T_MAX_APP, 1)`.
@@ -190,7 +210,10 @@
   branch is skipped (the getContent result is not a webhook body): the message goes via `send_message`,
   and a rejection turns into `send()` === false.
 - **Viber** — тело исходящего запроса к API ограничено 30 КБ (проверяется в
-  `ViberRequest.call()`); `rich_media` требует `min_api_version >= 7`.
+  `ViberRequest.call()`); при переполнении по вине клавиатуры `ViberRequest` урезает последние
+  ряды с предупреждением, чтобы текст сообщения не терялся. `rich_media` требует `min_api_version >= 7`.
+  Bot API не поддерживает цитирование сообщений: `bot.replyTo` отправляет обычное сообщение и
+  один раз пишет предупреждение; поля цитирования в `send_message` нет.
 - **Long polling** (`getUpdates` адаптеров, `bot.startPolling()`):
   Telegram `getUpdates` — `timeout` 25 с, `offset` = последний `update_id` + 1; 409 — активен вебхук или другой
   процесс читает обновления, 401/404 — неверный токен (polling останавливается). Вебхук снимается только явной
@@ -213,7 +236,7 @@
 данные атакующего — в `AGENTS.md`, раздел 9. Здесь — то, что касается только адаптеров.
 
 - `Card.getCards(cardProcessing, controller)` возвращает результат `cardProcessing` как есть. У Telegram, VK, Алисы, Маруси и MAX процессоры асинхронные — их вызов обязан быть с `await`; у Viber и SmartApp — синхронные, и лишний `await` там не нужен. При добавлении платформы сначала определи, async ли твой `cardProcessing`, и не копируй вызов из чужого адаптера.
-- `getDeliveryId(query)` (дедупликация повторов вебхука) обязан возвращать `null` для событий, ответ на которые несёт содержимое (VK `confirmation`, Viber `webhook`/`conversation_started`, Telegram в режиме `telegram_webhook_reply`): повтор подтверждается пустым `ok`. У MAX нет ID обновления — ключ собирается из `update_type`, `timestamp` и объекта (`mid` одного сообщения приходит и в `message_created`, и в `message_edited`). При включённой подписи вебхука ядро использует ID как ключ без хэша тела — ID обязан однозначно определять доставку.
+- `getDeliveryId(query)` (дедупликация повторов вебхука) обязан возвращать `null` для событий, ответ на которые несёт содержимое и не может быть воспроизведён из дедупликации (VK `confirmation`, Viber `webhook`/`conversation_started`): повтор подтверждается пустым `ok`. Telegram `telegram_webhook_reply` дедуплицируется по `update_id` — ядро сохраняет ответ и отдаёт его повтору. У MAX нет ID обновления — ключ собирается из `update_type`, `timestamp` и объекта (`mid` одного сообщения приходит и в `message_created`, и в `message_edited`). При включённой подписи вебхука ядро использует ID как ключ без хэша тела — ID обязан однозначно определять доставку.
 - Доступ к `button.options` в адаптерах — только через `?.` (или `?? {}`): компонент `Buttons` всегда задаёт `options`, но кнопка может прийти объектом, собранным вручную вне компонента (JS-потребители, тесты). Образец — Telegram/VK/Max/Viber.
 - `setQueryData`/`getContent` не объявляются `async`, если внутри нечего ждать: возвращай значение, а промис — только при сетевом вызове (VK: имя из кэша — синхронно, запрос `users.get` — промисом; `getContent` без автоответа — `'ok'` сразу). Каждый лишний async-метод — аллокации на каждом запросе.
 - Подпись в теле запроса (как `secret` у VK) проверяй по третьему аргументу `isCorrectQuery(query, headers, parsedQuery)` — тело уже разобрано ядром; повторный `JSON.parse` на каждом запросе не нужен.
@@ -230,3 +253,6 @@ checkSendResult отмечает responseSent; ветка без содержи�
 downloadAttachmentFile проверяет каждый Location общей политикой Request: host:port, без userinfo и понижения HTTPS, максимум три перехода с одним сигналом тайм-аута. По умолчанию допустим исходный хост; дополнительные цели задаёт IAttachmentDownloadOptions.allowRedirectHosts. На другой origin снимаются Authorization, Cookie, Proxy-Authorization и Referer. Встроенный транспорт дополнительно проверяет адреса, полученные из DNS, перед каждым соединением, включая разрешённые редиректы. Telegram-файлы и URL исходящих документов используют redirect:error и не переходят даже на allowlist-хост. Это политика umbot; CDN других платформ не получают неограниченный follow.
 
 - **MAX message identity** — `message_edited` reads sender, recipient and body from `message`, as `message_created` does. Callbacks retain `message.body.mid`; missing mid means null, never seq or zero.
+- **MAX empty message_created** — MAX sometimes sends `message_created` without `message` (observed
+  for voice messages). The adapter must acknowledge it with 200 and log a warning; a 4xx makes MAX
+  retry the delivery. It must not run commands/handlers for such an update.

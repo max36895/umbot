@@ -100,6 +100,7 @@ describe('rateLimiter middleware', () => {
     it('should handle multiple users separately', async () => {
         const middleware = rateLimiter();
         const ctx2 = new BaseBotController();
+        ctx2.setAppContext(ctx.appContext);
         ctx2.appType = T_TELEGRAM;
         ctx2.userId = 'user456';
 
@@ -181,6 +182,33 @@ describe('rateLimiter middleware', () => {
         await middleware(ctx, next);
         await middleware(ctx, next);
         expect(next).toHaveBeenCalledTimes(5);
+    });
+
+    it('destroyRateLimiter во время локальной пачки отклоняет остаток как destroyed', async () => {
+        let release!: () => void;
+        let markStarted!: () => void;
+        const started = new Promise<void>((resolve) => {
+            markStarted = resolve;
+        });
+        const middleware = rateLimiter(10);
+        await middleware(ctx, next);
+        await middleware(ctx, next);
+        next.mockImplementationOnce(async () => {
+            markStarted();
+            await new Promise<void>((resolve) => {
+                release = resolve;
+            });
+        });
+        const p1 = middleware(ctx, next);
+        const p2 = middleware(ctx, next);
+        jest.advanceTimersByTime(1000);
+        await started;
+
+        destroyRateLimiter();
+        release();
+
+        await expect(p1).resolves.toBeUndefined();
+        await expect(p2).rejects.toThrow('Rate limiter destroyed');
     });
 
     it('destroyRateLimiter очищает все инстансы, а не только последний', async () => {

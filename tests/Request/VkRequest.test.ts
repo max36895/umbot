@@ -2,7 +2,7 @@ global.fetch = jest.fn();
 
 jest.mock('../../src/utils', () => ({
     ...jest.requireActual('../../src/utils'),
-    fread: jest.fn().mockReturnValue({ data: new Uint8Array([1, 2, 3]) }),
+    fread: jest.fn().mockReturnValue({ success: true, data: new Uint8Array([1, 2, 3]) }),
     isFile: jest.fn().mockReturnValue(true),
 }));
 jest.mock('fs', () => ({
@@ -249,5 +249,100 @@ describe('VkRequest', () => {
                 body: expect.any(FormData),
             }),
         );
+    });
+
+    it('v2/bulk_upload: отправляет file1 и собирает photo из files.file1', async () => {
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({
+                files: { file1: { sha: '7e3f', secret: '-179' } },
+                hash: 'bd59',
+                server: 999,
+            }),
+        });
+        const result = await vk.upload(
+            'https://pu.vk.com/gu/photo/v2/bulk_upload?token=secret',
+            'photo.jpg',
+            'photo',
+        );
+        expect(result).toMatchObject({
+            photo: '7e3f_-179',
+            hash: 'bd59',
+            server: 999,
+        });
+        const body = (global.fetch as jest.Mock).mock.calls[0][1].body as FormData;
+        expect(body.has('file1')).toBe(true);
+        expect(body.has('photo')).toBe(false);
+    });
+
+    it('старый формат upload с photo остаётся без изменений', async () => {
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({ photo: 'photo-data', server: 1, hash: 'hash' }),
+        });
+        const result = await vk.upload('https://vk.com/upload', 'photo.jpg', 'photo');
+        expect(result).toEqual({ photo: 'photo-data', server: 1, hash: 'hash' });
+        const body = (global.fetch as jest.Mock).mock.calls[0][1].body as FormData;
+        expect(body.has('photo')).toBe(true);
+    });
+
+    it('v2/bulk_upload: повторяет загрузку после ошибки VK 6 и сохраняет файл', async () => {
+        jest.useFakeTimers();
+        try {
+            (global.fetch as jest.Mock)
+                .mockResolvedValueOnce({
+                    ok: true,
+                    json: async () => ({ error: { error_code: 6 } }),
+                })
+                .mockResolvedValueOnce({
+                    ok: true,
+                    json: async () => ({
+                        files: { file1: { sha: '7e3f', secret: '-179' } },
+                        hash: 'bd59',
+                        server: 999,
+                    }),
+                });
+            const pending = vk.upload(
+                'https://pu.vk.com/gu/photo/v2/bulk_upload?token=secret',
+                'photo.jpg',
+                'photo',
+            );
+            await jest.runAllTimersAsync();
+            await expect(pending).resolves.toMatchObject({
+                photo: '7e3f_-179',
+                hash: 'bd59',
+                server: 999,
+            });
+            expect(global.fetch).toHaveBeenCalledTimes(2);
+            const bodies = (global.fetch as jest.Mock).mock.calls.map(
+                (call) => call[1]?.body as FormData,
+            );
+            expect(bodies.every((body) => body.has('file1'))).toBe(true);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
+    it.each([6, 9])('повторяет запрос после ошибки VK %i с тем же телом', async (errorCode) => {
+        jest.useFakeTimers();
+        try {
+            (global.fetch as jest.Mock)
+                .mockResolvedValueOnce({
+                    ok: true,
+                    json: async () => ({ error: { error_code: errorCode } }),
+                })
+                .mockResolvedValueOnce({
+                    ok: true,
+                    json: async () => ({ response: 42 }),
+                });
+            const pending = vk.messagesSend(12345, 'Hi');
+            await jest.runAllTimersAsync();
+            await expect(pending).resolves.toBe(42);
+            expect(global.fetch).toHaveBeenCalledTimes(2);
+            const calls = (global.fetch as jest.Mock).mock.calls;
+            expect(calls[1]?.[1]?.body).toBe(calls[0]?.[1]?.body);
+        } finally {
+            jest.useRealTimers();
+        }
     });
 });

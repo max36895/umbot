@@ -81,9 +81,9 @@ describe('Bot.setPlatformResolver', () => {
         mockAdapterB.getContent.mockResolvedValue({ text: 'platform_b' });
     });
 
-    afterEach(() => {
+    afterEach(async () => {
         jest.clearAllMocks();
-        bot.close();
+        await bot.close();
     });
 
     it('should use custom resolver when set and it returns a string', async () => {
@@ -120,7 +120,7 @@ describe('Bot.setPlatformResolver', () => {
         expect(mockAdapterB.isPlatformOnQuery).toHaveBeenCalled();
         expect(mockAdapterB.getContent).toHaveBeenCalled();
         expect(mockAdapterA.getContent).not.toHaveBeenCalled();
-        expect(result).toBeDefined();
+        expect(result).toEqual({ text: 'platform_b' });
     });
 
     it('should pass detect function to resolver and it should work', async () => {
@@ -150,7 +150,7 @@ describe('Bot.setPlatformResolver', () => {
         // итоговое решение резолвера должно быть 'platform_b'
         expect(mockAdapterB.getContent).toHaveBeenCalled();
         expect(mockAdapterA.getContent).not.toHaveBeenCalled();
-        expect(result).toBeDefined();
+        expect(result).toEqual({ text: 'platform_b' });
     });
 
     it('should throw error if resolver returns platform name without registered adapter', async () => {

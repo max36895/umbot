@@ -81,4 +81,32 @@ describe('Дебаунс сборки групп регулярок', () => {
             done();
         }, 60);
     });
+
+    it('дебаунс ждёт последнюю команду и не отменяет сборку закрытой группы', async () => {
+        const wait = (ms: number): Promise<void> =>
+            new Promise((resolve) => setTimeout(resolve, ms));
+        const commandReg = new CommandReg(logger, {} as TAppPlugin);
+        commandReg.setCommandGroupMode('group');
+        commandReg.addCommand('a', [/^zz_a_\d+$/], () => {});
+        await wait(20);
+        commandReg.addCommand('b', [/^zz_b_\d+$/], () => {});
+        const group = commandReg.regexpGroup.get('a');
+        if (!group) {
+            throw new Error('группа не создана');
+        }
+        // До истечения 35 мс после последней команды группа остаётся строкой:
+        // таймер перевзведён, а не сработал от первой команды.
+        expect(typeof group.regExp).toBe('string');
+        await wait(20);
+        expect(typeof group.regExp).toBe('string');
+        // Закрытие группы литеральной командой не отменяет её сборку.
+        commandReg.addCommand('literal', ['привет'], () => {});
+        await wait(40);
+        expect(group.regExp).toBeInstanceOf(RegExp);
+        if (!(group.regExp instanceof RegExp)) {
+            throw new Error('группа не скомпилирована');
+        }
+        expect(group.regExp.test('zz_a_1')).toBe(true);
+        expect(group.regExp.test('zz_b_2')).toBe(true);
+    });
 });

@@ -56,4 +56,18 @@ const KNOWN_ENV_NAMES = Object.freeze([
     'SPEECH_KIT_TOKEN',
 ]);
 
-module.exports = { ENV_TEMPLATE, KNOWN_ENV_NAMES };
+/**
+ * Env-переменная токена каждой платформы. Единый источник для генератора
+ * `from-flow` и `create`: имя переменной не должно расходиться между командами.
+ */
+const PLATFORM_TOKEN_ENV_NAMES = Object.freeze({
+    telegram: 'TELEGRAM_TOKEN',
+    vk: 'VK_TOKEN',
+    alisa: 'ALISA_TOKEN',
+    marusia: 'MARUSIA_TOKEN',
+    smart_app: 'SMARTAPP_TOKEN',
+    max_app: 'MAX_TOKEN',
+    viber: 'VIBER_TOKEN',
+});
+
+module.exports = { ENV_TEMPLATE, KNOWN_ENV_NAMES, PLATFORM_TOKEN_ENV_NAMES };

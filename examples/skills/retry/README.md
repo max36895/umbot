@@ -43,5 +43,5 @@ npm run retry
   при исчерпании попыток это обычный отказ, а не исключение;
 - `outboundRetry` не меняет `null`/`false`-контракт отправок и не добавляет зависимости.
 
-Подробности — `src/docs/http-client.md`, раздел «Готовый плагин: `outboundRetry`»;
+Подробности — `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/http-client`, раздел «Готовый плагин: `outboundRetry`»;
 пример на реальной рассылке — GUIDE, «Сообщения без входящего запроса».

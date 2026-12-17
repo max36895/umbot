@@ -239,10 +239,52 @@ describe('раннее подтверждение ackEarly', () => {
         const res1 = createMockRes();
         await bot.webhookHandle(createMockReq(ackUpdate(1)), res1);
         expect(res1.ends[0]).toBe(JSON.stringify({ early: 'saved' }));
-        // Повтор той же доставки: подтверждение тем же протокольным ответом.
+        expect(trace).toEqual(['start:1', 'end:1']);
+        // Повтор той же доставки: подтверждение тем же протокольным ответом,
+        // но handler заново не выполняется.
+        trace.length = 0;
         const res2 = createMockRes();
         await bot.webhookHandle(createMockReq(ackUpdate(1)), res2);
         expect(res2.ends).toHaveLength(1);
         expect(res2.ends[0]).toBe(JSON.stringify({ early: 'saved' }));
+        expect(trace).toEqual([]);
+    });
+
+    it('непригодный webhookAckTimeout: предупреждение, срок отключён; 0 и undefined — без предупреждения', async () => {
+        const cases: Array<[unknown, boolean]> = [
+            [Number.NaN, true],
+            [-5, true],
+            ['500', true],
+            [0, false],
+            [undefined, false],
+        ];
+        for (const [config, shouldWarn] of cases) {
+            const adapter = new AckTestAdapter();
+            adapter.ackEarly = { when: 'deadline', body: { early: true } };
+            setHandlerDelay(10);
+            const warnings: string[] = [];
+            const bot = createTransportBot(
+                adapter,
+                AckTraceController,
+                config === undefined ? {} : { webhookAckTimeout: config },
+            );
+            bot.setLogger({
+                error: (): void => {},
+                warn: (message: string): void => {
+                    warnings.push(String(message));
+                },
+            });
+            const res = createMockRes();
+            try {
+                await bot.webhookHandle(createMockReq(ackUpdate(1)), res);
+                // Срок не задан: ответ после обработки, а не раннее подтверждение.
+                expect(res.ends).toEqual(['ok']);
+                expect(warnings.some((text) => text.includes('webhookAckTimeout'))).toBe(
+                    shouldWarn,
+                );
+            } finally {
+                await bot.close();
+            }
+        }
     });
 });

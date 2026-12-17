@@ -63,10 +63,21 @@ describe('CommandReg: группировка all-RegExp слотов (isPattern 
         expect(commandReg.commands.get(hostName)?.isPattern).toBe(true);
     });
 
-    it('пустые слоты не считаются all-RegExp (every на пустом массиве)', () => {
-        const commandReg = new CommandReg(logger, {} as TAppPlugin);
+    it('команда с пустыми слотами отклоняется с предупреждением и не попадает в группу', () => {
+        const warns: string[] = [];
+        const commandReg = new CommandReg(
+            {
+                error: (): void => {},
+                warn: (message: string): void => {
+                    warns.push(String(message));
+                },
+            },
+            {} as TAppPlugin,
+        );
         commandReg.addCommand('empty', [], () => {});
-        expect(commandReg.commands.get('empty')?.isPattern).toBeFalsy();
+        expect(commandReg.commands.has('empty')).toBe(false);
+        expect(commandReg.regexpGroup.size).toBe(0);
+        expect(warns.some((message) => message.includes('нет ни одного слота'))).toBe(true);
     });
 
     it('смешанные слоты (строка + RegExp) НЕ группируются', () => {

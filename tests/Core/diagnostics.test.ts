@@ -74,6 +74,43 @@ describe('диагностика конвейера', () => {
         await bot.close();
     });
 
+    it('предупреждает один раз при подписке без включённой диагностики', async () => {
+        const warn = jest.fn();
+        const bot = new Bot().use(new TelegramAdapter());
+        bot.setLogger({ log: jest.fn(), warn, error: jest.fn() });
+        bot.initBotController(Controller);
+        const events: ISafeDiagnosticEvent[] = [];
+        const offDiagnostic = bot.onDiagnostic((event) => {
+            events.push(event);
+        });
+        const offError = bot.onError(() => {});
+        const offSlow = bot.onSlowRequest(() => {});
+
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(String(warn.mock.calls[0]?.[0])).toContain('diagnostics.enabled');
+
+        // Подписка, сделанная до включения, начинает получать события после него.
+        bot.setAppConfig({ diagnostics: { enabled: true, trace: false, slowRequestMs: 0 } });
+        await bot.run('telegram', update());
+        expect(events).toHaveLength(1);
+        expect(warn).toHaveBeenCalledTimes(1);
+        offDiagnostic();
+        offError();
+        offSlow();
+        await bot.close();
+    });
+
+    it('подписка при включённой диагностике не пишет предупреждение', async () => {
+        const warn = jest.fn();
+        const bot = new Bot().use(new TelegramAdapter());
+        bot.setLogger({ log: jest.fn(), warn, error: jest.fn() });
+        bot.setAppConfig({ diagnostics: { enabled: true, trace: false } });
+        const off = bot.onDiagnostic(() => {});
+        expect(warn).not.toHaveBeenCalled();
+        off();
+        await bot.close();
+    });
+
     it.each(['fail', 'reject'])('передаёт %s в onError и сохраняет результат run', async (text) => {
         const { bot, events, errors } = setup();
         await expect(bot.run('telegram', update(text))).resolves.toBe('ok');

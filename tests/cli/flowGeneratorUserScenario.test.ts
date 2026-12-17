@@ -12,7 +12,6 @@
  * Поведенческие проверки гоняют сгенерированный проект как навык Алисы (см. helpers/generatedBot).
  */
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 import { execFileSync } from 'node:child_process';
 import { generateFromFlow } from './../../cli/flowGenerator';
@@ -23,13 +22,16 @@ import {
     IAlisaDialog,
     sendTelegramUpdateInChild,
 } from '../helpers/generatedBot';
+import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
-const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'umbot-flow-scenario-'));
+// Внутри репозитория (tests/.tmp), а не в os.tmpdir(): esbuild из
+// bundle-cloud.js получает Access denied на запись в системный Temp Windows.
+const ROOT = createTestDir('flow-scenario');
 const initialCwd = process.cwd();
 
-afterAll(() => {
+afterAll(async () => {
     process.chdir(initialCwd);
-    fs.rmSync(ROOT, { recursive: true, force: true });
+    await removeTestDir(ROOT);
 });
 
 /** Базовый документ как из редактора (платформа Алиса, без базы данных). */

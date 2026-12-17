@@ -91,3 +91,15 @@ describe('YandexImageRequest', () => {
         );
     });
 });
+
+describe('YandexImageRequest: сегмент пути навыка', () => {
+    it('skill_id «..» отклоняется до сетевого запроса', async () => {
+        const api = new YandexImageRequest(null, '..', appContext);
+        (global.fetch as jest.Mock).mockClear();
+
+        await expect(api.downloadImageUrl('https://example.com/img.jpg')).rejects.toThrow(
+            'Недопустимый идентификатор',
+        );
+        expect(global.fetch).not.toHaveBeenCalled();
+    });
+});

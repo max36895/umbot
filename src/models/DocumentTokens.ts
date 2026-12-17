@@ -20,8 +20,9 @@ export interface IDocumentModelState extends IModelState {
 }
 /**
  * Хранилище токенов исходящих документов.
- * `id` — sha256 от платформы, получателя, имени и содержимого файла, поэтому
- * повторная отправка того же документа берёт готовый токен платформы.
+ * `id` — sha256 от платформы, токена бота, имени и содержимого файла (VK
+ * добавляет получателя), поэтому повторная отправка того же документа берёт
+ * готовый токен платформы.
  */
 export class DocumentTokens extends Model<IDocumentModelState> {
     protected static readonly TABLE_NAME = 'DocumentTokens';

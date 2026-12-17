@@ -13,9 +13,15 @@
 - [Идентификатор платформы](#идентификатор-платформы)
 - [Определение платформы](#определение-платформы)
 - [Разбор запроса](#разбор-запроса)
+- [Тип платформы](#тип-платформы)
 - [Формирование ответа](#формирование-ответа)
+- [Кнопки](#кнопки)
+- [Карточки и звуки](#карточки-и-звуки)
+- [Подпись вебхука](#подпись-вебхука)
 - [Расширенные настройки](#расширенные-настройки)
 - [Проверка и публикация](#проверка-и-публикация)
+- [Готовые адаптеры](#готовые-адаптеры)
+- [Рекомендации](#рекомендации)
 - [Справочник опциональных методов](#справочник-опциональных-методов)
 
 ## Базовая настройка
@@ -103,8 +109,14 @@ export class EchoWebhookAdapter extends BasePlatformAdapter {
         return { text: controller.text };
     }
 
-    getQueryExample(text: string, userId: string, messageId: number) {
-        return { source: this.platformName, userId, messageId, text };
+    getQueryExample(
+        text: string,
+        userId: string,
+        count: number,
+        _state: Record<string, unknown> | string,
+    ) {
+        // count — номер сообщения; состояние сессии учебный протокол не использует.
+        return { source: this.platformName, userId, messageId: count, text };
     }
 }
 ```
@@ -223,6 +235,10 @@ abstract class AlisaAdapter extends BasePlatformAdapter {
 }
 ```
 
+Этот признак подходит, только если Маруся не подключена: она присылает такой же набор полей.
+Встроенный адаптер дополнительно различает платформы по `meta.client_id`
+(`yandex.searchplugin` — Алиса, `MailRu` — Маруся) и `session.application.application_id`.
+
 ### Разбор запроса
 
 `setQueryData()` — ключевой этап. Ошибки при заполнении могут привести к некорректной работе
@@ -291,6 +307,10 @@ abstract class MyAdapter extends BasePlatformAdapter {
     isVoice = false; // чат-платформа: ответ отправляется текстом
 }
 ```
+
+`isVoice` — поле экземпляра и единственный источник классификации: его читают ядро и наборы
+`botPlatforms`/`voicePlatforms`. Статический метод `BasePlatformAdapter.isVoice()` остался только
+устаревшим legacy-шимом для старого кода (`@deprecated`) — переопределяйте поле, а не метод.
 
 ### Формирование ответа
 
@@ -580,6 +600,8 @@ async function loadSoundToken(
 Чтобы первый пользователь тоже получил ответ без ожидания загрузки, можно
 [предзагрузить файлы до запуска приложения](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE#предзагрузка-медиа).
 
+Медиа по URL скачивает `pUtils.resolveUploadFile()` через SSRF-безопасный загрузчик и возвращает `File` (локальный путь возвращается как есть). Звуковую разметку голосовых платформ из текста убирает `pUtils.stripSoundMarkup()`, а `pUtils.prepareVoiceSoundInfo()` резолвит пользовательские ключи звуков через переданный загрузчик.
+
 ### Подпись вебхука
 
 Проверка формата отвечает только на вопрос, какой протокол перед нами. Она не подтверждает,
@@ -599,10 +621,18 @@ async function loadSoundToken(
 import { BasePlatformAdapter, pUtils } from 'umbot/plugins';
 
 abstract class MyAdapter extends BasePlatformAdapter {
-    isCorrectQuery(query: unknown): boolean {
-        // Секрет приходит полем в теле запроса.
+    isCorrectQuery(
+        query: unknown,
+        _headers?: Record<string, unknown>,
+        parsedQuery?: unknown,
+    ): boolean {
+        // Секрет приходит полем в теле запроса. Когда тело пришло строкой,
+        // разобранный объект — в третьем аргументе parsedQuery.
+        const body = parsedQuery ?? query;
         const received =
-            query && typeof query === 'object' && 'secret' in query ? query.secret : null;
+            body && typeof body === 'object' && 'secret' in body
+                ? (body as { secret?: unknown }).secret
+                : null;
         // Ожидаемое значение берём из конфигурации.
         const expected = String(
             this.appContext?.appConfig.tokens[this.platformName]?.secret_key ?? '',
@@ -742,6 +772,7 @@ function routeEditedMessage(controller: BotController): void {
 
 ```ts
 import type { Bot, TEventType } from 'umbot';
+import { BasePlatformAdapter } from 'umbot/plugins';
 
 // Добавляем своё имя в реестр типов.
 declare module 'umbot' {
@@ -750,8 +781,10 @@ declare module 'umbot' {
     }
 }
 
-// Объявляем событие в списке поддерживаемых.
-export const supportedEvents: readonly TEventType[] = ['message', 'my_platform.reaction'];
+export class MyAdapter extends BasePlatformAdapter {
+    // Ядро читает supportedEvents у экземпляра адаптера.
+    supportedEvents: readonly TEventType[] = ['message', 'my_platform.reaction'];
+}
 
 export function registerReactionHandler(bot: Bot): void {
     // Регистрируем обработчик.
@@ -761,8 +794,8 @@ export function registerReactionHandler(bot: Bot): void {
 }
 ```
 
-При разборе события укажите `controller.eventType = 'my_platform.reaction'`. Добавьте
-`supportedEvents` как свойство экземпляра адаптера, чтобы фреймворк знал, что это имя поддерживается.
+При разборе события укажите `controller.eventType = 'my_platform.reaction'`. `supportedEvents`
+должен быть свойством экземпляра адаптера (как в примере), чтобы фреймворк знал, что это имя поддерживается.
 
 #### Входящие вложения
 
@@ -864,27 +897,63 @@ abstract class MyAdapter extends BasePlatformAdapter {
 - `getSentMessageId(result)` извлекает идентификатор отправленного сообщения из ответа API.
 - `getSentMessageRef(result, destination)` уточняет фактический адрес доставки, если платформа преобразует
   его при отправке.
-- `editMessage(ref, controller)` изменяет сообщение.
+- `editMessage(ref, controller, outcome?)` изменяет сообщение. Третий аргумент —
+  `IPlatformOperationOutcome`: адаптер пишет туда `BotPlatformError`, если API отказал, но метод
+  вернул `null`. `StreamingReply` берёт оттуда `retryAfterMs` для паузы перед следующей правкой.
 - `deleteMessage(ref)` удаляет сообщение.
 - `sendTyping(controller)` показывает индикатор «печатает».
 - `sendEphemeral(userId, controllerOrText)` отправляет сообщение, видимое только получателю.
+- `getMessageTextLimit()` сообщает безопасный предел текста одного сообщения. Ядро использует его,
+  чтобы `bot.streaming()` разделил длинный финальный ответ на несколько сообщений. Верните `0`,
+  если делить нельзя без потери разметки (например, Telegram при включённом `parse_mode`).
 
 Если идентификатор сообщения уникален только внутри диалога, установите
 `controller.platformOptions.messageIdScope = 'conversation'`. По этому признаку `editMessage` и
 `deleteMessage` выберут правильный параметр API.
 
-В примере `MyPlatformApi` — клиент API вашей платформы:
+Цитирование `bot.replyTo()` передаётся адаптеру через `platformOptions.replyToMessageId` и
+`platformOptions.replyToMessageIdScope`: второе поле говорит, глобальный это ID или ID внутри
+диалога (например, `conversation_message_id` VK). Адаптер применяет их в `getContent` при
+отправке сообщения; если платформа цитирование не поддерживает, он отправляет обычное
+сообщение и предупреждает в лог.
+
+В примере `MyPlatformApi` — клиент API вашей платформы. `editMessage` — обёртка над
+`Request.send()`, она возвращает `IRequestSend<{ ok: boolean }>`. Клиент создавайте на каждый
+вызов: `Request` и API-клиенты на его основе (`TelegramRequest`, `MaxRequest`, `VkRequest`) хранят
+состояние одного запроса и не рассчитаны на параллельные вызовы. У встроенных `TelegramRequest` и
+`MaxRequest` ошибку последнего вызова возвращает `getPlatformError()`, а в своём клиенте её
+собирает публичный помощник `platformErrorFromRequest(res, { platform, action })` (см. «Ошибки API»).
 
 ```ts
 import { BasePlatformAdapter } from 'umbot/plugins';
-import { BotController, IMessageRef } from 'umbot';
+import {
+    BotController,
+    IMessageRef,
+    IPlatformOperationOutcome,
+    platformErrorFromRequest,
+} from 'umbot';
 
 abstract class MyAdapter extends BasePlatformAdapter {
-    async editMessage(ref: IMessageRef, controller: BotController): Promise<IMessageRef | null> {
+    async editMessage(
+        ref: IMessageRef,
+        controller: BotController,
+        outcome?: IPlatformOperationOutcome,
+    ): Promise<IMessageRef | null> {
         if (ref.chatId == null) return null;
         const api = new MyPlatformApi(controller.appContext);
+        // MyPlatformApi.editMessage() возвращает IRequestSend<{ ok: boolean }>.
         const res = await api.editMessage(ref.chatId, ref.messageId, controller.text);
-        return res ? ref : null;
+        if (!res.status) {
+            // Ошибка с retryAfterMs поможет streaming выбрать паузу.
+            if (outcome) {
+                outcome.error = platformErrorFromRequest(res, {
+                    platform: 'my_platform',
+                    action: 'editMessage',
+                });
+            }
+            return null;
+        }
+        return res.data?.ok ? ref : null;
     }
 
     async sendTyping(controller: BotController): Promise<boolean> {
@@ -964,7 +1033,7 @@ abstract class MyAdapter extends BasePlatformAdapter {
 содержимым в бюджете `deliveryDedupResponseBytes` (16 МиБ по умолчанию, один ответ — до 64 КБ).
 Ответ `200 ok` бюджет не занимает. Если ответ не помещается, ожидающий повтор получает `503`, а
 следующая доставка обрабатывается заново. При внешнем провайдере (`bot.setCoordination`) ответ
-хранит он; без этого повтор content-протокола получит только `ok`.
+хранит он; без него — встроенная реализация в пределах того же бюджета.
 
 #### HTTP ingress
 
@@ -1120,7 +1189,7 @@ main().catch((error) => {
 через API платформы.
 
 Без `ackEarly` платформа ждёт ответа после обработки. Если обработка занимает больше её
-тайм-аута, платформа повторит запрос. С `ackEarly: 'now'` подтверждение уходит сразу, а
+тайм-аута, платформа повторит запрос. С `{ when: 'now' }` подтверждение уходит сразу, а
 обработка продолжается. Это уменьшает число повторов, но ответ пользователю нужно отправлять
 через API.
 
@@ -1156,7 +1225,9 @@ HTTP-ответ у пакета один. По умолчанию он отпр�
 
 Если платформа требует подтвердить весь пакет сразу, добавьте `ack: { when: 'now' }`
 в результат `splitDelivery()`. Настройки `ackEarly` отдельных событий на HTTP-ответ
-пакета не влияют.
+пакета не влияют. После отправленного подтверждения конверта отказ уже не уходит: платформа
+получила HTTP-ответ, и ошибка события видна только в логе — если отказ должен доходить
+до платформы, подтверждение конверта не используйте.
 
 Раннее подтверждение и разбиение пакетов работают в `webhookHandle()`. В
 `webhookEvent()` одиночный запрос обрабатывается до возврата HTTP-ответа.
@@ -1203,7 +1274,7 @@ bot.use(rateLimiter());
 `_timeLimitLog` полезен любой платформе с ограничением времени ответа. Для голосовых он
 обязателен: если ответ не успеет, платформа его не воспроизведёт. Вызовите метод после
 формирования ответа в `getContent`. Медленные ответы попадут в лог. Пороги
-`WARNING_TIME_REQUEST` (2000 мс) и `MAX_TIME_REQUEST` (2900 мс) можно переопределить.
+`WARNING_TIME_REQUEST` (2500 мс) и `MAX_TIME_REQUEST` (3900 мс) можно переопределить.
 
 Если платформа ожидает ответ ограниченное время, верните этот срок из `getResponseTimeout()`. Ядро учтёт его
 при ожидании предыдущего запроса пользователя.
@@ -1237,9 +1308,11 @@ abstract class MyAdapter extends BasePlatformAdapter {
         if (!this.appContext) return null;
 
         const request = new Request(this.appContext);
+        // Дольше, чем платформа держит запрос (например, 25 с): дефолт 2 с оборвёт long polling.
+        request.maxTimeQuery = 35_000;
         request.signal = signal;
         const res = await request.send<{ id: number }[]>(
-            `https://api.example.com/updates?offset=${this.#offset}`,
+            `https://api.example.com/updates?offset=${this.#offset}&timeout=25`,
         );
 
         if (!res.status || !res.data) {
@@ -1368,7 +1441,7 @@ async function main(): Promise<void> {
         adapter,
         createAdapter,
         fixtures: {
-            text: { body: JSON.stringify(adapter.getQueryExample('привет', '42', 1)) },
+            text: { body: JSON.stringify(adapter.getQueryExample('привет', '42', 1, {})) },
         },
         scenarios: ['platform-detection', 'private-text'],
     });
@@ -1426,37 +1499,40 @@ main().catch((error) => {
 4. Замерьте время готового ответа. Если его формирование упирается в API, ограничьте
    ожидание сетевых вызовов. Лимит входящих запросов задаётся отдельно через `limit`
    и `rateLimiter()`, а темп рассылок — через `sendLimit`.
+5. Стройте адреса API из значений payload через `pUtils.encodePathSegment()`: он кодирует
+   сегмент и отклоняет `.`/`..` и разделители, иначе URL-парсер уведёт запрос в соседний endpoint.
 
 ## Справочник опциональных методов
 
 В таблице перечислены опциональные методы, их поведение по умолчанию и ситуации, в которых их переопределяют.
 
-| Метод                                                          | По умолчанию                           | Когда переопределяют                               |
-| -------------------------------------------------------------- | -------------------------------------- | -------------------------------------------------- |
-| `isVoice`                                                      | `true`                                 | Чат-платформа — `false`                            |
-| `supportedEvents`                                              | `['message']`                          | Адаптер выставляет события кроме текста            |
-| `_knownPlatformOptions`                                        | не задан                               | У адаптера есть опции конструктора                 |
-| `getAttachments(controller)`                                   | нет                                    | Платформа присылает файлы                          |
-| `createApi(controller)`                                        | `null`                                 | Платформа умеет отправлять через API               |
-| `signatureName` + `isCorrectQuery`                             | HMAC по токену и заголовку             | Вебхук подписан                                    |
-| `isSignatureCheckEnabled` / `isSignatureSupported`             | выводятся из токена и заголовка        | Подпись не по HMAC-заголовку                       |
-| `getDeliveryId(query)`                                         | не задан — дедупликации нет            | Платформа повторяет доставку и даёт ID события     |
-| `getResponseTimeout()`                                         | `null`                                 | Ответ телом вебхука и есть дедлайн                 |
-| `getAckDeadline()`                                             | `null`                                 | Нужен ранний ack                                   |
-| `handleIngress(request)`                                       | не задан                               | Своя проверка HTTP-запроса                         |
-| `splitDelivery(query)`                                         | не задан                               | Вебхук приходит пакетом событий                    |
-| `getRetryResponse()`                                           | `500`                                  | Свой HTTP-ответ при ошибке пакета                  |
-| `getUpdates(signal)`                                           | не задан — polling недоступен          | Платформа умеет long polling                       |
-| `limit`                                                        | `null`                                 | Есть лимит запросов; нужен `rateLimiter`           |
-| `isLocalStorage` / `getLocalStorage` / `setLocalStorage`       | `false` / `null` / пусто               | Платформа хранит состояние диалога                 |
-| `getQueryExample(...)`                                         | заглушка                               | Тестирование через `BotTest.simulate()`            |
-| `getRatingContext(controller)`                                 | вызывает `getContent`                  | Специальный формат запроса оценки                  |
-| `send(userId, controllerOrText)`                               | через `getContent`                     | Проактивные сообщения                              |
-| `sendLimit`                                                    | `null`                                 | Нужно ограничить темп рассылки                     |
-| `getSentMessageId(result)` / `getSentMessageRef(result, dest)` | не задан                               | Платформа возвращает id сообщения / резолвит адрес |
-| `editMessage(ref, controller)` / `deleteMessage(ref)`          | `BotUnsupportedError`                  | Платформа умеет редактировать/удалять              |
-| `sendTyping(controller)`                                       | `false`                                | Есть индикатор «печатает»                          |
-| `sendEphemeral(userId, controllerOrText)`                      | нет — `bot.ephemeral()` бросает ошибку | Платформа умеет скрытые сообщения                  |
-| `getBusyResponse()`                                            | `'ok'`                                 | Нужен свой ответ при перегрузке                    |
-| `soundProcessing(controller)`                                  | пусто                                  | Нужна дополнительная обработка озвучки             |
-| `init(appContext)`                                             | регистрация в `appContext.platforms`   | Обычно не переопределяется                         |
+| Метод                                                           | По умолчанию                                                                    | Когда переопределяют                               |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `isVoice`                                                       | `true`                                                                          | Чат-платформа — `false`                            |
+| `supportedEvents`                                               | `['message']`                                                                   | Адаптер выставляет события кроме текста            |
+| `_knownPlatformOptions`                                         | не задан                                                                        | У адаптера есть опции конструктора                 |
+| `getAttachments(controller)`                                    | нет                                                                             | Платформа присылает файлы                          |
+| `createApi(controller)`                                         | `null`                                                                          | Платформа умеет отправлять через API               |
+| `signatureName` + `isCorrectQuery`                              | HMAC по токену и заголовку                                                      | Вебхук подписан                                    |
+| `isSignatureCheckEnabled` / `isSignatureSupported`              | `checkEnabled` — токен и заголовок; `supported` — заголовок или переопределение | Подпись не по HMAC-заголовку                       |
+| `getDeliveryId(query)`                                          | не задан — дедупликации нет                                                     | Платформа повторяет доставку и даёт ID события     |
+| `getResponseTimeout()`                                          | `null`                                                                          | Ответ телом вебхука и есть дедлайн                 |
+| `getAckDeadline()`                                              | `null`                                                                          | Нужен ранний ack                                   |
+| `handleIngress(request)`                                        | не задан                                                                        | Своя проверка HTTP-запроса                         |
+| `splitDelivery(query)`                                          | не задан                                                                        | Вебхук приходит пакетом событий                    |
+| `getRetryResponse()`                                            | `500`                                                                           | Свой HTTP-ответ при ошибке пакета                  |
+| `getUpdates(signal)`                                            | не задан — polling недоступен                                                   | Платформа умеет long polling                       |
+| `limit`                                                         | `null`                                                                          | Есть лимит запросов; нужен `rateLimiter`           |
+| `isLocalStorage` / `getLocalStorage` / `setLocalStorage`        | `false` / `null` / пусто                                                        | Платформа хранит состояние диалога                 |
+| `getQueryExample(...)`                                          | заглушка                                                                        | Тестирование через `BotTest.simulate()`            |
+| `getRatingContext(controller)`                                  | вызывает `getContent`                                                           | Специальный формат запроса оценки                  |
+| `send(userId, controllerOrText)`                                | через `getContent`                                                              | Проактивные сообщения                              |
+| `sendLimit`                                                     | `null`                                                                          | Нужно ограничить темп рассылки                     |
+| `getSentMessageId(result)` / `getSentMessageRef(result, dest)`  | не задан                                                                        | Платформа возвращает id сообщения / резолвит адрес |
+| `editMessage(ref, controller, outcome?)` / `deleteMessage(ref)` | `BotUnsupportedError`                                                           | Платформа умеет редактировать/удалять              |
+| `getMessageTextLimit()`                                         | не задан — текст не делится                                                     | Платформа сообщает безопасный лимит текста         |
+| `sendTyping(controller)`                                        | `false`                                                                         | Есть индикатор «печатает»                          |
+| `sendEphemeral(userId, controllerOrText)`                       | нет — `bot.ephemeral()` бросает ошибку                                          | Платформа умеет скрытые сообщения                  |
+| `getBusyResponse()`                                             | `'ok'`                                                                          | Нужен свой ответ при перегрузке                    |
+| `soundProcessing(controller)`                                   | пусто                                                                           | Нужна дополнительная обработка озвучки             |
+| `init(appContext)`                                              | регистрация в `appContext.platforms`                                            | Обычно не переопределяется                         |

@@ -53,12 +53,13 @@ describe('AppContext: отказ файлового хранилища лого�
         appContext.logError('исходная ошибка');
         await appContext.close();
 
-        // Несколько периодов буферизации (200 мс на пачку). Без защиты каждый
-        // сбой записи порождает новый logError, который снова идёт на запись, —
-        // число попыток растёт неограниченно. С защитой попытки ограничены.
+        // Ровно одна попытка записи: сбой не порождает новый logError и новый таймер.
+        expect(saveDataMock).toHaveBeenCalledTimes(1);
+
+        // Несколько периодов буферизации (200 мс на пачку): новых попыток нет.
         await jest.advanceTimersByTimeAsync(2_000);
 
-        expect(saveDataMock.mock.calls.length).toBeLessThanOrEqual(3);
+        expect(saveDataMock).toHaveBeenCalledTimes(1);
     });
 
     it('в dev-режиме дублирование ошибок в консоль тоже ограничено', async () => {
@@ -70,9 +71,9 @@ describe('AppContext: отказ файлового хранилища лого�
         await jest.advanceTimersByTimeAsync(2_000);
 
         // Раньше каждая итерация цикла печатала в консоль всё разрастающийся
-        // текст (в демо — 61 МБ за 8 секунд). Теперь вывод ограничен попытками
-        // записи до срабатывания защиты.
-        expect(consoleSpy.mock.calls.length).toBeLessThanOrEqual(3);
+        // текст (в демо — 61 МБ за 8 секунд). Сейчас — одна запись на сбой.
+        expect(consoleSpy).toHaveBeenCalledTimes(1);
+        expect(String(consoleSpy.mock.calls[0]?.[0])).toContain('исходная ошибка');
         consoleSpy.mockRestore();
     });
 

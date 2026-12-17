@@ -18,6 +18,7 @@ import {
 import { IModelRes, TQueryCb, IQuery, IQueryData, IDbTableSchema } from '../../models';
 import { Bot } from '../Bot';
 import type { TEventType } from '../events';
+import type { BotPlatformError } from '../utils/errors';
 import type { TAppType } from './IAppContext';
 
 /**
@@ -104,6 +105,8 @@ export interface IBotResponseState extends IBotResponse {
  * @param state Состояние выполненного запроса
  * @returns Тип возврата — `void`: синхронный результат (например, `res.end()`) допустим,
  *   а возвращённый промис фреймворк дожидается в `close()`.
+ *   При повторной доставке колбэк вызывается снова с сохранённым состоянием ответа,
+ *   без повторной обработки запроса: результат должен быть детерминированным.
  * @example const responseCb: TBotResponseCb = (_req, res, state) => state.defaultSend(res, state);
  */
 export type TBotResponseCb = (
@@ -514,9 +517,9 @@ export interface IPlatformAdapter<TQuery = unknown> extends IPlugin {
      * @example
      * ```ts
      * class MyVoiceAdapter extends BasePlatformAdapter {
-     *     // Платформа обрывает запрос через 3 секунды
+     *     // Платформа обрывает запрос через 4 секунды
      *     getResponseTimeout(): number | null {
-     *         return 2900;
+     *         return 3900;
      *     }
      * }
      * ```
@@ -816,6 +819,33 @@ export interface IPlatformAdapter<TQuery = unknown> extends IPlugin {
     ): Partial<IMessageRef> | null;
 
     /**
+     * Предел текста одного сообщения для разбиения длинного ответа.
+     *
+     * `StreamingReply.finish()` делит финальный текст на части этого размера:
+     * первая — правка уже отправленного сообщения (или первый пост), остальные
+     * уходят следом. Опционален: без метода (или при `0`) ядро не делит текст —
+     * длинный ответ обрезается штатным лимитом платформы, как обычное сообщение.
+     * Отказ отправки адаптер отмечает штатно (`sendFailed`/`false`): по этому
+     * признаку `finish()` отличает отказ от доставки без ID сообщения. Если
+     * адаптер не отдаёт ID (`getSentMessageId`), ссылка на первое сообщение
+     * будет `null`, но части финального ответа всё равно уйдут.
+     *
+     * Верните `0`, если делить текст нельзя без потери форматирования:
+     * например, Telegram при включённом `telegram_parse_mode` разрезает
+     * HTML/Markdown-сущность и отклоняет сообщение.
+     *
+     * @returns Лимит в символах или `0`, если разбиение недоступно
+     *
+     * @example
+     * ```ts
+     * getMessageTextLimit(): number {
+     *     return 4096;
+     * }
+     * ```
+     */
+    getMessageTextLimit?(): number;
+
+    /**
      * Изменяет ранее отправленное сообщение — операция {@link Bot.editMessage}.
      * Реализуйте, если API платформы поддерживает редактирование (Telegram
      * `editMessageText`, VK `messages.edit`, MAX edit).
@@ -825,17 +855,35 @@ export interface IPlatformAdapter<TQuery = unknown> extends IPlugin {
      *
      * @param ref Ссылка на сообщение (платформа, чат, id сообщения)
      * @param controller Контроллер с новым текстом и кнопками
+     * @param outcome Необязательный результат операции: адаптер заполняет
+     *   `error`, если API отказал, но метод вернул `null`
      * @returns Обновлённая ссылка на сообщение или `null` при отказе API
      *
      * @example
      * ```ts
-     * async editMessage(ref: IMessageRef, controller: BotController): Promise<IMessageRef | null> {
+     * async editMessage(
+     *     ref: IMessageRef,
+     *     controller: BotController,
+     *     outcome?: IPlatformOperationOutcome,
+     * ): Promise<IMessageRef | null> {
      *     const res = await this.request.editMessageText(ref.chatId!, ref.messageId, controller.text);
-     *     return res ? ref : null;
+     *     if (!res) {
+     *         if (outcome) {
+     *             // У TelegramRequest и MaxRequest ошибку возвращает getPlatformError();
+     *             // свой клиент на Request.send() собирает её через platformErrorFromRequest().
+     *             outcome.error = this.request.getPlatformError();
+     *         }
+     *         return null;
+     *     }
+     *     return ref;
      * }
      * ```
      */
-    editMessage?(ref: IMessageRef, controller: BotController): Promise<IMessageRef | null>;
+    editMessage?(
+        ref: IMessageRef,
+        controller: BotController,
+        outcome?: IPlatformOperationOutcome,
+    ): Promise<IMessageRef | null>;
 
     /**
      * Удаляет ранее отправленное сообщение — операция {@link Bot.deleteMessage}.
@@ -1683,6 +1731,42 @@ export interface IMessageRef extends IMessageDestination {
 }
 
 /**
+ * Необязательный результат операции адаптера, выполненной ядром.
+ *
+ * Адаптер заполняет `error`, если API отказал, но метод по контракту вернул
+ * `null`: так ядро получает типизированную причину (`kind`, `retryAfterMs`)
+ * без изменения публичного результата операции. Сейчас используется
+ * `StreamingReply`: пауза после неудачной правки учитывает `retryAfterMs`.
+ *
+ * Клиент API создавайте на операцию: экземпляры `Request` и API-клиентов на его
+ * основе (`TelegramRequest`, `MaxRequest`, `VkRequest`) хранят состояние одного
+ * запроса и не рассчитаны на параллельные вызовы. У `TelegramRequest` и
+ * `MaxRequest` ошибку последнего вызова возвращает `getPlatformError()`; в своём
+ * клиенте на `Request.send()` её собирает `platformErrorFromRequest()`.
+ *
+ * @example
+ * ```ts
+ * async editMessage(ref, controller, outcome?: IPlatformOperationOutcome) {
+ *     const res = await this.api.edit(ref.messageId, controller.text);
+ *     if (!res.status) {
+ *         if (outcome) {
+ *             outcome.error = platformErrorFromRequest(res, {
+ *                 platform: 'my_platform',
+ *                 action: 'editMessage',
+ *             });
+ *         }
+ *         return null;
+ *     }
+ *     return res.data ? ref : null;
+ * }
+ * ```
+ */
+export interface IPlatformOperationOutcome {
+    /** Типизированная ошибка платформы, если операция завершилась отказом */
+    error?: BotPlatformError | null;
+}
+
+/**
  * Опции {@link Bot.sendTo}.
  *
  * @example
@@ -1691,7 +1775,7 @@ export interface IMessageRef extends IMessageDestination {
  * ```
  */
 export interface ISendToOptions {
-    /** Сообщение, на которое нужно ответить: адаптеры платформ с поддержкой reply проставят цитирование */
+    /** Сообщение, на которое нужно ответить: Telegram, VK и MAX проставят нативное цитирование */
     replyTo?: IMessageRef;
 }
 

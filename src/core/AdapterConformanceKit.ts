@@ -86,7 +86,7 @@ export interface IAdapterConformanceFixtures {
  *
  * Сценарий в `skipped` означает неприменимость или отсутствие фикстуры/возможности;
  * причину смотрите в `IConformanceReport.skipped`. Подробное описание проверок —
- * `src/docs/testing.md`, «Conformance kit внешнего адаптера».
+ * `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing`, «Conformance kit внешнего адаптера».
  *
  * @example
  * ```ts

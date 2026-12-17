@@ -2,8 +2,14 @@
  * Обработка звуков Маруси: стандартные звуки из набора marusia-sounds и загруженные аудиофайлы.
  */
 import { ISoundInfo, ISound, BotController, SoundConstants } from '../../../index';
-import { getSoundToken, defaultSoundProcessing, cacheMediaToken } from '../Base/utils';
+import {
+    getSoundToken,
+    defaultSoundProcessing,
+    cacheMediaToken,
+    prepareVoiceSoundInfo,
+} from '../Base/utils';
 import { MarusiaRequest } from '../API';
+import { resolveUploadFile } from '../Base/uploadFile';
 import { T_MARUSIA } from './constants';
 
 /**
@@ -243,13 +249,19 @@ export async function getSoundInDB(
     path: string,
 ): Promise<string | null> {
     return getSoundToken(path, T_MARUSIA, controller, async (model) => {
+        const uploadFile = await resolveUploadFile(controller, path, {
+            fallbackName: 'sound.mp3',
+        });
+        if (!uploadFile) {
+            return null;
+        }
         const mImage = new MarusiaRequest(controller.appContext);
         const uploadLink = await mImage.marusiaGetAudioUploadLink();
         if (!uploadLink) {
             return null;
         }
 
-        const upload = await mImage.upload(uploadLink.audio_upload_link, path);
+        const upload = await mImage.upload(uploadLink.audio_upload_link, uploadFile);
         if (!upload) {
             return null;
         }
@@ -264,12 +276,32 @@ export async function getSoundInDB(
     });
 }
 
+/* eslint-disable no-redeclare -- TS-перегрузки сохраняют синхронный API без контроллера */
 /**
  * Получение корректного ответа для озвучивания запроса пользователю Маруси
- * (только стандартные звуки — эффекты не передаются в defaultSoundProcessing)
+ * (только стандартные звуки — эффекты не передаются в defaultSoundProcessing).
+ * Без контроллера работает синхронно и только со стандартными звуками.
  * @param soundInfo Информация необходимая для обработки аудио
  * @returns Строка TTS с подставленными тегами стандартных звуков Маруси
  */
-export function soundProcessing(soundInfo: ISoundInfo): string {
-    return defaultSoundProcessing(soundInfo, STANDARD_SOUNDS);
+export function soundProcessing(soundInfo: ISoundInfo): string;
+/**
+ * Получение корректного ответа для озвучивания запроса пользователю Маруси.
+ * С контроллером загружает собственные звуки-файлы и возвращает промис.
+ * @param soundInfo Информация необходимая для обработки аудио
+ * @param controller Контроллер приложения для загрузки собственных звуков
+ * @returns Промис со строкой TTS и тегами звуков Маруси
+ */
+export function soundProcessing(soundInfo: ISoundInfo, controller: BotController): Promise<string>;
+export function soundProcessing(
+    soundInfo: ISoundInfo,
+    controller?: BotController,
+): string | Promise<string> {
+    if (!controller) {
+        return defaultSoundProcessing(soundInfo, STANDARD_SOUNDS);
+    }
+    return prepareVoiceSoundInfo(soundInfo, controller, getSoundInDB).then((prepared) =>
+        defaultSoundProcessing(prepared, STANDARD_SOUNDS),
+    );
 }
+/* eslint-enable no-redeclare */

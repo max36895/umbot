@@ -233,6 +233,33 @@ export class LlmError extends Error {
 }
 
 /**
+ * Бюджет токенов LLM-коннектора для `reply()`.
+ *
+ * Токены берутся из `ILlmResponse.usage` (`inputTokens + outputTokens`); если провайдер
+ * `usage` не вернул, используется приблизительная оценка `Math.ceil(длина / 4)` по
+ * сериализованным сообщениям, описаниям инструментов и ответу. Бюджет на разговор
+ * хранится в памяти коннектора (LRU-хранилище на 10 000 разговоров с TTL 24 часа),
+ * не разделяется между процессами и сбрасывается при перезапуске.
+ *
+ * @example
+ * ```ts
+ * const llm = createLlmConnector({
+ *     provider,
+ *     history,
+ *     budget: { maxTokensPerTurn: 4000, maxTokensPerConversation: 20000 },
+ * });
+ * ```
+ *
+ * @group Дополнительные плагины
+ */
+export interface ILlmBudgetOptions {
+    /** Максимум токенов (input+output) за один reply; undefined/0 — без лимита. */
+    readonly maxTokensPerTurn?: number;
+    /** Максимум токенов на разговор между reply; undefined/0 — без лимита. */
+    readonly maxTokensPerConversation?: number;
+}
+
+/**
  * Политика повторов запросов провайдера.
  * @group Дополнительные плагины
  */
@@ -257,12 +284,14 @@ export interface ILlmConnectorOptions {
     /**
      * Сколько последних записей истории запрашивать; по умолчанию 20.
      * Tool-записи и записи с пустым текстом в контекст не попадают, поэтому
-     * сообщений у модели может быть меньше; `0` и некорректные значения дают 20.
+     * сообщений у модели может быть меньше. Если срез начинается с середины
+     * реплики, её неполная часть отбрасывается: реплики контекста начинаются с user.
+     * `0` и некорректные значения дают 20.
      */
     readonly historyLimit?: number;
     /**
      * Мягкий предел суммы `content` сообщений; по умолчанию 12000.
-     * Удаляются самые старые сообщения до последнего ввода; system и последний
+     * Удаляются самые старые реплики пользователя целиком; system и последний
      * ввод сохраняются, поэтому контекст может оказаться длиннее лимита.
      */
     readonly maxHistoryChars?: number;
@@ -302,6 +331,54 @@ export interface ILlmConnectorOptions {
      * хотя текст модели уже получен.
      */
     readonly recordToolMessages?: boolean;
+    /**
+     * Гейт до вызова модели: вызывается в начале `reply()`, до чтения истории, проверки
+     * бюджета и запроса к провайдеру. `true`/`null`/`undefined` — продолжить; непустая
+     * строка — вернуть её как ответ без провайдера и без записи в историю коннектором;
+     * `false` — отказ (`LlmError` kind `'input'`). Исключение или отклонение промиса
+     * превращается в `LlmError` kind `'input'` с `cause`. `complete()` гейт не вызывает.
+     *
+     * @example
+     * ```ts
+     * const llm = createLlmConnector({
+     *     provider,
+     *     preLlmGuard: async (ctx) => {
+     *         if (!ctx.userData.agreed) return 'Сначала подтвердите согласие.';
+     *         return true;
+     *     },
+     * });
+     * ```
+     */
+    readonly preLlmGuard?: (
+        controller: BotController,
+    ) => boolean | string | null | undefined | Promise<boolean | string | null | undefined>;
+    /**
+     * Разрешённые имена инструментов: статический список или функция от контроллера.
+     * Определения в провайдер уходят только для разрешённых инструментов; вызов
+     * запрещённого моделью не выполняет `execute` и возвращает модели tool-ошибку
+     * `{"error": ...}`. Имена, которых нет в `tools`, игнорируются. Исключение
+     * резолвера превращается в `LlmError` kind `'tool'` с `cause`. Без опции доступны
+     * все `tools`. `complete()` опцию не использует.
+     *
+     * @example
+     * ```ts
+     * const llm = createLlmConnector({
+     *     provider,
+     *     tools: [lookupOrder, refundOrder],
+     *     // Роль читается из данных пользователя, а не из текста запроса.
+     *     toolsAllow: (ctx) => (ctx.userData.role === 'admin' ? ['refundOrder'] : ['lookupOrder']),
+     * });
+     * ```
+     */
+    readonly toolsAllow?:
+        | readonly string[]
+        | ((controller: BotController) => readonly string[] | Promise<readonly string[]>);
+    /**
+     * Бюджет токенов для `reply()`: на один ход и на разговор. `complete()` его не
+     * проверяет и не накапливает. `0` или `undefined` — без лимита; отрицательные,
+     * `NaN`, не число или не объект отключают лимит с одним предупреждением в лог.
+     */
+    readonly budget?: ILlmBudgetOptions;
 }
 
 /**
@@ -327,8 +404,9 @@ export interface ILlmConnector {
      * @param controller Контроллер текущего запроса
      * @param input Ввод пользователя; по умолчанию `originalUserCommand`/`userCommand`
      * @param options Внешняя отмена
-     * @returns Текст финального ответа модели
-     * @throws {@link LlmError} Ошибка коннектора (input/timeout/aborted/rate_limit/provider/invalid_response/budget/tool)
+     * @returns Текст финального ответа модели (или текст `preLlmGuard`)
+     * @throws {@link LlmError} Ошибка коннектора (input/timeout/aborted/rate_limit/provider/invalid_response/budget/tool);
+     *   превышение бюджета токенов — `budget`
      * @throws Ошибка `IMessageHistory` без обёртки, если `latest`/`append` отклонили промис
      *   или плагин истории не подключён через `bot.use(history.plugin)`
      */
@@ -338,7 +416,8 @@ export interface ILlmConnector {
         options?: { readonly signal?: AbortSignal },
     ): Promise<string>;
     /**
-     * Низкоуровневый запрос без истории/tools.
+     * Низкоуровневый запрос без истории/tools, без `preLlmGuard`, `toolsAllow` и бюджета
+     * токенов (у него нет контроллера).
      * @param messages Контекст
      * @param options Отмена и лимит токенов
      * @returns Ответ модели

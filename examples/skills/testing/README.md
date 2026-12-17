@@ -50,5 +50,5 @@ npm run testing
 - `BotTest.simulate(..., { withDetails: true, captureOutgoing: true })` — более точечный
   инструмент для одного запроса; пример — последний раздел этого демо.
 
-Подробности — `src/docs/testing.md`; готовый Jest-тест репозитория —
+Подробности — `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing`; готовый Jest-тест репозитория —
 `tests/BotTest/replayConversation.test.ts`.

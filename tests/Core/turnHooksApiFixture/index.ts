@@ -10,6 +10,7 @@ import {
     MemoryMessageHistoryStore,
 } from 'umbot/extPlugins';
 import type {
+    ILlmBudgetOptions,
     ILlmProvider,
     IHistoryPage,
     IMessageHistoryOptions,
@@ -80,7 +81,19 @@ const provider: ILlmProvider = {
         return { text: 'ок' };
     },
 };
-const llm = createLlmConnector({ provider, history, system: 'Ты ассистент.', timeoutMs: 1000 });
+const llmBudget: ILlmBudgetOptions = {
+    maxTokensPerTurn: 1000,
+    maxTokensPerConversation: 5000,
+};
+const llm = createLlmConnector({
+    provider,
+    history,
+    system: 'Ты ассистент.',
+    timeoutMs: 1000,
+    budget: llmBudget,
+    preLlmGuard: () => true,
+    toolsAllow: (ctx) => (ctx.userId ? ['order_status'] : []),
+});
 bot.use(llm.plugin);
 
 async function ask(controller: BotController): Promise<string> {

@@ -179,7 +179,7 @@ async function setupWebhook({ platform, url, envPath = '.env', fetchImpl = fetch
     const secret = existingSecret || crypto.randomBytes(32).toString('base64url');
     let prepared = null;
     if (!existingSecret) {
-        if (!utils.isEnvIgnored(path.dirname(path.resolve(envPath)))) {
+        if (!utils.isEnvIgnored(envPath)) {
             console.warn(
                 'ВНИМАНИЕ: .env не найден в .gitignore — секрет вебхука может попасть в коммит. Добавьте ".env" в .gitignore.',
             );

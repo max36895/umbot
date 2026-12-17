@@ -15,12 +15,26 @@ const escapeLogChar = (char: string): string =>
     `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`;
 
 /**
+ * Приводит значение из payload к строке без исключений: объект с нестроковым
+ * `toString` бросил бы TypeError на пути запроса и превратил ответ в 5xx.
+ * @param value Значение из payload
+ * @returns Строка для журнала
+ */
+function toLogText(value: unknown): string {
+    try {
+        return typeof value === 'string' ? value : String(value);
+    } catch {
+        return '[unserializable]';
+    }
+}
+
+/**
  * Заменяет управляющие символы и разделители строк на `\uXXXX`-эскейпы.
  * @param value Значение для вставки в текст лога
  * @returns Безопасная однострочная запись
  *
  * @internal
  */
-export function escapeLogText(value: string | number): string {
-    return String(value).replace(LOG_UNSAFE, escapeLogChar);
+export function escapeLogText(value: unknown): string {
+    return toLogText(value).replace(LOG_UNSAFE, escapeLogChar);
 }

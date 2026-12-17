@@ -5,7 +5,18 @@
  * операция бросает BotUnsupportedError — молчаливого успеха нет.
  */
 import { Bot, BaseBotController, BotController, BotUnsupportedError, IImageType } from '../../src';
-import { MarusiaAdapter, T_MARUSIA, T_TELEGRAM, TelegramAdapter } from '../../src/plugins';
+import {
+    MarusiaAdapter,
+    MaxAdapter,
+    T_MARUSIA,
+    T_MAX_APP,
+    T_TELEGRAM,
+    T_VIBER,
+    T_VK,
+    TelegramAdapter,
+    ViberAdapter,
+    VkAdapter,
+} from '../../src/plugins';
 import { getMessageAddressParams } from '../../src/plugins/platforms/Telegram/utils';
 
 interface ICall {
@@ -78,6 +89,121 @@ it.each(['photo', 'album'] as const)(
         }
     },
 );
+
+describe('bot.replyTo(): VK, MAX, Viber', () => {
+    it('VK: глобальный message_id уходит в reply_to', async () => {
+        const { bot, calls } = makeBot(json({ response: 1 }));
+        bot.use(new VkAdapter('vk-token'));
+        try {
+            const ref = await bot.replyTo(
+                { platform: T_VK, chatId: 2000000001, messageId: 77 },
+                'Ответ',
+            );
+            expect(ref?.messageId).toBe(1);
+            const body = new URLSearchParams(calls[0]?.body ?? '');
+            expect(body.get('reply_to')).toBe('77');
+            expect(body.has('forward')).toBe(false);
+        } finally {
+            await bot.close();
+        }
+    });
+
+    it('VK: conversation_message_id уходит в forward.is_reply', async () => {
+        const { bot, calls } = makeBot(json({ response: 1 }));
+        bot.use(new VkAdapter('vk-token'));
+        try {
+            await bot.replyTo(
+                {
+                    platform: T_VK,
+                    chatId: 2000000001,
+                    messageId: 12,
+                    messageIdScope: 'conversation',
+                },
+                'Ответ',
+            );
+            const body = new URLSearchParams(calls[0]?.body ?? '');
+            expect(body.has('reply_to')).toBe(false);
+            expect(JSON.parse(body.get('forward') ?? '{}')).toEqual({
+                peer_id: 2000000001,
+                conversation_message_ids: [12],
+                is_reply: true,
+            });
+        } finally {
+            await bot.close();
+        }
+    });
+
+    it('VK: scope цели replyTo не остаётся в переиспользуемом контроллере', async () => {
+        const { bot, calls } = makeBot(json({ response: 1 }));
+        bot.use(new VkAdapter('vk-token'));
+        const controller = new BaseBotController(bot.getAppContext());
+        controller.text = 'Ответ';
+        try {
+            await bot.sendTo({ platform: T_VK, chatId: 2000000001 }, controller, {
+                replyTo: {
+                    platform: T_VK,
+                    chatId: 2000000001,
+                    messageId: 12,
+                    messageIdScope: 'conversation',
+                },
+            });
+            expect(controller.platformOptions.replyToMessageIdScope).toBeUndefined();
+            controller.text = 'Ещё';
+            await bot.sendTo({ platform: T_VK, chatId: 2000000001 }, controller);
+            const body = new URLSearchParams(calls[1]?.body ?? '');
+            expect(body.has('forward')).toBe(false);
+            expect(body.has('reply_to')).toBe(false);
+        } finally {
+            await bot.close();
+        }
+    });
+
+    it('MAX: mid цели уходит в link.type=reply', async () => {
+        const { bot, calls } = makeBot(
+            json({ success: true, message: { body: { mid: 'mid.1' } } }),
+        );
+        bot.use(new MaxAdapter('max-token'));
+        try {
+            const ref = await bot.replyTo(
+                { platform: T_MAX_APP, chatId: 10, messageId: 'mid.42' },
+                'Ответ',
+            );
+            expect(ref?.messageId).toBe('mid.1');
+            const body = JSON.parse(calls[0]?.body ?? '{}') as { link?: unknown };
+            expect(body.link).toEqual({ type: 'reply', mid: 'mid.42' });
+        } finally {
+            await bot.close();
+        }
+    });
+
+    it('Viber: предупреждает один раз, сообщение отправляется без цитирования', async () => {
+        const warn = jest.fn();
+        const bot = new Bot();
+        bot.setLogger({ log: () => {}, error: () => {}, warn });
+        const calls: ICall[] = [];
+        bot.getAppContext().httpClient = async (url, options): Promise<Response> => {
+            calls.push({ url: String(url), body: String(options?.body ?? '') });
+            return Response.json({ status: 0, status_message: 'ok', message_token: 1 });
+        };
+        bot.use(new ViberAdapter('viber-token', { viber_sender: 'Bot' }));
+        try {
+            const ref = await bot.replyTo(
+                { platform: T_VIBER, userId: 'u-1', messageId: 5 },
+                'Ответ',
+            );
+            expect(ref?.messageId).toBe(1);
+            expect(warn).toHaveBeenCalledTimes(1);
+            expect(String(warn.mock.calls[0]?.[0])).toContain(
+                'не поддерживает ответ с цитированием',
+            );
+            await bot.replyTo({ platform: T_VIBER, userId: 'u-1', messageId: 5 }, 'Ещё');
+            expect(warn).toHaveBeenCalledTimes(1);
+            expect(calls).toHaveLength(2);
+        } finally {
+            await bot.close();
+        }
+    });
+});
 
 describe('bot.sendTo(): Telegram', () => {
     it('возвращает ссылку на доставленное сообщение', async () => {

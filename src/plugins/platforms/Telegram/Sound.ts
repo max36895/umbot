@@ -5,33 +5,14 @@
 import { ISoundInfo, SoundTokens, BotController } from '../../../index';
 import { TelegramRequest } from '../API';
 import { withSpeechKitAudio } from '../API/YandexSpeechKit';
-import { TTelegramChatId } from './interfaces/ITelegramPlatform';
 import {
     getBaseDataSoundProcessing,
-    getPlatformRequestData,
     getSoundToken,
     cacheMediaToken,
     getSpeechText,
 } from '../Base/utils';
 import { T_TELEGRAM } from './constants';
-import { getMessageAddressParams, rememberSentMessage } from './utils';
-
-/**
- * Возвращает ID чата, в котором нужно отправить аудио.
- */
-function getChatId(controller: BotController): TTelegramChatId {
-    const requestData = getPlatformRequestData<{ chatId?: TTelegramChatId }>(
-        controller,
-        T_TELEGRAM,
-    );
-    // Адресат протактивной отправки — аргумент send(): chatId входящего запроса
-    // принадлежит чату этого запроса, а не получателю рассылки.
-    return (
-        controller.platformOptions.isProactive
-            ? (controller.platformOptions.chatId ?? controller.userId)
-            : (requestData.chatId ?? controller.userId)
-    ) as TTelegramChatId;
-}
+import { getMessageAddressParams, getTelegramChatId, rememberSentMessage } from './utils';
 
 /**
  * Отмечает недоставку: send()/broadcast() обязаны видеть сбой отправки аудио,
@@ -56,7 +37,7 @@ export async function getSoundInDB(
     const result = await getSoundToken(path, T_TELEGRAM, controller, async (model: SoundTokens) => {
         const api = new TelegramRequest(controller.appContext);
         const sound = await api.sendAudio(
-            getChatId(controller),
+            getTelegramChatId(controller),
             path,
             getMessageAddressParams(controller),
         );
@@ -76,7 +57,7 @@ export async function getSoundInDB(
 
     if (!isCbCalled && result) {
         const sent = await new TelegramRequest(controller.appContext).sendAudio(
-            getChatId(controller),
+            getTelegramChatId(controller),
             result,
             getMessageAddressParams(controller),
         );
@@ -108,7 +89,10 @@ export async function soundProcessing(
             controller.appContext.logWarn('Telegram: speech_kit_token не настроен, TTS недоступен');
             return data;
         }
-        const speechText = getSpeechText(text);
+        const speechText = getSpeechText(
+            text,
+            (soundInfo.sounds ?? []).map((sound) => sound.key),
+        );
         if (speechText) {
             const sent = await withSpeechKitAudio(
                 token as string,
@@ -116,7 +100,7 @@ export async function soundProcessing(
                 speechText,
                 (fileName) =>
                     new TelegramRequest(controller.appContext).sendVoice(
-                        getChatId(controller),
+                        getTelegramChatId(controller),
                         fileName,
                         getMessageAddressParams(controller),
                     ),

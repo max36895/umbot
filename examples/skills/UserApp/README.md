@@ -49,5 +49,5 @@ npm run user-app
 - `getSentMessageId`/`editMessage`/`sendTyping`/`sendEphemeral` — опциональные capability:
   добавьте их, если платформа их умеет (образцы — `streaming` и `addressing`).
 
-Руководство — `src/docs/adapter/platformAdapter.md`; каркас нового адаптера генерирует
+Руководство — `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter`; каркас нового адаптера генерирует
 `npx umbot add platform`.

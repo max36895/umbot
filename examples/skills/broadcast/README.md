@@ -45,4 +45,4 @@ npm run broadcast
   неподдерживаемая операция (`BotUnsupportedError`).
 
 Подробности — GUIDE, «Сообщения без входящего запроса»; сигнатуры —
-`src/docs/api-reference.md`.
+`https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference`.

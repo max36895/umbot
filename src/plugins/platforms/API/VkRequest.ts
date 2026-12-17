@@ -13,6 +13,8 @@ import {
     TVkPeerId,
 } from './interfaces';
 import { AppContext, Request, Text, httpBuildQuery, keysCount } from '../../../index';
+import type { IRequestSend } from '../../../api/interfaces/IRequest';
+import { delayUnlessAborted } from '../../../core/utils/promise';
 import { T_VK } from '../VK/constants';
 import { getApiErrorLogMeta, getErrorMsg, getErrorToken } from './constants';
 
@@ -20,13 +22,20 @@ import { getApiErrorLogMeta, getErrorMsg, getErrorToken } from './constants';
  * Версия VK API по умолчанию
  */
 const VK_API_VERSION = '5.199';
-const VK_MESSAGE_MAX_LENGTH = 4096;
+/** Предел текста одного сообщения VK. */
+export const VK_MESSAGE_MAX_LENGTH = 4096;
 /**
  * Тайм-аут загрузки файлов на сервера VK.
  * Файлы могут передаваться долго, поэтому для upload он увеличен
  * относительно стандартных 5.5 с.
  */
 const VK_UPLOAD_TIMEOUT = 30_000;
+/** Коды VK, означающие временное ограничение частоты запросов. */
+const VK_RATE_LIMIT_CODES = new Set([6, 9]);
+/** Всего попыток запроса при ошибках 6/9, включая первую. */
+const VK_RATE_LIMIT_MAX_ATTEMPTS = 2;
+/** Пауза перед повтором после ошибки 6/9, мс. */
+const VK_RATE_LIMIT_RETRY_DELAY_MS = 1000;
 
 /**
  * Базовый URL для всех методов VK API
@@ -36,9 +45,96 @@ const VK_API_ENDPOINT = 'https://api.vk.ru/method/';
 /** Числовой идентификатор VK (пользователь, чат 2000000000+, сообщество с минусом). */
 const VK_NUMERIC_ID = /^-?\d{1,15}$/;
 
+/** Формат ответа v2/bulk_upload: files.fileN.{sha,secret}. */
+interface IVkBulkUploadFile {
+    /** Хеш загруженного файла. */
+    readonly sha?: unknown;
+    /** Секрет загруженного файла. */
+    readonly secret?: unknown;
+}
+
+/** Состояние HTTP-запроса VK, которое Request сбрасывает после отправки. */
+interface IVkRequestState {
+    readonly header: Request['header'];
+    readonly post: Request['post'];
+    readonly postInString: Request['postInString'];
+    readonly attach: Request['attach'];
+    readonly attachName: Request['attachName'];
+    readonly isAttachContent: Request['isAttachContent'];
+    readonly signal: Request['signal'];
+}
+
+/**
+ * Проверяет, что ответ VK — временное ограничение частоты запросов (коды 6/9).
+ * @param data Тело ответа
+ * @returns true для кодов 6 и 9
+ */
+function isVkRateLimitResponse(data: unknown): boolean {
+    if (typeof data !== 'object' || data === null) {
+        return false;
+    }
+    const error = (data as { error?: unknown }).error;
+    if (typeof error !== 'object' || error === null) {
+        return false;
+    }
+    const code = (error as { error_code?: unknown }).error_code;
+    return typeof code === 'number' && VK_RATE_LIMIT_CODES.has(code);
+}
+
+/**
+ * Проверяет, что URL — новый сервер загрузки фото v2/bulk_upload.
+ * @param url Адрес загрузки из API
+ * @returns true для bulk_upload фото
+ */
+function isVkPhotoBulkUploadUrl(url: string): boolean {
+    try {
+        const path = new URL(url).pathname;
+        return path.includes('/photo/') && path.includes('/v2/bulk_upload');
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Приводит ответ v2/bulk_upload к прежнему контракту `IVkUploadFile.photo`.
+ * VK возвращает files.file1.{sha,secret}; `photos.saveMessagesPhoto` принимает
+ * `photo` в формате `sha_secret`, как и для старого ответа.
+ * @param file Ответ загрузки
+ * @returns Ответ с полем photo, если его удалось собрать
+ */
+function normalizeVkUploadFile(file: IVkUploadFile): IVkUploadFile {
+    if (file.photo) {
+        return file;
+    }
+    const files = (file as unknown as { files?: unknown }).files;
+    if (typeof files !== 'object' || files === null || Array.isArray(files)) {
+        return file;
+    }
+    const entries = files as Record<string, unknown>;
+    const first = entries.file1 ?? Object.values(entries)[0];
+    if (typeof first !== 'object' || first === null) {
+        return file;
+    }
+    const entry = first as IVkBulkUploadFile;
+    if (
+        typeof entry.sha !== 'string' ||
+        entry.sha === '' ||
+        typeof entry.secret !== 'string' ||
+        entry.secret === ''
+    ) {
+        return file;
+    }
+    return { ...file, photo: `${entry.sha}_${entry.secret}` };
+}
+
 /**
  * Класс для взаимодействия с API ВКонтакте.
  * Предоставляет методы для отправки сообщений, загрузки файлов и работы с другими функциями API.
+ *
+ * Экземпляр хранит состояние одного запроса (`Request` с телом, заголовками и
+ * последней ошибкой) и не рассчитан на параллельные вызовы: создавайте новый
+ * экземпляр на операцию (встроенные адаптеры так и делают).
+ *
  * @see https://vk.ru/dev/bots_docs
  *
  * @example
@@ -74,7 +170,7 @@ const VK_NUMERIC_ID = /^-?\d{1,15}$/;
  * // перед вызовом photosSaveMessagesPhoto проверяем их наличие
  * const server = await vk.photosGetMessagesUploadServer(12345);
  * if (server) {
- *   const upload = await vk.upload(server.upload_url, 'path/to/photo.jpg');
+ *   const upload = await vk.upload(server.upload_url, 'path/to/photo.jpg', 'photo');
  *   if (upload?.photo && upload?.server && upload?.hash) {
  *     const photo = await vk.photosSaveMessagesPhoto(
  *       upload.photo,
@@ -182,7 +278,8 @@ export class VkRequest {
                     );
                 }
             }
-            const data = await this._request.send<T>(VK_API_ENDPOINT + method);
+            const state = this.#captureRequestState();
+            const data = await this.#sendWithRateLimitRetry<T>(VK_API_ENDPOINT + method, state);
             if (data.status && data.data) {
                 this._error = data.err || [];
                 if (data.data.error !== undefined) {
@@ -192,6 +289,7 @@ export class VkRequest {
                 }
                 return (data.data.response as T) || data.data;
             }
+            this._error = data;
             this._log(data.err);
         } else {
             this._log(getErrorToken(T_VK, 'call'));
@@ -200,19 +298,82 @@ export class VkRequest {
     }
 
     /**
+     * Запоминает поля Request, которые он сбрасывает после отправки: для повтора
+     * после 6/9 запрос нужно собрать в исходном виде.
+     * @returns Снимок состояния запроса
+     */
+    #captureRequestState(): IVkRequestState {
+        return {
+            header: this._request.header,
+            post: this._request.post,
+            postInString: this._request.postInString,
+            attach: this._request.attach,
+            attachName: this._request.attachName,
+            isAttachContent: this._request.isAttachContent,
+            signal: this._request.signal,
+        };
+    }
+
+    /**
+     * Восстанавливает состояние запроса перед повтором.
+     * @param state Снимок из {@link #captureRequestState}
+     */
+    #restoreRequestState(state: IVkRequestState): void {
+        this._request.header = state.header;
+        this._request.post = state.post;
+        this._request.postInString = state.postInString;
+        this._request.attach = state.attach;
+        this._request.attachName = state.attachName;
+        this._request.isAttachContent = state.isAttachContent;
+        this._request.signal = state.signal;
+    }
+
+    /**
+     * Отправляет готовый запрос и один раз повторяет его при ошибке VK 6/9.
+     *
+     * VK возвращает эти коды в HTTP 200: платформа отклонила запрос, поэтому
+     * повтор безопасен. Пауза прерывается сигналом запроса.
+     * @param url URL метода
+     * @param state Состояние подготовленного запроса
+     * @returns Последний результат отправки
+     */
+    async #sendWithRateLimitRetry<T>(
+        url: string,
+        state: IVkRequestState,
+    ): Promise<IRequestSend<T>> {
+        let data = await this._request.send<T>(url);
+        for (let attempt = 1; attempt < VK_RATE_LIMIT_MAX_ATTEMPTS; attempt += 1) {
+            if (!data.status || !data.data || !isVkRateLimitResponse(data.data)) {
+                return data;
+            }
+            if (state.signal?.aborted) {
+                return data;
+            }
+            await delayUnlessAborted(VK_RATE_LIMIT_RETRY_DELAY_MS, state.signal ?? undefined);
+            if (state.signal?.aborted) {
+                return data;
+            }
+            this.#restoreRequestState(state);
+            data = await this._request.send<T>(url);
+        }
+        return data;
+    }
+
+    /**
      * Загружает файл на сервера ВКонтакте
      * @param url URL для загрузки файла
      * @param file Путь к файлу или его содержимое
      * @param fieldName Имя multipart-поля с файлом. Сервер загрузки фото
-     * (`photos.getMessagesUploadServer`) принимает файл только в поле `photo` —
-     * с полем `file` он возвращает пустой `photo: "[]"`, и сохранение фото падает.
+     * (`photos.getMessagesUploadServer`) принимает файл в поле `photo`, а новый
+     * сервер `v2/bulk_upload` — в поле `file1` (определяется по URL автоматически).
      * Документы и голосовые (`docs.getMessagesUploadServer`) ждут поле `file`
      * (значение по умолчанию).
      * @returns Информация о загруженном файле или null при ошибке
      *
      * @remarks
      * Для фотографий возвращает:
-     * - photo: строка, содержащая информацию о фото
+     * - photo: строка, содержащая информацию о фото (ответ `v2/bulk_upload`
+     *   с `files.file1.{sha,secret}` нормализуется в `photo: sha_secret`)
      * - server: строка, идентификатор сервера
      * - hash: строка, хеш загруженного файла
      *
@@ -250,25 +411,21 @@ export class VkRequest {
      * }
      * ```
      */
-    public upload(
-        url: string,
-        file: string,
-        fieldName?: 'file' | 'photo',
-    ): Promise<IVkUploadFile | null>;
-    /** @internal */
-    public upload(url: string, file: string | File): Promise<IVkUploadFile | null>;
     public async upload(
         url: string,
         file: string | File,
         fieldName: 'file' | 'photo' = 'file',
     ): Promise<IVkUploadFile | null> {
+        const isPhotoUpload = fieldName === 'photo' || isVkPhotoBulkUploadUrl(url);
+        // v2/bulk_upload принимает файл только в файле file1, даже для фото.
+        const uploadField = isVkPhotoBulkUploadUrl(url) ? 'file1' : fieldName;
         if (typeof file === 'string') {
             this._request.attach = file;
-            this._request.attachName = fieldName;
+            this._request.attachName = uploadField;
             this._request.isAttachContent = this.isAttachContent;
         } else {
             const body = new FormData();
-            body.append(fieldName, file);
+            body.append(uploadField, file);
             this._request.post = body;
         }
         this._request.header = Request.HEADER_FORM_DATA;
@@ -277,16 +434,18 @@ export class VkRequest {
         // Telegram для тех же операций использует 30 с.
         const previousTimeout = this._request.maxTimeQuery;
         this._request.maxTimeQuery = VK_UPLOAD_TIMEOUT;
+        const state = this.#captureRequestState();
         try {
-            const data = await this._request.send<IVkUploadFile>(url);
+            const data = await this.#sendWithRateLimitRetry<IVkUploadFile>(url, state);
             if (data.status && data.data) {
                 if (data.data.error !== undefined) {
                     this._error = data;
                     this._log();
                     return null;
                 }
-                return data.data;
+                return isPhotoUpload ? normalizeVkUploadFile(data.data) : data.data;
             }
+            this._error = data;
             this._log(data.err);
             return null;
         } finally {
