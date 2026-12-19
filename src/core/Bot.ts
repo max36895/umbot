@@ -231,6 +231,18 @@ interface IRequestState {
     memoryKey: string | null;
 }
 
+// Без БД и memory-сессии состояние содержит только постоянные признаки.
+const LOCAL_STATE: Readonly<IRequestState> = Object.freeze({
+    isLocalStorage: true,
+    isNewUser: true,
+    memoryStore: null,
+    memoryKey: null,
+});
+const NO_STORAGE: Readonly<IRequestState> = Object.freeze({
+    ...LOCAL_STATE,
+    isLocalStorage: false,
+});
+
 /**
  * Обрезает текст команды до потолка легитимных сообщений до NLU и матчинга
  * команд: без этого напрямую сконфигурированный вебхук без подписи проталкивал
@@ -563,6 +575,9 @@ export class Bot<
      * После первого обращения к очереди её провайдер закрепляется за ботом.
      */
     #turnQueueUsed = false;
+
+    /** Доставки с БД, для которых повтор после ответа дублирует побочные эффекты. */
+    readonly #dbWebhooks = new WeakSet<BotController<TUserData, TPlatformState>>();
     readonly #operations = new PendingOperations();
     #closePromise: Promise<void> | null = null;
     #signalShutdownActive = false;
@@ -651,7 +666,16 @@ export class Bot<
             this.#operations,
             (query, headers) => this.#getAppType(query, headers),
             (appType, content, auth, clientIp, onAckEarly, host) =>
-                this.#runRequest(appType, content, auth, clientIp, onAckEarly, host),
+                this.#runRequest(
+                    appType,
+                    content,
+                    auth,
+                    clientIp,
+                    onAckEarly,
+                    host,
+                    undefined,
+                    true,
+                ),
         );
         this.#turnQueue = this.#createDefaultQueue();
         this.#defaultAppType = type || T_AUTO;
@@ -826,17 +850,16 @@ export class Bot<
      *     Для обычной команды сравнение идёт с `userCommand` в нижнем регистре: слот с заглавными буквами
      *     не сработает — при регистрации выводится предупреждение.
      *   - Если элемент — RegExp → проверяется как регулярное выражение (`.test(text)`).
-     *   - При `isPattern = true` строковые слоты компилируются в одно объединённое
-     *     регулярное выражение с флагом `ium`.
-     *   - Если ВСЕ элементы `slots` — готовые `RegExp`, `isPattern` для строк
-     *     не применяется (строк нет): каждый элемент обрабатывается по своему типу.
+     *   - При `isPattern = true` строка или объединение нескольких слотов использует флаги `ium`.
+     *     Одиночный RegExp сохраняет свои флаги без состояния поиска.
+     *   - Без `isPattern` готовые RegExp с разными флагами проверяются отдельно.
      * @param {ICommandParam['cb']} cb - Обработчик команды. Принимает:
      *   - `text` — нормализованный текст пользователя (`userCommand`: нижний регистр, обрезка;
      *     исходный текст доступен в `controller.originalUserCommand`);
      *   - `controller` — экземпляр `BotController` для формирования ответа (кнопки, текст, шаги, данные и т.д.);
      *
      *   Поддерживает `async`.
-     * @param {boolean} isPattern - Если `true` и в `slots` **нет RegExp**, все строки преобразуются в регулярные выражения.
+     * @param {boolean} isPattern - Если `true`, все строки преобразуются в регулярные выражения.
      *                   Используйте с осторожностью: возможен ReDoS. Все RegExp проверяются на уязвимости.
      *
      * @example
@@ -2196,7 +2219,7 @@ export class Bot<
         userData?: UsersData,
         localStateData?: unknown,
         storageKey?: string | null,
-    ): boolean | null | Promise<boolean | null> {
+    ): true | Promise<boolean | null> {
         if (botController.platformOptions.usedLocalStorage) {
             botController.state = localStateData as TPlatformState;
         }
@@ -2246,10 +2269,10 @@ export class Bot<
                 botController.userData = loaded as TUserData;
             } else {
                 botController.userData = {} as TUserData;
-                userData.data = botController.userData;
                 this.#appContext.logWarn(
-                    `Bot:run(): данные пользователя "${String(botController.userId)}" повреждены или отсутствуют — запрос обработан с пустыми userData.`,
+                    `Bot:run(): данные пользователя "${String(botController.userId)}" повреждены или отсутствуют — запрос обработан с пустыми userData без записи в БД.`,
                 );
+                return null;
             }
             return false;
         }
@@ -2279,14 +2302,8 @@ export class Bot<
     /**
      * Ключ разговорной сессии запроса: пользователь и чат.
      *
-     * Личные диалоги с числовыми id и строковыми без «_»: ключ прежнего формата
-     * (`userId`), поэтому старые записи БД и memory-сессий читаются без миграции.
-     * Группы и треды: пара «пользователь + чат» (`userId_chatId[_threadId]`) — состояние
-     * одного человека в разных чатах независимо, а настоящий `userId` контроллера
-     * не меняется. Склейка выполняется только когда chatId отличается от userId.
-     * Числовые идентификаторы платформ не содержат '_'. Строковые id с '_' (любая
-     * платформа, включая встроенные) собираются в JSON-массив, включая личный диалог:
-     * склейка через разделитель дала бы один ключ разным разговорам, а JSON-массив — нет.
+     * Без БД ключ учитывает темы личного чата и резервирует префикс JSON.
+     * Для БД сохраняется формат существующих записей. Подробнее в formatSessionKey.
      *
      * Ключ вычисляется один раз после разбора запроса адаптером и передаётся
      * и в очередь конкурентности, и в хранилище состояния: очередь и состояние
@@ -2302,7 +2319,12 @@ export class Bot<
             this.#warnEmptySessionKey(botController);
             return null;
         }
-        return formatSessionKey(userId, botController.chatId, botController.threadId);
+        return formatSessionKey(
+            userId,
+            botController.chatId,
+            botController.threadId,
+            !!this.#appContext.database.adapter,
+        );
     }
 
     /**
@@ -2391,10 +2413,11 @@ export class Bot<
             if (isPromise(localStateData)) {
                 return localStateData.then((data) => {
                     botController.userData = this.#acceptLocalStateData(data, platformClass);
-                    return { isLocalStorage, isNewUser: true, memoryStore, memoryKey };
+                    return LOCAL_STATE;
                 });
             }
             botController.userData = this.#acceptLocalStateData(localStateData, platformClass);
+            return LOCAL_STATE;
         } else if (!memoryKey) {
             const isNewUser = this.#initUserData(
                 botController,
@@ -2410,7 +2433,7 @@ export class Bot<
                     memoryKey,
                 }));
             }
-            return { isLocalStorage, isNewUser, memoryStore, memoryKey };
+            return NO_STORAGE;
         }
         return { isLocalStorage, isNewUser: true, memoryStore, memoryKey };
     }
@@ -2552,9 +2575,7 @@ export class Bot<
                 sessionKey,
                 storageKey,
             );
-            const { isLocalStorage, isNewUser, memoryStore, memoryKey } = isPromise(stateRes)
-                ? await stateRes
-                : stateRes;
+            const state = isPromise(stateRes) ? await stateRes : stateRes;
 
             const beforeHooks = hookRun?.beforeTurn();
             if (beforeHooks) {
@@ -2563,7 +2584,7 @@ export class Bot<
             const middleware = this.#prepareMiddleware(botController, platformClass, appType);
             const shouldProceed = isPromise(middleware) ? await middleware : middleware;
 
-            let content: string | object;
+            let content: string | object | undefined;
             try {
                 const executed = this.#executeTurn(
                     botController,
@@ -2579,12 +2600,10 @@ export class Bot<
                     botController,
                     appType,
                     userData,
-                    isNewUser,
-                    isLocalStorage,
+                    state,
                     storageKey,
-                    memoryStore,
-                    memoryKey,
                     hookRun,
+                    content !== undefined,
                 );
                 if (persisted) {
                     await persisted;
@@ -2713,38 +2732,36 @@ export class Bot<
      * @param botController Контроллер запроса
      * @param appType Тип платформы
      * @param userData Модель пользователя при подключённой БД
-     * @param isNewUser `true` — запись создаётся, `null` — БД не ответила
-     * @param isLocalStorage Состояние хранится в localStorage платформы
+     * @param state Выбранное хранилище и результат чтения
      * @param storageKey Ключ записи в БД
-     * @param memoryStore Сессия в памяти (если используется)
-     * @param memoryKey Ключ сессии в памяти
      * @param hookRun Хуки текущего turn; `null`, если их нет
+     * @param responseReady Адаптер уже сформировал ответ
      * @returns Промис, если запись или хук выполняются асинхронно
      */
     #persistTurn(
         botController: BotController<TUserData, TPlatformState>,
         appType: TAppType,
         userData: UsersData | undefined,
-        isNewUser: boolean | null,
-        isLocalStorage: boolean,
+        state: IRequestState,
         storageKey: string | null,
-        memoryStore: MemorySessionStorage<IUserData> | null,
-        memoryKey: string | null,
         hookRun: TurnHookRun | null,
+        responseReady: boolean,
     ): void | Promise<void> {
         let saved: Promise<void> | undefined;
         try {
-            if (memoryStore && memoryKey !== null) {
-                this.#saveMemorySession(memoryStore, memoryKey, botController.userData);
-            } else {
+            if (state.memoryStore && state.memoryKey !== null) {
+                this.#saveMemorySession(state.memoryStore, state.memoryKey, botController.userData);
+            } else if (userData) {
                 saved = this.#saveUserData(
                     botController,
-                    appType,
                     userData,
-                    isNewUser,
-                    isLocalStorage,
+                    state,
                     storageKey,
+                    hookRun,
+                    responseReady,
                 );
+            } else if (!state.isLocalStorage && botController.thisIntentName !== null) {
+                this.#warnNoStatePersistence(appType);
             }
         } catch (error) {
             return this.#failSave(hookRun, error);
@@ -2965,29 +2982,24 @@ export class Bot<
     /**
      * Сохраняет данные пользователя в БД после обработки запроса.
      * Если пользователь новый — выполняется insert, иначе — update.
-     * При использовании localStorage и отсутствии DB-адаптера сохранение пропускается.
      * @param botController Контроллер с данными текущего запроса
-     * @param appType Платформа запроса
      * @param userData Экземпляр модели для работы с данными пользователя
-     * @param isNewUser true, если пользователь новый (ещё не записан в БД); null — данные
-     *   не загрузились, и сохранение пустых userData затёрло бы или задублировало запись
-     * @param isLocalStorage true, если данные хранятся в локальном хранилище платформы
+     * @param state Результат чтения. При isNewUser=null запись пропускается.
      * @param storageKey Ключ записи в БД (разговорная сессия, экранированная адаптером)
+     * @param hookRun Хуки текущего запроса
+     * @param responseReady Адаптер уже сформировал ответ
      * @returns Промис записи в БД; `undefined`, если сохранять нечего
      */
     #saveUserData(
         botController: BotController<TUserData, TPlatformState>,
-        appType: TAppType,
-        userData: UsersData | undefined,
-        isNewUser: boolean | null,
-        isLocalStorage: boolean,
+        userData: UsersData,
+        state: IRequestState,
         storageKey: string | null,
+        hookRun: TurnHookRun | null,
+        responseReady: boolean,
     ): Promise<void> | undefined {
-        if (!userData && !isLocalStorage && botController.thisIntentName !== null) {
-            this.#warnNoStatePersistence(appType);
-        }
+        const { isNewUser, isLocalStorage } = state;
         if (
-            !userData ||
             isNewUser === null ||
             storageKey === null ||
             storageKey === '' ||
@@ -3002,9 +3014,23 @@ export class Bot<
         diagnostics?.loading(botController);
         return diagnostics
             ? diagnostics.run(diagnostics.host(botController), () =>
-                  this.#storeUserData(botController, userData, isNewUser, storageKey),
+                  this.#storeUserData(
+                      botController,
+                      userData,
+                      isNewUser,
+                      storageKey,
+                      hookRun,
+                      responseReady,
+                  ),
               )
-            : this.#storeUserData(botController, userData, isNewUser, storageKey);
+            : this.#storeUserData(
+                  botController,
+                  userData,
+                  isNewUser,
+                  storageKey,
+                  hookRun,
+                  responseReady,
+              );
     }
 
     /**
@@ -3014,41 +3040,49 @@ export class Bot<
      * @param userData Модель пользователя
      * @param isNewUser true, если пользователь новый
      * @param storageKey Ключ записи в БД: разговорная сессия, экранированная адаптером
+     * @param hookRun Хуки текущего запроса
+     * @param responseReady Адаптер уже сформировал ответ
      */
     async #storeUserData(
         botController: BotController<TUserData, TPlatformState>,
         userData: UsersData,
         isNewUser: boolean,
         storageKey: string | null,
+        hookRun: TurnHookRun | null,
+        responseReady: boolean,
     ): Promise<void> {
         userData.userId = storageKey;
         userData.data = botController.userData;
         const userId = botController.userId;
+        let error: unknown;
+        let declined = false;
         try {
-            if (isNewUser) {
-                await userData.save(true);
-            } else {
-                await userData.update();
+            const saved = isNewUser ? await userData.save(true) : await userData.update();
+            if (saved !== false) {
+                return;
             }
-        } catch (e) {
-            this.#appContext.diagnostics?.error(
-                this.#appContext.diagnostics.host(botController),
-                'persist',
-                e,
-                undefined,
-                true,
-            );
-            const message = e instanceof Error ? e.message : String(e);
-            this.#appContext.logError(
-                isNewUser
-                    ? `Bot:run(): Произошла ошибка при сохранении данных для нового пользователя "${userId}". Текст ошибки: ${message}`
-                    : `Bot:run(): Произошла ошибка при сохранении данных для пользователя: "${userId}". Текст ошибки: ${message}`,
-                { error: e },
-            );
-            // Пробрасываем отказ: #persistTurn уведомит afterSave outcome=error и
-            // завершит turn ошибкой — так же, как при синхронном throw из save().
-            throw e;
+            error = new Error('Адаптер БД вернул false при записи userData');
+            declined = true;
+        } catch (cause) {
+            error = cause;
         }
+        this.#appContext.diagnostics?.error(
+            this.#appContext.diagnostics.host(botController),
+            'persist',
+            error,
+            undefined,
+            true,
+        );
+        this.#appContext.logError(
+            `Bot:run(): ошибка записи данных пользователя "${userId}" (${isNewUser ? 'insert' : 'update'}).`,
+            { error },
+        );
+        // При false сохраняем контракт run(). Готовый ответ вебхука подтверждаем,
+        // чтобы повторная доставка не дублировала отправку.
+        if (!declined && !(responseReady && this.#dbWebhooks.has(botController))) {
+            throw error;
+        }
+        hookRun?.saveFailed(error);
     }
 
     /**
@@ -3536,7 +3570,9 @@ export class Bot<
         // Не async: собственный async-кадр run() стоил аллокаций на каждом запросе.
         // Ошибка всегда приходит отклонённым промисом.
         try {
-            return this.#runRequest(appType, content, auth, clientIp);
+            return this.#appContext.diagnostics
+                ? this.#runRequest(appType, content, auth, clientIp)
+                : this.#runTurn(appType, content, auth, clientIp);
         } catch (e) {
             return Promise.reject(e);
         }
@@ -3553,7 +3589,7 @@ export class Bot<
      *   разрешил ackEarly в setQueryData
      * @param ingressHost Хост диагностики ingress
      * @param onEnqueued Вызывается после разбора и постановки запроса в очередь
-     *   (или ошибки разбора) — используется long polling для сохранения порядка пачки
+     * @param webhook Запрос пришёл через обработчик доставок
      * @returns Промис ответа платформы
      */
     #runRequest(
@@ -3564,31 +3600,28 @@ export class Bot<
         onAckEarly?: (ack: IAckEarly) => void,
         ingressHost?: TraceHost,
         onEnqueued?: () => void,
+        webhook = false,
     ): Promise<TRunResult> {
-        let enqueued = false;
-        const notify = (): void => {
-            if (!enqueued) {
-                enqueued = true;
-                onEnqueued?.();
-            }
-        };
-        const run = (host?: TraceHost): Promise<TRunResult> => {
-            try {
-                return this.#runTurn(appType, content, auth, clientIp, onAckEarly, host, notify);
-            } catch (error) {
-                notify();
-                throw error;
-            }
-        };
         const diagnostics = this.#appContext.diagnostics;
         if (!diagnostics) {
-            return run();
+            return this.#runTurn(
+                appType,
+                content,
+                auth,
+                clientIp,
+                onAckEarly,
+                undefined,
+                onEnqueued,
+                webhook,
+            );
         }
         const host = ingressHost ?? diagnostics.create(appType, 'parse');
         if (ingressHost) {
             diagnostics.stage(host, 'parse');
         }
-        return diagnostics.inbound(host, () => run(host));
+        return diagnostics.inbound(host, () =>
+            this.#runTurn(appType, content, auth, clientIp, onAckEarly, host, onEnqueued, webhook),
+        );
     }
 
     /**
@@ -3601,6 +3634,7 @@ export class Bot<
      * @param onAckEarly Хук раннего подтверждения
      * @param host Хост
      * @param onEnqueued Вызывается после разбора и постановки запроса в очередь
+     * @param webhook Запрос пришёл через обработчик доставок
      * @returns Промис ответа платформы
      */
     #runTurn(
@@ -3611,6 +3645,7 @@ export class Bot<
         onAckEarly?: (ack: IAckEarly) => void,
         host?: TraceHost,
         onEnqueued?: () => void,
+        webhook = false,
     ): Promise<TRunResult> {
         if (!this.#botControllerClass) {
             const errMsg =
@@ -3631,6 +3666,11 @@ export class Bot<
             this.#$botController || new this.#botControllerClass(this.#appContext);
         if (this.#$botController) {
             botController.setAppContext(this.#appContext);
+        }
+        if (webhook && this.#appContext.database.adapter) {
+            this.#dbWebhooks.add(botController);
+        } else if (this.#$botController) {
+            this.#dbWebhooks.delete(botController);
         }
         botController.appType = appType || this.#getAppType(correctContent);
         const platformClass = botController.appType
@@ -3658,19 +3698,14 @@ export class Bot<
                 : platformClass.setQueryData(correctContent, botController);
             if (isPromise(res)) {
                 return this.#operations.track(
-                    res.then(
-                        (parsed) =>
-                            this.#afterQueryData(
-                                parsed,
-                                botController,
-                                platformClass,
-                                onAckEarly,
-                                onEnqueued,
-                            ),
-                        (error: unknown) => {
-                            onEnqueued?.();
-                            throw error;
-                        },
+                    res.then((parsed) =>
+                        this.#afterQueryData(
+                            parsed,
+                            botController,
+                            platformClass,
+                            onAckEarly,
+                            onEnqueued,
+                        ),
                     ),
                 );
             }

@@ -1,6 +1,15 @@
 import { Text } from '../../src/utils/standard/Text';
 
 describe('Text', () => {
+    it('очищает строковые шаблоны пользовательского движка', () => {
+        const Custom = new Proxy(RegExp, {});
+        const first = Text.getMatchRegExp('demo', false, Custom);
+        expect(first).toBeInstanceOf(Custom);
+        expect(Text.getMatchRegExp('demo', false, Custom)).toBe(first);
+        Text.clearCache();
+        expect(Text.getMatchRegExp('demo', false, Custom)).not.toBe(first);
+    });
+
     it('Resize', () => {
         expect('test te').toEqual(Text.resize('test te'));
         expect('test te').toEqual(Text.resize('test te', 12));

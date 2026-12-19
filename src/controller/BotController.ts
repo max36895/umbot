@@ -3,7 +3,9 @@ import type { TraceHost } from '../core/utils/diagnostics/Diagnostics';
 import type { IRequestDiagnostics } from '../core/utils/diagnostics/types';
 import { Buttons, Card, Sound, Nlu, INluThisUser } from '../components';
 import { Text } from '../utils/standard/Text';
-import { AppContext, IAppIntent, ICommandParam, TAppType, EMetric } from '../core';
+import type { IAppIntent, ICommandParam, TAppType } from '../core';
+import { AppContext } from '../core/AppContext';
+import { EMetric } from '../core/interfaces/IAppContext';
 import {
     FALLBACK_COMMAND,
     HELP_INTENT_NAME,

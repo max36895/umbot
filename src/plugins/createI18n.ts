@@ -9,7 +9,7 @@
  * ответ в стадии `afterHandler`, где доступен контроллер, — локаль вычисляется
  * на каждый turn, состояния на пользователя нет.
  */
-import { createPlugin } from '../core';
+import { createPlugin } from '../core/plugin';
 import type { AppContext, IPluginFn } from '../core';
 import type { BotController } from '../controller';
 

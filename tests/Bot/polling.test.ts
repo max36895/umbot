@@ -158,6 +158,37 @@ describe('Bot.startPolling()', () => {
         await bot.close();
     });
 
+    it('продолжает пачку после исключения и асинхронного отказа разбора', async () => {
+        const adapter = new ScriptedAdapter([
+            [tgUpdate(1, 1, 'bad'), tgUpdate(2, 1, 'reject'), tgUpdate(3, 1, 'ok')],
+        ]);
+        const original = adapter.setQueryData.bind(adapter);
+        let calls = 0;
+        (adapter as unknown as { setQueryData: unknown }).setQueryData = (
+            ...args: Parameters<typeof original>
+        ): boolean | Promise<boolean> => {
+            calls++;
+            if (calls === 1) {
+                throw new Error('sync parse');
+            }
+            if (calls === 2) {
+                return Promise.reject(new Error('async parse'));
+            }
+            return original(...args);
+        };
+        const { bot, errors } = createBot(adapter);
+        const polling = bot.startPolling();
+        try {
+            await waitFor(() => handled.length > 0);
+            expect(handled).toEqual(['1:ok']);
+            expect(errors.join(' ')).toContain('sync parse');
+            expect(errors.join(' ')).toContain('async parse');
+        } finally {
+            await bot.close();
+            await polling;
+        }
+    });
+
     it('считает null после отмены штатной остановкой', async () => {
         const adapter = new ScriptedAdapter([]);
         jest.spyOn(adapter, 'getUpdates').mockImplementation((signal) =>

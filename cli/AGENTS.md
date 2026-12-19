@@ -147,10 +147,12 @@ Cloud-режим `from-flow --usecloud` оставляет обычную сбо
 15. **URL http_request** — переменные сценария кодируются `encodeURIComponent` и допустимы только после адреса
     сервера (`URL_ORIGIN_PATTERN`); адрес сервера — литерал или `{{env.NAME}}`. `{{env.NAME}}` не кодируется.
 16. **Output safety** — генератор не должен молча перезаписывать непустую папку. Перезапись разрешена только через
-    явный `--force`/`options.force` и должна быть покрыта тестом.
+    явный `--force`/`options.force` и должна быть покрыта тестом. Обычный `create` выполняет запись
+    или слияние `.env` внутри `CreateController.init`, пока доступны резервные копии.
 17. **Docker** — production Docker template должен собирать TypeScript с devDependencies в builder-stage, а runtime
     stage оставлять production-only.
-18. **Слоты** — строковые слоты команд и welcome генерируются в нижнем регистре (`slotLiteral`): `userCommand`
+18. **Слоты** — `validateSlots` проверяет регулярные выражения с флагами `ium`, как рантайм.
+    Обычные строковые слоты команд и welcome генерируются в нижнем регистре (`slotLiteral`): `userCommand`
     фреймворка уже в нижнем. Слоты-регулярки (`isPattern`) регистр не меняют — `\D` ≠ `\d`.
 19. **Каркасы `add platform|db|middleware`** — шаблоны `template/scaffold/*.text` с подстановками `{{Name}}`,
     `{{name}}`, `{{platformName}}`, `{{ENV_NAME}}`. Сгенерированный каркас обязан компилироваться с tsconfig шаблона

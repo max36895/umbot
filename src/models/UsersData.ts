@@ -390,11 +390,10 @@ export class UsersData extends Model<IUserDataModelState> {
             if (rawMeta.startsWith('{') || rawMeta.startsWith('[')) {
                 try {
                     this.meta = JSON.parse(rawMeta);
-                } catch (e) {
+                } catch {
                     this._appContext?.logError(
                         `UserData:init() Ошибка при парсинге meta. Возможно данные повреждены.`,
                         {
-                            error: e,
                             // Сырые meta/data не попадают в лог: там могут быть
                             // персональные данные и произвольно большой объём.
                             metaLength: rawMeta.length,
@@ -407,11 +406,10 @@ export class UsersData extends Model<IUserDataModelState> {
             const rawData = this.data;
             try {
                 this.data = JSON.parse(rawData);
-            } catch (e) {
+            } catch {
                 this._appContext?.logError(
                     `UserData:init() Произошла ошибка при обработке данных. Скорей всего данные повреждены.`,
                     {
-                        error: e,
                         dataLength: rawData.length,
                     },
                 );

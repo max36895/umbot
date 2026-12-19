@@ -626,7 +626,12 @@ class LlmConnector implements ILlmConnector {
             if (userId === null || userId === undefined || userId === '') {
                 return null;
             }
-            base = formatSessionKey(userId, controller.chatId, controller.threadId);
+            base = formatSessionKey(
+                userId,
+                controller.chatId,
+                controller.threadId,
+                !!controller.appContext?.database?.adapter,
+            );
         }
         if (!base) {
             return null;

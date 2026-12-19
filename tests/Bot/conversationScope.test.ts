@@ -318,6 +318,44 @@ describe('Ключ разговорной сессии: пользователь
         expect(readUserData(dir, 'ann_room')).toBe('Аня');
     });
 
+    it.each([false, true])('ключ темы и границы JSON при наличии БД %s', async (withDb) => {
+        const instance = withDb ? bot : new Bot();
+        if (!withDb) {
+            instance.setAppConfig({ isLocalStorage: true });
+        }
+        instance.use(new StringIdAdapter());
+        const keys: (string | null)[] = [];
+        instance.onTurn({
+            beforeTurn: (ctx) => {
+                keys.push(ctx.conversationKey);
+            },
+        });
+        instance.addCommand('hello', ['hello'], (_, ctx) => {
+            ctx.text = 'ok';
+        });
+        try {
+            for (const input of [
+                { user: 'a_b' },
+                { user: '["a', chat: 'b"]' },
+                { user: '7', chat: 7, thread: 1 },
+                { user: '7', thread: 2 },
+                { user: '7' },
+                { user: '["7","7","1"]' },
+            ]) {
+                await instance.run('stringid', { ...input, text: 'hello' });
+            }
+        } finally {
+            if (!withDb) {
+                await instance.close();
+            }
+        }
+        if (withDb) {
+            expect(keys).toEqual(['["a_b"]', '["a_b"]', '7', '7', '7', '["7","7","1"]']);
+        } else {
+            expect(new Set(keys).size).toBe(keys.length);
+        }
+    });
+
     it('пустой userId: предупреждение о потере состояния — один раз на платформу', async () => {
         const warn = jest.fn();
         const testBot = new Bot();

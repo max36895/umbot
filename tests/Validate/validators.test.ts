@@ -178,6 +178,20 @@ describe('validators: date', () => {
                 },
             }) as unknown as BotController;
 
+        it('проверяет календарь и относительные поля нативной даты', () => {
+            const invalid = nativeCtx({ year: 2027, month: 2, day: 29 });
+            expect(validators.date().parse('мусор', invalid)).toHaveProperty('error');
+            expect(validators.date().parse('2028-02-29', invalid)).toEqual({ value: '2028-02-29' });
+            expect(
+                validators
+                    .date()
+                    .parse(
+                        'завтра',
+                        nativeCtx({ year: 2027, month: 2, day: 1, day_is_relative: true }),
+                    ),
+            ).toEqual({ value: '2026-11-18' });
+        });
+
         it('полная сущность нормализуется в ISO с ведущими нулями', () => {
             expect(
                 validators.date().parse('мусор', nativeCtx({ year: 2027, month: 3, day: 14 })),

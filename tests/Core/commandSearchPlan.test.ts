@@ -100,6 +100,34 @@ describe('План поиска команд', () => {
         expect(anchoredLiteralPrefix(source, flags)).toBe(expected);
     });
 
+    it.each(['auto', 'group'] as const)(
+        'флаги RegExp с isPattern сохраняются при группировке %s',
+        async (mode) => {
+            const h = createHarness(mode);
+            try {
+                h.add('sticky', [/sticky/y, /second/i]);
+                for (let i = 0; i < 305; i++) {
+                    h.add('pad' + i, [new RegExp('^pad' + i + '$')], true);
+                }
+                h.add('yes', [/^yes$/], true);
+                h.add('yesterday', [/^yesterday$/], true);
+                h.add('literal', ['a{']);
+                h.add('mixed', [/^only$/, '^word$', 'a{'], true);
+                await settle();
+                expect(await h.ask('a{')).toBe('literal');
+                expect(await h.ask('word')).toBe('mixed');
+                expect(await h.ask('first\nonly')).toBe('mixed');
+                expect(await h.ask('no\nyes')).toBe('*');
+                expect(await h.ask('yes')).toBe('yes');
+                for (let i = 0; i < 3; i++) {
+                    expect(await h.ask('sticky')).toBe('sticky');
+                }
+            } finally {
+                await h.bot.close();
+            }
+        },
+    );
+
     it('в режиме auto проверяет один слот по префиксу и сохраняет победителя и именованные группы', async () => {
         const automatic = createHarness('auto');
         const explicit = createHarness('group');

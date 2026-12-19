@@ -535,8 +535,6 @@ class CreateController {
                 this.createDeployFile(this.#path);
                 this.createDockerFile(this.#path);
             }
-
-            console.log(`Проект создан в директории / Project created in directory: ${this.#path}`);
         }
     }
 
@@ -641,10 +639,11 @@ class CreateController {
      * Инициализация параметров проекта
      * @param name Имя проекта
      * @param type Тип проекта
+     * @param {(dir: string) => void} [writeEnv] Атомарная запись .env до завершения генерации
      * @returns {Promise<string | undefined>} Путь проекта, если он был создан
      * @public
      */
-    async init(name = null, type = CreateController.T_DEFAULT) {
+    async init(name = null, type = CreateController.T_DEFAULT, writeEnv) {
         const rawName = typeof name === 'string' ? name : '';
         // Буквы и цифры Unicode, допустимые в идентификаторах ECMAScript/TypeScript,
         // сохраняем; разделители и спецсимволы заменяем на '_'.
@@ -711,6 +710,7 @@ class CreateController {
             this.#createdDirs = [];
             try {
                 this._create(type);
+                writeEnv?.(this.#path);
             } catch (error) {
                 this.#rollbackWrites();
                 if (!projectDirExisted) {
@@ -724,6 +724,7 @@ class CreateController {
             }
             this.#backups = null;
             this.#createdDirs = [];
+            console.log(`Проект создан в директории / Project created in directory: ${this.#path}`);
             return this.#path;
         } else {
             console.error('Не указано имя проекта / Project name is not specified');

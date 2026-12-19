@@ -9,7 +9,7 @@
  * Без подключения плагина поведение прежнее: отказ 429/сети завершает отправку
  * как неуспех.
  */
-import { createPlugin } from '../core';
+import { createPlugin } from '../core/plugin';
 import { extractRetryAfterSeconds, parseRetryAfterHeader } from '../api/request/PlatformError';
 import type { AppContext, IPluginFn, THttpClient } from '../core';
 

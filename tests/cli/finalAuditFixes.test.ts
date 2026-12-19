@@ -211,6 +211,48 @@ describe('CLI: create config.json — частичный db, лишние пол
         expect(params).toContain('"extra": 2');
     });
 
+    it('проверяет строковые слоты с флагами рантайма', () => {
+        const file = writeFlow(dir, 'unicode', {
+            name: 'bot',
+            nodes: [
+                {
+                    type: 'command',
+                    id: 'test',
+                    name: 'test',
+                    slots: ['a{'],
+                    isPattern: true,
+                    response: { text: 'ok' },
+                },
+            ],
+            edges: [],
+        });
+        expect(validateFlowSchema(file).join(' ')).toContain('некорректное регулярное выражение');
+    });
+
+    it('откатывает create --force при ошибке записи .env', async () => {
+        const out = path.join(dir, 'failed-env');
+        fs.mkdirSync(out);
+        fs.writeFileSync(path.join(out, 'package.json'), 'original');
+        const write = jest.spyOn(utils, 'writeEnvSecure').mockImplementation(() => {
+            throw new Error('env failure');
+        });
+        try {
+            await expect(
+                runMain({ command: 'create', appName: 'bot', params: { path: out } }, [
+                    'node',
+                    'umbot',
+                    'create',
+                    'bot',
+                    '--force',
+                ]),
+            ).rejects.toThrow('env failure');
+        } finally {
+            write.mockRestore();
+        }
+        expect(fs.readFileSync(path.join(out, 'package.json'), 'utf8')).toBe('original');
+        expect(fs.readdirSync(out)).toEqual(['package.json']);
+    });
+
     it('длинное имя проекта укорачивается без потери уникальности', async () => {
         const ctrl = new CreateController();
         const out = path.join(dir, 'long-name');

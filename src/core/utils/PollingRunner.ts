@@ -235,29 +235,20 @@ export class PollingRunner {
         if (updates.length === 0) {
             return;
         }
-        const gates: Array<{ promise: Promise<void>; resolve: () => void; done: boolean }> = [];
-        for (let i = 0; i < updates.length; i++) {
-            let resolve!: () => void;
-            const promise = new Promise<void>((r) => {
-                resolve = r;
-            });
-            gates.push({ promise, resolve, done: false });
-        }
-        const release = (index: number): void => {
-            const gate = gates[index];
-            if (gate && !gate.done) {
-                gate.done = true;
-                gate.resolve();
-            }
-        };
+        let tail: Promise<void> | undefined;
         let next = 0;
         const worker = async (): Promise<void> => {
             while (next < updates.length) {
                 const index = next++;
-                if (index > 0) {
-                    await (gates[index - 1] as { promise: Promise<void> }).promise;
+                const previous = tail;
+                let release!: () => void;
+                tail = new Promise<void>((resolve) => {
+                    release = resolve;
+                });
+                if (previous) {
+                    await previous;
                 }
-                await this.#runPolledUpdate(adapter, updates[index], () => release(index));
+                await this.#runPolledUpdate(adapter, updates[index], release);
             }
         };
         const workers = Math.min(POLLING_CONCURRENCY, updates.length);
@@ -278,15 +269,9 @@ export class PollingRunner {
         update: unknown,
         onDispatched: () => void,
     ): Promise<void> {
-        let released = false;
-        const release = (): void => {
-            if (!released) {
-                released = true;
-                onDispatched();
-            }
-        };
+        // Повторный resolve в finally безвреден и страхует ошибку до постановки в очередь.
         try {
-            await this.#runUpdate(adapter.platformName, update as object, release);
+            await this.#runUpdate(adapter.platformName, update as object, onDispatched);
         } catch (error) {
             // Некорректное обновление уже записано в лог обработчиком.
             if (!(error instanceof BotBadRequestError)) {
@@ -298,7 +283,7 @@ export class PollingRunner {
                 );
             }
         } finally {
-            release();
+            onDispatched();
         }
     }
 }

@@ -1,6 +1,6 @@
 import type { INluDateTime } from '../nlu/interfaces/INlu';
 import { Nlu } from '../nlu/Nlu';
-import { localDate } from '../nlu/utils/dateParse';
+import { localDate, toIso } from '../nlu/utils/dateParse';
 import type { BotController } from '../../controller';
 import type { TFormParseResult, TParseCb } from '../../core/interfaces/IBot';
 import { Text } from '../../utils/standard/Text';
@@ -185,12 +185,17 @@ export const validators: IValidators = {
         };
         /** Нативная сущность NLU в ISO; без полного набора год/месяц/день — null. */
         const nativeIso = (date: INluDateTime): string | null => {
-            if (date.year === undefined || date.month === undefined || date.day === undefined) {
+            if (
+                date.year === undefined ||
+                date.month === undefined ||
+                date.day === undefined ||
+                date.year_is_relative ||
+                date.month_is_relative ||
+                date.day_is_relative
+            ) {
                 return null;
             }
-            const month = String(date.month).padStart(2, '0');
-            const day = String(date.day).padStart(2, '0');
-            return `${date.year}-${month}-${day}`;
+            return toIso(date.year, date.month, date.day);
         };
         /** Нативная дата из NLU контроллера с проверкой ограничений календаря. */
         const nativeDate = (

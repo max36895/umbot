@@ -74,7 +74,12 @@ function defaultConversationKey(controller: BotController): string {
     if (userId === null || userId === undefined || userId === '') {
         return '';
     }
-    return formatSessionKey(userId, controller.chatId, controller.threadId);
+    return formatSessionKey(
+        userId,
+        controller.chatId,
+        controller.threadId,
+        !!controller.appContext?.database?.adapter,
+    );
 }
 
 /**

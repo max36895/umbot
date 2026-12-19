@@ -185,7 +185,7 @@ export class Text {
      * каждый конструктор, чтобы закэшированное нативным движком выражение
      * не подменяло результат customReg.
      */
-    static readonly #customRegexCaches = new WeakMap<RegExpConstructor, IRegexCacheBucket>();
+    static #customRegexCaches = new WeakMap<RegExpConstructor, IRegexCacheBucket>();
 
     /**
      * Порог вытеснения записей из кэша: удаляются паттерны, чей счётчик
@@ -373,7 +373,7 @@ export class Text {
                               objectCache.set(patternBase, re);
                               return re;
                           })());
-                    if (cachedRegex.global) {
+                    if (cachedRegex.lastIndex !== 0) {
                         cachedRegex.lastIndex = 0;
                     }
                     const res = cachedRegex.test(text);
@@ -627,12 +627,12 @@ export class Text {
     }
 
     /**
-     * Очищает кэш регулярных выражений (только кэш строковых паттернов;
-     * WeakMap для RegExp-объектов очищать не нужно — записи удаляются сборщиком мусора).
+     * Очищает строковые шаблоны и кэши пользовательских движков.
      * Стоит вызывать только в крайних случаях
      */
     public static clearCache(): void {
         Text.#regexCache.clear();
+        Text.#customRegexCaches = new WeakMap();
         Text.#minCacheUsage = 0;
     }
 

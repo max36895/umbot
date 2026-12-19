@@ -394,38 +394,40 @@ async function main(
                         delete create.params?.params?.[key];
                     }
                 }
-                const projectDir = await create.init(param.appName, type);
+                const projectDir = await create.init(param.appName, type, (dir) => {
+                    const envPath = path.join(dir, '.env');
+                    if (!fs.existsSync(envPath)) {
+                        // Проект читает .env всегда (env: './.env' в конфигурации), поэтому
+                        // файл создаётся и без значений: пустые переменные подсказывают, что заполнить.
+                        // Права 0600: .env может содержать секреты (isEnv=true переносит
+                        // токены из config.json сюда), читаемость всеми запрещена.
+                        utils.writeEnvSecure(envPath, buildEnvFile(envPairs));
+                        console.log('Создан файл .env');
+                    } else if (envPairs.length) {
+                        // Существующий .env не перезаписываем: при повторной генерации
+                        // с --force в него уже могли быть вписаны реальные токены.
+                        // Дописываем отсутствующие переменные и заполняем пустые —
+                        // шаблон создаёт подсказки `ИМЯ=`, и токен из JSON должен
+                        // попасть в такой файл, а не остаться потерянным.
+                        const merged = utils.mergeEnvFile(
+                            envPath,
+                            envPairs.map(([envName, value]) => ({ envName, value })),
+                        );
+                        const changed = [...merged.added, ...merged.filled];
+                        if (changed.length > 0) {
+                            console.warn(
+                                `  .env: обновлены переменные (${changed.join(', ')}), непустые значения не изменены.`,
+                            );
+                        } else {
+                            console.log(
+                                '  .env уже существует — значения из конфига не перезаписаны.',
+                            );
+                        }
+                    }
+                });
                 if (!projectDir) {
                     process.exitCode = 1;
                     break;
-                }
-                const envPath = path.join(projectDir, '.env');
-                // Каталога нет — проект не создан (не указано имя), .env писать некуда.
-                if (utils.isDir(projectDir) && !fs.existsSync(envPath)) {
-                    // Проект читает .env всегда (env: './.env' в конфигурации), поэтому
-                    // файл создаётся и без значений: пустые переменные подсказывают, что заполнить.
-                    // Права 0600: .env может содержать секреты (isEnv=true переносит
-                    // токены из config.json сюда), читаемость всеми запрещена.
-                    utils.writeEnvSecure(envPath, buildEnvFile(envPairs));
-                    console.log('Создан файл .env');
-                } else if (utils.isDir(projectDir) && envPairs.length) {
-                    // Существующий .env не перезаписываем: при повторной генерации
-                    // с --force в него уже могли быть вписаны реальные токены.
-                    // Дописываем отсутствующие переменные и заполняем пустые —
-                    // шаблон создаёт подсказки `ИМЯ=`, и токен из JSON должен
-                    // попасть в такой файл, а не остаться потерянным.
-                    const merged = utils.mergeEnvFile(
-                        envPath,
-                        envPairs.map(([envName, value]) => ({ envName, value })),
-                    );
-                    const changed = [...merged.added, ...merged.filled];
-                    if (changed.length > 0) {
-                        console.warn(
-                            `  .env: обновлены переменные (${changed.join(', ')}), непустые значения не изменены.`,
-                        );
-                    } else {
-                        console.log('  .env уже существует — значения из конфига не перезаписаны.');
-                    }
                 }
                 create.format();
 

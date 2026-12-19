@@ -3,7 +3,7 @@
  * Помощник для авторов адаптеров и прямых вызовов API: классификация по
  * HTTP-статусу и телу отказа без разбора текста ошибки каждой платформы.
  */
-import { BotPlatformError, TBotPlatformErrorKind } from '../../core';
+import { BotPlatformError, TBotPlatformErrorKind } from '../../core/utils/errors';
 import { IRequestSend } from '../interfaces/IRequest';
 
 /** Опции сборки {@link BotPlatformError} из результата запроса. */

@@ -42,20 +42,24 @@ function needsJsonSessionKey(
  * @param userId Идентификатор человека (непустой)
  * @param chatId Идентификатор чата
  * @param threadId Идентификатор темы форума
+ * @param persistent Сохраняет формат записей БД, включая личные чаты с темой
  * @returns Ключ разговорной сессии
  */
 export function formatSessionKey(
     userId: string | number,
     chatId: string | number | null | undefined,
     threadId: string | number | null | undefined,
+    persistent = false,
 ): string {
     const userKey = typeof userId === 'string' ? userId : String(userId);
-    if (chatId === null || chatId === undefined || chatId === '' || chatId === userId) {
-        return personalSessionKey(userId, userKey);
-    }
-    const chatKey = typeof chatId === 'string' ? chatId : String(chatId);
+    const chatKey = chatId == null || chatId === '' || chatId === userId ? userKey : String(chatId);
+    const reserved = !persistent && typeof userId === 'string' && userId.startsWith('[');
     if (chatKey === userKey) {
-        return personalSessionKey(userId, userKey);
+        // Тема личного чата и похожий на JSON идентификатор не должны делить сессию.
+        if (!persistent && threadId != null) {
+            return JSON.stringify([userKey, userKey, String(threadId)]);
+        }
+        return reserved ? JSON.stringify([userKey]) : personalSessionKey(userId, userKey);
     }
     const threadKey =
         threadId === null || threadId === undefined
@@ -63,7 +67,7 @@ export function formatSessionKey(
             : typeof threadId === 'string'
               ? threadId
               : String(threadId);
-    if (!needsJsonSessionKey(userId, chatId, threadId)) {
+    if (!reserved && !needsJsonSessionKey(userId, chatId, threadId)) {
         return threadKey === null ? `${userKey}_${chatKey}` : `${userKey}_${chatKey}_${threadKey}`;
     }
     return JSON.stringify(threadKey === null ? [userKey, chatKey] : [userKey, chatKey, threadKey]);

@@ -11,7 +11,8 @@ import { platformErrorFromRequest } from './PlatformError';
  */
 import { fread, httpBuildQuery, IGetParams, isFile } from '../../utils';
 import { redactUrl, redactUrlsInText } from '../../utils/standard/redact';
-import { AppContext, EMetric, THttpClient } from '../../core';
+import { AppContext } from '../../core/AppContext';
+import { EMetric, type THttpClient } from '../../core/interfaces/IAppContext';
 import { IRequestSend } from '../interfaces/IRequest';
 import { basename } from 'path';
 

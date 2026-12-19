@@ -148,11 +148,24 @@ describe('CommandReg: флаги групп all-RegExp слотов', () => {
         expect(commandReg.regexpGroup.get('b1')?.flags).toBe('s');
     });
 
-    it('явный isPattern сохраняет прежнюю склейку с ium', () => {
+    it('явный isPattern сохраняет склейку нескольких слотов с ium', () => {
+        const commandReg = new CommandReg(logger, {} as TAppPlugin);
+        commandReg.setCommandGroupMode('group');
+        commandReg.addCommand('p1', [/^p1$/, /^one$/], () => {}, true);
+        commandReg.addCommand('p2', [/^p2$/, /^two$/], () => {}, true);
+        const group = commandReg.regexpGroup.get('p1');
+        expect(group?.flags).toBe('ium');
+        expect(group && getGroupRegExpCompiled(group)?.test('x\nTWO')).toBe(true);
+    });
+
+    it('одиночный RegExp с isPattern сохраняет флаги после группировки', () => {
         const commandReg = new CommandReg(logger, {} as TAppPlugin);
         commandReg.setCommandGroupMode('group');
         commandReg.addCommand('p1', [/^p1$/], () => {}, true);
         commandReg.addCommand('p2', [/^p2$/], () => {}, true);
-        expect(commandReg.regexpGroup.get('p1')?.flags).toBe('ium');
+        const group = commandReg.regexpGroup.get('p1');
+        expect(group?.commands).toEqual(['p1', 'p2']);
+        expect(group?.flags).toBe('');
+        expect(group && getGroupRegExpCompiled(group)?.test('x\np2')).toBe(false);
     });
 });

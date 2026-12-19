@@ -2,12 +2,10 @@
 // Запуск: node --expose-gc fb.js
 // Бенчмарк для проверки скорости обработки fallback команд.
 
-const { Bot, unlink } = require('../dist/index');
-const { fullPlatforms, FileAdapter, T_ALISA } = require('../dist/plugins');
+const { Bot } = require('../dist/index');
+const { fullPlatforms, T_ALISA } = require('../dist/plugins');
 
-const FileDBAdapter = FileAdapter;
 const crypto = require('node:crypto');
-const { join } = require('node:path');
 
 const COMMAND_COUNT = 1000;
 
@@ -71,10 +69,6 @@ bot.setLogger({
     log: () => {},
 });
 bot.use(fullPlatforms);
-// Не будем подключать адаптер бд если храним данные внутри самой платформы
-if (!bot.getAppContext().appConfig.isLocalStorage) {
-    bot.use(new FileDBAdapter());
-}
 setupCommands(bot, COMMAND_COUNT);
 bot.addCommand('start', ['/start'], (_, bt) => {
     bt.text = 'start';
@@ -100,7 +94,8 @@ async function fallbackTest() {
         // Создаем случайный текст, которого точно нет в командах
         const randomText = crypto.randomBytes(20).toString('hex');
         const startReq = performance.now();
-        await bot.run('alisa', mockRequest(randomText));
+        const result = await bot.run('alisa', mockRequest(randomText));
+        if (result?.response?.text !== 'hello my friend') throw new Error('Не сработал fallback');
         results.push(performance.now() - startReq);
     }
 
@@ -116,18 +111,9 @@ async function fallbackTest() {
     return rps;
 }
 
-async function runAllTests() {
-    await fallbackTest();
-    // Позволяем сохранить данные в файловую бд
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    unlink(join(__dirname, '..', 'json', 'UsersData.json'));
-}
-
-// ───────────────────────────────────────
-// Запуск при вызове напрямую
-// ───────────────────────────────────────
-runAllTests().catch((err) => {
-    console.error('❌ Критическая ошибка при запуске тестов:', err);
-    unlink(join(__dirname, '..', 'json', 'UsersData.json'));
-    process.exit(1);
-});
+fallbackTest()
+    .finally(() => bot.close())
+    .catch((err) => {
+        console.error('Ошибка теста', err);
+        process.exitCode = 1;
+    });

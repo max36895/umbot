@@ -3532,7 +3532,7 @@ function validateSlots(slots, isPattern, where, errors) {
             try {
                 // Пользовательский слот-регулярка: ошибка компиляции должна ловиться в
                 // validate, а не падением сгенерированного бота при регистрации команд.
-                new RegExp(slot);
+                new RegExp(slot, 'ium');
             } catch (e) {
                 const message = e instanceof Error ? e.message : String(e);
                 errors.push(

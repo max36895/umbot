@@ -1811,12 +1811,16 @@ export class CommandReg {
      * @returns Слоты, для которых объединённое выражение компилируется
      */
     #filterCompilableSlots(slots: TSlots, flags: string): TSlots {
+        // Готовые RegExp уже валидны по отдельности. Если и вся группа компилируется,
+        // незачем пересобирать каждый её префикс.
+        if (slots.length > 1 && this.#isAllRegExpSlots(slots) && tryCompileRegExp(slots, flags)) {
+            return slots;
+        }
         const accepted: TSlots = [];
         for (const slot of slots) {
-            const candidate = [...accepted, slot];
-            if (tryCompileRegExp(candidate, flags)) {
-                accepted.push(slot);
-            } else {
+            accepted.push(slot);
+            if (!tryCompileRegExp(accepted, flags)) {
+                accepted.pop();
                 this.logError(
                     `Найдено некомпилируемое регулярное выражение или конфликт имён групп: ${typeof slot === 'string' ? slot : slot.source}. Слот отключён.`,
                     {},
@@ -1830,13 +1834,12 @@ export class CommandReg {
      * Регистрирует слоты pattern-команды: отбрасывает небезопасные (strictMode),
      * включает команду в группу регулярок и компилирует объединённое выражение.
      *
-     * Явный isPattern склеивает слоты с флагами 'ium', как и раньше. Команда
-     * из одних RegExp без isPattern склеивается с флагами самих слотов:
-     * иначе /^да$/ получил бы флаг m (и i, u) и стал бы совпадать с «ну\nда».
+     * Явный isPattern объединяет несколько слотов с ium. Единственный RegExp
+     * компилируется со своими флагами и в группе, и отдельно (см. getRegExp).
      *
      * @param commandName Имя команды
      * @param slots Слоты команды
-     * @param isPattern Явно переданный флаг isPattern
+     * @param isPattern Явный режим регулярных выражений
      * @returns Безопасные слоты, скомпилированное выражение и имя группы
      */
     #registerPatternSlots(
@@ -1845,17 +1848,17 @@ export class CommandReg {
         isPattern: boolean,
     ): { correctSlots: TSlots; regExp: RegExp | undefined; groupName: string | null | undefined } {
         let correctSlots = this.isDangerRegex(slots).slots;
-        const flags = isPattern ? 'ium' : this.#getCommonFlags(correctSlots);
+        let flags = isPattern ? 'ium' : this.#getCommonFlags(correctSlots);
         if (flags === null) {
             // Флаги слотов различаются — одним выражением их не выразить:
             // слоты проверяются по отдельности, каждый со своими флагами.
             this.#addRegexpInGroup(commandName, correctSlots, false);
             return { correctSlots, regExp: undefined, groupName: undefined };
         }
-        if (!correctSlots.length) {
-            return { correctSlots, regExp: undefined, groupName: undefined };
-        }
         correctSlots = this.#filterCompilableSlots(correctSlots, flags);
+        if (isPattern && correctSlots.length === 1 && isRegex(correctSlots[0])) {
+            flags = correctSlots[0].flags.replace(/[gy]/g, '');
+        }
         if (!correctSlots.length) {
             return { correctSlots, regExp: undefined, groupName: undefined };
         }

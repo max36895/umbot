@@ -2,16 +2,16 @@
 // Запуск: node --expose-gc stress-test.js
 // Бенчмарк для теста стабильности. Показывает производительность фреймворка в различных сценариях.
 
-const { Bot, BotController, rand, unlink, Text } = require('../dist/index');
+const { Bot, BotController, rand } = require('../dist/index');
 const { fullPlatforms, FileAdapter, T_ALISA } = require('../dist/plugins');
 
-const FileDBAdapter = FileAdapter;
+const { mkdtempSync, rmSync } = require('node:fs');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const { join } = require('node:path');
 const { eventLoopUtilization } = require('node:perf_hooks').performance;
 
-const COMMAND_COUNT = process.argv.at(-1) === 'lite' ? 5 : 1000;
+const COMMAND_COUNT = process.argv.includes('lite') ? 5 : 1000;
 
 class StressController extends BotController {
     action(intentName) {
@@ -90,15 +90,11 @@ function mockRequest(text) {
 
 let errorsBot = [];
 const bot = new Bot(T_ALISA);
-bot.setAppConfig({
-    // Когда используется локальное хранилище, скорость обработки выше.
-    // Связанно с тем что не нужно создавать бд файл с большим количеством пользователей и очень частой записью/обращением.
-    // Получается так, что подключение к бд может снизить показатель RPS, но даже несмотря на данный факт, скорость работы остается на довольно высоком уровне.
-    // Данное значение можно поменять на false и убедиться в этом. Также важно учитывать что при 1 запуске база будет пустой, но по мере теста может заполниться до 70_000+ записей
-    isLocalStorage: true,
-});
+const dbDir = process.argv.includes('--file-db')
+    ? mkdtempSync(join(os.tmpdir(), 'umbot-stress-'))
+    : null;
+bot.setAppConfig(dbDir ? { isLocalStorage: false, json: dbDir } : { isLocalStorage: true });
 bot.initBotController(StressController);
-const metric = {};
 bot.setLogger({
     error: (msg) => {
         errorsBot.push(msg);
@@ -109,25 +105,11 @@ bot.setLogger({
         errorsBot.push(msg);
         console.warn(msg);
     },
-    /*metric: (name, time) => {
-        if (!metric[name]) {
-            metric[name] = {
-                name: name,
-                count: 0,
-                time: 0,
-            };
-        }
-        if (typeof time === 'number') {
-            metric[name].count++;
-            metric[name].time += time;
-        }
-    },*/
-    maskSecrets: false,
 });
 bot.use(fullPlatforms);
 // Не будем подключать адаптер бд если храним данные внутри самой платформы
-if (!bot.getAppContext().appConfig.isLocalStorage) {
-    bot.use(new FileDBAdapter());
+if (dbDir) {
+    bot.use(new FileAdapter());
 }
 setupCommands(bot, COMMAND_COUNT);
 bot.addCommand('start', ['/start'], (_, bt) => {
@@ -140,19 +122,18 @@ bot.addCommand('*', ['*'], (_, bt) => {
     bt.text = 'hello my friend';
 });
 
+const commandIds = COMMAND_COUNT > 51 ? [0, 32, 51] : [0, 2, 3];
 async function run() {
-    let text;
-    const pos = rand(0, 3) % 3;
-    if (pos === 0) {
-        text = 'привет_0';
-    } else if (pos === 1) {
-        text = `помощь_2`;
-    } else {
-        text = `удалить_3`;
-    }
-
-    text += ' ' + crypto.randomBytes(20).toString('hex');
-    return bot.run(T_ALISA, mockRequest(text));
+    const id = commandIds[rand(0, commandIds.length - 1)];
+    const text =
+        PHRASES[id % PHRASES.length] +
+        '_' +
+        Math.floor(id / PHRASES.length) +
+        ' ' +
+        crypto.randomBytes(20).toString('hex');
+    const result = await bot.run(T_ALISA, mockRequest(text));
+    if (result?.response?.text !== 'OK: cmd_' + id) throw new Error('Неверная команда для ' + id);
+    return result;
 }
 
 function getMemoryMB() {
@@ -241,7 +222,7 @@ async function normalLoadTest(iterations = 200, concurrency = 2) {
     console.log(`   idle:  ${eluAfter.idle.toFixed(2)} ms`);
     console.log(`   Utilization: ${(eluAfter.utilization * 100).toFixed(1)}%`);
     return {
-        success: errors.length === 0,
+        success: errors.length === 0 && errorsBot.length === 0,
         latencies: allLatencies,
         errors,
         avg,
@@ -250,8 +231,28 @@ async function normalLoadTest(iterations = 200, concurrency = 2) {
     };
 }
 
-let rps = Infinity;
-let RPS = [];
+const RPS = [];
+
+// Один таймер на всю пачку. Микрозадачи могут отложить вызов таймера за дедлайн.
+async function waitBatch(promises, start, timeoutMs) {
+    const timeout = () => new Error(`Таймаут ${timeoutMs} мс`);
+    let timer;
+    try {
+        const results = await Promise.race([
+            Promise.all(promises),
+            new Promise((_, reject) => {
+                timer = setTimeout(
+                    () => reject(timeout()),
+                    Math.max(0, timeoutMs - (performance.now() - start)),
+                );
+            }),
+        ]);
+        if (performance.now() - start > timeoutMs) throw timeout();
+        return results;
+    } finally {
+        clearTimeout(timer);
+    }
+}
 
 // ───────────────────────────────────────
 // 2. Тест кратковременного всплеска (burst)
@@ -273,41 +274,14 @@ async function burstTest(count = 5, timeoutMs = 10_000) {
     }
     console.log(`\n🔥 Burst-тест: ${count} параллельных вызовов`);
     let isMess = false;
-    let iter = 0;
     const eluBefore = eventLoopUtilization();
 
-    const promises = new Array(count).fill().map(() =>
-        Promise.race([
-            (async () => {
-                iter++;
-                // ⚠️ Только дешёвые проверки: это hot path — каждый параллельный запрос.
-                // Полная проверка доступной памяти (heap-лимит V8 + cgroup + RAM,
-                // benchmark/availableMemory.js) выполняется ОДИН раз ДО цикла выше:
-                // она читает файлы cgroup и heap-статистику (~170 мкс с exceptions
-                // на Windows). 6000 запросов x 170 мкс добавляли бы секунду оверхеда
-                // бенчмарку и роняли RPS с десятков тысяч до ~7k — при неизменном
-                // фреймворке. Порог занятой кучи (heapUsed) читается мгновенно.
-                const mem = getMemoryMB();
-                // Если уже занимаем много памяти, то не позволяем запускать процессы еще.
-                if (mem > 3700) {
-                    if (!isMess) {
-                        console.log(
-                            `⚠️ Недостаточно памяти для теста с итерацией ${iter} (${count} одновременных запросов с ${COMMAND_COUNT} командами).`,
-                        );
-                        isMess = true;
-                    }
-                    return {};
-                }
-                return await run();
-            })(),
-            new Promise((_, reject) =>
-                setTimeout(() => reject(new Error(`Таймаут ${timeoutMs} мс`)), timeoutMs),
-            ),
-        ]),
-    );
-
+    const promises = Array.from({ length: count }, (_, index) => {
+        if (index % 256 === 0 && getMemoryMB() > 3700) isMess = true;
+        return isMess ? null : run();
+    });
     try {
-        const results = await Promise.all(promises);
+        const results = await waitBatch(promises, start, timeoutMs);
         const totalMs = Number(performance.now() - start);
         const eluAfter = eventLoopUtilization(eluBefore);
         const invalid = results.filter((r) => {
@@ -361,13 +335,16 @@ async function sequentialThroughputTest(durationSeconds = 10) {
     const headStart = getMemoryMB();
     const rssStart = getMemoryRSSMB();
     let totalRequests = 0;
+    let nextLog = LOG_DURATION;
 
     // Запускаем непрерывный поток запросов
     while (Date.now() - startTime < durationSeconds * 1000) {
-        await run();
+        if (!validateResult(await run())) throw new Error('Пустой ответ');
         totalRequests++;
+        if (totalRequests % 1024 === 0) await new Promise((resolve) => setImmediate(resolve));
         const dur = Date.now() - startTime;
-        if (dur > 1 && dur % LOG_DURATION === 0) {
+        if (dur >= nextLog) {
+            nextLog += LOG_DURATION;
             const thisMem = getMemoryMB();
             const thisRSS = getMemoryRSSMB();
             console.log(
@@ -388,8 +365,6 @@ async function sequentialThroughputTest(durationSeconds = 10) {
     );
     console.log(`RSS: ${totalRss}МБ`);
     console.log(`Потребление памяти: ${totalMem}МБ`);
-    console.log(`В среднем на 1 запрос: ${((totalMem / totalRequests) * 1024).toFixed(6)}KB`);
-
     return avgRPS;
 }
 
@@ -406,7 +381,8 @@ async function realisticTest() {
     for (let i = 0; i < iterations; i++) {
         const start = performance.now();
 
-        const command = Text.getText(PHRASES) + '_' + (i % 1000);
+        const id = i % COMMAND_COUNT;
+        const command = PHRASES[id % PHRASES.length] + '_' + Math.floor(id / PHRASES.length);
         // 1. Создаем объект запроса
         const requestObj = {
             meta: {
@@ -430,20 +406,9 @@ async function realisticTest() {
             version: '1.0',
         };
 
-        // 2. Эмулируем приход запроса на сервер
-        const jsonString = JSON.stringify(JSON.parse(JSON.stringify(requestObj)));
-
-        // 3. Эмулируем получение запроса на сервер
-        const parsedRequest = JSON.parse(jsonString);
-
-        // 4. Запускаем логику приложения
-        const result = await bot.run(T_ALISA, JSON.stringify(parsedRequest));
-
-        // 5. Подготавливает корректный ответ на запрос
-        const responseJson = JSON.stringify(result);
-
-        // 6. Эмулируем отправку ответа пользователю
-        JSON.parse(responseJson);
+        const result = await bot.run(T_ALISA, JSON.stringify(requestObj));
+        if (!validateResult(result)) throw new Error('Пустой ответ');
+        JSON.stringify(result);
 
         const duration = performance.now() - start;
         results.push(duration);
@@ -475,7 +440,8 @@ async function fallbackTest() {
         // Создаем случайный текст, которого точно нет в командах
         const randomText = crypto.randomBytes(20).toString('hex');
         const startReq = performance.now();
-        await bot.run(T_ALISA, mockRequest(randomText));
+        const result = await bot.run(T_ALISA, mockRequest(randomText));
+        if (result?.response?.text !== 'fallback') throw new Error('Не сработал fallback');
         results.push(performance.now() - startReq);
     }
 
@@ -499,23 +465,14 @@ async function parallelFallbackTest(count = 30000, timeoutMs = 10_000) {
     const start = performance.now();
     const eluBefore = eventLoopUtilization();
 
-    const promises = new Array(count).fill().map(() =>
-        Promise.race([
-            (async () => {
-                const randomText = crypto.randomBytes(20).toString('hex');
-                return await bot.run(T_ALISA, mockRequest(randomText));
-            })(),
-            new Promise((_, reject) =>
-                setTimeout(() => reject(new Error(`Таймаут ${timeoutMs} мс`)), timeoutMs),
-            ),
-        ]),
+    const promises = Array.from({ length: count }, () =>
+        bot.run(T_ALISA, mockRequest(crypto.randomBytes(20).toString('hex'))),
     );
-
     try {
-        const results = await Promise.all(promises);
+        const results = await waitBatch(promises, start, timeoutMs);
         const totalMs = Number(performance.now() - start);
         const eluAfter = eventLoopUtilization(eluBefore);
-        const invalid = results.filter((r) => !validateResult(r));
+        const invalid = results.filter((r) => r?.response?.text !== 'fallback');
         if (invalid.length > 0) {
             throw new Error(`Получено ${invalid.length} некорректных результатов`);
         }
@@ -557,17 +514,19 @@ async function runAllTests() {
     // Тест 1: нормальная нагрузка
     const normal = await normalLoadTest(200, 1e3);
     if (!normal.success) {
+        process.exitCode = 1;
         console.warn('⚠️  Нормальный тест завершился с ошибками');
     }
     errorsBot = [];
-    // Тест 3: burst с 10 вызовами (опционально, для проверки устойчивости)
     const burst100 = await burstTest(100);
     if (!burst100.success) {
+        process.exitCode = 1;
         console.warn('⚠️  Burst-тест (100) завершился с ошибками');
     }
     errorsBot = [];
     const burst1000 = await burstTest(1000);
     if (!burst1000.success) {
+        process.exitCode = 1;
         console.warn('⚠️  Burst-тест (1000) завершился с ошибками');
     }
     errorsBot = [];
@@ -577,16 +536,15 @@ async function runAllTests() {
         for (let i = 1; i <= 20; i++) {
             const burst = await burstTest(startCount * i * 3);
             maxCommand = startCount * i * 3;
+            if (!burst.success && !burst.outMemory) process.exitCode = 1;
             if (!burst.success || RPS[RPS.length - 1] < startCount * i * 3) {
-                // Вывод текста о том, что тест завершился с ошибками не корректно, так как это не соответствует действительности
-                //console.warn(`⚠️ Burst-тест (${startCount * i}) завершился с ошибками`);
                 break;
             }
         }
     }
 
     console.log('');
-    await parallelFallbackTest(Math.floor(maxCommand / 1.6));
+    if (!(await parallelFallbackTest(Math.floor(maxCommand / 1.6))).success) process.exitCode = 1;
     console.log('');
     await fallbackTest();
 
@@ -617,10 +575,7 @@ async function runAllTests() {
         await sequentialThroughputTest(60 * 60 * 48);
         console.log('');
     }
-    // Позволяем сохранить данные в файловую бд
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    unlink(join(__dirname, '..', 'json', 'UsersData.json'));
-    // на windows nodeJS работает не очень хорошо, из-за чего можем вылететь за пределы потребляемой памяти
+    if (!RPS.length || errorsBot.length) throw new Error('Стресс-тест завершился с ошибками');
     if (isWin) {
         console.log(
             '⚠️ Внимание: Node.js на Windows работает менее эффективно, чем на Unix-системах (Linux/macOS). Это может приводить к высокому потреблению памяти и замедлению обработки под нагрузкой.\n' +
@@ -628,23 +583,8 @@ async function runAllTests() {
         );
     }
     console.log('\n🏁 Тестирование завершено.');
-    console.log(
-        'Ваше приложение с текущей конфигурацией сможет выдержать примерно следующую нагрузку:',
-    );
-    const daySeconds = 60 * 60 * 24;
-    rps = Math.floor(
-        RPS.reduce((acc, value) => {
-            return acc + value;
-        }, 0) / RPS.length,
-    );
-    console.log(`    - средний RPS из burst тестов: ${rps}`);
-    console.log(
-        `    - Примерное количество запросов в сутки: ${new Intl.NumberFormat('ru-Ru', {
-            maximumSignificantDigits: 3,
-            notation: 'compact',
-            compactDisplay: 'short',
-        }).format(rps * daySeconds)}`,
-    );
+    const rps = Math.floor(RPS.reduce((sum, value) => sum + value, 0) / RPS.length);
+    console.log(`Средний RPS из burst тестов: ${rps}`);
     console.log('');
     console.log(
         '⚠️ Важно: данный тест измеряет производительность только ядра фреймворка в изолированной среде.\n' +
@@ -657,26 +597,17 @@ async function runAllTests() {
             '\n' +
             'Результаты теста показывают потенциал ядра — но не отражают полную цепочку обработки запроса в бою.',
     );
-
-    if (Object.keys(metric).length) {
-        console.log('');
-        console.log('Информация по метрикам');
-        console.log(
-            `| ${'Имя метрики'.padEnd(32)} | Среднее время выполнения | Количество вызовов |`,
-        );
-        Object.keys(metric).forEach((key) => {
-            console.log(
-                `| ${key.padEnd(32)} | ${(metric[key].time / metric[key].count).toString().padEnd(24)} | ${metric[key].count.toString().padEnd(18)} |`,
-            );
-        });
-    }
 }
 
-// ───────────────────────────────────────
-// Запуск при вызове напрямую
-// ───────────────────────────────────────
-runAllTests().catch((err) => {
+async function main() {
+    try {
+        await runAllTests();
+    } finally {
+        await bot.close();
+        if (dbDir) rmSync(dbDir, { recursive: true, force: true });
+    }
+}
+main().catch((err) => {
     console.error('❌ Критическая ошибка при запуске тестов:', err);
-    unlink(join(__dirname, '..', 'json', 'UsersData.json'));
-    process.exit(1);
+    process.exitCode = 1;
 });

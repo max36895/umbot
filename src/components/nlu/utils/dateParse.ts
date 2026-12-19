@@ -49,8 +49,15 @@ export function addDays(date: string, days: number): string {
     return new Date(Date.parse(`${date}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
 }
 
-function toIso(year: number, month: number, day: number): string | null {
-    if (!Number.isInteger(year) || year < 1 || year > 9999) {
+/** Возвращает ISO-дату только для существующего календарного дня. */
+export function toIso(year: number, month: number, day: number): string | null {
+    if (
+        !Number.isInteger(year) ||
+        year < 1 ||
+        year > 9999 ||
+        !Number.isInteger(month) ||
+        !Number.isInteger(day)
+    ) {
         return null;
     }
     const date = new Date(Date.UTC(2000, month - 1, day));

@@ -61,6 +61,8 @@ cd echo
 npm install
 ```
 
+If `create --force` cannot write `.env`, the CLI restores the project files it replaced and removes the files it created.
+
 **Save the token.** Open the generated `.env` file in the `echo` project root, next to `package.json`.
 Find `TELEGRAM_TOKEN` and paste the token from BotFather after `=`:
 

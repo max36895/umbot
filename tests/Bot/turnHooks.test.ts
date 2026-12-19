@@ -1,5 +1,12 @@
+import { inspect } from 'node:util';
 import { Bot, BotController, UsersData } from '../../src';
-import { T_ALISA, AlisaAdapter, FileAdapter, type IAlisaWebhookResponse } from '../../src/plugins';
+import {
+    T_ALISA,
+    TelegramAdapter,
+    AlisaAdapter,
+    FileAdapter,
+    type IAlisaWebhookResponse,
+} from '../../src/plugins';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
 /**
@@ -73,6 +80,82 @@ describe('хуки вокруг turn', () => {
         await bot.close();
         await removeTestDir(tempDir);
     });
+
+    it.each(['broken_PRIVATE_DATA', 'null', '[]'])(
+        'не затирает повреждённые userData (%s)',
+        async (data) => {
+            const db = new FileAdapter();
+            const error = jest.fn();
+            bot.setLogger({ error, warn: jest.fn(), log: jest.fn() });
+            bot.setAppConfig({ json: tempDir, isLocalStorage: false });
+            bot.use(db);
+            await bot.connect();
+            jest.spyOn(db, 'select').mockResolvedValue({
+                status: true,
+                data: { data, meta: '{PRIVATE_META' },
+            });
+            const update = jest.spyOn(db, 'update').mockResolvedValue(true);
+            const insert = jest.spyOn(db, 'insert').mockResolvedValue(true);
+            bot.addCommand('hello', ['привет'], (_, ctx) => {
+                ctx.text = 'Ответ';
+            });
+            await bot.run(T_ALISA, getContent('привет'));
+            expect(update).not.toHaveBeenCalled();
+            expect(insert).not.toHaveBeenCalled();
+            expect(inspect(error.mock.calls, { depth: 8 })).not.toContain('PRIVATE');
+        },
+    );
+
+    it.each(['throw', 'false', 'insert'])(
+        'сбой записи %s после отправки не повторяет вебхук',
+        async (failure) => {
+            const db = new FileAdapter();
+            bot.setAppConfig({ json: tempDir, isLocalStorage: false });
+            bot.use(new TelegramAdapter('1:x')).use(db);
+            await bot.connect();
+            if (failure === 'insert') {
+                jest.spyOn(db, 'insert').mockResolvedValue(false);
+            } else {
+                jest.spyOn(db, 'select').mockResolvedValue({
+                    status: true,
+                    data: { userId: '42', platform: 'telegram', data: '{}' },
+                });
+                const update = jest.spyOn(db, 'update');
+                if (failure === 'throw') {
+                    update.mockRejectedValue(new Error('db-failed'));
+                } else {
+                    update.mockResolvedValue(false);
+                }
+            }
+            const send = jest.fn(
+                async () => new Response(JSON.stringify({ ok: true, result: { message_id: 12 } })),
+            );
+            bot.getAppContext().httpClient = send;
+            const outcomes: string[] = [];
+            bot.onTurn({
+                afterSave: (ctx) => {
+                    outcomes.push(ctx.outcome);
+                },
+            });
+            bot.addCommand('hello', ['hello'], (_, ctx) => {
+                ctx.text = 'ok';
+            });
+            const body = JSON.stringify({
+                update_id: 4,
+                message: {
+                    message_id: 4,
+                    chat: { id: 42, type: 'private' },
+                    from: { id: 42, first_name: 'Test' },
+                    text: 'hello',
+                },
+            });
+            for (let i = 0; i < 2; i++) {
+                expect((await bot.webhookEvent(body, {})).statusCode).toBe(200);
+            }
+            expect(send).toHaveBeenCalledTimes(1);
+            expect(outcomes).toEqual(['error']);
+        },
+    );
 
     it('вызывает стадии в порядке beforeTurn → afterHandler → afterResponse → afterSave', async () => {
         const events: string[] = [];
