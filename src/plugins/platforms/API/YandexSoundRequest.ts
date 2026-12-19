@@ -83,7 +83,8 @@ export class YandexSoundRequest extends YandexRequest {
 
     /**
      * Загрузка аудиофайла с сервера
-     * @param soundDir Путь к аудиофайлу, URL или уже прочитанный `File`
+     * @param soundDir Путь к локальному аудиофайлу или уже прочитанный `File`;
+     *   URL скачивается выше (в `getSoundInDB` через `resolveUploadFile`)
      * @returns {Promise<IYandexRequestDownloadSound | null>} Информация о загруженном аудиофайле:
      * - id: уникальный идентификатор файла
      * - skillId: идентификатор навыка
@@ -186,7 +187,9 @@ export class YandexSoundRequest extends YandexRequest {
                         this._log(`deleteSounds() Ошибка при удалении аудио "${sound.id}": ${e}`);
                         success = false;
                     }
-                    await new Promise((resolve) => setTimeout(resolve, 200).unref());
+                    // Пауза ожидается внутри deleteSounds: без unref, иначе
+                    // скрипт завершится после первого удаления.
+                    await new Promise((resolve) => setTimeout(resolve, 200));
                 }
                 return success;
             } else {

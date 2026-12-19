@@ -398,7 +398,8 @@ describe('Card test', () => {
             marusiaCardOne,
         );
 
-        // Лимит ItemsList — 5 элементов; галерея (нет в протоколе) уходит ItemsList до 7.
+        // Лимит ItemsList — 5 элементов; галерея (нет в протоколе) тоже уходит
+        // ItemsList не длиннее 5 — это общий предел типа.
         defaultCard.clear();
         for (let i = 0; i < 8; i++) {
             defaultCard.addImage('123456', `Запись ${i}`, `Описание ${i}`, 'Кнопка');
@@ -415,7 +416,7 @@ describe('Card test', () => {
             botController,
         )) as IMarusiaItemsList;
         expect(gallery.type).toBe(MarusiaConstants.MARUSIA_CARD_ITEMS_LIST);
-        expect(gallery.items).toHaveLength(7);
+        expect(gallery.items).toHaveLength(5);
     });
 
     it('Marusia: изображение без числового image_id пропускается', async () => {

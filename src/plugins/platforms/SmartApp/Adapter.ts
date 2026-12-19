@@ -159,8 +159,11 @@ export class SmartAppAdapter extends BasePlatform<string | ISberSmartAppWebhookR
         switch (content.messageName) {
             case 'MESSAGE_TO_SKILL': {
                 const msg = content.payload?.message;
-                controller.userCommand = msg?.normalized_text ?? '';
-                controller.originalUserCommand = msg?.original_text ?? '';
+                const normalized =
+                    typeof msg?.normalized_text === 'string' ? msg.normalized_text : '';
+                const original = typeof msg?.original_text === 'string' ? msg.original_text : '';
+                controller.userCommand = normalized;
+                controller.originalUserCommand = original;
                 break;
             }
 
@@ -242,70 +245,69 @@ export class SmartAppAdapter extends BasePlatform<string | ISberSmartAppWebhookR
         return this.MAX_TIME_REQUEST;
     }
 
+    /** Проверяет, что значение — обычный объект (не null и не массив). */
+    static #isRecord(value: unknown): value is Record<string, unknown> {
+        return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+    }
+
     /**
-     * Разбирает запрос SmartApp и наполняет контроллер данными: команда,
+     * Разбирает запрос SmartApp и заполняет контроллер данными: команда,
      * NLU, персонаж, сессия, метаданные и данные экрана устройства.
      * @param query Входящий webhook-запрос SmartApp
      * @param controller Контроллер приложения
      * @returns `true`, если запрос успешно разобран
      */
     setQueryData(query: ISberSmartAppWebhookRequest, controller: BotController): boolean {
-        if (this.appContext) {
-            if (query) {
-                // Дальше поля payload/uuid читаются без проверок, поэтому обрываемся
-                // здесь: иначе на «кривом» запросе адаптер падал с TypeError,
-                // а не с понятным сообщением об ошибке.
-                if (!query.payload || !query.uuid) {
-                    controller.platformOptions.error =
-                        'SmartAppAdapter.setQueryData(): в запросе отсутствуют обязательные поля payload или uuid.';
-                    return false;
-                }
-                // app_info приходит в payload без подписи: тип проверяется до
-                // чтения, иначе кривой запрос превращается в TypeError и 500.
-                const appInfo = query.payload.app_info;
-                if (!appInfo || typeof appInfo !== 'object' || Array.isArray(appInfo)) {
-                    controller.platformOptions.error =
-                        'SmartAppAdapter.setQueryData(): в payload отсутствует объект app_info.';
-                    return false;
-                }
-                this.#initUserCommand(query, controller);
-
-                controller.platformOptions.session = {
-                    device: query.payload.device,
-                    meta: query.payload.meta,
-                    sessionId: query.sessionId,
-                    messageId: query.messageId,
-                    uuid: query.uuid,
-                    projectName: query.payload.projectName,
-                };
-
-                controller.oldIntentName = query.payload.intent;
-                controller.appeal = query.payload.character?.appeal ?? null;
-                controller.userId = query.uuid.userId;
-                const msg = query.payload.message;
-                const nlu = {
-                    entities: msg?.entities,
-                    tokens: msg?.tokenized_elements_list,
-                };
-                controller.nlu.setNlu(nlu);
-
-                controller.userMeta = query.payload.meta || {};
-
-                if (typeof appInfo.applicationId === 'string') {
-                    controller.platformOptions.appId = appInfo.applicationId;
-                }
-                if (query.payload.device?.capabilities?.screen) {
-                    controller.isScreen = query.payload.device.capabilities.screen.available;
-                } else {
-                    controller.isScreen = true;
-                }
-
-                return true;
-            } else {
-                controller.platformOptions.error = `SmartAppAdapter.setQueryData(): ${EMPTY_QUERY_ERROR}`;
-            }
+        if (!this.appContext) {
+            return false;
         }
-        return false;
+        if (!query) {
+            controller.platformOptions.error = `SmartAppAdapter.setQueryData(): ${EMPTY_QUERY_ERROR}`;
+            return false;
+        }
+        // Дальше поля payload/uuid читаются без проверок, поэтому обрываемся
+        // здесь: иначе на «кривом» запросе адаптер падал с TypeError.
+        const payload = query.payload as unknown;
+        const uuid = query.uuid as unknown;
+        if (!SmartAppAdapter.#isRecord(payload) || !SmartAppAdapter.#isRecord(uuid)) {
+            controller.platformOptions.error =
+                'SmartAppAdapter.setQueryData(): в запросе отсутствуют обязательные поля payload или uuid.';
+            return false;
+        }
+        // app_info приходит в payload без подписи: тип проверяется до чтения.
+        const appInfo = payload.app_info;
+        if (!SmartAppAdapter.#isRecord(appInfo)) {
+            controller.platformOptions.error =
+                'SmartAppAdapter.setQueryData(): в payload отсутствует объект app_info.';
+            return false;
+        }
+        this.#initUserCommand(query, controller);
+
+        controller.platformOptions.session = {
+            device: query.payload.device,
+            meta: query.payload.meta,
+            sessionId: query.sessionId,
+            messageId: query.messageId,
+            uuid: query.uuid,
+            projectName: query.payload.projectName,
+        };
+
+        controller.oldIntentName = query.payload.intent;
+        controller.appeal = query.payload.character?.appeal ?? null;
+        controller.userId = query.uuid.userId;
+        const msg = query.payload.message;
+        controller.nlu.setNlu({
+            entities: msg?.entities,
+            tokens: msg?.tokenized_elements_list,
+        });
+        controller.userMeta = query.payload.meta || {};
+
+        if (typeof appInfo.applicationId === 'string') {
+            controller.platformOptions.appId = appInfo.applicationId;
+        }
+        const screen = query.payload.device?.capabilities?.screen;
+        controller.isScreen = screen ? screen.available : true;
+        return true;
     }
 
     /**
@@ -365,6 +367,11 @@ export class SmartAppAdapter extends BasePlatform<string | ISberSmartAppWebhookR
             };
         }
         if (controller.text) {
+            if (controller.text.length > 250) {
+                controller.appContext.logWarn(
+                    'SmartAppAdapter: текст превышает лимит 250 символов и будет сокращён.',
+                );
+            }
             payload.items = [
                 {
                     bubble: {

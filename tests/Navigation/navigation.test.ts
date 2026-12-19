@@ -150,3 +150,31 @@ describe('Navigation.selectedElement: число в конце текста', ()
         expect(performance.now() - start).toBeLessThan(500);
     });
 });
+
+describe('Navigation: смена списка элементов', () => {
+    it('getPageElements после сокращения списка возвращает доступную страницу', () => {
+        const navigation = new Navigation<number>();
+        const big = Array.from({ length: 12 }, (_, i) => i + 1);
+        expect(navigation.getPageElements(big, 'дальше')).toEqual([6, 7, 8, 9, 10]);
+        expect(navigation.getPageElements(null, 'дальше')).toEqual([11, 12]);
+        expect(navigation.thisPage).toBe(2);
+
+        expect(navigation.getPageElements([1, 2, 3])).toEqual([1, 2, 3]);
+        expect(navigation.thisPage).toBe(0);
+    });
+
+    it('selectedElement после сокращения списка ищет на доступной странице', () => {
+        const navigation = new Navigation<number>();
+        const big = Array.from({ length: 12 }, (_, i) => i + 1);
+        navigation.thisPage = 2;
+        navigation.elements = big;
+        expect(navigation.selectedElement([10, 20, 30], '2')).toBe(20);
+        expect(navigation.thisPage).toBe(0);
+    });
+
+    it('selectedElement с явной страницей вне диапазона ограничивает страницу', () => {
+        const navigation = new Navigation<number>();
+        expect(navigation.selectedElement([1, 2, 3], '2', null, 9)).toBe(2);
+        expect(navigation.thisPage).toBe(0);
+    });
+});

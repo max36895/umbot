@@ -240,7 +240,8 @@ function parseBySchema(
         }
         if (arg.kind === 'number') {
             const value = Number(token);
-            if (!Number.isFinite(value)) {
+            // Пустая кавычка/пробелы дают Number('') === 0: это не число.
+            if (token.trim() === '' || !Number.isFinite(value)) {
                 return {
                     ok: false,
                     code: 'bad_number',
@@ -306,9 +307,10 @@ function stripTrigger(text: string, slots: readonly string[]): string {
 
 /**
  * Разбивает текст на токены: пробелы — разделители, кавычки ("…", '…')
- * группируют токен с пробелами. Незакрытая кавычка забирает текст до конца —
- * молчаливо, но предсказуемо: пользователь видит, как значение попало в
- * аргумент, и поправит кавычку.
+ * в начале токена группируют его с пробелами. Кавычка/апостроф внутри слова —
+ * обычный символ (O'Brien, rock'n'roll). Незакрытая кавычка забирает текст
+ * до конца — молчаливо, но предсказуемо: пользователь видит, как значение
+ * попало в аргумент, и поправит кавычку.
  */
 function tokenize(text: string): string[] {
     const tokens: string[] = [];
@@ -325,7 +327,12 @@ function tokenize(text: string): string[] {
             continue;
         }
         if (char === '"' || char === "'") {
-            quote = char;
+            if (!started && !current) {
+                quote = char;
+                started = true;
+                continue;
+            }
+            current += char;
             started = true;
             continue;
         }

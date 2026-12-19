@@ -93,7 +93,15 @@ function _validateVkPayload(payload: unknown, appContext?: TVkButtonLogger): str
         return null;
     }
 
-    const length = Array.from(str).length;
+    // Число кодовых точек не превышает длину строки в UTF-16.
+    let length = str.length;
+    if (length > 255) {
+        length = 0;
+        for (let index = 0; index < str.length; length++) {
+            const codePoint = str.codePointAt(index) ?? 0;
+            index += codePoint > 0xffff ? 2 : 1;
+        }
+    }
     if (length > 255) {
         appContext?.logWarn(
             `[VK] payload кнопки превышает лимит 255 символов (${length} символов). Кнопка будет пропущена без изменения данных.`,

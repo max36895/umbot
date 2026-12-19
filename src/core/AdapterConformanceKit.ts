@@ -593,7 +593,10 @@ class ConformanceRunner<TQuery> {
                 );
                 const last = this.#lastController();
                 assertConformance(
-                    last !== undefined && last.userId !== null && last.userId !== '',
+                    last !== undefined &&
+                        last.userId !== null &&
+                        last.userId !== undefined &&
+                        last.userId !== '',
                     'setQueryData не заполнил controller.userId',
                 );
             });

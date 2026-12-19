@@ -585,6 +585,12 @@ main().catch((error) => {
 | `group`                            | Адаптер заполняет `chatId`: запрос из группы или треда не теряет адрес ответа.                                     |
 | `batch`                            | Доставка конверта, порядок и повтор событий. Для проверок `batch-order` и `batch-retry` нужны минимум три события. |
 
+Поля `method` и `url` фикстуры необязательны: по умолчанию запрос идёт как `POST /conformance`.
+Если адаптер реализует `handleIngress()` и принимает только свой путь или метод (например,
+`POST /echo-webhook`), укажите это в фикстуре: `{ method: 'POST', url: '/echo-webhook', body,
+headers }`. Иначе ingress вернёт отказ, и сценарии `platform-detection`, `private-text` и
+`shutdown-drain` упадут.
+
 По умолчанию выполняются все применимые сценарии:
 
 - `platform-detection`, `signature` — распознавание платформы и проверка подписи;

@@ -77,6 +77,9 @@ const EXTERNAL_CHANGE_GRACE_MS = 5000;
 const SAVE_CHUNK_ROWS = 500;
 const MEDIA_TABLES = new Set(['ImageTokens', 'SoundTokens']);
 
+const FORBIDDEN_KEYS = ['__proto__', 'constructor', 'prototype'];
+const EMPTY_UNIQUE_KEYS: readonly string[] = [];
+
 /** Запросы встроенного кэша медиа, которые не передают приложению строки FileAdapter. */
 export const fileMediaQueries = new WeakSet<object>();
 
@@ -198,18 +201,19 @@ export class FileAdapter extends Base<IFileDbInfo> {
      * @param data Сохраняемые данные
      */
     setCachedFileData(tableName: string, data: IDBFileInfo | undefined): void {
-        if (this._appContext.database.databaseInfo) {
+        const databaseInfo = this.databaseInfo;
+        if (databaseInfo) {
             if (data === undefined) {
-                this._appContext.database.databaseInfo[tableName] = undefined;
+                databaseInfo[tableName] = undefined;
             } else {
-                const timeOutId = this._appContext.database.databaseInfo[tableName]?.timeOutId;
-                this._appContext.database.databaseInfo[tableName] = data;
+                const timeOutId = databaseInfo[tableName]?.timeOutId;
+                databaseInfo[tableName] = data;
                 // Из-за асинхронности data может не содержать timeOutId, хотя он уже
                 // установлен предыдущим вызовом #update(): перезапись затерла бы
                 // идентификатор таймера, и lazy-сохранение перестало бы сбрасываться
                 // (утечка отложенных таймеров). Восстанавливаем его поверх новых данных.
                 if (data.timeOutId === undefined && timeOutId !== undefined) {
-                    this._appContext.database.databaseInfo[tableName].timeOutId = timeOutId;
+                    databaseInfo[tableName].timeOutId = timeOutId;
                 }
             }
         } else if (data === undefined) {
@@ -224,11 +228,12 @@ export class FileAdapter extends Base<IFileDbInfo> {
      * @param tableName Имя таблицы
      */
     getCachedFileData(tableName: string): IDBFileInfo {
-        if (this._appContext?.database.databaseInfo) {
-            if (!this._appContext.database.databaseInfo[tableName]) {
-                this._appContext.database.databaseInfo[tableName] = this.#createCache({}, 0, false);
+        const databaseInfo = this.databaseInfo;
+        if (databaseInfo) {
+            if (!databaseInfo[tableName]) {
+                databaseInfo[tableName] = this.#createCache({}, 0, false);
             }
-            return this._appContext.database.databaseInfo[tableName];
+            return databaseInfo[tableName];
         }
         this.#cachedFileData ??= {};
         return (this.#cachedFileData[tableName] ??= this.#createCache({}, 0, false));
@@ -305,15 +310,26 @@ export class FileAdapter extends Base<IFileDbInfo> {
     }
 
     #isForbiddenKey(key: string): boolean {
-        const forbidden = ['__proto__', 'constructor', 'prototype'];
-        return forbidden.includes(key);
+        return FORBIDDEN_KEYS.includes(key);
     }
 
     /**
      * Поля составного ключа запроса (без самого первичного ключа).
+     * Если первичного ключа среди них нет, возвращается исходный массив запроса
+     * без копии; пустой список — общая константа.
+     * @param query Запрос: источник схемы ключа
+     * @returns Поля составного ключа
      */
-    #getUniqueKeys(query: IQuery): string[] {
-        return (query.uniqueKeys ?? []).filter((key) => key !== query.primaryKeyName);
+    #getUniqueKeys(query: IQuery): readonly string[] {
+        const uniqueKeys = query.uniqueKeys;
+        if (!uniqueKeys || uniqueKeys.length === 0) {
+            return EMPTY_UNIQUE_KEYS;
+        }
+        const primaryKeyName = query.primaryKeyName;
+        if (typeof primaryKeyName !== 'string' || !uniqueKeys.includes(primaryKeyName)) {
+            return uniqueKeys;
+        }
+        return uniqueKeys.filter((key) => key !== primaryKeyName);
     }
 
     /**
@@ -323,26 +339,32 @@ export class FileAdapter extends Base<IFileDbInfo> {
      * @returns Ключ строки или null, если значения первичного ключа нет
      */
     #getStorageKey(query: IQuery, values: IQueryData | null): string | null {
-        const idVal = values?.[query.primaryKeyName as string];
+        if (!values) {
+            return null;
+        }
+        const idVal = values[query.primaryKeyName as string];
         if (idVal === undefined || idVal === null || idVal === '') {
             return null;
         }
         const uniqueKeys = this.#getUniqueKeys(query);
-        if (!uniqueKeys.length) {
+        if (uniqueKeys.length === 0) {
             return String(idVal);
         }
-        const parts: string[] = [];
-        for (const key of uniqueKeys) {
-            const value = values?.[key];
+        const firstValue = values[uniqueKeys[0]!];
+        if (firstValue === undefined || firstValue === null) {
+            // Без значения составного поля ключ однозначно не построить —
+            // работаем по первичному ключу, как в прежних версиях.
+            return String(idVal);
+        }
+        let compositeKey = String(firstValue);
+        for (let i = 1; i < uniqueKeys.length; i++) {
+            const value = values[uniqueKeys[i]!];
             if (value === undefined || value === null) {
-                // Без значения составного поля ключ однозначно не построить —
-                // работаем по первичному ключу, как в прежних версиях.
                 return String(idVal);
             }
-            parts.push(String(value));
+            compositeKey += `:${String(value)}`;
         }
-        parts.push(String(idVal));
-        return parts.join(':');
+        return `${compositeKey}:${String(idVal)}`;
     }
 
     /**
@@ -594,7 +616,7 @@ export class FileAdapter extends Base<IFileDbInfo> {
      * @param field Имя поля
      */
     #isKeyField(query: IQuery, field: string): boolean {
-        return field === query.primaryKeyName || (query.uniqueKeys ?? []).includes(field);
+        return field === query.primaryKeyName || query.uniqueKeys?.includes(field) === true;
     }
 
     /**
@@ -997,13 +1019,10 @@ export class FileAdapter extends Base<IFileDbInfo> {
     #matches(row: IQueryData, where: IQueryData): boolean {
         for (const field in where) {
             const value = where[field];
-            // Поле со значением undefined не задано (составной ключ модели не
-            // заполнен): `#getStorageKey` в этом случае тоже работает по
-            // первичному ключу. Ограничивать поиск по отсутствующему значению
-            // нельзя — легаси-строка без этого поля иначе стала бы недоступной.
-            if (value === undefined) {
-                continue;
-            }
+            // undefined в фильтре — незаполненное условие; строка с отсутствующим
+            // полем ему не соответствует (иначе selectOne по пустому ключу читал бы
+            // первую строку таблицы). Легаси-строки ищутся без этого поля: Model
+            // не добавляет undefined в условие.
             if (!Object.hasOwn(row, field) || row[field] !== value) {
                 return false;
             }
@@ -1161,15 +1180,15 @@ export class FileAdapter extends Base<IFileDbInfo> {
                 this._appContext?.logError(`FileAdapter:destroy(): ${e.message}`, { error: e });
             });
         }
-        // После super.destroy() databaseInfo адаптера уже не заполнен (сбрасывается
-        // в Base), поэтому таблицы собираем из обоих хранилищ кэша. Запись
+        // databaseInfo адаптера не сбрасывается в Base.destroy(); при замене
+        // адаптера используется захваченный старый объект (this.databaseInfo),
+        // поэтому таблицы собираем из обоих хранилищ кэша. Запись
         // форсируется для всех таблиц, а не только с живыми таймерами: иначе
         // изменения между окнами дебаунса потерялись бы при завершении процесса.
+        const databaseInfo = this.databaseInfo;
         const tableNames = new Set<string>([
             ...Object.keys(this.#cachedFileData),
-            ...(this._appContext?.database.databaseInfo
-                ? Object.keys(this._appContext.database.databaseInfo)
-                : []),
+            ...(databaseInfo ? Object.keys(databaseInfo) : []),
         ]);
         await Promise.all([...tableNames].map((tableName) => this.close(tableName)));
     }

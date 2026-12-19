@@ -469,7 +469,7 @@ export class FormWizard {
         }
         const validate = this.#getValidateCb(field.validate);
         if (validate) {
-            const isValid = await validate(answerText);
+            const isValid = await validate(answerText, ctx);
             if (isValid !== true) {
                 return { error: typeof isValid === 'string' ? isValid : null };
             }
@@ -500,8 +500,13 @@ export class FormWizard {
         const { form, name } = runtime;
         const dataRec = ctx.userData as unknown as Record<string, unknown>;
         const answers = (dataRec[`__formdata_${name}`] ?? {}) as Record<string, unknown>;
+        const fieldName = (form.fields[index] as IAddFormField).name;
         if (answer) {
-            answers[(form.fields[index] as IAddFormField).name] = answer.value;
+            answers[fieldName] = answer.value;
+        } else if (answers[fieldName] !== undefined) {
+            // Пропуск после возврата «Назад»: старый ответ поля должен исчезнуть,
+            // иначе onComplete получит значение, которое пользователь очистил.
+            delete answers[fieldName];
         }
         dataRec[`__formdata_${name}`] = answers;
         const context = this.#formContext(ctx, name) as TFormContext & Record<string, unknown>;

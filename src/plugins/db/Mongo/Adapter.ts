@@ -203,7 +203,7 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
      * @protected
      */
     protected async _closePreviousClient(): Promise<void> {
-        const databaseInfo = this._appContext.database.databaseInfo;
+        const databaseInfo = this.databaseInfo;
         const oldClient = databaseInfo?.mongoClient;
         if (oldClient) {
             await oldClient.close(true).catch(() => {});
@@ -247,9 +247,10 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
                 lastError = e as Error;
                 await client.close(true).catch(() => {});
                 if (tryNum === 0) {
-                    // Небольшая пауза перед повторной попыткой
+                    // Небольшая пауза перед повторной попыткой; без unref, потому что
+                    // connect() ждёт эту паузу.
                     await new Promise((resolve) => {
-                        setTimeout(resolve, 2000).unref();
+                        setTimeout(resolve, 2000);
                     });
                 }
             }
@@ -302,11 +303,12 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
             const options = this._buildConnectOptions(mongo);
             await this._closePreviousClient();
             const { client, connect } = await this._attemptConnect(mongo, options);
-            if (this._appContext.database.databaseInfo) {
-                this._appContext.database.databaseInfo.mongoClient = client;
-                this._appContext.database.databaseInfo.mongoConnect = connect;
+            const databaseInfo = this.databaseInfo;
+            if (databaseInfo) {
+                databaseInfo.mongoClient = client;
+                databaseInfo.mongoConnect = connect;
             } else {
-                this._appContext.database.databaseInfo = {
+                this.databaseInfo = {
                     mongoClient: client,
                     mongoConnect: connect,
                 };
@@ -476,7 +478,7 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
     public async _update(updateData: IQuery): Promise<boolean> {
         let update = updateData.data;
         let select = updateData.query;
-        if (this._appContext.database.databaseInfo) {
+        if (this.databaseInfo) {
             update = this.validate(updateData, update);
             select = this.validate(updateData, select);
             const oversized = this.#findOversizedKeyField(updateData, update);
@@ -537,7 +539,7 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
      */
     public async _insert(insertData: IQuery): Promise<boolean> {
         let insert = insertData.data;
-        if (this._appContext.database.databaseInfo) {
+        if (this.databaseInfo) {
             insert = this.validate(insertData, insert);
             const oversized = this.#findOversizedKeyField(insertData, insert);
             if (oversized) {
@@ -552,7 +554,7 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
             }
             this.#applyTtlField(insertData.tableName, insert);
             if (insertData.primaryKeyName) {
-                const client = this._appContext.database.databaseInfo.mongoConnect;
+                const client = this.databaseInfo.mongoConnect;
                 if (!client) {
                     this._saveLog('Не удалось выполнить запрос.');
                     return false;
@@ -632,7 +634,7 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
      */
     public async _remove(removeData: IQuery): Promise<boolean> {
         let remove = removeData.query;
-        if (this._appContext.database.databaseInfo) {
+        if (this.databaseInfo) {
             remove = this.validate(removeData, remove);
             // Запрещённые операторы в фильтре ($where и т.п.) — отвергаем до драйвера
             if (!this.#isSafeMongoQuery(remove, 'where')) {
@@ -663,7 +665,7 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
      * @param callback функция обработчик
      */
     public async _query(callback: TQueryCb<MongoClient, Db>): Promise<unknown | null> {
-        const vDB = this._appContext.database.databaseInfo;
+        const vDB = this.databaseInfo;
         try {
             if (vDB?.mongoConnect) {
                 const client = vDB.mongoConnect;
@@ -766,7 +768,7 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
         const rules = query.rules;
         if (rules) {
             rules.forEach((rule) => {
-                let type = 'number';
+                let type: 'string' | 'number' | 'date' | 'bool' = 'string';
                 switch (rule.type) {
                     case 'string':
                     case 'text':
@@ -774,8 +776,13 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
                         break;
                     case 'int':
                     case 'integer':
-                    case 'bool':
                         type = 'number';
+                        break;
+                    case 'date':
+                        type = 'date';
+                        break;
+                    case 'bool':
+                        type = 'bool';
                         break;
                 }
                 rule.name.forEach((data) => {
@@ -792,9 +799,30 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
                         }
                         const text = rule.max !== undefined ? Text.resize(value, rule.max) : value;
                         element[data] = this.escapeString(text);
-                    } else {
+                    } else if (type === 'number') {
                         element[data] = +(value as number);
+                    } else if (type === 'bool') {
+                        // Нестроковые/строковые формы Boolean: иначе `+"false"` давал NaN.
+                        const normalized =
+                            typeof value === 'string' ? value.trim().toLowerCase() : value;
+                        if (
+                            normalized === true ||
+                            normalized === 1 ||
+                            normalized === '1' ||
+                            normalized === 'true'
+                        ) {
+                            element[data] = true;
+                        } else if (
+                            normalized === false ||
+                            normalized === 0 ||
+                            normalized === '0' ||
+                            normalized === 'false'
+                        ) {
+                            element[data] = false;
+                        }
                     }
+                    // date: значение (ISO-строка или Date) остаётся как есть — Mongo
+                    // и FileAdapter хранят его в одном виде, число из строки не делается.
                 });
             });
         }
@@ -815,7 +843,7 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
         where: IQueryData | null,
         isOne: boolean = false,
     ): Promise<IModelRes> {
-        if (this._appContext.database.databaseInfo) {
+        if (this.databaseInfo) {
             // В _select validate() не применяется вовсе — where идёт в драйвер
             // как есть. Объект-оператор ($ne) или ключ прототипа в условии
             // выборки разворачивал фильтр: защита до обращения к коллекции.
@@ -827,7 +855,7 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
             }
             // Не через query(): он возвращает сам результат драйвера, а не IModelRes,
             // и найденная запись не отличалась бы от «не найдено».
-            const client = this._appContext.database.databaseInfo.mongoConnect;
+            const client = this.databaseInfo.mongoConnect;
             if (!client) {
                 this._saveLog('Не удалось выполнить запрос.');
                 return { status: false, error: 'Нет подключения к базе данных' };
@@ -863,15 +891,15 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
      * Проверяет, установлено ли соединение с БД.
      */
     public async isConnected(): Promise<boolean> {
-        if (!this._appContext.database.databaseInfo) {
+        if (!this.databaseInfo) {
             return false;
         }
         try {
-            if (!this._appContext.database.databaseInfo.mongoClient) {
+            if (!this.databaseInfo.mongoClient) {
                 return false;
             }
             // Пингуем базу данных для проверки подключения
-            await this._appContext.database.databaseInfo.mongoClient.db().command({ ping: 1 });
+            await this.databaseInfo.mongoClient.db().command({ ping: 1 });
             return true;
         } catch (err) {
             this._appContext.logError((err as Error).message, {
@@ -918,7 +946,7 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
      * ```
      */
     public async ensureSchema(tables: readonly IDbTableSchema[]): Promise<boolean> {
-        const client = this._appContext.database.databaseInfo?.mongoConnect;
+        const client = this.databaseInfo?.mongoConnect;
         if (!client) {
             return false;
         }
@@ -1029,7 +1057,7 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
      */
     public async close(tableName: string): Promise<void> {
         await super.close(tableName);
-        const dbInfo = this._appContext.database.databaseInfo;
+        const dbInfo = this.databaseInfo;
         if (dbInfo?.mongoClient) {
             try {
                 await dbInfo.mongoClient.close();

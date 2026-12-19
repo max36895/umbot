@@ -22,6 +22,7 @@ import { getMessageAddressParams } from './utils';
  */
 type ITgApiData = Record<string, unknown> & {
     callbackQueryId?: string;
+    callbackAnswered?: boolean;
     chatId?: number | string;
     inlineQueryId?: string;
 };
@@ -82,10 +83,9 @@ async function answerTelegramCallback(
     text: string,
     showAlert?: boolean,
 ): Promise<Record<string, unknown> | null> {
+    const requestData = getPlatformRequestData<ITgApiData>(controller, 'telegram');
     const callbackQueryId =
-        getPlatformRequestData<ITgApiData>(controller, 'telegram').callbackQueryId ??
-        controller.platformOptions.callbackQueryId ??
-        null;
+        requestData.callbackQueryId ?? controller.platformOptions.callbackQueryId ?? null;
     if (!callbackQueryId) {
         controller.appContext?.logWarn(
             'controller.api.answerCallback(): у текущего запроса Telegram нет callback_query_id — кнопка не была нажата.',
@@ -99,6 +99,9 @@ async function answerTelegramCallback(
         undefined,
         0,
     );
+    if (result) {
+        requestData.callbackAnswered = true;
+    }
     return result === null ? null : (result as unknown as Record<string, unknown>);
 }
 

@@ -71,6 +71,16 @@ describe('defineCommand: разбор аргументов', () => {
         expect(parsed.args.city).toBe('нижний новгород');
     });
 
+    it("апостроф внутри слова сохраняется (O'Brien, rock'n'roll)", () => {
+        const parsed = weather.parse("погода O'Brien 5");
+        expect(parsed.ok).toBe(true);
+        if (!parsed.ok) {
+            return;
+        }
+        expect(parsed.args.city).toBe("O'Brien");
+        expect(weather.parse("погода rock'n'roll").ok).toBe(true);
+    });
+
     it('незакрытая кавычка забирает текст до конца', () => {
         const parsed = weather.parse('погода "новая зеландия');
         expect(parsed.ok).toBe(true);

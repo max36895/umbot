@@ -79,9 +79,10 @@ export class MemorySessionStorage<T> {
      * @param config Настройки хранилища
      */
     constructor(config: IMemorySessionConfig = {}) {
+        const maxSize = config.maxSize;
         this.#maxSize =
-            config.maxSize && config.maxSize > 0
-                ? Math.floor(config.maxSize)
+            typeof maxSize === 'number' && Number.isFinite(maxSize) && maxSize > 0
+                ? Math.max(1, Math.floor(maxSize))
                 : MEMORY_SESSION_MAX_SIZE;
         this.#ttl = config.ttl !== undefined && config.ttl >= 0 ? config.ttl : MEMORY_SESSION_TTL;
     }

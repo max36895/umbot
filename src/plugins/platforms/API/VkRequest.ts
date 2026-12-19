@@ -626,6 +626,11 @@ export class VkRequest {
         // bot.sendTo) — это peer_id, а не короткий адрес VK.
         const peer =
             typeof peerId === 'string' && VK_NUMERIC_ID.test(peerId) ? Number(peerId) : peerId;
+        if (message.length > VK_MESSAGE_MAX_LENGTH) {
+            this._appContext.logWarn(
+                `VkRequest.messagesEdit(): текст превышает лимит ${VK_MESSAGE_MAX_LENGTH} символов и будет сокращён.`,
+            );
+        }
         this._request.post = {
             peer_id: peer,
             [messageIdScope === 'conversation' ? 'cmid' : 'message_id']: messageId,

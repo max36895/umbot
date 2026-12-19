@@ -1,4 +1,4 @@
-import { AppContext, BotController, Request, Text } from '../../../index';
+import { AppContext, BotController, Request } from '../../../index';
 import type { IControllerApi } from '../../../controller';
 import type { TEventType } from '../../../core/events';
 import type { IMessageRef, IPlatformOperationOutcome } from '../../../core/interfaces/IBot';
@@ -186,10 +186,7 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
         ) {
             return null;
         }
-        const text = Text.resize(
-            getChatText(controller.text, controller.tts, controller),
-            MAX_TEXT_LENGTH,
-        );
+        const text = getChatText(controller.text, controller.tts, controller);
         const res = await maxApi.messagesEdit(String(ref.messageId), text, params);
         if (!res) {
             const error = maxApi.getPlatformError();
@@ -552,15 +549,32 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
             params.keyboard = keyboard;
         }
         if (controller.isCardInit() && controller.card.images.length) {
-            params.attachments = await controller.card.getCards(cardProcessing, controller);
+            try {
+                params.attachments = await controller.card.getCards(cardProcessing, controller);
+            } catch (e) {
+                controller.appContext.logError(
+                    `MaxAdapter.getContent(): ошибка формирования карточки, сообщение отправлено без неё. Текст ошибки: "${e instanceof Error ? e.message : String(e)}"`,
+                    { error: e },
+                );
+            }
         }
         if (shouldProcessChatSound(controller, this.platformName)) {
-            const attach = await controller.sound.getSounds(
-                controller.tts,
-                soundProcessing,
-                controller,
-            );
-            params.attachments = [...(attach || []), ...(params.attachments || [])];
+            try {
+                const attach = await controller.sound.getSounds(
+                    controller.tts,
+                    soundProcessing,
+                    controller,
+                );
+                params.attachments = [
+                    ...(Array.isArray(attach) ? attach : []),
+                    ...(params.attachments || []),
+                ];
+            } catch (e) {
+                controller.appContext.logError(
+                    `MaxAdapter.getContent(): ошибка обработки звука, сообщение отправлено без звука. Текст ошибки: "${e instanceof Error ? e.message : String(e)}"`,
+                    { error: e },
+                );
+            }
         }
         return params;
     }
@@ -606,10 +620,7 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
             controller.platformOptions.sendFailed = true;
             return 'ok';
         }
-        const text = Text.resize(
-            getChatText(controller.text, controller.tts, controller),
-            MAX_TEXT_LENGTH,
-        );
+        const text = getChatText(controller.text, controller.tts, controller);
         const callbackId = requestData.callbackId;
         // Протактивную отправку через callback-edit не ведём: переиспользуемый
         // контроллер несёт callbackId исходного нажатия, POST /answers редактирует

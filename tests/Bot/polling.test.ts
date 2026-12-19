@@ -135,6 +135,29 @@ describe('Bot.startPolling()', () => {
         await bot.close();
     });
 
+    it('асинхронный setQueryData не переставляет события одного пользователя', async () => {
+        const adapter = new ScriptedAdapter([[tgUpdate(1, 1, 'one'), tgUpdate(2, 1, 'two')]]);
+        const original = adapter.setQueryData.bind(adapter);
+        // Асинхронный разбор: интерфейс адаптера допускает Promise<boolean>, хотя
+        // TelegramAdapter объявляет синхронный возврат — подменяем для теста.
+        (adapter as unknown as { setQueryData: unknown }).setQueryData = async (
+            query: Parameters<TelegramAdapter['setQueryData']>[0],
+            controller: Parameters<TelegramAdapter['setQueryData']>[1],
+        ): Promise<boolean> => {
+            const text = (query as { message?: { text?: string } })?.message?.text;
+            if (text === 'one') {
+                await new Promise((resolve) => setTimeout(resolve, 40));
+            }
+            return original(query, controller);
+        };
+        const { bot } = createBot(adapter);
+
+        void bot.startPolling();
+        await waitFor(() => handled.length === 2);
+        expect(handled).toEqual(['1:one', '1:two']);
+        await bot.close();
+    });
+
     it('считает null после отмены штатной остановкой', async () => {
         const adapter = new ScriptedAdapter([]);
         jest.spyOn(adapter, 'getUpdates').mockImplementation((signal) =>

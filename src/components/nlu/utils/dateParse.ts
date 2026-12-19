@@ -34,7 +34,9 @@ const YEAR = /^(\d{2}|\d{4})$/;
 // Время через дефис («19-30») приводится к двоеточию до них.
 // Начало строки допустимо: время может быть самостоятельным ответом («19:00»)
 const TIME = /(?:^|\sв\s+|\s)(\d{1,2})[:.](\d{2})$/i;
-const TIME_HOURS = /(?:^|\sв\s+|\s)(\d{1,2})$/i;
+// Голое число — время только в начале строки («9») или после предлога «в»
+// («завтра в 9»): «дом 5» временем не является.
+const TIME_HOURS = /(?:(?:^|\s)в\s+|^)(\d{1,2})$/i;
 
 /**
  * Сдвигает дату на n дней.
@@ -48,8 +50,18 @@ export function addDays(date: string, days: number): string {
 }
 
 function toIso(year: number, month: number, day: number): string | null {
-    const date = new Date(Date.UTC(year, month - 1, day));
-    if (date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
+    if (!Number.isInteger(year) || year < 1 || year > 9999) {
+        return null;
+    }
+    const date = new Date(Date.UTC(2000, month - 1, day));
+    // Date.UTC(0..99) отображает годы в 1900..1999; ставим год явно
+    // и проверяем все три компонента, чтобы «01.01.0000» не стал 1900 годом.
+    date.setUTCFullYear(year);
+    if (
+        date.getUTCFullYear() !== year ||
+        date.getUTCMonth() !== month - 1 ||
+        date.getUTCDate() !== day
+    ) {
         return null;
     }
     return date.toISOString().slice(0, 10);
@@ -195,7 +207,9 @@ export function parseDateTime(text: string, today: string): string | null {
         value = `${relative.date} ${relative.rest}`;
     }
 
-    const time = TIME.exec(value) ?? TIME_HOURS.exec(value);
+    // После даты допустим голый час («завтра 9»): префикс всё равно обязан
+    // разобраться как дата, поэтому «дом 5» отвергается проверкой date ниже.
+    const time = TIME.exec(value) ?? TIME_HOURS.exec(value) ?? /(?:^|\s)(\d{1,2})$/.exec(value);
     if (!time) {
         return null;
     }

@@ -23,7 +23,6 @@ benchmark/comparison/baseline.json
 # отладочные скрипты — не исходники umbot (lint их не проверяет).
 /audit/*
 /server/*
-/.tmp-bench/*
 
 # Артефакты тестов (FileAdapter-таблицы, логи) — см. tests/helpers/tmpDir.ts
 /tests/.tmp/

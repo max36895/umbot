@@ -77,6 +77,17 @@ class BadDetectAdapter extends GoodAdapter {
     }
 }
 
+/** Сломанный адаптер: разбирает запрос, но не заполняет userId. */
+class NoUserAdapter extends GoodAdapter {
+    platformName = 'kitnouser';
+
+    setQueryData(query: unknown, controller: BotController): boolean {
+        const ok = super.setQueryData(query, controller);
+        controller.userId = null;
+        return ok;
+    }
+}
+
 /** Адаптер без getDeliveryId: дедупликация недоступна по построению. */
 class NoDedupAdapter extends BasePlatformAdapter {
     platformName = 'kitnodedup';
@@ -424,6 +435,15 @@ describe('Набор проверок адаптеров', () => {
         expect(report.passed).not.toContain('private-text');
         // Смежные сценарии (дедупликация, shutdown) падают по той же причине —
         // важно, что private-text провален и это видно в отчёте.
+        expect(report.failed.map((item) => item.scenario)).toContain('private-text');
+    });
+
+    it('адаптер без userId проваливает private-text', async () => {
+        const report = await runAdapterConformance({
+            adapter: new NoUserAdapter(),
+            fixtures: { text: textFixture() },
+            scenarios: ['private-text'],
+        });
         expect(report.failed.map((item) => item.scenario)).toContain('private-text');
     });
 

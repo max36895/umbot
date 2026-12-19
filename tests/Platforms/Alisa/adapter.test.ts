@@ -217,6 +217,75 @@ describe('AlisaAdapter', () => {
             expect(controller.platformOptions.stateName).toBe('session_state');
         });
 
+        it('пропускает пустой {} и выбирает непустое хранилище', () => {
+            adapter.setQueryData(
+                makeWebhookRequest({ state: { user: {}, session: { count: 5 } } }),
+                controller,
+            );
+            expect(controller.state).toEqual({ count: 5 });
+            expect(controller.platformOptions.stateName).toBe('session_state');
+
+            adapter.setQueryData(
+                makeWebhookRequest({ state: { user: { step: 'a' }, application: {} } }),
+                controller,
+            );
+            expect(controller.state).toEqual({ step: 'a' });
+            expect(controller.platformOptions.stateName).toBe('user_state_update');
+        });
+
+        it('при пустых {} сохраняет fallback stateName по приоритету', () => {
+            adapter.setQueryData(
+                makeWebhookRequest({ state: { user: {}, session: {} } }),
+                controller,
+            );
+            expect(controller.state).toEqual({});
+            expect(controller.platformOptions.stateName).toBe('user_state_update');
+
+            adapter.setQueryData(
+                makeWebhookRequest({ state: { application: {}, session: {} } }),
+                controller,
+            );
+            expect(controller.state).toEqual({});
+            expect(controller.platformOptions.stateName).toBe('application_state');
+        });
+
+        it('предупреждает о нескольких непустых хранилищах один раз', () => {
+            const warn = jest.fn();
+            appContext.setLogger({ log: () => {}, error: () => {}, warn });
+            const query = makeWebhookRequest({
+                state: { user: { step: 'a' }, application: { data: 'b' } },
+            });
+            adapter.setQueryData(query, controller);
+            adapter.setQueryData(query, controller);
+
+            expect(controller.state).toEqual({ step: 'a' });
+            expect(controller.platformOptions.stateName).toBe('user_state_update');
+            expect(warn).toHaveBeenCalledTimes(1);
+        });
+
+        it('не предупреждает при пустом {} и игнорирует массив вместо state', () => {
+            const warn = jest.fn();
+            appContext.setLogger({ log: () => {}, error: () => {}, warn });
+            adapter.setQueryData(
+                makeWebhookRequest({ state: { user: {}, session: { count: 5 } } }),
+                controller,
+            );
+            expect(controller.state).toEqual({ count: 5 });
+            expect(warn).not.toHaveBeenCalled();
+
+            controller.state = null;
+            controller.platformOptions = {};
+            adapter.setQueryData(
+                makeWebhookRequest({
+                    state: { user: [] as unknown as Record<string, unknown>, session: {} },
+                }),
+                controller,
+            );
+            expect(controller.state).toEqual({});
+            expect(controller.platformOptions.stateName).toBe('session_state');
+            expect(warn).not.toHaveBeenCalled();
+        });
+
         it('обрабатывает ping-запрос и устанавливает sendInInit', () => {
             const query = makeWebhookRequest({
                 request: {

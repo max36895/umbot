@@ -489,6 +489,11 @@ export class Nlu {
         let data: (object | number)[] | null = null;
         if (Array.isArray(this.#nlu.entities)) {
             this.#nlu.entities.forEach((entity) => {
+                // Платформенные entities приходят извне: null/примитив в массиве
+                // не должен ронять чтение NLU TypeError.
+                if (!entity || typeof entity !== 'object') {
+                    return;
+                }
                 if (entity.type !== undefined && entity.type === type) {
                     data ??= [];
                     data.push(entity.value);
@@ -731,7 +736,7 @@ export class Nlu {
      */
     public getIntent(intentName: string): INluIntent | null {
         const intents: INluIntents | null = this.getIntents();
-        if (intents) {
+        if (intents && Object.hasOwn(intents, intentName)) {
             return intents[intentName] || null;
         }
         return null;
@@ -796,7 +801,14 @@ export class Nlu {
     public static getPhone(query: string): INluResult<string[]> {
         const matches: string[] = [];
         for (const m of query.matchAll(Nlu.PHONE_REGEX)) {
-            matches.push(m[0]);
+            const value = m[0].trim();
+            const digits = value.replace(/\D/g, '').length;
+            // Тот же шаблон ловит даты (`12-05-2024`) и короткие числа (`в 2026`);
+            // телефон — не меньше 5 цифр и не дата из трёх групп.
+            if (digits < 5 || /^(?:\d{2}[- ]\d{2}[- ]\d{4}|\d{4}[- ]\d{2}[- ]\d{2})$/.test(value)) {
+                continue;
+            }
+            matches.push(value);
         }
         return Nlu.#getNluResult(matches.length > 0, matches);
     }

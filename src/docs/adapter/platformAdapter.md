@@ -781,7 +781,7 @@ declare module 'umbot' {
     }
 }
 
-export class MyAdapter extends BasePlatformAdapter {
+export abstract class MyAdapter extends BasePlatformAdapter {
     // Ядро читает supportedEvents у экземпляра адаптера.
     supportedEvents: readonly TEventType[] = ['message', 'my_platform.reaction'];
 }

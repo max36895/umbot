@@ -465,6 +465,8 @@ bot.start('0.0.0.0', 3000);
 строкой или регулярным выражением. Строковый слот ищется как подстрока в `userCommand`, а
 `RegExp` проверяется методом `test()`. Поэтому «меню» сработает и на «покажи меню», а
 `/^заказ №?\d+$/` — только на реплику, которая целиком похожа на номер заказа.
+Если нужна отдельная фраза «пока», задайте слот `/^пока$/`: строковый слот `'пока'`
+совпадёт и с началом реплики «покажи меню».
 
 ```ts
 import { Bot } from 'umbot';
@@ -1895,10 +1897,17 @@ main().catch((error) => {
 import { BotTest } from 'umbot/test';
 import { fullPlatforms } from 'umbot/plugins';
 
-const bot = new BotTest().use(fullPlatforms);
-// Меняем только приветствие: остальные умолчания (включая intents) остаются.
-bot.setPlatformParams({ welcome_text: 'Привет! Что закажете?' });
-await bot.test({ isShowResult: true, isShowStorage: true });
+async function runConsole(): Promise<void> {
+    const bot = new BotTest().use(fullPlatforms);
+    // Меняем только приветствие: остальные умолчания (включая intents) остаются.
+    bot.setPlatformParams({ welcome_text: 'Привет! Что закажете?' });
+    await bot.test({ isShowResult: true, isShowStorage: true });
+}
+
+runConsole().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});
 ```
 
 В автотесте (Jest или `node:assert`) тот же `simulate()` проверяет сценарий без сети и токенов:

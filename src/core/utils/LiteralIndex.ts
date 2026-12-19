@@ -11,6 +11,12 @@ import { foldCode } from './RegexPrefilter';
 /** Нет значения (нет позиции / нет узла). */
 const NONE = 0x7fffffff;
 
+/** На короткой строке линейный проход дешевле подготовки переходов через indexOf. */
+const MIN_TEXT_LENGTH_FOR_ROOT_SKIP = 128;
+/** Короткие переходы почти не сокращают обход. Ограничиваем их число на запрос. */
+const MIN_ROOT_SKIP = 8;
+const MAX_SHORT_ROOT_SKIPS = 8;
+
 /**
  * Бор с суффиксными ссылками.
  */
@@ -156,13 +162,24 @@ export class LiteralIndex {
     readonly #trie: ITrie;
     /** Минимальная позиция среди строк, оканчивающихся в узле или его суффиксах */
     readonly #best: Int32Array;
+    readonly #firstPosition: number;
+    readonly #rootCharacter: string | null;
 
     /**
      * @param patterns Слоты: `[подстрока, позиция команды в снимке]`
      */
     constructor(patterns: readonly [string, number][]) {
-        this.#trie = buildTrie(patterns.map((p) => p[0]));
-        const { order, fail, terminal } = this.#trie;
+        let first = NONE;
+        this.#trie = buildTrie(
+            patterns.map(([slot, position]) => {
+                first = Math.min(first, position);
+                return slot;
+            }),
+        );
+        this.#firstPosition = first;
+        const { childCode, childCount, order, fail, terminal } = this.#trie;
+        this.#rootCharacter =
+            childCount[0] === 1 ? String.fromCharCode(childCode[0] as number) : null;
         this.#best = new Int32Array(order.length).fill(NONE);
         // Обход в ширину: минимум суффикса (fail) уже посчитан. Цепочка ссылок
         // заканчивается в корне, поэтому пустой слот («» — входит в любой текст)
@@ -183,15 +200,62 @@ export class LiteralIndex {
      * @returns Позиция в снимке команд или -1, если совпадений нет
      */
     firstMatch(text: string): number {
+        const result = this.#best[0] as number;
+        if (result === this.#firstPosition) {
+            return result === NONE ? -1 : result;
+        }
+        if (text.length >= MIN_TEXT_LENGTH_FOR_ROOT_SKIP && this.#rootCharacter !== null) {
+            return this.#scanWithRootSkip(text, this.#rootCharacter, result);
+        }
+        return this.#scan(text, 0, result);
+    }
+
+    /** Обычный обход с позиции, на которой автомат находится в корне. */
+    #scan(text: string, start: number, initialPosition: number): number {
         const trie = this.#trie;
         const best = this.#best;
-        let result = best[0] as number;
+        const first = this.#firstPosition;
+        let result = initialPosition;
         let node = 0;
-        for (let i = 0; i < text.length; i++) {
+        for (let i = start; i < text.length; i++) {
             node = step(trie, node, text.charCodeAt(i));
-            const b = best[node] as number;
-            if (b < result) {
-                result = b;
+            const position = best[node] as number;
+            if (position < result) {
+                if (position === first) {
+                    return position;
+                }
+                result = position;
+            }
+        }
+        return result === NONE ? -1 : result;
+    }
+
+    /** Из корня с одним ребром совпадение может начаться только на этом символе. */
+    #scanWithRootSkip(text: string, character: string, initialPosition: number): number {
+        const trie = this.#trie;
+        const best = this.#best;
+        const first = this.#firstPosition;
+        let result = initialPosition;
+        let node = 0;
+        let shortSkips = 0;
+        for (let i = 0; i < text.length; i++) {
+            if (node === 0) {
+                const next = text.indexOf(character, i);
+                if (next === -1) {
+                    break;
+                }
+                if (next - i < MIN_ROOT_SKIP && ++shortSkips === MAX_SHORT_ROOT_SKIPS) {
+                    return this.#scan(text, i, result);
+                }
+                i = next;
+            }
+            node = step(trie, node, text.charCodeAt(i));
+            const position = best[node] as number;
+            if (position < result) {
+                if (position === first) {
+                    return position;
+                }
+                result = position;
             }
         }
         return result === NONE ? -1 : result;

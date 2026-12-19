@@ -149,4 +149,29 @@ describe('Точный индекс команд: маршрутизация л�
         expect(await ask(bot, 'купить-сейчас')).toBe('куплено');
         expect(await ask(bot, 'привет')).toBe('привет-ответ');
     });
+
+    it('точный индекс учитывает новые максимумы длины и дубли после удаления и очистки', async () => {
+        const bot = createBot();
+        const command = bot.getAppContext().command;
+        const longSlot = 'длинный слот 🌍';
+        try {
+            bot.addCommand('first', [longSlot], () => {});
+            bot.addCommand('second', [longSlot], () => {});
+            bot.addCommand('short', ['да'], () => {});
+            expect(command.getExactMatchCommand(longSlot)).toBe('first');
+            expect(command.getExactMatchCommand(longSlot + '!')).toBeUndefined();
+            bot.removeCommand('first');
+            expect(command.getExactMatchCommand(longSlot)).toBe('second');
+            bot.addCommand('second', ['нет'], () => {});
+            expect(command.getExactMatchCommand(longSlot)).toBeUndefined();
+            expect(command.getExactMatchCommand('да')).toBe('short');
+            expect(command.getExactMatchCommand('нет')).toBe('second');
+            bot.clearCommands();
+            expect(command.getExactMatchCommand('нет')).toBeUndefined();
+            bot.addCommand('long', [longSlot], () => {});
+            expect(command.getExactMatchCommand(longSlot)).toBe('long');
+        } finally {
+            await bot.close();
+        }
+    });
 });

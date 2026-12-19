@@ -2,7 +2,13 @@
  * Обработка звуков MAX: TTS через Yandex SpeechKit и отправка аудиофайлов через /uploads.
  */
 import { ISoundInfo, isFile, Text, BotController } from '../../../index';
-import { getSoundToken, cacheMediaToken, getSpeechText, consumeUploadRate } from '../Base/utils';
+import {
+    getSoundToken,
+    cacheMediaToken,
+    getSpeechText,
+    consumeUploadRate,
+    looksLikeSoundFilePath,
+} from '../Base/utils';
 import { IMaxAudio, MaxRequest } from '../API';
 import { withSpeechKitAudio } from '../API/YandexSpeechKit';
 import { T_MAX_APP } from './constants';
@@ -66,6 +72,11 @@ export async function soundProcessing(
                 }
                 if (await isFile(sText)) {
                     sText = await getSoundInDB(controller, sText);
+                } else if (looksLikeSoundFilePath(sText)) {
+                    controller.appContext.logWarn(
+                        `Max.soundProcessing(): файл звука "${sText}" не найден — звук пропущен.`,
+                    );
+                    continue;
                 }
 
                 if (sText) {

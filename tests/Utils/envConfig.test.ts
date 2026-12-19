@@ -66,6 +66,14 @@ describe('EnvConfig: loadEnvFile', () => {
         expect(Object.keys(res.data ?? {}).length).toBe(1);
     });
 
+    it('читает строки с префиксом export, как CLI и shell', () => {
+        const res = loadEnvFile(writeEnv('export TELEGRAM_TOKEN=abc\nexport=1\nexported=2\n'));
+        expect(res.status).toBe(true);
+        expect(res.data?.TELEGRAM_TOKEN).toBe('abc');
+        expect(res.data?.['export']).toBe('1');
+        expect(res.data?.['exported']).toBe('2');
+    });
+
     it('возвращает ошибку для несуществующего файла', () => {
         const res = loadEnvFile(join(dir, 'missing.env'));
         expect(res.status).toBe(false);

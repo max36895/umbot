@@ -345,12 +345,14 @@ export class StreamingReply {
             return this.#postedRef;
         }
         this.#finished = true;
+        // Закрываем поток сразу: append/update после вызова finish() не должны
+        // попадать в финальный текст, пока finish() ждёт идущую правку.
+        this.#closed = true;
         try {
             await this.#updating;
         } catch {
             // Промежуточный отказ уже залогирован: finish ждёт лишь завершения.
         }
-        this.#closed = true;
         this.#stopTyping();
         try {
             if (this.#aborted) {
@@ -456,14 +458,18 @@ export class StreamingReply {
             return;
         }
         this.#stopTyping();
-        this.#postedRef = await this.#outbound.sendTo(this.#destination, text);
+        const outcome: ISendToOutcome = { failed: false };
+        const ref = await this.#outbound.sendToWithOutcome(this.#destination, text, outcome);
         this.#lastEffectAt = Date.now();
-        if (this.#postedRef) {
-            this.#sentText = text;
-            this.#resetFailure();
-        } else {
+        if (outcome.failed) {
             this.#recordFailure();
+            return;
         }
+        this.#postedRef = ref;
+        this.#sentText = text;
+        this.#resetFailure();
+        // `null` без отказа — платформа доставила сообщение, но не вернула ID:
+        // повторять пост как ошибку нельзя (иначе дубль на каждом обновлении).
     }
 
     /**

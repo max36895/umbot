@@ -193,12 +193,12 @@ describe('isFileSync', () => {
 
     it('проверяет отсутствующий файл без создания исключения ENOENT', () => {
         const filePath = path.join(TMP_DIR, 'nonexistent.txt');
-        const lstat = jest.spyOn(fs, 'lstatSync');
+        const stat = jest.spyOn(fs, 'statSync');
         try {
             expect(isFileSync(filePath)).toBe(false);
-            expect(lstat).toHaveBeenCalledWith(filePath, { throwIfNoEntry: false });
+            expect(stat).toHaveBeenCalledWith(filePath, { throwIfNoEntry: false });
         } finally {
-            lstat.mockRestore();
+            stat.mockRestore();
         }
     });
 
@@ -212,18 +212,33 @@ describe('isFileSync', () => {
     });
 
     it('возвращает false, если файловая система отказала в доступе', () => {
-        const lstat = jest.spyOn(fs, 'lstatSync').mockImplementationOnce((): never => {
+        const stat = jest.spyOn(fs, 'statSync').mockImplementationOnce((): never => {
             throw Object.assign(new Error('Доступ запрещён'), { code: 'EACCES' });
         });
         try {
             expect(isFileSync(path.join(TMP_DIR, 'blocked.txt'))).toBe(false);
         } finally {
-            lstat.mockRestore();
+            stat.mockRestore();
         }
     });
 
-    it('возвращает false для строки без точки', () => {
-        expect(isFileSync('noextension')).toBe(false);
+    it('распознаёт файлы без расширения, с кириллицей и длинным расширением', () => {
+        for (const name of ['README', 'картинка.жпг', 'data.jsonlines']) {
+            const filePath = path.join(TMP_DIR, name);
+            fs.writeFileSync(filePath, 'content');
+            expect(isFileSync(filePath)).toBe(true);
+        }
+        expect(isFileSync(path.join(TMP_DIR, 'noextension'))).toBe(false);
+    });
+
+    it('не обращается к ФС для строки-токена длиннее имени файла', () => {
+        const stat = jest.spyOn(fs, 'statSync');
+        try {
+            expect(isFileSync('A'.repeat(300))).toBe(false);
+            expect(stat).not.toHaveBeenCalled();
+        } finally {
+            stat.mockRestore();
+        }
     });
 });
 
@@ -368,6 +383,14 @@ describe('isFile (async)', () => {
 
     it('возвращает false для несуществующего файла', async () => {
         expect(await isFile(path.join(TMP_DIR, 'nonexistent.txt'))).toBe(false);
+    });
+
+    it('распознаёт файлы без расширения и с не-ASCII именем', async () => {
+        for (const name of ['README', 'картинка.жпг', 'data.jsonlines']) {
+            const filePath = path.join(TMP_DIR, name);
+            fs.writeFileSync(filePath, 'content');
+            expect(await isFile(filePath)).toBe(true);
+        }
     });
 });
 

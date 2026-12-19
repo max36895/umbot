@@ -157,11 +157,24 @@ export class ViberRequest {
             );
             return null;
         }
-        if (typeof source !== 'object') {
-            const name = Text.resize(String(source), 28);
-            return name ? { name } : null;
+        if (typeof source === 'string') {
+            const name = Text.resize(source.trim(), 28);
+            if (!name) {
+                this.#appContext.logWarn(
+                    'ViberRequest: обязательное имя sender пусто; сообщение не будет отправлено.',
+                );
+                return null;
+            }
+            return { name };
         }
-        const name = Text.resize(source.name, 28);
+        if (typeof source !== 'object' || Array.isArray(source)) {
+            this.#appContext.logWarn(
+                'ViberRequest: sender имеет неверный формат; сообщение не будет отправлено.',
+            );
+            return null;
+        }
+        const rawName = (source as Partial<IViberSender>).name;
+        const name = typeof rawName === 'string' ? Text.resize(rawName.trim(), 28) : '';
         if (!name) {
             this.#appContext.logWarn(
                 'ViberRequest: обязательное имя sender пусто; сообщение не будет отправлено.',
@@ -303,7 +316,8 @@ export class ViberRequest {
                 receiver,
                 sender: normalizedSender,
                 text: this.#resizeText(text, 'sendMessage'),
-                type: 'text',
+                // params.type задаёт картинку/видео/файл: дефолт 'text' не должен его затирать.
+                type: typeof params?.type === 'string' && params.type ? params.type : 'text',
             };
         }
         return this.call<IViberApi>('send_message');
@@ -344,7 +358,7 @@ export class ViberRequest {
             ...(params ?? {}),
             sender: normalizedSender,
             text: this.#resizeText(text, 'buildWelcomeMessage'),
-            type: 'text',
+            type: typeof params?.type === 'string' && params.type ? params.type : 'text',
         };
         body.min_api_version = normalizeApiVersion(
             body.min_api_version ??

@@ -113,7 +113,7 @@ export const DB_TABLES_SCHEMA: readonly IDbTableSchema[] = [
         uniqueKeys: [],
         fields: {
             imageToken: { type: 'string', maxLength: 150 },
-            path: { type: 'string', maxLength: 150 },
+            path: { type: 'text' },
             platform: { type: 'string' },
         },
         indexes: [['platform', 'path']],
@@ -124,7 +124,7 @@ export const DB_TABLES_SCHEMA: readonly IDbTableSchema[] = [
         uniqueKeys: [],
         fields: {
             soundToken: { type: 'string', maxLength: 150 },
-            path: { type: 'string', maxLength: 150 },
+            path: { type: 'text' },
             platform: { type: 'string' },
         },
         indexes: [['platform', 'path']],

@@ -133,8 +133,8 @@ function runDev(config: IConfig): Promise<void> {
  * Запуск сервера
  * @param {IConfig} config Конфигурация приложения (режим, контроллер, плагины, тестовые параметры)
  * @param {'dev-online'|'prod'} mode Режим запуска: dev-online (сервер с подробными логами) или prod (strict_prod)
- * @param {string} hostname Адрес, на котором слушает HTTP-сервер (по умолчанию 0.0.0.0 в CLI-режиме build)
- * @param {number} port Порт HTTP-сервера (по умолчанию 3000)
+ * @param {string} hostname Адрес, на котором слушает HTTP-сервер
+ * @param {number} port Порт HTTP-сервера
  */
 function runServer(
     config: IConfig,

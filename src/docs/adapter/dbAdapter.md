@@ -673,7 +673,10 @@ function rowKey(
 подключения передаются в конструктор: `new MyDbAdapter({ host, database })`. Внутри они
 доступны в `this._dbOptions`. Данные соединения,
 которые нужны моделям для `query(callback)`, можно хранить в
-`this._appContext.database.databaseInfo`: к вызову `connect()` базовый класс уже связал
+`this.databaseInfo` — защищённом свойстве `BaseDbAdapter`. У активного адаптера оно совпадает с
+`this._appContext.database.databaseInfo`, а после замены адаптера на другой остаётся за старым
+(поэтому прямое обращение к `appContext.database.databaseInfo` в `destroy()` после замены задело
+бы уже новый адаптер). К вызову `connect()` базовый класс уже связал
 адаптер с контекстом приложения. Задайте в настройках драйвера ограниченные тайм-ауты
 подключения и запросов: иначе зависший запрос удержит обработку. Закрывайте пул в
 `destroy()` и учитывайте повторный вызов.
@@ -698,14 +701,14 @@ abstract class MyDbAdapter extends BaseDbAdapter<IMyDbInfo> {
     async connect(): Promise<boolean> {
         // Повторный connect после сбоя не должен оставить старый пул открытым.
         await this.destroy();
-        this._appContext.database.databaseInfo = {
+        this.databaseInfo = {
             client: await this.createClient(),
         };
         return true;
     }
 
     async isConnected(): Promise<boolean> {
-        const client = this._appContext.database.databaseInfo?.client;
+        const client = this.databaseInfo?.client;
         if (!client) return false;
         try {
             // Дешёвый запрос проверяет, что соединение живо; для другой базы — её ping.
@@ -717,9 +720,9 @@ abstract class MyDbAdapter extends BaseDbAdapter<IMyDbInfo> {
     }
 
     async destroy(): Promise<void> {
-        const client = this._appContext.database.databaseInfo?.client;
+        const client = this.databaseInfo?.client;
         // Сначала обнуляем: повторный вызов не должен закрыть пул дважды.
-        this._appContext.database.databaseInfo = { client: null };
+        this.databaseInfo = { client: null };
         await client?.end();
     }
 }
@@ -748,7 +751,7 @@ import type { TQueryCb } from 'umbot';
 
 abstract class MyDbAdapter extends BaseDbAdapter<IMyDbInfo> {
     async _query(callback: TQueryCb): Promise<unknown> {
-        const client = this._appContext.database.databaseInfo?.client;
+        const client = this.databaseInfo?.client;
         if (!client) return null;
         try {
             // Второй аргумент — дескриптор базы; для SQL подойдёт тот же пул.

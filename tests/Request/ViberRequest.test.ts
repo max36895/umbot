@@ -136,7 +136,6 @@ describe('ViberRequest', () => {
             receiver: 'other-user',
             sender: { name: 'Other Bot', avatar: '' },
             text: 'overridden',
-            type: 'picture',
             min_api_version: '7',
         });
 
@@ -156,6 +155,33 @@ describe('ViberRequest', () => {
             }),
         );
         expect(body.text).toHaveLength(7000);
+    });
+
+    it('сохраняет type из params (картинка/видео/файл), но подменяет адресата и текст', async () => {
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({ status: 0, status_message: 'ok' }),
+        });
+        await viber.sendMessage('user123', 'BotName', 'Подпись', {
+            type: 'picture',
+            media: 'https://example.com/pic.jpg',
+            receiver: 'other-user',
+            text: 'overridden',
+        });
+        const body = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body as string) as {
+            receiver: string;
+            text: string;
+            type: string;
+            media: string;
+        };
+        expect(body).toEqual(
+            expect.objectContaining({
+                receiver: 'user123',
+                text: 'Подпись',
+                type: 'picture',
+                media: 'https://example.com/pic.jpg',
+            }),
+        );
     });
 
     it('should not send a request larger than the Viber 30 KB limit', async () => {

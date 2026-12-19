@@ -272,6 +272,23 @@ describe('middleware', () => {
             expect(next.called).toBe(true);
         });
 
+        it.each([
+            ['128.0.0.0/1', '127.255.255.255', false],
+            ['128.0.0.0/1', '128.0.0.0', true],
+            ['255.255.255.255/32', '255.255.255.255', true],
+            ['255.255.255.255/32', '255.255.255.254', false],
+            ['192.0.2.0/24', ' 192.000.002.003 ', true],
+            ['192.0.2.0/24', '192.0.2.0030', false],
+            ['192.0.2.0/24', '::FFFF:c000:0201', true],
+            ['192.0.2.0/24', '::192.0.2.1', true],
+            ['0.0.0.0/0', '::1', false],
+        ])('разбирает границы CIDR %s для клиента %s', async (network, address, allowed) => {
+            const ctx = makeCtxWithIp(address);
+            const next = makeNext();
+            await ipFilter({ whitelist: [network, '2001:db8::/32'] })(ctx as never, next.fn);
+            expect(next.called).toBe(allowed);
+        });
+
         it('без clientIp middleware пропускает (полезно для тестов через Bot.run)', async () => {
             const ctx = makeCtxWithIp(null);
             const next = makeNext();

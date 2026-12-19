@@ -280,8 +280,13 @@ function isBlockedIpv4(host: string): boolean {
  * ```
  */
 export function isPrivateOrReservedHost(hostname: string): boolean {
-    const host = hostname.toLowerCase().replace(/\.$/, '');
-    if (host === 'localhost' || BLOCKED_NAME_SUFFIXES.some((suffix) => host.endsWith(suffix))) {
+    // Несколько точек в конце (`localhost..`) — та же loopback-запись для части резолверов.
+    const host = hostname.toLowerCase().replace(/\.+$/, '');
+    if (
+        host === 'localhost' ||
+        host === 'localhost.localdomain' ||
+        BLOCKED_NAME_SUFFIXES.some((suffix) => host.endsWith(suffix))
+    ) {
         return true;
     }
     if (host.startsWith('[') && host.endsWith(']')) {

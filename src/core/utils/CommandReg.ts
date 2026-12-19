@@ -15,7 +15,12 @@ import { Text } from '../../utils/standard/Text';
 import { FALLBACK_COMMAND } from '../constants';
 import type { TEventType } from '../events';
 import { LiteralIndex, LiteralSet } from './LiteralIndex';
-import { requiredLiteral, foldString, groupSourceLiterals } from './RegexPrefilter';
+import {
+    anchoredLiteralPrefix,
+    requiredLiteral,
+    foldString,
+    groupSourceLiterals,
+} from './RegexPrefilter';
 
 /**
  * С какого числа литеральных команд поиск подстрок идёт через индекс
@@ -44,6 +49,18 @@ const PLAN_BUILD_DELAY = 40;
  */
 const SIMPLE_PLAN_SEARCHES = 64;
 
+/** Участник группы регулярок: имя и позиция в снимке команд. @internal */
+export interface IGroupMember {
+    readonly name: string;
+    readonly position: number;
+}
+
+/** Уникальные начальные литералы одной автоматически собранной группы. @internal */
+export interface IGroupPrefixIndex {
+    readonly length: number;
+    readonly members: ReadonlyMap<string, IGroupMember>;
+}
+
 /**
  * План поиска команд (см. {@link CommandReg.getSearchPlan}). Позиции — индексы
  * в снимке команд {@link CommandReg.commandsList}, то есть порядок регистрации.
@@ -52,8 +69,12 @@ const SIMPLE_PLAN_SEARCHES = 64;
 export interface ISearchPlan {
     /** Индекс строковых слотов литеральных команд; null — команд мало, индекс не нужен */
     literal: LiteralIndex | null;
-    /** Группа регулярок для позиции-хоста группы */
+    /** Группа регулярок для позиции её первого (по регистрации) участника */
     groups: (IGroupData | undefined)[];
+    /** Участники группы в порядке регистрации для позиции `groups` */
+    groupMembers: (readonly IGroupMember[] | undefined)[];
+    /** Индексы групп, для которых начало текста однозначно выбирает участника. */
+    groupPrefixes: ReadonlyMap<number, IGroupPrefixIndex> | null;
     /** Префильтр регулярок; null — не нужен (мало регулярок или кастомный движок) */
     prefilter: LiteralSet | null;
     /** Позиции для проверки по порядку (без литеральных команд и участников групп) */
@@ -65,6 +86,10 @@ export interface ISearchPlan {
     /** Буфер кандидатов: переиспользуется, поиск синхронный */
     scratch: Int32Array;
 }
+
+type TSearchPlanGroups = Pick<ISearchPlan, 'groups' | 'groupMembers' | 'groupPrefixes'> & {
+    covered: Uint8Array;
+};
 
 /**
  * Данные группы команд для оптимизации поиска.
@@ -96,6 +121,66 @@ export interface IGroupData {
  * при добавлении команд, поэтому кэш сверяет её и пересобирает только при изменении.
  */
 const groupCompiledRegExp = new WeakMap<IGroupData, { pattern: string; regExp: RegExp }>();
+
+const GROUP_SOURCE_TOKENS = /\\[\s\S]|\[|\]|\(/g;
+const NON_CAPTURING_HEADER = /^\(\?(?:[:=!]|<[=!])/;
+const BACKREFERENCE_STARTS = '123456789gk';
+
+/**
+ * Убирает захваты из слота для поиска команды. Исходный слот остаётся источником ctx.match.
+ * Ссылки на захваты и десятичные escape-последовательности требуют исходной нумерации.
+ */
+function groupSlotSource(source: string, unicodeSets: boolean): string | null {
+    let result = '';
+    let from = 0;
+    let classDepth = 0;
+    for (const { 0: token, index } of source.matchAll(GROUP_SOURCE_TOKENS)) {
+        // RE2 может трактовать \Q…\E как буквальный текст, включая скобки и классы.
+        if (token === '\\Q') {
+            return null;
+        }
+        if (token === '[' && (unicodeSets || classDepth === 0)) {
+            classDepth++;
+        } else if (classDepth > 0) {
+            if (token === ']') {
+                classDepth--;
+            }
+        } else if (token.startsWith('\\') && BACKREFERENCE_STARTS.includes(token.charAt(1))) {
+            return null;
+        } else if (token === '(') {
+            let end = index + 1;
+            if (source[end] === '?') {
+                if (NON_CAPTURING_HEADER.test(source.slice(index, index + 4))) {
+                    continue;
+                }
+                if (!source.startsWith('(?<', index)) {
+                    return null;
+                }
+                end = source.indexOf('>', index + 3) + 1;
+                if (end === 0) {
+                    return null;
+                }
+            }
+            result += source.slice(from, index) + '(?:';
+            from = end;
+        }
+    }
+    return from === 0 ? source : result + source.slice(from);
+}
+
+/** Собирает ветви безопасного группового поиска без промежуточных захватов. */
+function groupSlotsSource(slots: TSlots, flags: string): string | null {
+    const unicodeSets = flags.includes('v');
+    const parts: string[] = [];
+    for (const slot of slots) {
+        const source = groupSlotSource(typeof slot === 'string' ? slot : slot.source, unicodeSets);
+        if (source === null) {
+            return null;
+        }
+        parts.push(source);
+    }
+    return parts.join('|');
+}
 
 /**
  * Пытается скомпилировать регулярное выражение, не выбрасывая SyntaxError наружу.
@@ -209,6 +294,7 @@ interface IGroupState {
     regLength: number;
     regExpSize: number;
     flags: string;
+    automatic: boolean;
     compileTimer: ReturnType<typeof setTimeout> | undefined;
 }
 
@@ -228,6 +314,7 @@ function getGroupState(groupData: IGroupData, flags: string = 'ium'): IGroupStat
             regLength: 0,
             regExpSize: 0,
             flags,
+            automatic: false,
             compileTimer: undefined,
         };
         groupStates.set(groupData, state);
@@ -451,6 +538,38 @@ export class CommandReg {
      * только эту карту — без поиска по очереди дублей.
      */
     readonly #exactMatchMap = new Map<string, string>();
+    /** Счётчики уникальных слотов по длине в кодовых единицах UTF-16. */
+    readonly #exactSlotLengths = new Map<number, number>();
+    #maxExactSlotLength = -1;
+
+    /** Добавляет слот, которого ещё нет в точном индексе. Смена победителя длину не меняет. */
+    #addExactSlot(slot: string, commandName: string): void {
+        this.#exactMatchMap.set(slot, commandName);
+        const length = slot.length;
+        this.#exactSlotLengths.set(length, (this.#exactSlotLengths.get(length) ?? 0) + 1);
+        this.#maxExactSlotLength = Math.max(this.#maxExactSlotLength, length);
+    }
+
+    /** Удаляет уникальный слот и пересчитывает максимум, если исчезла последняя запись этой длины. */
+    #deleteExactSlot(slot: string): void {
+        if (!this.#exactMatchMap.delete(slot)) {
+            return;
+        }
+        const length = slot.length;
+        const count = this.#exactSlotLengths.get(length) ?? 0;
+        if (count > 1) {
+            this.#exactSlotLengths.set(length, count - 1);
+            return;
+        }
+        this.#exactSlotLengths.delete(length);
+        if (length === this.#maxExactSlotLength) {
+            let maxLength = -1;
+            for (const liveLength of this.#exactSlotLengths.keys()) {
+                maxLength = Math.max(maxLength, liveLength);
+            }
+            this.#maxExactSlotLength = maxLength;
+        }
+    }
 
     /**
      * Команды, зарегистрированные на тот же строковый слот после победителя,
@@ -552,6 +671,104 @@ export class CommandReg {
     }
 
     /**
+     * Группирует живые команды по группам регулярных выражений, сортируя участников
+     * по позиции регистрации. Группа проверяется по позиции самого раннего участника:
+     * перерегистрация старой команды сохраняет её позицию в Map.
+     * @param positions Позиции команд в списке
+     * @returns Группы и их живые участники
+     */
+    #collectGroupMembers(positions: ReadonlyMap<string, number>): Map<IGroupData, IGroupMember[]> {
+        const groupMembers = new Map<IGroupData, IGroupMember[]>();
+        for (const group of this.regexpGroup.values()) {
+            if (groupMembers.has(group)) {
+                continue;
+            }
+            const members: IGroupMember[] = [];
+            for (const memberName of group.commands) {
+                const position = positions.get(memberName);
+                if (position !== undefined) {
+                    members.push({ name: memberName, position });
+                }
+            }
+            if (members.length > 0) {
+                members.sort((a, b) => a.position - b.position);
+                groupMembers.set(group, members);
+            }
+        }
+        return groupMembers;
+    }
+
+    /** Строит индекс только для группы, в которой один префикс ведёт к одной команде. */
+    #indexGroupPrefixes(
+        group: IGroupData,
+        members: readonly IGroupMember[],
+        list: readonly [string, ICommandParam][],
+    ): IGroupPrefixIndex | null {
+        const flags = group.flags;
+        if (flags === undefined || members.length < 2) {
+            return null;
+        }
+        let length = Infinity;
+        const prefixes: string[] = [];
+        for (const { position } of members) {
+            const command = list[position]?.[1];
+            const slot = command?.slots?.length === 1 ? command.slots[0] : undefined;
+            if (
+                command?.isExact ||
+                !(slot instanceof RegExp) ||
+                Object.getPrototypeOf(slot) !== RegExp.prototype ||
+                Reflect.ownKeys(slot).length !== 1 ||
+                slot.flags !== flags
+            ) {
+                // У штатного RegExp единственное собственное свойство — lastIndex.
+                // Пользовательские методы проверки могут менять результат сопоставления.
+                return null;
+            }
+            const prefix = anchoredLiteralPrefix(slot.source, flags);
+            if (prefix === null) {
+                return null;
+            }
+            length = Math.min(length, prefix.length);
+            prefixes.push(prefix);
+        }
+        const byPrefix = new Map<string, IGroupMember>();
+        for (let i = 0; i < members.length; i++) {
+            byPrefix.set((prefixes[i] as string).slice(0, length), members[i] as IGroupMember);
+        }
+        return byPrefix.size === members.length ? { length, members: byPrefix } : null;
+    }
+
+    /** Расставляет группы в порядке команд и подготавливает доступные префиксные индексы. */
+    #buildPlanGroups(
+        list: readonly [string, ICommandParam][],
+        positions: ReadonlyMap<string, number>,
+        full: boolean,
+    ): TSearchPlanGroups {
+        const groups: (IGroupData | undefined)[] = new Array(list.length);
+        const groupMembers: (readonly IGroupMember[] | undefined)[] = new Array(list.length);
+        const covered = new Uint8Array(list.length);
+        const indexPrefixes = full && !__$usedRe2 && !this.plugins.regExp;
+        let groupPrefixes: Map<number, IGroupPrefixIndex> | null = null;
+        for (const [group, members] of this.#collectGroupMembers(positions)) {
+            const first = members[0] as IGroupMember;
+            groups[first.position] = group;
+            groupMembers[first.position] = members;
+            if (indexPrefixes && groupStates.get(group)?.automatic) {
+                const prefixes = this.#indexGroupPrefixes(group, members, list);
+                if (prefixes) {
+                    (groupPrefixes ??= new Map()).set(first.position, prefixes);
+                }
+            }
+            for (const member of members) {
+                if (member.position !== first.position) {
+                    covered[member.position] = 1;
+                }
+            }
+        }
+        return { groups, groupMembers, groupPrefixes, covered };
+    }
+
+    /**
      * Строит план поиска.
      * @param list Снимок команд
      * @param full true — с индексом подстрок и префильтром регулярок; false —
@@ -559,19 +776,21 @@ export class CommandReg {
      * @returns План поиска
      */
     #buildPlan(list: [string, ICommandParam][], full: boolean): ISearchPlan {
-        const groups: (IGroupData | undefined)[] = new Array(list.length);
+        const positions = new Map<string, number>();
         let literalCommands = 0;
         for (let i = 0; i < list.length; i++) {
             const [name, command] = list[i] as [string, ICommandParam];
-            if (command.isPattern) {
-                groups[i] = this.regexpGroup.get(name);
-            }
+            positions.set(name, i);
             if (this.#isLiteralCommand(name, command)) {
                 literalCommands++;
             }
         }
+        const { groups, groupMembers, groupPrefixes, covered } = this.#buildPlanGroups(
+            list,
+            positions,
+            full,
+        );
         const useIndex = full && literalCommands >= LITERAL_INDEX_MIN_COMMANDS;
-        const covered = this.#groupMembersMask(list, groups);
         const patterns: [string, number][] = [];
         const visit: number[] = [];
         for (let i = 0; i < list.length; i++) {
@@ -610,46 +829,14 @@ export class CommandReg {
         return {
             literal: useIndex ? new LiteralIndex(patterns) : null,
             groups,
+            groupMembers,
+            groupPrefixes,
             prefilter,
             visit: Int32Array.from(visit),
             always: Int32Array.from(always),
             idPositions: Array.from(idPositions, (p) => Int32Array.from(p ?? [])),
             scratch: new Int32Array(always.length + pairs),
         };
-    }
-
-    /**
-     * Позиции участников групп регулярок (кроме хоста): их проверяет одна
-     * регулярка группы у хоста, поэтому в обход они не попадают. Участники
-     * определяются по именам, а не как «N позиций после хоста»: после удаления
-     * или перерегистрации участника соседние позиции занимают другие команды.
-     * @param list Снимок команд
-     * @param groups Группы регулярок по позиции хоста
-     * @returns 1 — позиция участника группы
-     */
-    #groupMembersMask(
-        list: [string, ICommandParam][],
-        groups: (IGroupData | undefined)[],
-    ): Uint8Array {
-        const positions = new Map<string, number>();
-        for (let i = 0; i < list.length; i++) {
-            positions.set((list[i] as [string, ICommandParam])[0], i);
-        }
-        const covered = new Uint8Array(list.length);
-        for (let i = 0; i < list.length; i++) {
-            const group = groups[i];
-            if (!group) {
-                continue;
-            }
-            const host = (list[i] as [string, ICommandParam])[0];
-            for (const member of group.commands) {
-                const position = positions.get(member);
-                if (member !== host && position !== undefined) {
-                    covered[position] = 1;
-                }
-            }
-        }
-        return covered;
     }
 
     /**
@@ -799,8 +986,8 @@ export class CommandReg {
      * @returns {string | undefined} Имя найденной команды или undefined
      */
     getExactMatchCommand(userCommand: string): string | undefined {
-        // Пустая карта — точного совпадения быть не может.
-        if (this.#exactMatchMap.size === 0) {
+        // Если совпадение невозможно по длине, строку не нужно хешировать.
+        if (userCommand.length > this.#maxExactSlotLength) {
             return undefined;
         }
         return this.#exactMatchMap.get(userCommand);
@@ -875,7 +1062,7 @@ export class CommandReg {
      */
     isDangerRegex(slots: TSlots | RegExp): IDangerRegex {
         if (isRegex(slots)) {
-            if (!isRegexLikelySafe(slots.source, true)) {
+            if (!isRegexLikelySafe(slots.source, true, slots.flags)) {
                 this.#logDangerRegex(slots.source);
                 if (this.strictMode) {
                     return {
@@ -910,7 +1097,8 @@ export class CommandReg {
                 syntaxErrors.push(slotStr);
                 continue;
             }
-            if (isRegexLikelySafe(slotStr, true)) {
+            const slotFlags = isReg ? slot.flags : 'ium';
+            if (isRegexLikelySafe(slotStr, true, slotFlags)) {
                 acceptedSlots.push(slot);
             } else {
                 dangerErrors.push(slotStr);
@@ -976,18 +1164,17 @@ export class CommandReg {
     /**
      * Строит паттерн очередной команды группы без изменения состояния группы.
      * @param state Состояние группы
-     * @param slots Слоты добавляемой команды
+     * @param body Альтернативы слотов добавляемой команды
      * @returns Паттерн команды, итоговый паттерн группы и длина добавленного паттерна
      */
     #buildGroupPatternAppend(
         state: IGroupState,
-        slots: TSlots,
+        body: string,
     ): { pat: string; pattern: string; patLength: number } {
-        const parts = slots.map((s) => `(${typeof s === 'string' ? s : s.source})`);
         const groupIndex = state.butchRegexp.length;
         // Для уменьшения длины регулярного выражения, а также для исключения случая,
         // когда имя команды может быть некорректным для имени группы, сами задаём корректное имя с учётом индекса
-        const pat = `(?<_${groupIndex}>${parts.join('|')})`;
+        const pat = `(?<_${groupIndex}>${body})`;
         const patterns = [...state.butchRegexp, pat];
         return { pat, pattern: patterns.join('|'), patLength: pat.length };
     }
@@ -1054,16 +1241,16 @@ export class CommandReg {
     /**
      * Открывает новую группу с единственной командой.
      * @param commandName Имя команды-хоста
-     * @param slots Слоты команды
+     * @param body Альтернативы слотов
+     * @param slotCount Количество слотов команды
      * @param flags Флаги склейки группы
      * @returns Имя команды (хост группы) или commandName без группы, если выражение не компилируется
      */
-    #startRegexpGroup(commandName: string, slots: TSlots, flags: string): string {
-        const parts = slots.map((s) => `(${typeof s === 'string' ? s : s.source})`);
+    #startRegexpGroup(commandName: string, body: string, slotCount: number, flags: string): string {
         // Имя команды — публичный произвольный идентификатор и не может быть
         // именем capture-группы: например, дефис недопустим в RegExp.
         // Поиск группы всегда использует числовые имена _0, _1, … .
-        const pat = `(?<_0>${parts.join('|')})`;
+        const pat = `(?<_0>${body})`;
         const compiled = tryCompileRegExp(pat, flags, this.getCustomRegExp());
         if (!compiled) {
             this.#logGroupCompileFailure(commandName);
@@ -1079,9 +1266,10 @@ export class CommandReg {
         };
         const state = getGroupState(groupData, flags);
         state.butchRegexp = [pat];
-        state.regLength = slots.length;
+        state.regLength = slotCount;
         state.regExpSize = pat.length;
         state.flags = flags;
+        state.automatic = this.#commandGroupMode === 'auto';
         this.regexpGroup.set(commandName, groupData);
         this.#openGroup = groupData;
         return commandName;
@@ -1104,7 +1292,12 @@ export class CommandReg {
             this.#closeRegexpGroup();
             return null;
         }
-        if (!isRegexLikelySafe(slots.join('|'), false)) {
+        if (!isRegexLikelySafe(slots.join('|'), false, flags)) {
+            this.#closeRegexpGroup();
+            return commandName;
+        }
+        const body = groupSlotsSource(slots, flags);
+        if (body === null) {
             this.#closeRegexpGroup();
             return commandName;
         }
@@ -1128,9 +1321,9 @@ export class CommandReg {
                 // закрываем, чтобы после отдельной команды нельзя было дописать
                 // в неё следующий паттерн — это нарушило бы порядок приоритета.
                 this.#closeRegexpGroup();
-                return this.#startRegexpGroup(commandName, slots, flags);
+                return this.#startRegexpGroup(commandName, body, slots.length, flags);
             }
-            const append = this.#buildGroupPatternAppend(state, slots);
+            const append = this.#buildGroupPatternAppend(state, body);
             if (!tryCompileRegExp(append.pattern, flags)) {
                 this.#logGroupCompileFailure(commandName);
                 this.#closeRegexpGroup();
@@ -1147,6 +1340,7 @@ export class CommandReg {
                 }
             }
             groupData.commands.push(commandName);
+            state.automatic &&= this.#commandGroupMode === 'auto';
             this.#commitGroupPattern(
                 groupData,
                 state,
@@ -1158,7 +1352,7 @@ export class CommandReg {
             this.regexpGroup.set(groupName, groupData);
             return groupName;
         }
-        return this.#startRegexpGroup(commandName, slots, flags);
+        return this.#startRegexpGroup(commandName, body, slots.length, flags);
     }
 
     /**
@@ -1220,7 +1414,7 @@ export class CommandReg {
             this.#dissolveSingleGroup(groupData, newCommands[0] as string, flags);
             return;
         }
-        const rebuild = this.#buildGroupRebuild(newCommands);
+        const rebuild = this.#buildGroupRebuild(newCommands, flags);
         if (!rebuild || !tryCompileRegExp(rebuild.pattern, flags, this.getCustomRegExp())) {
             this.logError(
                 `Группа регулярных выражений: не удалось пересобрать выражение после удаления команды "${commandName}" — команды переведены на отдельные выражения.`,
@@ -1235,9 +1429,13 @@ export class CommandReg {
     /**
      * Строит паттерны группы заново по текущим слотам её участников.
      * @param commandNames Живые команды группы
+     * @param flags Флаги группы
      * @returns Паттерны, итоговый паттерн и метрики или null, если паттернов нет
      */
-    #buildGroupRebuild(commandNames: string[]): {
+    #buildGroupRebuild(
+        commandNames: string[],
+        flags: string,
+    ): {
         patterns: string[];
         pattern: string;
         regLength: number;
@@ -1252,8 +1450,11 @@ export class CommandReg {
                 continue;
             }
             const memberSlots = member.slots ?? [];
-            const parts = memberSlots.map((s) => `(${typeof s === 'string' ? s : s.source})`);
-            const pat = `(?<_${patterns.length}>${parts.join('|')})`;
+            const body = groupSlotsSource(memberSlots, flags);
+            if (body === null) {
+                return null;
+            }
+            const pat = `(?<_${patterns.length}>${body})`;
             patterns.push(pat);
             regLength += memberSlots.length;
             regExpSize += pat.length;
@@ -1321,9 +1522,7 @@ export class CommandReg {
             return;
         }
         delete member.__$groupName;
-        const memberFlags = member.isPattern
-            ? 'ium'
-            : (this.#getCommonFlags(member.slots ?? []) ?? flags);
+        const memberFlags = flags;
         const own = tryCompileRegExp(member.slots ?? [], memberFlags, this.getCustomRegExp());
         if (own) {
             own.test('__umbot_testing');
@@ -1347,6 +1546,7 @@ export class CommandReg {
         groupData.commands = [];
         groupData.regExp = null;
         clearGroupCompileTimer(getGroupState(groupData, groupData.flags ?? 'ium'));
+        const memberFlags = groupData.flags ?? 'ium';
         let standaloneCount = 0;
         for (const name of commandNames) {
             const member = this.commands.get(name);
@@ -1354,24 +1554,38 @@ export class CommandReg {
                 continue;
             }
             delete member.__$groupName;
-            const memberFlags = member.isPattern ? 'ium' : this.#getCommonFlags(member.slots ?? []);
-            if (memberFlags !== null) {
-                const own = tryCompileRegExp(
-                    member.slots ?? [],
-                    memberFlags,
-                    this.getCustomRegExp(),
-                );
-                if (own) {
-                    own.test('__umbot_testing');
-                    own.test('');
-                    member.regExp = own;
-                    member.isRegExpString = true;
-                    standaloneCount++;
-                }
+            const own = tryCompileRegExp(member.slots ?? [], memberFlags, this.getCustomRegExp());
+            if (own) {
+                own.test('__umbot_testing');
+                own.test('');
+                member.regExp = own;
+                member.isRegExpString = true;
+                standaloneCount++;
             }
             this.commands.set(name, member);
         }
         this.#regExpCommandCount += Math.max(0, standaloneCount - 1);
+    }
+
+    /**
+     * Убирает прошлую регистрацию команды перед полной перезаписью.
+     * @param commandName Имя команды
+     * @param previous Предыдущая запись команды
+     * @returns Прежние строковые слоты для пересборки точного индекса или null
+     */
+    #forgetPreviousCommand(commandName: string, previous: ICommandParam): string[] | null {
+        this.logWarn(
+            `Команда с названием "${commandName === FALLBACK_COMMAND ? '* (fallback command)' : commandName}" уже создавалась ранее. Ранее созданная команда будет перезаписана. Рекомендуется проверить корректность регистрации команды`,
+        );
+        if (commandName === FALLBACK_COMMAND) {
+            return null;
+        }
+        // Перезапись полная: старые слоты не должны срабатывать (иначе фраза
+        // из прежней регистрации продолжала бы вызывать команду). Запись в Map
+        // остаётся на месте — приоритет команды не меняется.
+        const overwritten = this.#collectStringSlots(previous.slots, previous.isPattern);
+        this.#forgetCommand(commandName, previous);
+        return overwritten;
     }
 
     /**
@@ -1457,27 +1671,6 @@ export class CommandReg {
      * В callback доступен весь функционал BotController
      * Можно использовать async функции в callback
      */
-    /**
-     * Убирает прошлую регистрацию команды перед полной перезаписью.
-     * @param commandName Имя команды
-     * @param previous Предыдущая запись команды
-     * @returns Прежние строковые слоты для пересборки точного индекса или null
-     */
-    #forgetPreviousCommand(commandName: string, previous: ICommandParam): string[] | null {
-        this.logWarn(
-            `Команда с названием "${commandName === FALLBACK_COMMAND ? '* (fallback command)' : commandName}" уже создавалась ранее. Ранее созданная команда будет перезаписана. Рекомендуется проверить корректность регистрации команды`,
-        );
-        if (commandName === FALLBACK_COMMAND) {
-            return null;
-        }
-        // Перезапись полная: старые слоты не должны срабатывать (иначе фраза
-        // из прежней регистрации продолжала бы вызывать команду). Запись в Map
-        // остаётся на месте — приоритет команды не меняется.
-        const overwritten = this.#collectStringSlots(previous.slots, previous.isPattern);
-        this.#forgetCommand(commandName, previous);
-        return overwritten;
-    }
-
     public addCommand<TBotController extends BotController = BotController>(
         commandName: string,
         slots: TSlots,
@@ -1847,7 +2040,7 @@ export class CommandReg {
     #indexExactSlot(slot: string, commandName: string): void {
         const winner = this.#exactMatchMap.get(slot);
         if (winner === undefined) {
-            this.#exactMatchMap.set(slot, commandName);
+            this.#addExactSlot(slot, commandName);
             return;
         }
         if (winner === commandName) {
@@ -1909,7 +2102,7 @@ export class CommandReg {
             if (shadow && this.#promoteExactShadow(slot, commandName, shadow)) {
                 return;
             }
-            this.#exactMatchMap.delete(slot);
+            this.#deleteExactSlot(slot);
             return;
         }
         if (!shadow) {
@@ -1941,7 +2134,7 @@ export class CommandReg {
             return;
         }
         for (const slot of slots) {
-            this.#exactMatchMap.delete(slot);
+            this.#deleteExactSlot(slot);
             this.#exactMatchShadow?.delete(slot);
         }
         for (const [name, command] of this.commands) {
@@ -1954,7 +2147,7 @@ export class CommandReg {
                 }
                 const winner = this.#exactMatchMap.get(slot);
                 if (winner === undefined) {
-                    this.#exactMatchMap.set(slot, name);
+                    this.#addExactSlot(slot, name);
                 } else if (winner !== name) {
                     const shadow = (this.#exactMatchShadow ??= new Map());
                     let list = shadow.get(slot);
@@ -2043,6 +2236,8 @@ export class CommandReg {
         }
         this.regexpGroup.clear();
         this.#exactMatchMap.clear();
+        this.#exactSlotLengths.clear();
+        this.#maxExactSlotLength = -1;
         this.#exactMatchShadow = null;
         this.#markDirty();
         Text.clearCache();

@@ -217,6 +217,10 @@ export function clearVkUserCache(): void {
  * @returns Имя действия (как у addAction) либо пустая строка
  */
 function getKeyboardActionName(payload: unknown): string {
+    if (typeof payload === 'string') {
+        const actionName = normalizeActionPayload(payload);
+        return actionName === 'start' ? '' : actionName;
+    }
     if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
         return '';
     }
@@ -1091,6 +1095,37 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
     }
 
     /**
+     * Добавляет звуки ответа к параметрам сообщения VK.
+     * Сбой слоя звука не роняет ответ: сообщение уходит без звука.
+     * @param controller Контроллер запроса
+     * @param params Параметры messages.send
+     */
+    async #applySoundAttachments(controller: BotController, params: IVkParams): Promise<void> {
+        if (!shouldProcessChatSound(controller, this.platformName)) {
+            return;
+        }
+        try {
+            const attach = await controller.sound.getSounds(
+                controller.tts,
+                soundProcessing,
+                controller,
+            );
+            const attachments = [
+                ...(Array.isArray(attach) ? attach : []),
+                ...(params.attachments || []),
+            ];
+            if (attachments.length) {
+                params.attachments = attachments;
+            }
+        } catch (error) {
+            controller.appContext.logError(
+                `VkAdapter.getContent(): ошибка обработки звука, сообщение отправлено без звука. Текст ошибки: "${error instanceof Error ? error.message : String(error)}"`,
+                { error },
+            );
+        }
+    }
+
+    /**
      * Отправляет ответ в VK API (часть {@link getContent}).
      * @param controller Контроллер приложения
      * @returns Тело ответа для webhook ('ok')
@@ -1098,7 +1133,12 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
     async #sendContent(controller: BotController): Promise<string> {
         const vkApi = new VkRequest(this.appContext as AppContext);
         const requestData = getPlatformRequestData<IVkRequestData>(controller, this.platformName);
-        const eventId = requestData.eventId ?? controller.platformOptions.eventId;
+        // Проактивная отправка (bot.send/sendTo с контроллером callback-запроса)
+        // не должна повторно подтверждать чужое событие и слать answer новому адресату.
+        const eventId =
+            controller.platformOptions.isProactive === true
+                ? undefined
+                : (requestData.eventId ?? controller.platformOptions.eventId);
         const callbackPeerId = requestData.peerId ?? controller.userId ?? undefined;
 
         // Для callback-кнопок (message_event) отправляем sendMessageEvent вместо messagesSend.
@@ -1147,17 +1187,7 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
                 );
             }
         }
-        if (shouldProcessChatSound(controller, this.platformName)) {
-            const attach = await controller.sound.getSounds(
-                controller.tts,
-                soundProcessing,
-                controller,
-            );
-            const attachments = [...(attach as string[]), ...(params.attachments || [])];
-            if (attachments.length) {
-                params.attachments = attachments;
-            }
-        }
+        await this.#applySoundAttachments(controller, params);
         // Если заполнен только tts, используем его как текст сообщения:
         // иначе общая с голосовой платформой логика оставляла бы ВК без ответа.
         let text = getChatText(controller.text, controller.tts, controller);
@@ -1173,7 +1203,7 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
         ) as string;
         this.#markEmptyContent(controller, text, params);
         this.#applyReplyParams(controller, peerId, text, params);
-        const sent = await vkApi.messagesSend(peerId, Text.resize(text, 4096), params);
+        const sent = await vkApi.messagesSend(peerId, text, params);
         this.checkSendResult(controller, sent);
         return 'ok';
     }

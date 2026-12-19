@@ -308,6 +308,9 @@ export class Navigation<ElementType = TElementType> {
         const showElements: ElementType[] = [];
         if (elements) {
             this.elements = elements;
+            // Новый (возможно, укороченный) список: страница вне диапазона
+            // иначе дала бы пустую выдачу и не нашлась бы в selectedElement.
+            this._validatePage();
         }
         this._nextPage(text);
         this._oldPage(text);
@@ -383,6 +386,7 @@ export class Navigation<ElementType = TElementType> {
         if (elements) {
             this.elements = elements;
         }
+        this._validatePage();
 
         // Число трактуем как выбор элемента, только если это последнее слово
         // текста («выбери 1», «2»): «закажи 2 литра» должно уйти в поиск по

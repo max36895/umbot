@@ -6,9 +6,15 @@ import { TKey } from './db';
 
 const RULES: IModelRules[] = [
     {
-        name: ['imageToken', 'path'],
+        name: ['imageToken'],
         type: 'string',
         max: 150,
+    },
+    {
+        // path не ограничиваем: длинный URL/путь обрезался бы и lookup по нему
+        // возвращал бы чужой токен с тем же префиксом 150 символов.
+        name: ['path'],
+        type: 'string',
     },
     {
         name: ['platform'],

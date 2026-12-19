@@ -199,4 +199,71 @@ describe('FileAdapter: составной ключ (IQuery.uniqueKeys)', () => {
             false,
         );
     });
+
+    it('uniqueKeys с первичным ключом внутри не меняет формат ключа', async () => {
+        const withPrimary: IQuery = {
+            ...query({}),
+            uniqueKeys: ['userId', 'platform'],
+        };
+        adapter._insert({
+            ...withPrimary,
+            data: { userId: '42', platform: 'telegram', data: 'tg' },
+        });
+        const found = adapter._select(query({}), { userId: '42', platform: 'telegram' }, true);
+        expect(found.status).toBe(true);
+        expect((found.data as Record<string, unknown>).data).toBe('tg');
+        await adapter.destroy();
+        const saved = JSON.parse(readFileSync(join(dir, 'UsersData.json'), 'utf8'));
+        expect(saved['telegram:42'].data).toBe('tg');
+    });
+
+    it('без uniqueKeys ключ остаётся значением первичного ключа', () => {
+        const single: IQuery = {
+            query: { userId: '7' },
+            data: null,
+            tableName: 'UsersData',
+            primaryKeyName: 'userId',
+            uniqueKeys: [],
+            rules: [],
+        };
+        adapter._insert({ ...single, data: { userId: '7', data: 'single' } });
+        const found = adapter._select(single, { userId: '7' }, true);
+        expect(found.status).toBe(true);
+        expect((found.data as Record<string, unknown>).data).toBe('single');
+    });
+
+    it('несколько полей uniqueKeys собираются через двоеточие', async () => {
+        const composite: IQuery = {
+            ...query({}),
+            uniqueKeys: ['platform', 'tenant'],
+        };
+        adapter._insert({
+            ...composite,
+            data: { userId: '42', platform: 'telegram', tenant: 'acme', data: 'multi' },
+        });
+        const found = adapter._select(
+            composite,
+            { userId: '42', platform: 'telegram', tenant: 'acme' },
+            true,
+        );
+        expect(found.status).toBe(true);
+        expect((found.data as Record<string, unknown>).data).toBe('multi');
+        await adapter.destroy();
+        const saved = JSON.parse(readFileSync(join(dir, 'UsersData.json'), 'utf8'));
+        expect(saved['telegram:acme:42'].data).toBe('multi');
+    });
+
+    it('без поля составного ключа строка падает на первичный ключ', async () => {
+        const composite: IQuery = {
+            ...query({}),
+            uniqueKeys: ['platform', 'tenant'],
+        };
+        adapter._insert({
+            ...composite,
+            data: { userId: '43', platform: 'vk', data: 'no-tenant' },
+        });
+        await adapter.destroy();
+        const saved = JSON.parse(readFileSync(join(dir, 'UsersData.json'), 'utf8'));
+        expect(saved['43'].data).toBe('no-tenant');
+    });
 });

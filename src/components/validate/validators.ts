@@ -15,7 +15,7 @@ import { Text } from '../../utils/standard/Text';
  */
 export type Rule<TResult = unknown> = {
     /** Проверка: `true` — ответ принят, строка — текст ошибки пользователю */
-    validate: (value: string) => true | string;
+    validate: (value: string, ctx?: BotController) => true | string;
     /** Преобразование: `{ value }` — в ответы формы, `{ error }` — вопрос повторяется */
     parse: TParseCb<BotController, TResult>;
 };
@@ -192,21 +192,36 @@ export const validators: IValidators = {
             const day = String(date.day).padStart(2, '0');
             return `${date.year}-${month}-${day}`;
         };
+        /** Нативная дата из NLU контроллера с проверкой ограничений календаря. */
+        const nativeDate = (
+            ctx?: BotController,
+        ): { iso: string; checked: true | string } | null => {
+            const native = ctx?.nlu?.getDateTime();
+            if (!native?.status) {
+                return null;
+            }
+            const first = native.result[0];
+            const iso = first ? nativeIso(first) : null;
+            return iso === null ? null : { iso, checked: checkOptions(iso) };
+        };
         return {
-            validate: (value: string): true | string => {
+            validate: (value: string, ctx?: BotController): true | string => {
+                // На голосовых платформах дата размечена NLU, а текст может быть «завтра»/словесным.
+                const native = nativeDate(ctx);
+                if (native) {
+                    return native.checked;
+                }
                 const parsed = Nlu.getDate(value, todayOf());
                 return parsed.status ? checkOptions(parsed.result) : DATE_ERROR;
             },
             parse: (value: string, ctx: BotController): TFormParseResult<string> => {
                 // Нативный NLU приоритетнее текстового разбора: на голосовых
                 // платформах сущности уже размечены платформой
-                const native = ctx.nlu.getDateTime();
-                if (native.status) {
-                    const iso = nativeIso(native.result[0] as INluDateTime);
-                    if (iso !== null) {
-                        const checked = checkOptions(iso);
-                        return checked === true ? { value: iso } : { error: checked };
-                    }
+                const native = nativeDate(ctx);
+                if (native) {
+                    return native.checked === true
+                        ? { value: native.iso }
+                        : { error: native.checked };
                 }
                 const parsed = Nlu.getDate(value, todayOf());
                 if (!parsed.status) {

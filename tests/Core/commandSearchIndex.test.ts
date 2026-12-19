@@ -111,6 +111,12 @@ describe('requiredLiteral', () => {
         ['abc', 'v'],
         ['abc\\qdef', ''],
         ['[abc', ''],
+        ['^foo[^]|^bar[ab]longsuffix$', ''],
+        ['^prefix[]|^valid[abc]value$', 'u'],
+        ['^foo\\x|^barlongsuffix$', ''],
+        ['^foo\\c|^barlongsuffix$', ''],
+        ['^foo\\u9|^barlongsuffix$', ''],
+        ['^foo\\k<|^barlongsuffix>$', ''],
     ])('%s (%s) → null: обязательной подстроки нет или разбор ненадёжен', (source, flags) => {
         expect(requiredLiteral(source, flags)).toBeNull();
     });
@@ -186,7 +192,7 @@ describe('requiredLiteral', () => {
 
 describe('groupSourceLiterals', () => {
     it('возвращает подстроки слотов каждой альтернативы группы', () => {
-        expect(groupSourceLiterals('(?<_0>(купить\\d)|(заказ))|(?<_1>(отмена))', 'ium')).toEqual([
+        expect(groupSourceLiterals('(?<_0>купить\\d|заказ)|(?<_1>отмена)', 'ium')).toEqual([
             'купить',
             'заказ',
             'отмена',
@@ -194,7 +200,7 @@ describe('groupSourceLiterals', () => {
     });
 
     it('null, если хотя бы у одного слота нет обязательной подстроки', () => {
-        expect(groupSourceLiterals('(?<_0>(купить))|(?<_1>(\\d+))', 'ium')).toBeNull();
+        expect(groupSourceLiterals('(?<_0>купить)|(?<_1>\\d+)', 'ium')).toBeNull();
         expect(groupSourceLiterals(undefined, 'ium')).toBeNull();
         expect(groupSourceLiterals('не группа', 'ium')).toBeNull();
     });

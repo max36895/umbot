@@ -19,7 +19,7 @@ import type {
 } from '../interfaces/ICoordination';
 import { isPromise } from '../../utils/isPromise';
 import { createAckContext, type IAckContext } from './AckContext';
-import { DeliveryDedup } from './DeliveryDedup';
+import { DeliveryDedup, type ISerializedDeliveryResponse } from './DeliveryDedup';
 import type { TraceHost } from './diagnostics/Diagnostics';
 import { BotBadRequestError } from './errors';
 import {
@@ -30,6 +30,7 @@ import {
     readRequestData,
     RequestBodyTooLargeError,
     send,
+    sendJsonResponse,
     type IRequestData,
 } from './http';
 import { routeIngress } from './IngressRouter';
@@ -118,7 +119,7 @@ interface IWebhookExchange {
     startTimer: number;
     delivery: IDeliveryHandle | null;
     /** Ответ, который получила платформа; заполняется перед finish. */
-    response: IDeliveryResponse | null | undefined;
+    response: IDeliveryResponse | ISerializedDeliveryResponse | null | undefined;
     serverError: boolean;
     queryParsed: boolean;
     acked: boolean;
@@ -201,7 +202,7 @@ export class WebhookDelivery {
     /** Предупреждение о непригодном webhookAckTimeout пишется один раз за экземпляр. */
     #warnedAckTimeout = false;
     #deliveryDedup: IDeliveryDedup;
-    #usesBuiltInDedup = true;
+    #builtInDedup: DeliveryDedup | null;
     #dedupUsed = false;
     /** О предупреждении «ingress получил разобранный объект» сообщаем один раз за процесс. */
     #warnedParsedIngress = false;
@@ -216,7 +217,8 @@ export class WebhookDelivery {
         this.#operations = operations;
         this.#detectPlatform = detectPlatform;
         this.#runTurn = runTurn;
-        this.#deliveryDedup = new DeliveryDedup(appContext);
+        this.#builtInDedup = new DeliveryDedup(appContext);
+        this.#deliveryDedup = this.#builtInDedup;
     }
 
     get dedupUsed(): boolean {
@@ -225,8 +227,13 @@ export class WebhookDelivery {
 
     /** Подменяет провайдер до запуска обработки. */
     setDedup(dedup: IDeliveryDedup | null): void {
-        this.#deliveryDedup = dedup ?? new DeliveryDedup(this.#appContext);
-        this.#usesBuiltInDedup = dedup === null;
+        if (dedup === null) {
+            this.#builtInDedup = new DeliveryDedup(this.#appContext);
+            this.#deliveryDedup = this.#builtInDedup;
+        } else {
+            this.#builtInDedup = null;
+            this.#deliveryDedup = dedup;
+        }
     }
 
     /** Освобождает ресурсы провайдера после завершения доставок. */
@@ -577,7 +584,13 @@ export class WebhookDelivery {
         if (!exchange.appType || !exchange.adapter) {
             return true;
         }
-        const accepted = this.#acceptDelivery(exchange.adapter, exchange.query, body, clientSignal);
+        const accepted = this.#acceptDelivery(
+            exchange.adapter,
+            exchange.query,
+            body,
+            clientSignal,
+            exchange.responseCb === undefined,
+        );
         return isPromise(accepted)
             ? accepted.then((value) => this.#acceptWebhookDelivery(exchange, value))
             : this.#acceptWebhookDelivery(exchange, accepted);
@@ -589,8 +602,12 @@ export class WebhookDelivery {
         query: unknown,
         body: string | object,
         clientSignal?: () => AbortSignal,
+        replayAsHttp = false,
     ): TDeliveryAcceptance | Promise<TDeliveryAcceptance> {
         this.#dedupUsed = true;
+        if (replayAsHttp && this.#builtInDedup) {
+            return this.#builtInDedup.accept(adapter, query, body, clientSignal, true);
+        }
         return clientSignal === undefined
             ? this.#deliveryDedup.accept(adapter, query, body)
             : this.#deliveryDedup.accept(adapter, query, body, clientSignal);
@@ -813,9 +830,13 @@ export class WebhookDelivery {
     #finishDelivery(
         delivery: IDeliveryHandle | null,
         processed: boolean,
-        response?: IDeliveryResponse | null,
+        response?: IDeliveryResponse | ISerializedDeliveryResponse | null,
     ): void | Promise<void> {
         try {
+            if (response && 'json' in response) {
+                // Сериализованный снимок — внутренний формат встроенного провайдера.
+                return this.#builtInDedup?.finish(delivery, processed, response);
+            }
             // Провайдер, не поддерживающий ответ, получает прежнюю сигнатуру:
             // третий аргумент передаём только когда ответ действительно есть.
             const finished =
@@ -853,31 +874,30 @@ export class WebhookDelivery {
             );
         }
         if (!exchange.acked && !exchange.res.writableEnded) {
+            if (
+                this.#builtInDedup &&
+                exchange.delivery &&
+                !exchange.responseCb &&
+                typeof result !== 'string'
+            ) {
+                const json = sendJsonResponse(exchange.res, statusCode, result);
+                exchange.response = json === undefined ? null : { statusCode, json };
+                return;
+            }
             const state: IBotResponseState = {
                 statusCode,
                 body: result,
                 defaultSend,
             };
-            // Дефолтный 200 ok не требует копии: finish подставит общую
-            // константу. Content-ответ и кастомный responseCb сохраняем.
-            const isDefault = statusCode === 200 && result === 'ok' && !exchange.responseCb;
-            if (!isDefault) {
+            if (exchange.delivery !== null) {
                 if (exchange.responseCb) {
-                    // Снимок нужен только для повтора: без зарегистрированной доставки
-                    // повтор невозможен, и копировать тело незачем.
-                    if (exchange.delivery !== null) {
-                        // Снимок до responseCb: повтор вызывает колбэк снова с сохранённым
-                        // состоянием, и преобразование колбэка (обёртка тела, счётчик,
-                        // заголовки) должно примениться к нему один раз. Копия, а не ссылка:
-                        // колбэк может менять тело объекта на месте.
-                        const snapshot = snapshotReplayBody(result);
-                        exchange.response = snapshot.ok
-                            ? { statusCode, body: snapshot.body }
-                            : null;
-                    }
-                } else {
+                    // Сохраняем состояние до колбэка, который может изменить тело на месте.
+                    const snapshot = snapshotReplayBody(result);
+                    exchange.response = snapshot.ok ? { statusCode, body: snapshot.body } : null;
+                } else if (result !== 'ok') {
                     exchange.response = { statusCode, body: result };
                 }
+                // Для штатного 200 ok finish подставляет общий ответ без копии.
             }
             this.#sendWebhookResponse(exchange.req, exchange.res, state, exchange.responseCb);
             return;
@@ -1397,7 +1417,7 @@ export class WebhookDelivery {
             );
             return Promise.resolve({ statusCode: 401, body: 'Unauthorized' });
         }
-        const builtIn = this.#usesBuiltInDedup;
+        const builtIn = this.#builtInDedup !== null;
         const acceptance = this.#acceptDelivery(
             adapter,
             query,

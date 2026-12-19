@@ -48,6 +48,7 @@ const TELEGRAM_POLLING_FATAL_STATUSES = new Set([401, 404, 409]);
 
 type ITelegramRequestData = Record<string, unknown> & {
     callbackQueryId?: string;
+    callbackAnswered?: boolean;
     chatId?: number | string;
     inlineQueryId?: string;
 };
@@ -261,19 +262,20 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         const params: Record<string, unknown> = { message_id: ref.messageId };
         const text = getChatText(controller.text, controller.tts, controller);
         const hasButtons = controller.isButtonsInit() && controller.buttons.buttons.length > 0;
+        const keyboard = hasButtons
+            ? buttonProcessing(controller.buttons.buttons, this.appContext)
+            : null;
         if (!text) {
             // editMessageText требует text: без него API отклоняет запрос, и
             // перерисовать одну inline-клавиатуру было нельзя. Для смены только
             // разметки у Bot API есть отдельный метод.
-            if (!hasButtons) {
+            if (!keyboard) {
                 controller.appContext.logWarn(
-                    'TelegramAdapter.editMessage(): не заданы ни текст, ни кнопки — менять нечего.',
+                    'TelegramAdapter.editMessage(): не заданы ни текст, ни годные кнопки — менять нечего.',
                 );
                 return null;
             }
-            params.reply_markup = JSON.stringify(
-                buttonProcessing(controller.buttons.buttons, this.appContext),
-            );
+            params.reply_markup = JSON.stringify(keyboard);
             const markup = await telegramApi.call('editMessageReplyMarkup', chatId, params);
             if (!markup) {
                 const error = telegramApi.getPlatformError();
@@ -293,10 +295,8 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         if (parseMode !== undefined) {
             params.parse_mode = parseMode;
         }
-        if (hasButtons) {
-            params.reply_markup = JSON.stringify(
-                buttonProcessing(controller.buttons.buttons, this.appContext),
-            );
+        if (keyboard) {
+            params.reply_markup = JSON.stringify(keyboard);
         }
         const res = await telegramApi.call('editMessageText', chatId, params);
         if (!res) {
@@ -389,21 +389,37 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
             return false;
         }
         const chatId = controller?.chatId ?? controller?.platformOptions.chatId ?? userId;
-        const params: ITelegramParams = {
-            ...(controller ? (getMessageAddressParams(controller) ?? {}) : {}),
-            ephemeral_message_parameters: { receiver_user_id: receiver },
-        };
-        if (controller && controller.isButtonsInit() && controller.buttons.buttons.length > 0) {
-            params.reply_markup = JSON.stringify(
-                buttonProcessing(controller.buttons.buttons, this.appContext),
-            );
-        }
+        const params = this.#buildEphemeralParams(controller, receiver);
         const res = await new TelegramRequest(this.appContext).sendMessage(
             chatId as TTelegramChatId,
             text,
             params,
         );
         return res !== null;
+    }
+
+    /**
+     * Параметры скрытого сообщения: адрес, получатель, разметка и клавиатура.
+     * @param controller Контроллер или null для простого текста
+     * @param receiver Числовой id получателя
+     * @returns Параметры sendMessage
+     */
+    #buildEphemeralParams(controller: BotController | null, receiver: number): ITelegramParams {
+        const params: ITelegramParams = {
+            ...(controller ? (getMessageAddressParams(controller) ?? {}) : {}),
+            ephemeral_message_parameters: { receiver_user_id: receiver },
+        };
+        const parseMode = this._platformOptions?.telegram_parse_mode as string | undefined;
+        if (parseMode) {
+            params.parse_mode = parseMode;
+        }
+        if (controller && controller.isButtonsInit() && controller.buttons.buttons.length > 0) {
+            const keyboard = buttonProcessing(controller.buttons.buttons, this.appContext);
+            if (keyboard) {
+                params.reply_markup = JSON.stringify(keyboard);
+            }
+        }
+        return params;
     }
 
     /**
@@ -713,26 +729,32 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         if (cb) {
             // `from` обязателен по протоколу Telegram, но в интерфейсе опционален:
             // без него пользователь анонимен — честный null вместо ложного undefined.
-            controller.userId = cb.from?.id ?? null;
+            const fromId = cb.from?.id;
+            controller.userId =
+                typeof fromId === 'number' || typeof fromId === 'string' ? fromId : null;
             controller.eventType = 'callback';
             // callback_data может быть строкой или JSON-строкой. Нормализуем
             // «именную» кнопку: payload 'buy' или {"command":"buy"} превращается
             // в userCommand='buy', чтобы сработал addAction/addCommand (см. Base/utils).
             // Текстовая inline-кнопка с длинным текстом присылает токен — нажатие
-            // обрабатываем как ввод текста кнопки.
-            const buttonTitle = getTextButtonTitle(cb.data, cb.message?.reply_markup);
+            // обрабатываем как ввод текста кнопки. Нестроковые поля из сети
+            // считаем пустыми: иначе toLowerCase/JSON.parse роняют запрос в 500.
+            const rawData = typeof cb.data === 'string' ? cb.data : '';
+            const buttonTitle = getTextButtonTitle(rawData, cb.message?.reply_markup);
             controller.userCommand =
                 buttonTitle !== null
                     ? buttonTitle.toLowerCase().trim()
-                    : normalizeActionPayload(cb.data) || '';
-            controller.originalUserCommand = buttonTitle ?? (cb.data || '');
+                    : normalizeActionPayload(rawData) || '';
+            controller.originalUserCommand = buttonTitle ?? rawData;
             controller.messageId = cb.message?.message_id ?? null;
-            controller.payload = tryParse(cb.data);
+            controller.payload = tryParse(rawData || null);
             // Сохраняем ID callback-запроса, чтобы потом ответить.
-            getPlatformRequestData<ITelegramRequestData>(
-                controller,
-                this.platformName,
-            ).callbackQueryId = cb.id;
+            if (typeof cb.id === 'string' && cb.id) {
+                getPlatformRequestData<ITelegramRequestData>(
+                    controller,
+                    this.platformName,
+                ).callbackQueryId = cb.id;
+            }
             // В группах отправитель callback и чат, где находится исходное сообщение,
             // различаются. Ответ должен вернуться именно в этот чат.
             const chatId = cb.message?.chat?.id;
@@ -752,14 +774,19 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
     #setInlineQuery(query: ITelegramContent, controller: BotController): boolean {
         const iq = query.inline_query;
         if (iq) {
-            controller.userId = iq.from?.id ?? null;
+            const fromId = iq.from?.id;
+            controller.userId =
+                typeof fromId === 'number' || typeof fromId === 'string' ? fromId : null;
             controller.eventType = 'inline';
-            controller.userCommand = iq.query?.toLowerCase().trim() || '';
-            controller.originalUserCommand = iq.query || '';
-            getPlatformRequestData<ITelegramRequestData>(
-                controller,
-                this.platformName,
-            ).inlineQueryId = iq.id;
+            const rawQuery = typeof iq.query === 'string' ? iq.query : '';
+            controller.userCommand = rawQuery.toLowerCase().trim();
+            controller.originalUserCommand = rawQuery;
+            if (typeof iq.id === 'string' && iq.id) {
+                getPlatformRequestData<ITelegramRequestData>(
+                    controller,
+                    this.platformName,
+                ).inlineQueryId = iq.id;
+            }
             return true;
         }
         return false;
@@ -1022,6 +1049,9 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         telegramApi: TelegramRequest,
         requestData: ITelegramRequestData,
     ): Promise<void> {
+        if (controller.platformOptions.isProactive === true || requestData.callbackAnswered) {
+            return;
+        }
         const callbackQueryId =
             requestData.callbackQueryId ?? controller.platformOptions.callbackQueryId;
         if (!callbackQueryId) {
@@ -1030,13 +1060,18 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         const notificationText = controller.platformOptions.callbackNotificationText
             ? Text.resize(controller.platformOptions.callbackNotificationText, 200)
             : undefined;
-        await telegramApi.answerCallbackQuery(
+        const res = await telegramApi.answerCallbackQuery(
             callbackQueryId,
             notificationText,
             false,
             undefined,
             0,
         );
+        if (res) {
+            // Флаг монотонный: выставляется только в true после успешного ответа.
+            // eslint-disable-next-line require-atomic-updates
+            requestData.callbackAnswered = true;
+        }
     }
 
     /**
@@ -1180,6 +1215,17 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         const hasCards = controller.isCardInit() && controller.card.images.length > 0;
         const hasSounds = shouldProcessChatSound(controller, this.platformName);
         const hasButtons = controller.isButtonsInit() && controller.buttons.buttons.length > 0;
+
+        // BasePlatform.send() резервирует один слот лимита на вызов send();
+        // текст, карточка и звуки — отдельные обращения к Bot API, поэтому
+        // остальные части заранее занимают следующие слоты рассылки.
+        if (controller.platformOptions.isProactive === true) {
+            const hasText = Boolean(getChatText(controller.text, controller.tts, controller));
+            const apiCalls = [hasText, hasCards, hasSounds].filter(Boolean).length;
+            if (apiCalls > 1) {
+                this.consumeSendLimit(apiCalls - 1);
+            }
+        }
 
         await this.#sendText(controller, telegramApi, chatId, params, {
             buttons: hasButtons,

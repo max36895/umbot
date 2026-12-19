@@ -34,19 +34,32 @@ export function defaultSend(res: ServerResponse, state: IBotResponse): void {
     // Заголовки ответа задаются до end(): после него Node бросит
     // ERR_HTTP_HEADERS_SENT, а challenge-ответы некоторых протоколов
     // требуют собственных заголовков (например, Content-Type протокола).
-    if (state.headers) {
-        for (const [name, value] of Object.entries(state.headers)) {
+    let hasContentType = false;
+    const headers = state.headers;
+    if (headers) {
+        for (const [name, value] of Object.entries(headers)) {
             res.setHeader(name, value);
+            hasContentType ||= name.toLowerCase() === 'content-type';
         }
     }
     const isBodyString = typeof state.body === 'string';
-    if (
-        !state.headers ||
-        !Object.keys(state.headers).some((name) => name.toLowerCase() === 'content-type')
-    ) {
+    if (!hasContentType) {
         res.setHeader('Content-Type', isBodyString ? 'text/plain' : 'application/json');
     }
     res.end(isBodyString ? state.body : JSON.stringify(state.body));
+}
+
+/** Отправляет JSON-ответ и возвращает точное тело для повторной доставки. */
+export function sendJsonResponse(
+    res: ServerResponse,
+    statusCode: number,
+    body: object,
+): string | undefined {
+    res.statusCode = statusCode;
+    res.setHeader('Content-Type', 'application/json');
+    const json = JSON.stringify(body);
+    res.end(json);
+    return json;
 }
 
 /**

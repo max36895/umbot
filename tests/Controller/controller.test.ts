@@ -1,5 +1,5 @@
 import { MyController } from './MyController';
-import { AppContext } from '../../src';
+import { AppContext, WELCOME_INTENT_SLOTS } from '../../src';
 
 const appContext = new AppContext();
 appContext.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
@@ -108,5 +108,82 @@ describe('Controller', () => {
         expect(controller.platformOptions).toEqual({});
         // Кэш NLU тоже нужно чистить, иначе getFio() отдаёт сущности прошлого запроса.
         expect(controller.nlu.getFio().status).toBe(false);
+    });
+});
+
+describe('Controller: быстрый путь стандартных интентов', () => {
+    const make = (): { context: AppContext; controller: MyController } => {
+        const context = new AppContext();
+        context.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
+        return { context, controller: new MyController(context) };
+    };
+    const padding = 'а'.repeat(200);
+
+    it('длинный текст: стандартные слоты, приоритет и регистр', () => {
+        const { controller } = make();
+        expect(controller.testIntent(`${padding} привет ${padding}`)).toBe('welcome');
+        expect(controller.testIntent(`${padding} здравст ${padding}`)).toBe('welcome');
+        expect(controller.testIntent(`${padding} помощь ${padding}`)).toBe('help');
+        expect(controller.testIntent(`${padding} что ты умеешь ${padding}`)).toBe('help');
+        expect(controller.testIntent(`${padding} ПРИВЕТ ${padding}`)).toBeNull();
+        // Приоритет интентов: welcome проверяется раньше help, даже если help выше по тексту.
+        expect(controller.testIntent(`${padding} помощь привет ${padding}`)).toBe('welcome');
+        expect(controller.testIntent(`${padding} ничего подходящего ${padding}`)).toBeNull();
+        // Граница быстрого пути: короче минимального слота — общий путь, ровно 6 символов — быстрый.
+        expect(controller.testIntent('приве')).toBeNull();
+        expect(controller.testIntent('привет')).toBe('welcome');
+    });
+
+    it('снимок стандартных слотов защищает быстрый путь от изменения экспортируемого массива', () => {
+        const { controller } = make();
+        const original = [...WELCOME_INTENT_SLOTS];
+        try {
+            WELCOME_INTENT_SLOTS[0] = 'хай';
+            expect(controller.testIntent(`${padding} хай`)).toBe('welcome');
+            expect(controller.testIntent(`${padding} привет`)).toBeNull();
+        } finally {
+            WELCOME_INTENT_SLOTS.splice(0, WELCOME_INTENT_SLOTS.length, ...original);
+        }
+    });
+
+    it('кастомные интенты, RegExp-слоты и is_pattern используют общий путь', () => {
+        const { context, controller } = make();
+        context.setPlatformParams({ welcome_text: 'Привет!' });
+        expect(controller.testIntent(`${padding} привет`)).toBe('welcome');
+
+        context.platformParams.intents = [{ name: 'welcome', slots: ['хай'] }];
+        expect(controller.testIntent(`${padding} хай`)).toBe('welcome');
+        expect(controller.testIntent(`${padding} привет`)).toBeNull();
+
+        context.platformParams.intents = [
+            { name: 'helpFirst', slots: ['помощь', 'что ты умеешь'] },
+            { name: 'welcomeSecond', slots: ['привет', 'здравст'] },
+        ];
+        expect(controller.testIntent(`${padding} привет помощь`)).toBe('helpFirst');
+
+        context.platformParams.intents = [
+            { name: 'help', slots: ['помощь', 'что ты умеешь'] },
+            { name: 'welcome', slots: ['привет', 'здравст'] },
+        ];
+        expect(controller.testIntent(`${padding} привет помощь`)).toBe('help');
+
+        context.platformParams.intents = [
+            { name: 'regexSlot', slots: [/привет/u] },
+            { name: 'welcome', slots: ['привет', 'здравст'] },
+        ];
+        expect(controller.testIntent(`${padding} привет`)).toBe('regexSlot');
+
+        context.platformParams.intents = [
+            { name: 'pattern', slots: ['привет', 'здравст'], is_pattern: true },
+        ];
+        expect(controller.testIntent(`${padding} привет`)).toBe('pattern');
+
+        context.platformParams.intents = [
+            { name: 'extra', slots: ['привет', 'здравст', 'помощь'] },
+        ];
+        expect(controller.testIntent(`${padding} помощь`)).toBe('extra');
+
+        context.platformParams.intents = [{ name: 'reordered', slots: ['здравст', 'привет'] }];
+        expect(controller.testIntent(`${padding} привет`)).toBe('reordered');
     });
 });

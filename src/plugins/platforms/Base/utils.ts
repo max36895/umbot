@@ -550,6 +550,22 @@ export function getSpeechText(
 }
 
 /**
+ * Похоже ли значение на путь к локальному аудиофайлу (а не на готовый токен).
+ * Нужна, чтобы несуществующий путь не ушёл платформе как токен вложения.
+ * @param value Значение из `sound.sounds`
+ * @returns true для относительного/абсолютного пути, `file://` или имени с аудио-расширением
+ */
+export function looksLikeSoundFilePath(value: string): boolean {
+    if (!value) {
+        return false;
+    }
+    if (/^(?:file:\/\/|[./\\]|[A-Za-z]:[\\/])/.test(value)) {
+        return true;
+    }
+    return /\.(?:mp3|ogg|opus|wav|m4a|aac|flac|weba|webm|amr)$/i.test(value);
+}
+
+/**
  * Базовая обработка аудио: получает токены звуков через `getSoundInDB`
  * и собирает их в массив строк для отправки платформе.
  *
@@ -572,6 +588,13 @@ export async function getBaseDataSoundProcessing(
                 let sText: string | null = Text.getText(sound.sounds);
                 if (Text.isUrl(sText) || (await isFile(sText))) {
                     sText = await getSoundInDB(controller, sText);
+                } else if (looksLikeSoundFilePath(sText)) {
+                    // Несуществующий локальный файл нельзя отправлять как токен:
+                    // платформа отклонит всё сообщение без понятной причины.
+                    controller.appContext.logWarn(
+                        `getBaseDataSoundProcessing(): файл звука "${sText}" не найден — звук пропущен.`,
+                    );
+                    continue;
                 }
 
                 if (sText) {
@@ -581,6 +604,25 @@ export async function getBaseDataSoundProcessing(
         }
     }
     return data;
+}
+
+/**
+ * Проверяет, что значение — объект состояния с хотя бы одним полем.
+ * Пустой `{}` в payload Алисы/Маруси означает отсутствие данных и не должен
+ * перекрывать непустой state из другого хранилища (session/application).
+ * @param value Значение из state
+ * @returns true для непустого объекта
+ */
+export function isNonEmptyStateObject(value: unknown): value is Record<string, unknown> {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+        return false;
+    }
+    for (const key in value) {
+        if (Object.hasOwn(value, key)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /**
@@ -683,38 +725,49 @@ export function layoutButtonRows<T>(
     appContext?: { logWarn(message: string, meta?: Record<string, unknown>): void },
 ): T[][] {
     const rows: T[][] = [];
-    const rowByGroup = new Map<string, T[]>();
+    let rowByGroup: Map<string, T[]> | null = null;
     for (const { group, item } of items) {
         if (group === undefined || group === null || group === '') {
             rows.push([item]);
             continue;
         }
         const key = String(group);
-        const row = rowByGroup.get(key);
-        if (row) {
-            row.push(item);
+        let row = rowByGroup?.get(key);
+        if (row === undefined) {
+            row = [item];
+            (rowByGroup ??= new Map()).set(key, row);
+            rows.push(row);
         } else {
-            const newRow = [item];
-            rowByGroup.set(key, newRow);
-            rows.push(newRow);
+            row.push(item);
         }
     }
-    const result: T[][] = [];
-    for (const row of rows) {
+    if (rowByGroup === null) {
+        return rows;
+    }
+    let result: T[][] | null = null;
+    for (let i = 0; i < rows.length; i++) {
+        const row = rows[i]!;
+        if (row.length <= 1) {
+            result?.push(row);
+            continue;
+        }
         const limit = Math.max(1, getRowLimit(row));
         if (row.length <= limit) {
-            result.push(row);
+            result?.push(row);
             continue;
+        }
+        if (result === null) {
+            result = rows.slice(0, i);
         }
         appContext?.logWarn(
             `[${platform}] В ряду ${row.length} кнопок, а платформа разрешает не больше ${limit}: ` +
                 'лишние кнопки перенесены на следующую строку.',
         );
-        for (let i = 0; i < row.length; i += limit) {
-            result.push(row.slice(i, i + limit));
+        for (let j = 0; j < row.length; j += limit) {
+            result.push(row.slice(j, j + limit));
         }
     }
-    return result;
+    return result ?? rows;
 }
 
 /**

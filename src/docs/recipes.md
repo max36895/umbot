@@ -1483,6 +1483,18 @@ function escapeLabel(value: unknown): string {
     return String(value).replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('\n', '\\n');
 }
 
+/** Имя метрики Prometheus: [a-zA-Z_:][a-zA-Z0-9_:]*. */
+function normalizeMetricName(raw: string): string {
+    const name = raw.replace(/[^a-zA-Z0-9_:]/g, '_');
+    return /^[a-zA-Z_:]/.test(name) ? name : `_${name}`;
+}
+
+/** Имя label Prometheus: [a-zA-Z_][a-zA-Z0-9_]*. */
+function normalizeLabelName(raw: string): string {
+    const name = raw.replace(/[^a-zA-Z0-9_]/g, '_');
+    return /^[a-zA-Z_]/.test(name) ? name : `_${name}`;
+}
+
 interface IDurationSeries {
     sum: number;
     count: number;
@@ -1507,16 +1519,19 @@ export class MetricsExporter {
 
     /** Закрывает HTTP-сервер: подключается как destroy плагина — см. ниже. */
     destroy(): void {
-        this.#server.close();
+        if (this.#server.listening) {
+            this.#server.close();
+        }
     }
 
     /** Длительность (`_ms`) — сумма и количество, остальное — счётчик. */
     handle(name: string, value: unknown, labels: Record<string, unknown>): void {
+        const metricName = normalizeMetricName(name);
         const series = Object.entries(labels)
-            .map(([key, label]) => `${key}="${escapeLabel(label)}"`)
+            .map(([key, label]) => `${normalizeLabelName(key)}="${escapeLabel(label)}"`)
             .join(',');
-        const id = `${name}|${series}`;
-        if (typeof value === 'number' && name.endsWith('_ms')) {
+        const id = `${metricName}|${series}`;
+        if (typeof value === 'number' && metricName.endsWith('_ms')) {
             const bucket = this.#durations.get(id) ?? { sum: 0, count: 0 };
             bucket.sum += value;
             bucket.count += 1;
@@ -1530,21 +1545,31 @@ export class MetricsExporter {
 
     /** Текущие серии в текстовом формате Prometheus. */
     render(): string {
-        const lines: string[] = [];
+        // Exposition format требует один # TYPE на семейство метрик;
+        // все серии с разными labels идут после него.
+        const families = new Map<string, { type: 'counter' | 'summary'; lines: string[] }>();
+        const addLine = (name: string, type: 'counter' | 'summary', line: string): void => {
+            const family = families.get(name) ?? { type, lines: [] };
+            family.lines.push(line);
+            families.set(name, family);
+        };
         for (const [id, count] of this.#counters) {
-            const name = id.slice(0, id.indexOf('|'));
-            const series = id.slice(id.indexOf('|') + 1);
-            lines.push(`# TYPE ${name} counter`, `${name}${series ? `{${series}}` : ''} ${count}`);
+            const sep = id.indexOf('|');
+            const name = id.slice(0, sep);
+            const series = id.slice(sep + 1);
+            addLine(name, 'counter', `${name}${series ? `{${series}}` : ''} ${count}`);
         }
         for (const [id, { sum, count }] of this.#durations) {
-            const name = id.slice(0, id.indexOf('|'));
-            const series = id.slice(id.indexOf('|') + 1);
+            const sep = id.indexOf('|');
+            const name = id.slice(0, sep);
+            const series = id.slice(sep + 1);
             const suffix = series ? `{${series}}` : '';
-            lines.push(
-                `# TYPE ${name} summary`,
-                `${name}_sum${suffix} ${sum}`,
-                `${name}_count${suffix} ${count}`,
-            );
+            addLine(name, 'summary', `${name}_sum${suffix} ${sum}`);
+            addLine(name, 'summary', `${name}_count${suffix} ${count}`);
+        }
+        const lines: string[] = [];
+        for (const [name, family] of families) {
+            lines.push(`# TYPE ${name} ${family.type}`, ...family.lines);
         }
         return lines.join('\n');
     }

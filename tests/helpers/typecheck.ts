@@ -65,6 +65,9 @@ export function expectProjectToTypeCheck(projectPath: string): void {
                     typeRoots: [join(PROJECT_ROOT, 'node_modules', '@types')],
                     paths: {
                         umbot: [join(PROJECT_ROOT, 'dist', 'index.d.ts')],
+                        // Файл точки входа — Preload.d.ts с заглавной: wildcard
+                        // dist/* на Linux ищет dist/preload.d.ts и не находит.
+                        'umbot/preload': [join(PROJECT_ROOT, 'dist', 'Preload.d.ts')],
                         'umbot/*': [join(PROJECT_ROOT, 'dist', '*')],
                     },
                 },

@@ -71,7 +71,7 @@ interface IPlatformMap {
     [T_VK]: 'vk';
     [T_TELEGRAM]: 'telegram';
     [T_VIBER]: 'viber';
-    [T_MAX_APP]: 'max';
+    [T_MAX_APP]: 'max_app';
 }
 
 const PLATFORMS: IPlatformMap = {
@@ -80,7 +80,7 @@ const PLATFORMS: IPlatformMap = {
     [T_VK]: 'vk',
     [T_TELEGRAM]: 'telegram',
     [T_VIBER]: 'viber',
-    [T_MAX_APP]: 'max',
+    [T_MAX_APP]: 'max_app',
 };
 
 /**
@@ -144,7 +144,6 @@ export interface IOptions {
  */
 export class Preload {
     private _appContext: AppContext | undefined;
-    private readonly _controller: BotController;
 
     /**
      * Создает экземпляр класса Preload.
@@ -153,7 +152,6 @@ export class Preload {
      *                                   Может быть установлен позже через `setAppContext`.
      */
     constructor(appContext?: AppContext) {
-        this._controller = new BaseBotController(appContext as AppContext);
         this.setAppContext(appContext);
     }
 
@@ -164,7 +162,6 @@ export class Preload {
      */
     public setAppContext(appContext?: AppContext): void {
         this._appContext = appContext;
-        this._controller.setAppContext(appContext as AppContext);
     }
 
     /**
@@ -239,8 +236,31 @@ export class Preload {
     }
 
     /**
-     * Проверяет, можно ли работать с ресурсами Алисы, и передаёт skill_id
-     * в контроллер предзагрузки (его читают процессоры карточек и звуков Алисы).
+     * Создаёт отдельный контроллер на операцию загрузки.
+     * Общий экземпляр перетирал бы userId/appId при параллельных загрузках
+     * разных платформ (например, Telegram userId попадал в VK peer_id).
+     * @param platform Платформа операции
+     * @param alisaSkillId skill_id Алисы
+     * @param telegramUseId Пользователь Telegram для отправки файла
+     * @returns Контроллер с собственными platformOptions
+     */
+    private _createUploadController(
+        platform: TAppType,
+        alisaSkillId: string | null,
+        telegramUseId?: string | number,
+    ): BotController {
+        const controller = new BaseBotController(this._appContext as AppContext);
+        if (platform === T_ALISA && alisaSkillId) {
+            controller.platformOptions.appId = alisaSkillId;
+        }
+        if (platform === T_TELEGRAM && telegramUseId !== undefined) {
+            controller.userId = telegramUseId;
+        }
+        return controller;
+    }
+
+    /**
+     * Проверяет, можно ли работать с ресурсами Алисы, и возвращает её skill_id.
      *
      * @param opts Опции предзагрузки
      * @returns skill_id навыка либо `null`, если он не передан (с предупреждением)
@@ -254,7 +274,6 @@ export class Preload {
             );
             return null;
         }
-        this._controller.platformOptions.appId = skillId;
         return skillId;
     }
 
@@ -365,7 +384,7 @@ export class Preload {
                             } catch (error) {
                                 this._appContext?.logError(
                                     `Ошибка при удалении изображения "${image}" на платформе ${platform}:`,
-                                    error as Record<string, unknown>,
+                                    { error },
                                 );
                                 return false;
                             }
@@ -451,7 +470,7 @@ export class Preload {
                             } catch (error) {
                                 this._appContext?.logError(
                                     `Ошибка при удалении звука "${sound}" на платформе ${platform}:`,
-                                    error as Record<string, unknown>,
+                                    { error },
                                 );
                                 return false;
                             }
@@ -483,7 +502,7 @@ export class Preload {
         platforms?: TAppType[],
         opts?: IOptions,
     ): Promise<string | null>[] {
-        const { platforms: allowedPlatforms } = this._filterAlisa(
+        const { platforms: allowedPlatforms, alisaSkillId } = this._filterAlisa(
             this._getPlatforms(platforms),
             opts,
         );
@@ -494,18 +513,20 @@ export class Preload {
                     const type = this._getImageType(platform);
                     // Проверяем, что тип определен перед установкой
                     if (type !== undefined) {
+                        const controller = this._createUploadController(
+                            platform,
+                            alisaSkillId,
+                            opts?.telegramUseId,
+                        );
                         if (type === T_TELEGRAM) {
                             if (opts?.telegramUseId) {
-                                this._controller.userId = opts.telegramUseId;
-                                promises.push(
-                                    TelegramCard.getImageInDB(this._controller, image, ''),
-                                );
+                                promises.push(TelegramCard.getImageInDB(controller, image, ''));
                             }
                         } else {
                             // Добавляем промис в массив
                             promises.push(
                                 IMAGE_MAP[type as keyof IImageMap].getImageInDB(
-                                    this._controller,
+                                    controller,
                                     image,
                                     '',
                                 ),
@@ -536,7 +557,7 @@ export class Preload {
         platforms?: TAppType[],
         opts?: IOptions,
     ): Promise<string | null>[] {
-        const { platforms: allowedPlatforms } = this._filterAlisa(
+        const { platforms: allowedPlatforms, alisaSkillId } = this._filterAlisa(
             this._getPlatforms(platforms),
             opts,
         );
@@ -547,18 +568,19 @@ export class Preload {
                     const type = this._getSoundType(platform);
                     // Проверяем, что тип определен перед установкой
                     if (type !== undefined) {
+                        const controller = this._createUploadController(
+                            platform,
+                            alisaSkillId,
+                            opts?.telegramUseId,
+                        );
                         if (type === T_TELEGRAM) {
                             if (opts?.telegramUseId) {
-                                this._controller.userId = opts.telegramUseId;
-                                promises.push(TelegramSound.getSoundInDB(this._controller, sound));
+                                promises.push(TelegramSound.getSoundInDB(controller, sound));
                             }
                         } else {
                             // Добавляем промис в массив
                             promises.push(
-                                SOUND_MAP[type as keyof ISoundMap].getSoundInDB(
-                                    this._controller,
-                                    sound,
-                                ),
+                                SOUND_MAP[type as keyof ISoundMap].getSoundInDB(controller, sound),
                             );
                         }
                     }

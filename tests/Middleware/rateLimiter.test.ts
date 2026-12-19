@@ -231,4 +231,47 @@ describe('rateLimiter middleware', () => {
         await expect(queued1).rejects.toThrow('Rate limiter destroyed');
         await expect(queued2).rejects.toThrow('Rate limiter destroyed');
     });
+
+    it('ожидание между задачами пачки проходит и не теряет оставшиеся запросы', async () => {
+        ctx.appContext.platforms[T_TELEGRAM]!.limit = 1;
+        const middleware = rateLimiter(10);
+        await middleware(ctx, next);
+        const p1 = middleware(ctx, next);
+        const p2 = middleware(ctx, next);
+        expect(next).toHaveBeenCalledTimes(1);
+
+        await jest.advanceTimersByTimeAsync(1000);
+        expect(next).toHaveBeenCalledTimes(2);
+        await jest.advanceTimersByTimeAsync(999);
+        expect(next).toHaveBeenCalledTimes(2);
+        await jest.advanceTimersByTimeAsync(1);
+        await Promise.all([p1, p2]);
+        expect(next).toHaveBeenCalledTimes(3);
+    });
+
+    it('таймер ожидания очереди удерживает процесс и снимается при destroyRateLimiter', async () => {
+        jest.useRealTimers();
+        const user = new BaseBotController(ctx.appContext);
+        user.appType = T_TELEGRAM;
+        user.userId = 'ref-wait-user';
+        const middleware = rateLimiter(10);
+        const first = middleware(user, next);
+        const second = middleware(user, next);
+        const setTimeoutSpy = jest.spyOn(global, 'setTimeout');
+        const clearTimeoutSpy = jest.spyOn(global, 'clearTimeout');
+        const queued = middleware(user, next);
+        const waitTimer = setTimeoutSpy.mock.results
+            .map((result) => result.value as ReturnType<typeof setTimeout> | undefined)
+            .find((value) => value !== undefined && typeof value.hasRef === 'function');
+
+        expect(waitTimer).toBeDefined();
+        expect(waitTimer!.hasRef()).toBe(true);
+
+        destroyRateLimiter();
+        await expect(queued).rejects.toThrow('Rate limiter destroyed');
+        expect(clearTimeoutSpy).toHaveBeenCalledWith(waitTimer);
+        await Promise.all([first, second]);
+        setTimeoutSpy.mockRestore();
+        clearTimeoutSpy.mockRestore();
+    });
 });

@@ -71,4 +71,16 @@ describe('sound', () => {
             ),
         ).toEqual('hello [{test}] listen');
     });
+
+    it('вычищает оставшиеся плейсхолдеры, не съедая соседние ключи и пробелы', async () => {
+        const sound = new Sound();
+        const echo = (info: { text: string }): string => info.text;
+        expect(await sound.getSounds('a #one# #two# b', echo, botController)).toEqual('a b');
+        expect(await sound.getSounds('#a##b#', echo, botController)).toEqual('');
+        expect(await sound.getSounds('привет #ключ-1# пока', echo, botController)).toEqual(
+            'привет пока',
+        );
+        expect(await sound.getSounds('a  b #x# c', echo, botController)).toEqual('a  b c');
+        expect(await sound.getSounds('a #x#  b', echo, botController)).toEqual('a b');
+    });
 });

@@ -345,6 +345,9 @@ export class DbMessageHistoryStore implements IMessageHistoryStore {
             return false;
         }
         await this.#ensure();
+        if (!(await this.#rowExists(scope, id))) {
+            return false;
+        }
         const model = new MessageHistoryModel(this.#appContext);
         model.queryData.query = {
             id,
@@ -358,7 +361,31 @@ export class DbMessageHistoryStore implements IMessageHistoryStore {
     /** @inheritdoc */
     async delete(scope: IHistoryScope, id: string): Promise<boolean> {
         await this.#ensure();
+        if (!(await this.#rowExists(scope, id))) {
+            return false;
+        }
         return this.#removeRow(scope, id);
+    }
+
+    /**
+     * Проверяет, что запись существует в области истории.
+     * Нужна, потому что адаптеры БД возвращают `update/remove === true` и при
+     * отсутствии совпавшей строки; контракт store требует `false`.
+     * @param scope Область истории
+     * @param id Идентификатор записи
+     * @returns true, если строка найдена
+     */
+    async #rowExists(scope: IHistoryScope, id: string): Promise<boolean> {
+        const model = new MessageHistoryModel(this.#appContext);
+        const res = await model.where(
+            {
+                id,
+                platform: scope.platform,
+                conversationId: this.#conversationId(scope),
+            },
+            true,
+        );
+        return res.status === true;
     }
 
     /**

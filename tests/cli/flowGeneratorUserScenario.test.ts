@@ -402,7 +402,7 @@ describe('from-flow: README и следующие шаги', () => {
         expect(readme).toContain('npm start');
         expect(readme).toContain('`TELEGRAM_TOKEN` — Telegram');
         expect(readme).toContain('`ALISA_TOKEN` — Алиса');
-        expect(readme).toContain('http://localhost:8080/health');
+        expect(readme).toContain('http://0.0.0.0:8080/health');
         expect(readme).toContain('setWebhook');
         expect(readme).toContain('### Алиса');
         expect(readme).not.toContain('### ВКонтакте');

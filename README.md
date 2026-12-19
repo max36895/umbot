@@ -3,7 +3,8 @@
 **English** | [Русский](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/README.ru)
 
 A TypeScript framework for chatbots and voice skills. Write your conversation logic once and connect it to
-Telegram, VK, MAX, Viber, Yandex Alice, or Sber Salute through adapters.
+Telegram, VK, MAX, Viber, Yandex Alice, Sber Salute, or Marusia through adapters. Existing Marusia skills
+are supported by a built-in adapter.
 
 [![npm version](https://badge.fury.io/js/umbot.svg)](https://www.npmjs.com/package/umbot)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)

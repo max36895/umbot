@@ -81,8 +81,10 @@ function readEnvContents(envPath) {
 /** Разбирает переменные из снимка .env. */
 function parseEnv(content) {
     const result = {};
-    for (const line of content.split(/\r?\n/)) {
-        const trimmed = line.trim();
+    for (const rawLine of content.split(/\r?\n/)) {
+        // `export NAME=value` — такой же формат .env, как у shell/loadEnvFile;
+        // без снятия export токен искался бы под именем «export NAME».
+        const trimmed = rawLine.trim().replace(/^export\s+/, '');
         const eq = trimmed.indexOf('=');
         if (!trimmed || trimmed.startsWith('#') || eq === -1) {
             continue;
@@ -105,6 +107,29 @@ function parseEnv(content) {
 }
 
 /**
+ * Возвращает отступ и префикс `export ` строки .env, чтобы заменить значение,
+ * сохранив формат файла.
+ * @param {string} line Исходная строка
+ * @returns {string} Префикс строки
+ */
+function getEnvLinePrefix(line) {
+    let i = 0;
+    while (i < line.length && (line[i] === ' ' || line[i] === '\t')) {
+        i++;
+    }
+    const indent = line.slice(0, i);
+    const rest = line.slice(i);
+    if (!rest.startsWith('export')) {
+        return indent;
+    }
+    let j = 6;
+    while (j < rest.length && (rest[j] === ' ' || rest[j] === '\t')) {
+        j++;
+    }
+    return j > 6 && j < rest.length ? `${indent}${rest.slice(0, j)}` : indent;
+}
+
+/**
  * Готовит .env с заполненной переменной и сохраняет формат строк.
  * Переводы строк файла (CRLF на Windows) сохраняются, чтобы не менять весь файл в git.
  * @param {string} content Снимок .env
@@ -119,13 +144,15 @@ function renderEnvValue(content, name, value) {
         lines.pop();
     }
     const index = lines.findLastIndex((line) => {
-        const eq = line.indexOf('=');
-        return eq >= 0 && line.slice(0, eq).trim() === name;
+        const trimmed = line.trim().replace(/^export\s+/, '');
+        const eq = trimmed.indexOf('=');
+        return eq >= 0 && trimmed.slice(0, eq).trim() === name;
     });
     if (index === -1) {
         lines.push(`${name}=${value}`);
     } else {
-        lines[index] = `${name}=${value}`;
+        const prefix = getEnvLinePrefix(lines[index]);
+        lines[index] = `${prefix}${name}=${value}`;
     }
     return lines.join(eol) + eol;
 }

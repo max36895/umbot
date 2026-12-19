@@ -12,6 +12,8 @@ import {
 } from '../../src';
 import { AlisaAdapter, MarusiaAdapter, SmartAppAdapter } from '../../src/plugins';
 
+const quietLogger = { log: (): void => {}, error: (): void => {}, warn: (): void => {} };
+
 /** Минимальный вид контроллера, который читают send/edit заглушки. */
 interface BotControllerLike {
     text: string;
@@ -127,7 +129,7 @@ const flush = async (ms = 30): Promise<void> => {
 describe('Bot.streaming: платформа с правкой сообщений', () => {
     it('первый append отправляет сообщение, следующие правят его по темпу', async () => {
         const adapter = makeAdapter({ name: 'edit-ok', canEdit: true, canTyping: true });
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         const destination = { platform: 'edit-ok', chatId: 'chat-1' };
 
         const stream = bot.streaming(destination, { updateIntervalMs: 0 });
@@ -154,7 +156,7 @@ describe('Bot.streaming: платформа с правкой сообщений
 
     it('append в окно темпа не порождает правку — доставит финальный finish', async () => {
         const adapter = makeAdapter({ name: 'edit-paced', canEdit: true });
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         const stream = bot.streaming(
             { platform: 'edit-paced', chatId: 'c' },
             { updateIntervalMs: 10_000 },
@@ -178,7 +180,7 @@ describe('Bot.streaming: платформа с правкой сообщений
 
     it('update("") — без действия: пустое сообщение платформа отклонила бы', async () => {
         const adapter = makeAdapter({ name: 'edit-empty', canEdit: true });
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         const stream = bot.streaming({ platform: 'edit-empty', chatId: 'c' });
 
         stream.update('');
@@ -190,7 +192,7 @@ describe('Bot.streaming: платформа с правкой сообщений
 
     it('update() заменяет текст целиком (прогресс вместо конкатенации)', async () => {
         const adapter = makeAdapter({ name: 'edit-update', canEdit: true });
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         const stream = bot.streaming(
             { platform: 'edit-update', chatId: 'c' },
             { updateIntervalMs: 0 },
@@ -213,7 +215,7 @@ describe('Bot.streaming: платформа с правкой сообщений
             attempts++;
             return false; // пост всегда отклоняется
         };
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         const stream = bot.streaming(
             { platform: 'post-fail', chatId: 'c' },
             { updateIntervalMs: 200 },
@@ -238,7 +240,7 @@ describe('Bot.streaming: платформа с правкой сообщений
             canEdit: true,
             editResult: () => (refused ? null : { platform: 'edit-429', messageId: 1 }),
         });
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         const stream = bot.streaming(
             { platform: 'edit-429', chatId: 'c' },
             { updateIntervalMs: 0, typing: false },
@@ -276,7 +278,7 @@ describe('Bot.streaming: платформа с правкой сообщений
                     return refuse ? null : { platform: 'edit-backoff', messageId: 1 };
                 },
             });
-            const bot = new Bot().use(adapter);
+            const bot = new Bot().setLogger(quietLogger).use(adapter);
             bot.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
             const stream = bot.streaming(
                 { platform: 'edit-backoff', chatId: 'c' },
@@ -334,7 +336,7 @@ describe('Bot.streaming: платформа с правкой сообщений
                     });
                 },
             });
-            const bot = new Bot().use(adapter);
+            const bot = new Bot().setLogger(quietLogger).use(adapter);
             bot.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
             const stream = bot.streaming(
                 { platform: 'edit-retry-after', chatId: 'c' },
@@ -371,7 +373,7 @@ describe('Bot.streaming: платформа с правкой сообщений
                     return null;
                 },
             });
-            const bot = new Bot().use(adapter);
+            const bot = new Bot().setLogger(quietLogger).use(adapter);
             bot.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
             const stream = bot.streaming(
                 { platform: 'edit-backoff-cap', chatId: 'c' },
@@ -396,7 +398,7 @@ describe('Bot.streaming: платформа с правкой сообщений
 
     it('AbortSignal останавливает эффекты, доставленное остаётся', async () => {
         const adapter = makeAdapter({ name: 'edit-abort', canEdit: true, canTyping: true });
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         const controller = new AbortController();
         const stream = bot.streaming(
             { platform: 'edit-abort', chatId: 'c' },
@@ -423,7 +425,7 @@ describe('Bot.streaming: платформа с правкой сообщений
 
     it('finish() на отменённом до первого поста потоке ничего не отправляет', async () => {
         const adapter = makeAdapter({ name: 'edit-abort-early', canEdit: true, canTyping: true });
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         const controller = new AbortController();
         controller.abort();
         const stream = bot.streaming(
@@ -439,7 +441,7 @@ describe('Bot.streaming: платформа с правкой сообщений
 
     it('stop() гасит «печатает» и закрывает поток', async () => {
         const adapter = makeAdapter({ name: 'edit-stop', canEdit: true, canTyping: true });
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         const stream = bot.streaming({ platform: 'edit-stop', chatId: 'c' });
         await flush();
 
@@ -454,12 +456,47 @@ describe('Bot.streaming: платформа с правкой сообщений
         expect(adapter.typings.length).toBe(typingsAfterStop);
         expect(await stream.finish()).toBeNull();
     });
+
+    it('append после finish() во время идущей правки не попадает в итоговый текст', async () => {
+        const adapter = makeAdapter({ name: 'finish-race', canEdit: true });
+        const edits: string[] = [];
+        let releaseEdit: (() => void) | null = null;
+        (adapter as unknown as { editMessage: unknown }).editMessage = (
+            ref: IMessageAdapterLike,
+            controller: BotControllerLike,
+        ): Promise<IMessageAdapterLike> => {
+            edits.push(controller.text);
+            return new Promise((resolve) => {
+                releaseEdit = (): void => {
+                    resolve(ref);
+                };
+            });
+        };
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
+        const stream = bot.streaming(
+            { platform: 'finish-race', chatId: 'c' },
+            { updateIntervalMs: 0, typing: false },
+        );
+
+        stream.append('A');
+        await flush();
+        stream.append('B');
+        await flush();
+        const finishing = stream.finish();
+        stream.append('C');
+        expect(releaseEdit).not.toBeNull();
+        releaseEdit!();
+        await finishing;
+
+        expect(edits.length).toBeGreaterThan(0);
+        expect(edits.every((text) => !text.includes('C'))).toBe(true);
+    });
 });
 
 describe('Bot.streaming: длинный финальный текст', () => {
     it('делит текст по лимиту: первый кусок — правка, остальные — новые сообщения', async () => {
         const adapter = makeAdapter({ name: 'split-ok', canEdit: true, textLimit: 5 });
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         const stream = bot.streaming(
             { platform: 'split-ok', chatId: 'c' },
             { updateIntervalMs: 0, typing: false },
@@ -483,7 +520,7 @@ describe('Bot.streaming: длинный финальный текст', () => {
 
     it('делит 10 000 символов по лимиту Telegram 4096', async () => {
         const adapter = makeAdapter({ name: 'split-10k', canEdit: true, textLimit: 4096 });
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         const stream = bot.streaming(
             { platform: 'split-10k', chatId: 'c' },
             { updateIntervalMs: 0, typing: false },
@@ -501,7 +538,7 @@ describe('Bot.streaming: длинный финальный текст', () => {
 
     it('делит буфер на платформе без правки', async () => {
         const adapter = makeAdapter({ name: 'split-buffered', textLimit: 5 });
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         const stream = bot.streaming(
             { platform: 'split-buffered', chatId: 'c' },
             { typing: false },
@@ -517,7 +554,7 @@ describe('Bot.streaming: длинный финальный текст', () => {
 
     it('короткий текст уходит одной финальной правкой', async () => {
         const adapter = makeAdapter({ name: 'split-short', canEdit: true, textLimit: 10 });
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         const stream = bot.streaming(
             { platform: 'split-short', chatId: 'c' },
             { updateIntervalMs: 0, typing: false },
@@ -534,7 +571,7 @@ describe('Bot.streaming: длинный финальный текст', () => {
 
     it('не разрывает суррогатную пару на границе куска', async () => {
         const adapter = makeAdapter({ name: 'split-emoji', canEdit: true, textLimit: 4 });
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         const stream = bot.streaming(
             { platform: 'split-emoji', chatId: 'c' },
             { updateIntervalMs: 0, typing: false },
@@ -553,7 +590,7 @@ describe('Bot.streaming: длинный финальный текст', () => {
 
     it('делит по абзацу и пробелу, не разрывая слово', async () => {
         const adapter = makeAdapter({ name: 'split-boundary', canEdit: true, textLimit: 10 });
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         const stream = bot.streaming(
             { platform: 'split-boundary', chatId: 'c' },
             { updateIntervalMs: 0, typing: false },
@@ -580,7 +617,7 @@ describe('Bot.streaming: длинный финальный текст', () => {
             textLimit: 5,
             editResult: () => null,
         });
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         const stream = bot.streaming(
             { platform: 'split-edit-fail', chatId: 'c' },
             { updateIntervalMs: 0, typing: false },
@@ -597,7 +634,7 @@ describe('Bot.streaming: длинный финальный текст', () => {
             textLimit: 5,
             sendResult: () => false,
         });
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         const stream = bot.streaming(
             { platform: 'split-send-fail', chatId: 'c' },
             { typing: false },
@@ -618,7 +655,7 @@ describe('Bot.streaming: длинный финальный текст', () => {
                 return sends === 1;
             },
         });
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         const stream = bot.streaming(
             { platform: 'split-tail-fail', chatId: 'c' },
             { typing: false },
@@ -643,7 +680,7 @@ describe('Bot.streaming: длинный финальный текст', () => {
                 return null;
             },
         });
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         const stream = bot.streaming(
             { platform: 'split-final-outcome', chatId: 'c' },
             { updateIntervalMs: 0, typing: false },
@@ -664,7 +701,7 @@ describe('Bot.streaming: длинный финальный текст', () => {
             canEdit: true,
             editResult: () => null,
         });
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         const stream = bot.streaming(
             { platform: 'split-final-fail', chatId: 'c' },
             { updateIntervalMs: 0, typing: false },
@@ -699,7 +736,7 @@ describe('Bot.streaming: длинный финальный текст', () => {
                     return { platform: 'edit-outcome', messageId: 1 };
                 },
             });
-            const bot = new Bot().use(adapter);
+            const bot = new Bot().setLogger(quietLogger).use(adapter);
             bot.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
             const stream = bot.streaming(
                 { platform: 'edit-outcome', chatId: 'c' },
@@ -735,7 +772,7 @@ describe('Bot.streaming: buffered fallback без editMessage', () => {
         ],
         ['SmartApp', new SmartAppAdapter(), { payload: { pronounceText: 'Привет, мир!' } }],
     ] as const)('возвращает буфер в ответе платформы %s', async (_name, adapter, expected) => {
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         bot.setLogger({ log: jest.fn(), error: jest.fn(), warn: jest.fn() });
         bot.setAppConfig({ isLocalStorage: false });
         bot.addCommand('stream', ['готово'], async (_, ctx) => {
@@ -751,7 +788,7 @@ describe('Bot.streaming: buffered fallback без editMessage', () => {
 
     it('отмена голосового потока сохраняет текст текущего ответа', async () => {
         const adapter = new AlisaAdapter();
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         bot.setLogger({ log: jest.fn(), error: jest.fn(), warn: jest.fn() });
         bot.setAppConfig({ isLocalStorage: false });
         bot.addCommand('stream', ['готово'], async (_, ctx) => {
@@ -771,7 +808,7 @@ describe('Bot.streaming: buffered fallback без editMessage', () => {
 
     it('текст копится и уходит одним сообщением на finish()', async () => {
         const adapter = makeAdapter({ name: 'no-edit', canTyping: true });
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         const stream = bot.streaming({ platform: 'no-edit', chatId: 'c' });
 
         stream.append('часть ');
@@ -790,7 +827,7 @@ describe('Bot.streaming: buffered fallback без editMessage', () => {
 
     it('финальная отправка без получателя сообщает об отказе', async () => {
         const adapter = makeAdapter({ name: 'no-recipient' });
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         const stream = bot.streaming({ platform: 'no-recipient' });
         stream.append('текст');
 
@@ -798,7 +835,7 @@ describe('Bot.streaming: buffered fallback без editMessage', () => {
     });
 
     it('финальная отправка без подключённого адаптера сообщает об отказе', async () => {
-        const bot = new Bot();
+        const bot = new Bot().setLogger(quietLogger);
         bot.setLogger({ log: jest.fn(), error: jest.fn(), warn: jest.fn() });
         const stream = bot.streaming({ platform: 'missing-adapter', chatId: 'c' });
         stream.append('текст');
@@ -808,7 +845,7 @@ describe('Bot.streaming: buffered fallback без editMessage', () => {
 
     it('платформа без отправки сообщает об отказе финальной доставки', async () => {
         const adapter = makeAdapter({ name: 'voice-like', sendResult: () => false });
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         bot.setLogger({ log: jest.fn(), error: jest.fn(), warn: jest.fn() });
         const stream = bot.streaming({ platform: 'voice-like', chatId: 'c' });
         stream.append('текст');
@@ -817,7 +854,7 @@ describe('Bot.streaming: buffered fallback без editMessage', () => {
 
     it('typing: false отключает индикатор на buffered-платформе', async () => {
         const adapter = makeAdapter({ name: 'no-typing', canTyping: true });
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         const stream = bot.streaming({ platform: 'no-typing', chatId: 'c' }, { typing: false });
         stream.append('текст');
         await flush();
@@ -830,7 +867,7 @@ describe('Bot.streaming/typing с контроллером вместо адре
     it('сохраняет отправку и правку у голосового адаптера с capability editMessage', async () => {
         const adapter = makeAdapter({ name: 'voice-edit', canEdit: true });
         adapter.isVoice = true;
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         const controller = makeController(bot);
         controller.appType = adapter.platformName;
         controller.chatId = 'c';
@@ -846,7 +883,7 @@ describe('Bot.streaming/typing с контроллером вместо адре
 
     it('адрес берётся из контроллера запроса (platform, chatId, threadId)', async () => {
         const adapter = makeAdapter({ name: 'ctrl-dest', canEdit: true, canTyping: true });
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         const controller = makeController(bot);
         controller.appType = 'ctrl-dest';
         controller.chatId = 'chat-9';
@@ -864,7 +901,7 @@ describe('Bot.streaming/typing с контроллером вместо адре
     });
 
     it('контроллер вне обработки запроса (без платформы) — понятная ошибка', () => {
-        const bot = new Bot().use(makeAdapter({ name: 'ctrl-no-type' }));
+        const bot = new Bot().setLogger(quietLogger).use(makeAdapter({ name: 'ctrl-no-type' }));
         const controller = makeController(bot);
         controller.appType = null;
 
@@ -886,7 +923,7 @@ describe('Bot.streaming/typing с контроллером вместо адре
             });
             return 'ok';
         };
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
         const stream = bot.streaming({ platform: 'no-msgid', chatId: 'c' });
         bot.setLogger({ log: jest.fn(), error: jest.fn(), warn: jest.fn() });
         stream.append('один раз');
@@ -901,7 +938,7 @@ describe('Bot.streaming/typing с контроллером вместо адре
 describe('Bot.typing', () => {
     it('платформа с sendTyping отвечает true и получает адрес чата', async () => {
         const adapter = makeAdapter({ name: 'typing-ok', canTyping: true });
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
 
         expect(await bot.typing({ platform: 'typing-ok', chatId: 42 })).toBe(true);
         expect(adapter.typings).toEqual([42]);
@@ -912,7 +949,7 @@ describe('Bot.typing', () => {
         (adapter as unknown as { sendTyping: unknown }).sendTyping = async (): Promise<boolean> => {
             throw new Error('API down');
         };
-        const bot = new Bot().use(adapter);
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
 
         bot.setLogger({ log: jest.fn(), error: jest.fn(), warn: jest.fn() });
         expect(await bot.typing({ platform: 'typing-fail', chatId: 42 })).toBe(false);
@@ -921,7 +958,7 @@ describe('Bot.typing', () => {
     it('без sendTyping, без адаптера и без адреса — false', async () => {
         const adapter = makeAdapter({ name: 'typing-none' });
         const typing = makeAdapter({ name: 'typing-ok', canTyping: true });
-        const bot = new Bot().use(adapter).use(typing);
+        const bot = new Bot().setLogger(quietLogger).use(adapter).use(typing);
 
         expect(await bot.typing({ platform: 'typing-none', chatId: 1 })).toBe(false);
         expect(await bot.typing({ platform: 'missing', chatId: 1 })).toBe(false);

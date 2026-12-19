@@ -22,8 +22,15 @@ const POLLING_CONCURRENCY = 32;
 /**
  * Обработка одного обновления, полученного long polling (в `Bot` это `run`).
  * Создаётся один раз при создании `PollingRunner` — не на каждое обновление.
+ * `onDispatched` вызывается, когда обновление разобрано и поставлено в очередь
+ * пользователя (или обработка завершилась ошибкой до этого): по нему следующий
+ * элемент пачки получает право начать разбор, сохраняя порядок очереди.
  */
-export type TPollingRun = (appType: TAppType, update: object) => Promise<TRunResult>;
+export type TPollingRun = (
+    appType: TAppType,
+    update: object,
+    onDispatched?: () => void,
+) => Promise<TRunResult>;
 
 /**
  * Итог цикла long polling одной платформы: `failed` — адаптер сообщил о
@@ -217,17 +224,40 @@ export class PollingRunner {
 
     /**
      * Обрабатывает пачку обновлений не более чем {@link POLLING_CONCURRENCY} одновременно.
-     * Обработка начинается в порядке пачки, поэтому очередь пользователя сохраняет
-     * порядок его обновлений.
+     * Разбор и постановка в очередь идут строго в порядке пачки: следующий элемент
+     * стартует только после `onDispatched` предыдущего, поэтому даже асинхронный
+     * `setQueryData` адаптера не переставляет события одного пользователя.
+     * Сами turn'ы после постановки в очередь выполняются параллельно.
      * @param adapter Адаптер платформы
      * @param updates Обновления пачки
      */
     async #runPolledBatch(adapter: IPlatformAdapter, updates: unknown[]): Promise<void> {
+        if (updates.length === 0) {
+            return;
+        }
+        const gates: Array<{ promise: Promise<void>; resolve: () => void; done: boolean }> = [];
+        for (let i = 0; i < updates.length; i++) {
+            let resolve!: () => void;
+            const promise = new Promise<void>((r) => {
+                resolve = r;
+            });
+            gates.push({ promise, resolve, done: false });
+        }
+        const release = (index: number): void => {
+            const gate = gates[index];
+            if (gate && !gate.done) {
+                gate.done = true;
+                gate.resolve();
+            }
+        };
         let next = 0;
         const worker = async (): Promise<void> => {
             while (next < updates.length) {
-                const update = updates[next++];
-                await this.#runPolledUpdate(adapter, update);
+                const index = next++;
+                if (index > 0) {
+                    await (gates[index - 1] as { promise: Promise<void> }).promise;
+                }
+                await this.#runPolledUpdate(adapter, updates[index], () => release(index));
             }
         };
         const workers = Math.min(POLLING_CONCURRENCY, updates.length);
@@ -241,10 +271,22 @@ export class PollingRunner {
      * не отступит назад позицией чтения, а позиция только растёт.
      * @param adapter Адаптер платформы
      * @param update Обновление в формате тела вебхука
+     * @param onDispatched Сигнал «обновление разобрано/поставлено в очередь или ошибка»
      */
-    async #runPolledUpdate(adapter: IPlatformAdapter, update: unknown): Promise<void> {
+    async #runPolledUpdate(
+        adapter: IPlatformAdapter,
+        update: unknown,
+        onDispatched: () => void,
+    ): Promise<void> {
+        let released = false;
+        const release = (): void => {
+            if (!released) {
+                released = true;
+                onDispatched();
+            }
+        };
         try {
-            await this.#runUpdate(adapter.platformName, update as object);
+            await this.#runUpdate(adapter.platformName, update as object, release);
         } catch (error) {
             // Некорректное обновление уже записано в лог обработчиком.
             if (!(error instanceof BotBadRequestError)) {
@@ -255,6 +297,8 @@ export class PollingRunner {
                     { error },
                 );
             }
+        } finally {
+            release();
         }
     }
 }

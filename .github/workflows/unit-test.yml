@@ -1,10 +1,10 @@
 name: 'Actions unit test'
 
 on:
+    # Проверяем любые ветки: релизная ветка v-3.2.0 и ветки задач идут мимо main,
+    # и сломанная сборка в них должна ловиться до коммита/релиза.
     push:
-        branches: [main]
     pull_request:
-        branches: [main]
 
 permissions:
     contents: read

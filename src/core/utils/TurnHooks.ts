@@ -40,7 +40,9 @@ interface ITurnHooksState {
  * @internal
  */
 export class TurnHooks {
-    readonly #hooks = new Set<ITurnHooks>();
+    // Счётчик подписок: повторный add того же объекта не дублирует вызовы хука,
+    // но его отписка не должна снимать чужую (или вторую) подписку.
+    readonly #hooks = new Map<ITurnHooks, number>();
     /**
      * Иммутабельное состояние для чтения горячим путём. Пересобирается только
      * при регистрации/отписке, поэтому снимок turn — это одна ссылка, а не
@@ -86,8 +88,9 @@ export class TurnHooks {
      * @returns Идемпотентная отписка
      */
     add(hooks: ITurnHooks): () => void {
-        if (!this.#hooks.has(hooks)) {
-            this.#hooks.add(hooks);
+        const count = this.#hooks.get(hooks) ?? 0;
+        this.#hooks.set(hooks, count + 1);
+        if (count === 0) {
             this.#rebuild();
         }
         let removed = false;
@@ -96,8 +99,13 @@ export class TurnHooks {
                 return;
             }
             removed = true;
-            if (this.#hooks.delete(hooks)) {
-                this.#rebuild();
+            const current = this.#hooks.get(hooks) ?? 0;
+            if (current <= 1) {
+                if (this.#hooks.delete(hooks)) {
+                    this.#rebuild();
+                }
+            } else {
+                this.#hooks.set(hooks, current - 1);
             }
         };
     }
@@ -170,7 +178,7 @@ export class TurnHooks {
         let afterHandler = 0;
         let afterResponse = 0;
         let afterSave = 0;
-        for (const hooks of this.#hooks) {
+        for (const hooks of this.#hooks.keys()) {
             if (hooks.beforeTurn) {
                 beforeTurn++;
             }
@@ -185,7 +193,7 @@ export class TurnHooks {
             }
         }
         this.#state = {
-            hooks: [...this.#hooks],
+            hooks: [...this.#hooks.keys()],
             stages: { beforeTurn, afterHandler, afterResponse, afterSave },
             handlers: beforeTurn + afterHandler + afterResponse + afterSave,
         };

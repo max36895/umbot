@@ -547,7 +547,7 @@ export class Bot<
      * Фабрики API-фасада по адаптеру: одна на адаптер, а не новое замыкание
      * на каждый запрос.
      */
-    readonly #apiFactories = new Map<
+    readonly #apiFactories = new WeakMap<
         IPlatformAdapter,
         (controller: BotController) => IControllerApi | null
     >();
@@ -700,12 +700,13 @@ export class Bot<
     /**
      * Режим группировки регулярных выражений.
      *
-     * - `auto` — включить группировку после 300 команд с RegExp: обычно это
-     *   ускоряет поиск.
+     * - `auto` — включить группировку после 300 команд с RegExp. Если начало реплики
+     *   однозначно выбирает участника группы, проверяется только его слот.
      * - `no-group` — не группировать: каждая RegExp проверяется отдельно.
      *   Используйте, если группировка заметно замедляет обработку.
-     * - `group` — группировать всегда. Сначала проверьте производительность:
+     * - `group` — группировать совместимые шаблоны с первой команды. Сначала проверьте производительность:
      *   на части шаблонов группа может работать медленнее.
+     * Шаблоны с обратными ссылками проверяются отдельно, чтобы сохранить нумерацию захватов.
      *
      * @param {TCommandGroupMode} mode Режим работы с регулярными выражениями
      * @returns {this} Текущий экземпляр Bot для цепочки вызовов
@@ -1962,7 +1963,12 @@ export class Bot<
         context: NluContext,
     ): Promise<void> {
         const configured = this.#appContext.appConfig.nluTimeoutMs;
-        const timeoutMs = typeof configured === 'number' && configured > 0 ? configured : 0;
+        // Infinity/NaN для setTimeout неоднозначны (Infinity превращается в 1 мс):
+        // ненулевой предел — только конечное положительное число.
+        const timeoutMs =
+            typeof configured === 'number' && Number.isFinite(configured) && configured > 0
+                ? configured
+                : 0;
         // Ссылки на контроллер и контекст живут в изменяемом state: реакция на
         // pending навсегда зависшего провайдера не должна удерживать их в памяти.
         const state: {
@@ -2233,7 +2239,18 @@ export class Bot<
         const res = await userData.where(query, true);
         if (res?.status) {
             userData.init(this.#appContext.database.adapter?.getValue(res) ?? null);
-            botController.userData = userData.data as TUserData;
+            const loaded = userData.data as unknown;
+            // Повреждённая запись (битый JSON или NULL в колонке data) не должна
+            // ронять каждый следующий запрос TypeError на userData.oldIntentName.
+            if (loaded !== null && typeof loaded === 'object' && !Array.isArray(loaded)) {
+                botController.userData = loaded as TUserData;
+            } else {
+                botController.userData = {} as TUserData;
+                userData.data = botController.userData;
+                this.#appContext.logWarn(
+                    `Bot:run(): данные пользователя "${String(botController.userId)}" повреждены или отсутствуют — запрос обработан с пустыми userData.`,
+                );
+            }
             return false;
         }
         if (!botController.userData) {
@@ -2637,8 +2654,10 @@ export class Bot<
             );
         }
         return handler
-            ? handler.then(() => this.#getPlatformContent(botController, platformClass))
-            : this.#getPlatformContent(botController, platformClass);
+            ? handler.then(() =>
+                  this.#getPlatformContent(botController, platformClass, shouldProceed),
+              )
+            : this.#getPlatformContent(botController, platformClass, shouldProceed);
     }
 
     /** Завершает обработку с хуками и сообщает, на какой стадии возник отказ. */
@@ -2664,7 +2683,11 @@ export class Bot<
             // Ответ собирается всегда, даже если middleware прервал обработку:
             // getContent() адаптера оформит выставленный middleware текст
             // в валидный для платформы ответ.
-            const contentRes = this.#getPlatformContent(botController, platformClass);
+            const contentRes = this.#getPlatformContent(
+                botController,
+                platformClass,
+                shouldProceed,
+            );
             const content = isPromise(contentRes)
                 ? await (contentRes as Promise<string | object>)
                 : contentRes;
@@ -3001,34 +3024,30 @@ export class Bot<
         userData.userId = storageKey;
         userData.data = botController.userData;
         const userId = botController.userId;
-        if (isNewUser) {
-            await userData.save(true).catch((e) => {
-                this.#appContext.diagnostics?.error(
-                    this.#appContext.diagnostics.host(botController),
-                    'persist',
-                    e,
-                    undefined,
-                    true,
-                );
-                this.#appContext.logError(
-                    `Bot:run(): Произошла ошибка при сохранении данных для нового пользователя "${userId}". Текст ошибки: ${e.message}`,
-                    { error: e },
-                );
-            });
-        } else {
-            await userData.update().catch((e) => {
-                this.#appContext.diagnostics?.error(
-                    this.#appContext.diagnostics.host(botController),
-                    'persist',
-                    e,
-                    undefined,
-                    true,
-                );
-                this.#appContext.logError(
-                    `Bot:run(): Произошла ошибка при сохранении данных для пользователя: "${userId}". Текст ошибки: ${e.message}`,
-                    { error: e },
-                );
-            });
+        try {
+            if (isNewUser) {
+                await userData.save(true);
+            } else {
+                await userData.update();
+            }
+        } catch (e) {
+            this.#appContext.diagnostics?.error(
+                this.#appContext.diagnostics.host(botController),
+                'persist',
+                e,
+                undefined,
+                true,
+            );
+            const message = e instanceof Error ? e.message : String(e);
+            this.#appContext.logError(
+                isNewUser
+                    ? `Bot:run(): Произошла ошибка при сохранении данных для нового пользователя "${userId}". Текст ошибки: ${message}`
+                    : `Bot:run(): Произошла ошибка при сохранении данных для пользователя: "${userId}". Текст ошибки: ${message}`,
+                { error: e },
+            );
+            // Пробрасываем отказ: #persistTurn уведомит afterSave outcome=error и
+            // завершит turn ошибкой — так же, как при синхронном throw из save().
+            throw e;
         }
     }
 
@@ -3122,10 +3141,17 @@ export class Bot<
     /**
      * Проставляет oldIntentName в userData или state и возвращает актуальный размер userData.
      *
+     * При `clearStep === false` (middleware остановил запрос, handler не выполнялся)
+     * ранее сохранённый шаг не сбрасывается: отказ middleware не должен завершать
+     * активный шаг или форму пользователя.
      * @param botController Контроллер текущего запроса
+     * @param clearStep Сбрасывать шаг, когда текущий обработчик не задал новый
      * @returns Количество значимых полей в userData
      */
-    #applyOldIntentName(botController: BotController<TUserData, TPlatformState>): number {
+    #applyOldIntentName(
+        botController: BotController<TUserData, TPlatformState>,
+        clearStep: boolean = true,
+    ): number {
         let userDataLength = keysCount(botController.userData);
         if (botController.thisIntentName !== null) {
             if (botController.state && userDataLength === 0) {
@@ -3133,6 +3159,9 @@ export class Bot<
             } else {
                 botController.userData.oldIntentName = botController.thisIntentName;
             }
+            return keysCount(botController.userData);
+        }
+        if (!clearStep) {
             return userDataLength;
         }
         // В Алисе в любом случае будет какое-то поле, так как если ничего не будет, то данные просто не обновятся.
@@ -3185,18 +3214,20 @@ export class Bot<
      * Синхронный адаптер отвечает без промиса.
      * @param botController Контроллер текущего запроса
      * @param platformClass Адаптер платформы
+     * @param clearStep Сбрасывать шаг, когда handler не выполнялся (false — middleware остановил запрос)
      * @returns Ответ платформы (или промис, если адаптер асинхронный)
      */
     #getPlatformContent(
         botController: BotController<TUserData, TPlatformState>,
         platformClass: IPlatformAdapter,
+        clearStep: boolean = true,
     ): string | object | Promise<string | object> {
         this.#applyResponseI18n(botController);
         if (platformClass.isVoice && botController.tts === null) {
             botController.tts = botController.text;
         }
         this.#warnEphemeralUnsupported(botController, platformClass);
-        const userDataLength = this.#applyOldIntentName(botController);
+        const userDataLength = this.#applyOldIntentName(botController, clearStep);
         const stateData = this.#getStateData(botController, userDataLength);
         if (botController.isSendRating) {
             const rating = platformClass.getRatingContext(botController);
@@ -3522,6 +3553,9 @@ export class Bot<
      * @param clientIp IP-адрес клиента
      * @param onAckEarly Хук раннего подтверждения: вызывается, когда адаптер
      *   разрешил ackEarly в setQueryData
+     * @param ingressHost Хост диагностики ingress
+     * @param onEnqueued Вызывается после разбора и постановки запроса в очередь
+     *   (или ошибки разбора) — используется long polling для сохранения порядка пачки
      * @returns Промис ответа платформы
      */
     #runRequest(
@@ -3531,18 +3565,32 @@ export class Bot<
         clientIp: string | undefined,
         onAckEarly?: (ack: IAckEarly) => void,
         ingressHost?: TraceHost,
+        onEnqueued?: () => void,
     ): Promise<TRunResult> {
+        let enqueued = false;
+        const notify = (): void => {
+            if (!enqueued) {
+                enqueued = true;
+                onEnqueued?.();
+            }
+        };
+        const run = (host?: TraceHost): Promise<TRunResult> => {
+            try {
+                return this.#runTurn(appType, content, auth, clientIp, onAckEarly, host, notify);
+            } catch (error) {
+                notify();
+                throw error;
+            }
+        };
         const diagnostics = this.#appContext.diagnostics;
         if (!diagnostics) {
-            return this.#runTurn(appType, content, auth, clientIp, onAckEarly);
+            return run();
         }
         const host = ingressHost ?? diagnostics.create(appType, 'parse');
         if (ingressHost) {
             diagnostics.stage(host, 'parse');
         }
-        return diagnostics.inbound(host, () =>
-            this.#runTurn(appType, content, auth, clientIp, onAckEarly, host),
-        );
+        return diagnostics.inbound(host, () => run(host));
     }
 
     /**
@@ -3554,6 +3602,7 @@ export class Bot<
      * @param clientIp IP-адрес клиента
      * @param onAckEarly Хук раннего подтверждения
      * @param host Хост
+     * @param onEnqueued Вызывается после разбора и постановки запроса в очередь
      * @returns Промис ответа платформы
      */
     #runTurn(
@@ -3563,6 +3612,7 @@ export class Bot<
         clientIp: string | undefined,
         onAckEarly?: (ack: IAckEarly) => void,
         host?: TraceHost,
+        onEnqueued?: () => void,
     ): Promise<TRunResult> {
         if (!this.#botControllerClass) {
             const errMsg =
@@ -3610,12 +3660,23 @@ export class Bot<
                 : platformClass.setQueryData(correctContent, botController);
             if (isPromise(res)) {
                 return this.#operations.track(
-                    res.then((parsed) =>
-                        this.#afterQueryData(parsed, botController, platformClass, onAckEarly),
+                    res.then(
+                        (parsed) =>
+                            this.#afterQueryData(
+                                parsed,
+                                botController,
+                                platformClass,
+                                onAckEarly,
+                                onEnqueued,
+                            ),
+                        (error: unknown) => {
+                            onEnqueued?.();
+                            throw error;
+                        },
                     ),
                 );
             }
-            return this.#afterQueryData(res, botController, platformClass, onAckEarly);
+            return this.#afterQueryData(res, botController, platformClass, onAckEarly, onEnqueued);
         }
         const msg =
             'Не удалось определить платформу, от которой пришел запрос. Дальнейшая обработка невозможна.';
@@ -3629,6 +3690,7 @@ export class Bot<
      * @param botController Контроллер запроса
      * @param platformClass Адаптер платформы
      * @param onAckEarly Хук раннего подтверждения
+     * @param onEnqueued Вызывается после постановки в очередь или ошибки до неё
      * @returns Промис ответа платформы
      */
     #afterQueryData(
@@ -3636,51 +3698,62 @@ export class Bot<
         botController: BotController<TUserData, TPlatformState>,
         platformClass: IPlatformAdapter,
         onAckEarly?: (ack: IAckEarly) => void,
+        onEnqueued?: () => void,
     ): Promise<TRunResult> {
-        if (!parsed) {
-            const msg =
-                (botController.platformOptions.error as string) ||
-                `Адаптер платформы "${botController.appType}" не смог разобрать запрос.`;
-            this.#appContext.logError(msg);
-            throw new BotBadRequestError(msg);
-        }
-        if (botController.platformOptions.sendInInit) {
-            return Promise.resolve(botController.platformOptions.sendInInit as TRunResult);
-        }
-        if (
-            botController.platformOptions.eventHandlersOnly &&
-            !this.#appContext.command.events.get(botController.eventType)?.length
-        ) {
-            return this.#runServiceEvent(botController);
-        }
-        // Раннее подтверждение разрешено адаптером для этого запроса — сообщаем
-        // до постановки в очередь: ожидание очереди не задерживает ack. У sendInInit
-        // приоритет: shortcut уже является ответом, подтверждать нечего.
-        if (onAckEarly && botController.platformOptions.ackEarly) {
-            onAckEarly(botController.platformOptions.ackEarly);
-        }
-        // Ключ вычисляется после setQueryData: адаптер уже заполнил chatId/threadId.
-        const diagnostics = this.#appContext.diagnostics;
-        if (diagnostics) {
-            diagnostics.stage(diagnostics.sync(botController), 'queue');
-        }
-        const sessionKey = this.#getSessionKey(botController);
-        const appType = botController.appType as string;
-        this.#turnQueueUsed = true;
-        if (sessionKey === null || sessionKey === '') {
-            if (diagnostics === null) {
-                return this.#runAppCore(botController, platformClass, appType, null, sessionKey);
+        try {
+            if (!parsed) {
+                const msg =
+                    (botController.platformOptions.error as string) ||
+                    `Адаптер платформы "${botController.appType}" не смог разобрать запрос.`;
+                this.#appContext.logError(msg);
+                throw new BotBadRequestError(msg);
             }
-            return this.#runAppDiag(
-                diagnostics,
-                botController,
-                platformClass,
-                appType,
-                null,
-                sessionKey,
-            );
+            if (botController.platformOptions.sendInInit) {
+                return Promise.resolve(botController.platformOptions.sendInInit as TRunResult);
+            }
+            if (
+                botController.platformOptions.eventHandlersOnly &&
+                !this.#appContext.command.events.get(botController.eventType)?.length
+            ) {
+                return this.#runServiceEvent(botController);
+            }
+            // Раннее подтверждение разрешено адаптером для этого запроса — сообщаем
+            // до постановки в очередь: ожидание очереди не задерживает ack. У sendInInit
+            // приоритет: shortcut уже является ответом, подтверждать нечего.
+            if (onAckEarly && botController.platformOptions.ackEarly) {
+                onAckEarly(botController.platformOptions.ackEarly);
+            }
+            // Ключ вычисляется после setQueryData: адаптер уже заполнил chatId/threadId.
+            const diagnostics = this.#appContext.diagnostics;
+            if (diagnostics) {
+                diagnostics.stage(diagnostics.sync(botController), 'queue');
+            }
+            const sessionKey = this.#getSessionKey(botController);
+            const appType = botController.appType as string;
+            this.#turnQueueUsed = true;
+            if (sessionKey === null || sessionKey === '') {
+                if (diagnostics === null) {
+                    return this.#runAppCore(
+                        botController,
+                        platformClass,
+                        appType,
+                        null,
+                        sessionKey,
+                    );
+                }
+                return this.#runAppDiag(
+                    diagnostics,
+                    botController,
+                    platformClass,
+                    appType,
+                    null,
+                    sessionKey,
+                );
+            }
+            return this.#enqueueTurn(botController, platformClass, appType, sessionKey);
+        } finally {
+            onEnqueued?.();
         }
-        return this.#enqueueTurn(botController, platformClass, appType, sessionKey);
     }
 
     /**
@@ -4191,7 +4264,16 @@ export class Bot<
         }
         this.#pollingRunner ??= new PollingRunner(
             this.#appContext,
-            (appType, update) => this.#runRequest(appType, update, null, undefined),
+            (appType, update, onDispatched) =>
+                this.#runRequest(
+                    appType,
+                    update,
+                    null,
+                    undefined,
+                    undefined,
+                    undefined,
+                    onDispatched,
+                ),
             () => this.#shutdownSignals.ensure(),
         );
         return this.#pollingRunner.start(options);

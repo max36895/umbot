@@ -48,7 +48,7 @@ const DELIVERY_RESPONSE_BUDGET_MAX = 256 * 1024 * 1024;
  * Протокольное подтверждение ack-платформ. Общая неизменяемая константа:
  * ответ `200 ok` не занимает бюджет и не требует снимка на каждом вебхуке.
  */
-const DELIVERY_OK_RESPONSE: IDeliveryResponse = Object.freeze({
+const DELIVERY_OK_RESPONSE = Object.freeze({
     statusCode: 200,
     body: 'ok',
 });
@@ -59,6 +59,16 @@ const DELIVERY_OK_RESPONSE: IDeliveryResponse = Object.freeze({
  * повтор получает временный отказ без постановки в очередь.
  */
 const MAX_DELIVERY_WAITERS = 16;
+
+type TDeliveryResponseHead = Pick<IDeliveryResponse, 'statusCode' | 'headers'>;
+
+/** JSON, подготовленный для HTTP-ответа встроенной дедупликации. @internal */
+export interface ISerializedDeliveryResponse extends TDeliveryResponseHead {
+    json: string;
+}
+
+type TDeliverySnapshot =
+    (TDeliveryResponseHead & { body: string | null }) | ISerializedDeliveryResponse;
 
 /**
  * Принятая доставка вебхука (см. {@link DeliveryDedup.accept}).
@@ -85,7 +95,7 @@ export interface IDelivery extends IDeliveryHandle {
      * логики. `null` — ответ не сохранён (не поместился в бюджет или не
      * сериализуется): повтор получит 503 и обработается заново.
      */
-    response: IDeliveryResponse | null;
+    response: TDeliverySnapshot | null;
     /** Сколько байт ответ занимает в бюджете (ответ `200 ok` — 0). */
     responseBytes: number;
     /**
@@ -277,32 +287,38 @@ export class DeliveryDedup implements IDeliveryDedup {
     }
 
     /**
-     * Делает неизменяемый снимок ответа и считает его размер. Тело-объект
-     * проходит JSON-круговорот: ровно так его сериализует HTTP-ответ, поэтому
-     * повтор получит те же байты, даже если адаптер переиспользует объект.
+     * Сохраняет точный JSON HTTP-ответа или сериализует тело для serverless и responseCb.
+     * Строковый снимок не зависит от дальнейших изменений исходного объекта.
      * @param response Ответ, отправленный платформе
      * @returns Снимок и размер или `null`, если ответ не сериализуется/слишком велик
      */
     #snapshotResponse(
-        response: IDeliveryResponse,
-    ): { response: IDeliveryResponse; bytes: number } | null {
-        let body: IDeliveryResponse['body'];
-        try {
-            body =
-                typeof response.body === 'string' || response.body === null
-                    ? response.body
-                    : (JSON.parse(JSON.stringify(response.body)) as object);
-        } catch {
-            return null;
-        }
-        const headers = response.headers ? { ...response.headers } : undefined;
+        response: IDeliveryResponse | ISerializedDeliveryResponse,
+    ): { response: TDeliverySnapshot; bytes: number } | null {
+        let snapshot: TDeliverySnapshot;
         let bytes: number;
         try {
-            const bodyBytes =
-                typeof body === 'string'
-                    ? Buffer.byteLength(body, 'utf8')
-                    : Buffer.byteLength(JSON.stringify(body), 'utf8');
-            bytes = bodyBytes + (headers ? Buffer.byteLength(JSON.stringify(headers), 'utf8') : 0);
+            const { statusCode } = response;
+            let text: string | null;
+            if ('json' in response) {
+                text = response.json;
+                snapshot = response.headers ? { statusCode, json: text } : response;
+            } else if (typeof response.body === 'string' || response.body === null) {
+                text = response.body;
+                snapshot = { statusCode, body: text };
+            } else {
+                const json = JSON.stringify(response.body);
+                if (json === undefined) {
+                    return null;
+                }
+                text = json;
+                snapshot = { statusCode, json };
+            }
+            bytes = Buffer.byteLength(text ?? 'null');
+            if (response.headers) {
+                snapshot.headers = { ...response.headers };
+                bytes += Buffer.byteLength(JSON.stringify(snapshot.headers));
+            }
         } catch {
             return null;
         }
@@ -310,14 +326,7 @@ export class DeliveryDedup implements IDeliveryDedup {
             this.#warnOversize();
             return null;
         }
-        return {
-            response: {
-                statusCode: response.statusCode,
-                body,
-                ...(headers ? { headers } : {}),
-            },
-            bytes,
-        };
+        return { response: snapshot, bytes };
     }
 
     /**
@@ -326,24 +335,36 @@ export class DeliveryDedup implements IDeliveryDedup {
      * @param response Снимок ответа
      * @returns true для дефолтного подтверждения
      */
-    #isDefaultResponse(response: IDeliveryResponse): boolean {
-        return response.statusCode === 200 && response.body === 'ok' && !response.headers;
+    #isDefaultResponse(response: IDeliveryResponse | ISerializedDeliveryResponse): boolean {
+        return (
+            response.statusCode === 200 &&
+            'body' in response &&
+            response.body === 'ok' &&
+            !response.headers
+        );
     }
 
     /**
-     * Копия ответа для повтора: сохранённый снимок остаётся неизменяемым,
-     * даже если вызывающий код поправит полученный объект.
+     * HTTP без колбэка получает готовый JSON. Для serverless и responseCb
+     * восстанавливаем из снимка отдельное логическое тело.
      * @param response Сохранённый ответ
+     * @param replayAsHttp Отправка обычным HTTP-транспортом
      * @returns Копия ответа
      */
-    #copyResponse(response: IDeliveryResponse): IDeliveryResponse {
-        const body =
-            typeof response.body === 'string' || response.body === null
-                ? response.body
-                : (JSON.parse(JSON.stringify(response.body)) as object);
+    #copyResponse(response: TDeliverySnapshot, replayAsHttp: boolean): IDeliveryResponse {
+        if ('json' in response && replayAsHttp) {
+            return {
+                statusCode: response.statusCode,
+                body: response.json,
+                headers: { 'Content-Type': 'application/json', ...response.headers },
+            };
+        }
         return {
             statusCode: response.statusCode,
-            body,
+            body:
+                'json' in response
+                    ? (JSON.parse(response.json) as IDeliveryResponse['body'])
+                    : response.body,
             ...(response.headers ? { headers: { ...response.headers } } : {}),
         };
     }
@@ -385,7 +406,6 @@ export class DeliveryDedup implements IDeliveryDedup {
      */
     #markUnreplayable(delivery: IDelivery): void {
         this.#forget(delivery);
-        delivery.response = null;
     }
 
     /**
@@ -419,6 +439,7 @@ export class DeliveryDedup implements IDeliveryDedup {
      * @param body Тело запроса в исходном виде (для хэша ключа без подписи)
      * @param signal Сигнал отключения клиента: ожидание исхода прекращается,
      *   ответ не отправляется
+     * @param replayAsHttp Повтор можно отправить сохранёнными JSON-байтами
      * @returns Доставка, исход которой нужно сообщить через {@link finish};
      *   `null` — адаптер не даёт ID; {@link IDuplicateDelivery} — повтор,
      *   отвечать готовым ответом без обработки
@@ -428,6 +449,7 @@ export class DeliveryDedup implements IDeliveryDedup {
         query: unknown,
         body: string | object,
         signal?: AbortSignal | (() => AbortSignal),
+        replayAsHttp = false,
     ): IDelivery | null | IDuplicateDelivery | Promise<IDelivery | null | IDuplicateDelivery> {
         let key: string;
         try {
@@ -440,17 +462,22 @@ export class DeliveryDedup implements IDeliveryDedup {
             // Ошибка в адаптере не должна мешать обработке запроса.
             return null;
         }
-        return this.#acceptKey(adapter.platformName, key, signal);
+        return this.#acceptKey(adapter.platformName, key, signal, replayAsHttp);
     }
 
     #acceptKey(
         platform: string,
         key: string,
         signal?: AbortSignal | (() => AbortSignal),
+        replayAsHttp = false,
     ): IDelivery | IDuplicateDelivery | Promise<IDelivery | IDuplicateDelivery> {
         const existing = this.#deliveries.get(platform)?.get(key);
-        if (existing && existing.expiresAt > Date.now()) {
-            return this.#wait(platform, key, existing, signal);
+        if (existing !== undefined) {
+            const now = Date.now();
+            if (existing.expiresAt > now) {
+                return this.#wait(platform, key, existing, signal, now, replayAsHttp);
+            }
+            return this.#register(platform, key, now);
         }
         return this.#register(platform, key);
     }
@@ -513,10 +540,19 @@ export class DeliveryDedup implements IDeliveryDedup {
         platform: string,
         key: string,
         existing: IDelivery,
-        signal?: AbortSignal | (() => AbortSignal),
+        signal: AbortSignal | (() => AbortSignal) | undefined,
+        initialNow: number,
+        replayAsHttp: boolean,
     ): Promise<IDelivery | IDuplicateDelivery> {
         let current: IDelivery | undefined = existing;
-        while (current && current.expiresAt > Date.now()) {
+        let now: number | undefined = initialNow;
+        while (current) {
+            const checkedAt = now ?? Date.now();
+            now = undefined;
+            if (current.expiresAt <= checkedAt) {
+                // Запись истекла, пока шло ожидание: обрабатываем как первую.
+                return this.#register(platform, key, checkedAt);
+            }
             // Ранний ack уже отправлен исходной операции: повтор подтверждается
             // тем же протокольным ответом сразу, без ожидания исхода.
             if (current.ackEarly) {
@@ -555,7 +591,10 @@ export class DeliveryDedup implements IDeliveryDedup {
                     return { duplicate: true, respond: this.#ackResponse(ack) };
                 }
                 if (current.response) {
-                    return { duplicate: true, respond: this.#copyResponse(current.response) };
+                    return {
+                        duplicate: true,
+                        respond: this.#copyResponse(current.response, replayAsHttp),
+                    };
                 }
                 // Ответ не сохранён (слишком большой/бюджет/не сериализуется):
                 // подменять его на `ok` нельзя. 503 просит платформу повторить;
@@ -567,8 +606,7 @@ export class DeliveryDedup implements IDeliveryDedup {
                 };
             }
         }
-        // Запись вытеснена или истёк TTL — платформа повторяет доставку после
-        // долгой паузы, обрабатываем как первую.
+        // Запись вытеснена из Map, пока повтор ждал исход: обрабатываем как первую.
         return this.#register(platform, key);
     }
 
@@ -619,10 +657,10 @@ export class DeliveryDedup implements IDeliveryDedup {
      * записей) — старейшие по кольцевому буферу, за O(1).
      * @param platform Платформа
      * @param key Ключ доставки
+     * @param now Момент регистрации, если он уже прочитан при проверке TTL
      * @returns Новая доставка
      */
-    #register(platform: string, key: string): IDelivery {
-        const now = Date.now();
+    #register(platform: string, key: string, now: number = Date.now()): IDelivery {
         const maxEntries = this.#resolveMaxEntries();
         if (this.#deliveryRing === null) {
             this.#deliveryRing = new Array<IDelivery | undefined>(maxEntries);
@@ -652,12 +690,9 @@ export class DeliveryDedup implements IDeliveryDedup {
                 // сократилось — оператор должен узнать, как его восстановить.
                 this.#warnCapacity(maxEntries);
             }
-            const oldMap = this.#deliveries.get(old.platform);
-            if (oldMap?.get(old.key) === old) {
-                oldMap.delete(old.key);
-            }
-            // Освобождаем ответ даже если запись уже заменена новым повтором:
-            // бюджет считает все записи кольцевого буфера, а не только Map.
+            // Освобождаем ответ и удаляем запись из Map, только если она ещё
+            // указывает на эту доставку: бюджет считает все записи кольцевого
+            // буфера, а не только Map.
             this.#forget(old);
             ring[this.#deliveryHead] = undefined;
             this.#deliveryHead = (this.#deliveryHead + 1) % maxEntries;
@@ -693,14 +728,13 @@ export class DeliveryDedup implements IDeliveryDedup {
     finish(
         delivery: IDeliveryHandle | null,
         processed: boolean,
-        response?: IDeliveryResponse | null,
+        response?: IDeliveryResponse | ISerializedDeliveryResponse | null,
     ): void {
         if (!delivery || !isOwnDelivery(delivery)) {
             return;
         }
         if (!processed) {
             this.#forget(delivery);
-            delivery.response = null;
             delivery.outcome = false;
             this.#resolveWaiters(delivery, false);
             return;
@@ -708,7 +742,7 @@ export class DeliveryDedup implements IDeliveryDedup {
         const actual = response === undefined ? DELIVERY_OK_RESPONSE : response;
         if (actual === null) {
             this.#markUnreplayable(delivery);
-        } else if (this.#isDefaultResponse(actual)) {
+        } else if (actual === DELIVERY_OK_RESPONSE || this.#isDefaultResponse(actual)) {
             // Горячий путь ack-платформ: без снимка и без бюджета.
             this.#releaseResponseBytes(delivery);
             delivery.response = DELIVERY_OK_RESPONSE;

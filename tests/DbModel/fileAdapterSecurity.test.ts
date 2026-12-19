@@ -169,13 +169,18 @@ describe('FileAdapter: безопасность записи', () => {
         // вставил её между select и insert), а insert отклонён по занятому ключу.
         class LostRaceAdapter extends FileAdapter {
             public raceLost = true;
+            public selectCalls = 0;
 
             public _select(
                 selectData: IQuery,
                 where: IQueryData | null,
                 isOne: boolean = false,
             ): IModelRes {
-                if (this.raceLost) {
+                this.selectCalls++;
+                // Проигранная гонка: первый select (до insert) не увидел запись,
+                // которую параллельный запрос вставил между select и insert;
+                // повторная проверка после отклонённой вставки видит её.
+                if (this.raceLost && this.selectCalls === 1) {
                     return { status: false };
                 }
                 return super._select(selectData, where, isOne);

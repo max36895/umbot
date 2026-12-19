@@ -37,6 +37,38 @@ export async function getImageInDB(
     });
 }
 
+/** Есть ли у карточки заголовки/описания/кнопки, которые MAX не отображает. */
+function hasCardMetadata(cardInfo: ICardInfo): boolean {
+    if (cardInfo.title || cardInfo.description || cardInfo.buttons.buttons.length) {
+        return true;
+    }
+    return cardInfo.images.some((image) =>
+        Boolean(image.title || image.desc || image.button?.buttons.length),
+    );
+}
+
+/** Вложение MAX для токена или URL изображения. */
+function createImageCard(token: string): IMaxCard {
+    return {
+        type: 'image',
+        payload: {
+            [Text.isUrl(token) ? 'url' : 'token']: token,
+        },
+    };
+}
+
+/** Загружает токен изображения, если он ещё не кэширован. */
+async function ensureImageToken(
+    image: ICardInfo['images'][number],
+    controller: BotController,
+): Promise<void> {
+    if (!image.imageToken && image.imageDir) {
+        // Над объектом изображения работает только текущая загрузка карточки.
+        // eslint-disable-next-line require-atomic-updates
+        image.imageToken = await getImageInDB(controller, image.imageDir);
+    }
+}
+
 /**
  * Получает карточку для отображения в Max.
  * Асинхронный процессор — вызывать с `await` (см. Card.getCards).
@@ -60,27 +92,23 @@ export async function cardProcessing(
     if (cardInfo.images.length === 0) {
         return null;
     }
+    if (hasCardMetadata(cardInfo)) {
+        controller.appContext.logWarn(
+            '[MAX] Карточки MAX передают только изображения: заголовки, описания и кнопки не поддерживаются и не отправляются.',
+        );
+    }
     if (cardInfo.images.length === 1 || cardInfo.showOne) {
         const firstImage = cardInfo.images[0];
         if (!firstImage) {
             return null;
         }
-        if (!firstImage.imageToken) {
-            if (firstImage.imageDir) {
-                firstImage.imageToken = await getImageInDB(controller, firstImage.imageDir);
-            }
-        }
+        await ensureImageToken(firstImage, controller);
         if (firstImage.imageToken) {
-            return [
-                {
-                    type: 'image',
-                    payload: {
-                        [Text.isUrl(firstImage.imageToken) ? 'url' : 'token']:
-                            firstImage.imageToken,
-                    },
-                },
-            ];
+            return [createImageCard(firstImage.imageToken)];
         }
+        controller.appContext.logWarn(
+            `[MAX] Не удалось получить вложение для изображения "${firstImage.imageDir ?? ''}" — карточка не отправлена.`,
+        );
     } else {
         const limit = 12;
         const elements: IMaxCard[] = [];
@@ -91,16 +119,13 @@ export async function cardProcessing(
             if (!image) {
                 break;
             }
-            if (!image.imageToken && image.imageDir) {
-                image.imageToken = await getImageInDB(controller, image.imageDir);
-            }
+            await ensureImageToken(image, controller);
             if (image.imageToken) {
-                elements.push({
-                    type: 'image',
-                    payload: {
-                        [Text.isUrl(image.imageToken) ? 'url' : 'token']: image.imageToken,
-                    },
-                });
+                elements.push(createImageCard(image.imageToken));
+            } else {
+                controller.appContext.logWarn(
+                    `[MAX] Не удалось получить вложение для изображения #${i} — элемент пропущен.`,
+                );
             }
         }
         if (elements.length === limit && processed < cardInfo.images.length) {

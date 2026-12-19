@@ -2,7 +2,7 @@
  * Обработка звуков Telegram: TTS-часть синтезируется через Yandex SpeechKit и отправляется
  * голосовым сообщением (sendVoice, OGG/Opus); звуковые файлы — через sendAudio.
  */
-import { ISoundInfo, SoundTokens, BotController } from '../../../index';
+import { ISoundInfo, BotController } from '../../../index';
 import { TelegramRequest } from '../API';
 import { withSpeechKitAudio } from '../API/YandexSpeechKit';
 import {
@@ -10,6 +10,7 @@ import {
     getSoundToken,
     cacheMediaToken,
     getSpeechText,
+    consumeUploadRate,
 } from '../Base/utils';
 import { T_TELEGRAM } from './constants';
 import { getMessageAddressParams, getTelegramChatId, rememberSentMessage } from './utils';
@@ -34,7 +35,12 @@ export async function getSoundInDB(
     path: string,
 ): Promise<string | null> {
     let isCbCalled = false;
-    const result = await getSoundToken(path, T_TELEGRAM, controller, async (model: SoundTokens) => {
+    const result = await getSoundToken(path, T_TELEGRAM, controller, async (model) => {
+        // Отправка аудио для получения file_id — дополнительный вызов Bot API.
+        // Проактивную отправку уже учитывает #sendChatContent (один слот на звук).
+        if (controller.platformOptions.isProactive !== true) {
+            consumeUploadRate(controller, T_TELEGRAM, 1);
+        }
         const api = new TelegramRequest(controller.appContext);
         const sound = await api.sendAudio(
             getTelegramChatId(controller),
@@ -56,6 +62,9 @@ export async function getSoundInDB(
     });
 
     if (!isCbCalled && result) {
+        if (controller.platformOptions.isProactive !== true) {
+            consumeUploadRate(controller, T_TELEGRAM, 1);
+        }
         const sent = await new TelegramRequest(controller.appContext).sendAudio(
             getTelegramChatId(controller),
             result,
@@ -98,12 +107,17 @@ export async function soundProcessing(
                 token as string,
                 controller.appContext,
                 speechText,
-                (fileName) =>
-                    new TelegramRequest(controller.appContext).sendVoice(
+                (fileName) => {
+                    // sendVoice — отдельный вызов Bot API в рамках одного ответа.
+                    if (controller.platformOptions.isProactive !== true) {
+                        consumeUploadRate(controller, T_TELEGRAM, 1);
+                    }
+                    return new TelegramRequest(controller.appContext).sendVoice(
                         getTelegramChatId(controller),
                         fileName,
                         getMessageAddressParams(controller),
-                    ),
+                    );
+                },
             );
             rememberSentMessage(controller, sent);
             if (!sent) {

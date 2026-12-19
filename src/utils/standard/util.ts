@@ -37,7 +37,10 @@ export function safeStringify(
     space?: string,
 ): string {
     try {
-        return JSON.stringify(data, replacer ?? undefined, space);
+        const result = JSON.stringify(data, replacer ?? undefined, space);
+        // JSON.stringify(undefined/function/symbol) возвращает undefined,
+        // а контракт обещает строку: без замены значение терялось в склейках логов.
+        return result === undefined ? String(data) : result;
     } catch {
         return String(data);
     }
@@ -272,26 +275,38 @@ export interface FileOperationResult<T> {
 }
 
 /**
- * Быстрая проверка, похож ли текст на имя файла
- * @param str Проверяемая строка
+ * Грубая проверка, что строка вообще может быть путём к файлу: отсекает
+ * длинные токены без разделителей и управляющие символы до обращения к ФС.
+ * @param file Проверяемая строка
+ * @returns true, если путь может существовать
  */
-function looksLikeFilePath(str: string): boolean {
-    const i = str.lastIndexOf('.');
-    return (
-        i > 0 && // есть точка, и не в начале
-        i < str.length - 1 && // не в конце
-        str.length - i <= 6 && // расширение ≤5 символов (".js", ".json" и т.п.)
-        /^\w+$/.test(str.slice(i + 1)) // расширение — только словесные символы
-    );
+function isPlausibleFilePath(file: string): boolean {
+    if (!file) {
+        return false;
+    }
+    const maxLength = file.startsWith('\\\\?\\') ? 32767 : 4096;
+    if (file.length > maxLength) {
+        return false;
+    }
+    // Компонент пути без разделителей не длиннее 255 символов на распространённых ФС.
+    if (file.length > 255 && !/[\\/]/.test(file)) {
+        return false;
+    }
+    for (let i = 0; i < file.length; i++) {
+        const code = file.charCodeAt(i);
+        if (code < 32 || code === 127) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /**
- * Синхронно проверяет существование файла
+ * Синхронно проверяет существование файла.
  *
- * Путь должен выглядеть как файл: точка не в начале/конце, расширение
- * до 5 символов из словесных символов. Путь без расширения (или похожий
- * на директорию) вернёт false без обращения к файловой системе.
- * Проверяет сам путь, поэтому для символической ссылки возвращает false.
+ * Проверяет любой путь (в том числе без расширения и с не-ASCII именем);
+ * каталоги и несуществующие пути дают false. Символическая ссылка на файл
+ * считается файлом — так же, как у асинхронной {@link isFile}.
  *
  * @param {string} file - Путь к проверяемому файлу
  * @returns {boolean} true, если файл существует и это файл, иначе false
@@ -299,16 +314,16 @@ function looksLikeFilePath(str: string): boolean {
  * @example
  * ```ts
  * isFileSync('path/to/file.txt'); // -> true
- * isFileSync('path/to/directory'); // -> false (не похоже на файл)
+ * isFileSync('path/to/directory'); // -> false
  * isFileSync('nonexistent.txt'); // -> false
  * ```
  */
 export function isFileSync(file: string): boolean {
-    if (!looksLikeFilePath(file)) {
+    if (!isPlausibleFilePath(file)) {
         return false;
     }
     try {
-        return fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() ?? false;
+        return fs.statSync(file, { throwIfNoEntry: false })?.isFile() ?? false;
     } catch {
         return false;
     }
@@ -333,7 +348,7 @@ export function isFileSync(file: string): boolean {
  */
 export function getFileInfoSync(fileName: string): FileOperationResult<fs.Stats> {
     try {
-        const stats = fs.lstatSync(fileName);
+        const stats = fs.statSync(fileName);
         return { success: true, data: stats };
     } catch (error) {
         return {
@@ -584,11 +599,11 @@ export async function getFileInfo(fileName: string): Promise<FileOperationResult
 }
 
 /**
- * Асинхронно проверяет существование файла
+ * Асинхронно проверяет существование файла.
  *
- * Путь должен выглядеть как файл: точка не в начале/конце, расширение
- * до 5 символов из словесных символов. Путь без расширения (или похожий
- * на директорию) вернёт false без обращения к файловой системе.
+ * Проверяет любой путь (в том числе без расширения и с не-ASCII именем);
+ * каталоги и несуществующие пути дают false. Символическая ссылка на файл
+ * считается файлом.
  *
  * @param {string} file - Путь к проверяемому файлу
  * @returns {Promise<boolean>} true, если файл существует и это файл, иначе false
@@ -596,18 +611,16 @@ export async function getFileInfo(fileName: string): Promise<FileOperationResult
  * @example
  * ```ts
  * await isFile('path/to/file.txt'); // -> true
- * await isFile('path/to/directory'); // -> false (не похоже на файл)
+ * await isFile('path/to/directory'); // -> false
  * await isFile('nonexistent.txt'); // -> false
  * ```
  */
 export async function isFile(file: string): Promise<boolean> {
-    // Строка должна выглядеть как путь к файлу: точка не в начале/конце,
-    // расширение до 5 символов из словесных символов (looksLikeFilePath)
-    if (looksLikeFilePath(file)) {
-        const fileInfo = await getFileInfo(file);
-        return !!(fileInfo.success && fileInfo.data?.isFile());
+    if (!isPlausibleFilePath(file)) {
+        return false;
     }
-    return false;
+    const fileInfo = await getFileInfo(file);
+    return Boolean(fileInfo.success && fileInfo.data?.isFile());
 }
 
 /**

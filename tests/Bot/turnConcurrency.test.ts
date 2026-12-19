@@ -146,6 +146,39 @@ describe('turnConcurrency: режимы очереди разговоров', ()
         await bot.close();
     });
 
+    it('время синхронного разбора вычитается из срока ответа до ожидания очереди', async () => {
+        jest.useFakeTimers();
+        const { bot, executions, release } = makeBot('wait', { maxWait: 1000 });
+        const adapter = bot.getAppContext().platforms.telegram as TelegramAdapter;
+        const parse = adapter.setQueryData.bind(adapter);
+        const duration = jest.spyOn(adapter, 'getResponseTimeout').mockReturnValue(200);
+        const parseSpy = jest
+            .spyOn(adapter, 'setQueryData')
+            .mockImplementation((query, controller) => {
+                const result = parse(query, controller);
+                if (query.update_id === 2) {
+                    // Сдвигаем время внутри синхронного разбора, не запуская таймеры.
+                    jest.setSystemTime(Date.now() + 200);
+                }
+                return result;
+            });
+        const pending = [bot.run('telegram', groupUpdate(-1001, 42, 1))];
+        try {
+            await jest.advanceTimersByTimeAsync(0);
+            expect(executions).toHaveLength(1);
+            pending.push(bot.run('telegram', groupUpdate(-1001, 42, 2)));
+            await jest.advanceTimersByTimeAsync(1);
+            expect(executions).toHaveLength(2);
+        } finally {
+            release();
+            await Promise.allSettled(pending);
+            await bot.close();
+            parseSpy.mockRestore();
+            duration.mockRestore();
+            jest.useRealTimers();
+        }
+    });
+
     it('serial: строгая очередь — второй запрос выполняется после первого', async () => {
         const { bot, executions, release } = makeBot('serial');
         const run1 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 1)));

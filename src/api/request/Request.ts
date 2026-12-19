@@ -364,7 +364,7 @@ export class Request {
                         url: redactUrl(
                             this.#redactToken(this.url, this.#telegramTokenInUrl(this.url)),
                         ),
-                        method: this.customRequest || 'POST',
+                        method: typeof options.method === 'string' ? options.method : 'GET',
                         status: response.status || 0,
                     });
                 }
@@ -594,12 +594,18 @@ export class Request {
      */
     async #readSuccessResponse(response: Response): Promise<unknown> {
         if (this.isConvertJson) {
+            // 204/205 не несут тела: иначе JSON.parse('') роняет успешный ответ.
+            if (response.status === 204 || response.status === 205) {
+                return null;
+            }
             // Потоковый Response читается с байтовым пределом; duck-typed клиент
             // без body (fetch-заглушки) остаётся на response.json().
             const stream = response.body;
-            return stream && typeof stream.getReader === 'function'
-                ? JSON.parse(await this.#readResponseText(response, MAX_RESPONSE_TEXT_BYTES))
-                : await response.json();
+            if (stream && typeof stream.getReader === 'function') {
+                const text = await this.#readResponseText(response, MAX_RESPONSE_TEXT_BYTES);
+                return text.trim() === '' ? null : JSON.parse(text);
+            }
+            return await response.json();
         }
         if (this.isBinaryResponse) {
             return response.arrayBuffer();
@@ -759,26 +765,8 @@ export class Request {
 
         let post: BodyInit | null = null;
         if (this.attach) {
-            if (this.isAttachContent) {
-                post = this.#buildAttachContentFormData();
-            } else if (await isFile(this.attach)) {
-                const formData = await this.getAttachFile(this.attach, this.attachName);
-                if (!formData) {
-                    this.#error = `Не удалось прочитать файл: ${this.attach}`;
-                    return;
-                }
-                // Добавляем дополнительные поля из this.post в FormData
-                if (this.post && typeof this.post === 'object') {
-                    for (const [key, value] of Object.entries(this.post)) {
-                        formData.append(
-                            key,
-                            typeof value === 'object' ? JSON.stringify(value) : String(value),
-                        );
-                    }
-                }
-                post = formData;
-            } else {
-                this.#error = `Не удалось найти файл: ${this.attach}`;
+            post = await this.#resolveAttachPost();
+            if (!post) {
                 return;
             }
         } else if (this.post || this.postInString) {
@@ -805,6 +793,35 @@ export class Request {
         }
 
         return options;
+    }
+
+    /**
+     * Собирает тело multipart для `attach`: содержимое, локальный файл или File.
+     * @returns Тело FormData либо `null`, если файл не найден/не прочитан (причина в `#error`)
+     */
+    async #resolveAttachPost(): Promise<BodyInit | null> {
+        if (this.isAttachContent) {
+            return this.#buildAttachContentFormData();
+        }
+        if (!(await isFile(this.attach as string))) {
+            this.#error = `Не удалось найти файл: ${this.attach}`;
+            return null;
+        }
+        const formData = await this.getAttachFile(this.attach as string, this.attachName);
+        if (!formData) {
+            this.#error = `Не удалось прочитать файл: ${this.attach}`;
+            return null;
+        }
+        // Добавляем дополнительные поля из this.post в FormData
+        if (this.post && typeof this.post === 'object') {
+            for (const [key, value] of Object.entries(this.post)) {
+                formData.append(
+                    key,
+                    typeof value === 'object' ? JSON.stringify(value) : String(value),
+                );
+            }
+        }
+        return formData;
     }
 
     /**

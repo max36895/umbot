@@ -160,7 +160,9 @@ export function loadEnvFile(envPath: string): IEnvConfigStatus {
         const envVars: IEnvConfig = {};
 
         envContent.split('\n').forEach((line) => {
-            const trimmedLine = line.trim();
+            // `export NAME=value` — штатный формат .env (shell/CLI): префикс
+            // снимается, и токен читается ботом так же, как командой webhook/doctor.
+            const trimmedLine = line.trim().replace(/^export\s+/, '');
             if (trimmedLine && !trimmedLine.startsWith('#')) {
                 const [key, ...valueParts] = trimmedLine.split('=');
                 let value = valueParts.join('=').trim();

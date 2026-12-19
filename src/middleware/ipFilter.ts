@@ -54,38 +54,43 @@ export interface IIpFilterOptions {
     rejectWithoutIp?: boolean;
 }
 
-/**
- * Разобранный IP-адрес: версия и числовое представление (для IPv6 — BigInt).
- */
-interface IParsedIp {
-    version: 4 | 6;
-    value: bigint;
-}
-
 const IPV4_MAX_VALUE = 0xffffffffn;
 const IPV4_MAPPED_PREFIX = '::ffff:';
+const ASCII_DOT = 46;
+const ASCII_ZERO = 48;
+const ASCII_NINE = 57;
 
 /**
- * Разбирает dotted-quad IPv4 в число. Возвращает null для некорректных строк.
+ * Читает четыре десятичных октета IPv4 без промежуточных строк.
  */
-function parseIpv4(ip: string): bigint | null {
-    const parts = ip.trim().split('.');
-    if (parts.length !== 4) {
-        return null;
-    }
-    let value = 0n;
-    for (const part of parts) {
-        // Строгая проверка: parseInt принимал "1e2" и "0x1A" как валидные октеты
-        if (!/^\d{1,3}$/.test(part)) {
+function parseIpv4(ip: string): number | null {
+    const address = ip.trim();
+    let value = 0;
+    let octet = 0;
+    let digits = 0;
+    let separators = 0;
+    for (let i = 0; i < address.length; i++) {
+        const code = address.charCodeAt(i);
+        if (code === ASCII_DOT) {
+            if (digits === 0 || separators === 3) {
+                return null;
+            }
+            separators++;
+            value = (value << 8) | octet;
+            octet = 0;
+            digits = 0;
+            continue;
+        }
+        if (code < ASCII_ZERO || code > ASCII_NINE || digits === 3) {
             return null;
         }
-        const n = Number(part);
-        if (n > 255) {
+        octet = octet * 10 + code - ASCII_ZERO;
+        if (octet > 255) {
             return null;
         }
-        value = (value << 8n) | BigInt(n);
+        digits++;
     }
-    return value;
+    return digits > 0 && separators === 3 ? ((value << 8) | octet) >>> 0 : null;
 }
 
 /**
@@ -121,7 +126,7 @@ function parseIpv6(ip: string): bigint | null {
                 if (v4 === null) {
                     return null;
                 }
-                values.push(v4 >> 16n, v4 & 0xffffn);
+                values.push(BigInt(v4 >>> 16), BigInt(v4 & 0xffff));
                 continue;
             }
             if (!/^[0-9a-fA-F]{1,4}$/.test(group)) {
@@ -153,96 +158,97 @@ function parseIpv6(ip: string): bigint | null {
 }
 
 /**
- * Разбирает IP-адрес любой версии.
- * IPv4-mapped адреса приводятся к IPv4. Остальные IPv6-адреса сохраняют
- * исходную версию, чтобы при разборе CIDR использовать 128-битную маску.
+ * Возвращает IPv4 (включая IPv4-mapped) как number, IPv6 — как bigint.
  */
-function parseIp(ip: string): IParsedIp | null {
-    if (ip.includes(':')) {
-        // Dual-stack сокет обычно отдаёт IPv4 в этой форме. Полный разбор IPv6
-        // нужен для hex-формы, скобок и зоны интерфейса.
-        if (ip.startsWith(IPV4_MAPPED_PREFIX) && ip.includes('.', IPV4_MAPPED_PREFIX.length)) {
-            const ipv4 = parseIpv4(ip.slice(IPV4_MAPPED_PREFIX.length));
-            if (ipv4 !== null) {
-                return { version: 4, value: ipv4 };
-            }
-        }
-        const value = parseIpv6(ip);
-        if (value === null) {
-            return null;
-        }
-        if (value >> 32n === 0xffffn) {
-            return { version: 4, value: value & IPV4_MAX_VALUE };
-        }
-        return { version: 6, value };
+function parseIp(ip: string): number | bigint | null {
+    if (!ip.includes(':')) {
+        return parseIpv4(ip);
     }
-    const value = parseIpv4(ip);
-    return value === null ? null : { version: 4, value };
+    // У dual-stack сокета обычно dotted-quad. Скобки, зону и hex-форму разбирает IPv6.
+    if (ip.startsWith(IPV4_MAPPED_PREFIX) && ip.includes('.', IPV4_MAPPED_PREFIX.length)) {
+        const ipv4 = parseIpv4(ip.slice(IPV4_MAPPED_PREFIX.length));
+        if (ipv4 !== null) {
+            return ipv4;
+        }
+    }
+    const ipv6 = parseIpv6(ip);
+    return ipv6 !== null && ipv6 >> 32n === 0xffffn ? Number(ipv6 & IPV4_MAX_VALUE) : ipv6;
 }
 
 /**
- * Разбирает CIDR-нотацию для IPv4 ("192.168.0.0/24") и IPv6 ("2001:db8::/32").
+ * Разбирает длину префикса CIDR. У отдельного адреса учитываются все биты.
  */
-function parseCidr(cidr: string): { version: 4 | 6; value: bigint; prefix: number } | null {
-    const [ipStr, prefixStr] = cidr.split('/');
-    if (!ipStr) {
+function parsePrefix(prefixText: string | undefined, width: number): number | null {
+    if (prefixText === undefined) {
+        return width;
+    }
+    if (!/^\d{1,3}$/.test(prefixText.trim())) {
         return null;
     }
-    const parsed = parseIp(ipStr.trim());
-    if (!parsed) {
-        return null;
-    }
-    const maxPrefix = parsed.version === 4 ? 32 : 128;
-    let prefix = maxPrefix;
-    if (prefixStr !== undefined) {
-        if (!/^\d{1,3}$/.test(prefixStr.trim())) {
-            return null;
-        }
-        prefix = Number(prefixStr);
-        if (prefix > maxPrefix) {
-            return null;
-        }
-    }
-    const mask = prefix === 0 ? 0n : ((1n << BigInt(prefix)) - 1n) << BigInt(maxPrefix - prefix);
-    return { version: parsed.version, value: parsed.value & mask, prefix };
+    const prefix = Number(prefixText);
+    return prefix <= width ? prefix : null;
 }
 
-/**
- * Правило фильтра, разобранное один раз при создании middleware: маска
- * предвычислена, чтобы на каждый запрос не пересобирать CIDR-правила
- * (парсинг BigInt-маски на запрос стоил больше самого запроса).
- */
-interface IParsedRule {
-    version: 4 | 6;
-    value: bigint;
-    mask: bigint;
+interface IIpRule<T extends number | bigint> {
+    value: T;
+    mask: T;
+}
+
+interface IParsedRules {
+    ipv4: IIpRule<number>[];
+    ipv6: IIpRule<bigint>[];
+}
+
+function matchesIpv4(ip: number, rules: readonly IIpRule<number>[]): boolean {
+    for (const rule of rules) {
+        if ((ip & rule.mask) === rule.value) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /** IPv4-compatible клиент проверяется по обеим версиям правил. */
-function ipInRules(ip: IParsedIp, rules: IParsedRule[]): boolean {
+function ipInRules(address: string, rules: IParsedRules): boolean {
+    const ip = parseIp(address);
+    if (ip === null) {
+        return false;
+    }
+    if (typeof ip === 'number') {
+        return matchesIpv4(ip, rules.ipv4);
+    }
+    for (const rule of rules.ipv6) {
+        if ((ip & rule.mask) === rule.value) {
+            return true;
+        }
+    }
     // :: и ::1 остаются IPv6 при любой записи адреса.
-    const compatible = ip.version === 6 && ip.value > 1n && ip.value <= IPV4_MAX_VALUE;
-    return rules.some(
-        (rule) =>
-            (rule.version === ip.version || (compatible && rule.version === 4)) &&
-            (ip.value & rule.mask) === rule.value,
-    );
+    return ip > 1n && ip <= IPV4_MAX_VALUE && matchesIpv4(Number(ip), rules.ipv4);
 }
 
 /** Компилирует CIDR один раз при создании фильтра, без разбора правил на запросе. */
-function parseIpRules(list: string[]): IParsedRule[] {
-    const rules: IParsedRule[] = [];
+function parseIpRules(list: string[]): IParsedRules {
+    const rules: IParsedRules = { ipv4: [], ipv6: [] };
     for (const cidr of list) {
-        const parsed = parseCidr(cidr);
-        if (!parsed) {
+        const [ipText, prefixText] = cidr.split('/');
+        const ip = parseIp(ipText?.trim() ?? '');
+        if (ip === null) {
             continue;
         }
-        const maxPrefix = parsed.version === 4 ? 32 : 128;
-        const mask =
-            parsed.prefix === 0
-                ? 0n
-                : ((1n << BigInt(parsed.prefix)) - 1n) << BigInt(maxPrefix - parsed.prefix);
-        rules.push({ version: parsed.version, value: parsed.value & mask, mask });
+        if (typeof ip === 'number') {
+            const prefix = parsePrefix(prefixText, 32);
+            if (prefix !== null) {
+                // Сдвиг JS на 32 бита равен сдвигу на ноль, маску /0 задаём отдельно.
+                const mask = prefix === 0 ? 0 : -1 << (32 - prefix);
+                rules.ipv4.push({ value: ip & mask, mask });
+            }
+        } else {
+            const prefix = parsePrefix(prefixText, 128);
+            if (prefix !== null) {
+                const mask = ((1n << BigInt(prefix)) - 1n) << BigInt(128 - prefix);
+                rules.ipv6.push({ value: ip & mask, mask });
+            }
+        }
     }
     return rules;
 }
@@ -299,6 +305,10 @@ export function ipFilter(
     const whitelistConfigured = options.whitelist !== undefined && options.whitelist !== null;
     const whitelistRules = whitelistConfigured ? parseIpRules(options.whitelist ?? []) : null;
     const blacklistRules = blacklist ? parseIpRules(blacklist) : null;
+    const activeBlacklist =
+        blacklistRules && (blacklistRules.ipv4.length || blacklistRules.ipv6.length)
+            ? blacklistRules
+            : null;
 
     return async (ctx: BotController, next: MiddlewareNext): Promise<void> => {
         // IP клиента заполняется фреймворком в webhookHandle из сокета HTTP-запроса.
@@ -331,7 +341,7 @@ export function ipFilter(
         if (whitelistRules) {
             // Все записи whitelist невалидны: молча пропустить значило бы открыть
             // доступ каждому IP из-за опечатки в конфиге — блокируем всех.
-            if (!whitelistRules.length) {
+            if (!whitelistRules.ipv4.length && !whitelistRules.ipv6.length) {
                 if (!warnedEmptyWhitelist) {
                     warnedEmptyWhitelist = true;
                     ctx.appContext.logWarn(
@@ -341,9 +351,7 @@ export function ipFilter(
                 ctx.text = deniedText;
                 return;
             }
-            const ipParsed = parseIp(remoteIp);
-            const matched = ipParsed !== null && ipInRules(ipParsed, whitelistRules);
-            if (!matched) {
+            if (!ipInRules(remoteIp, whitelistRules)) {
                 ctx.appContext.logWarn(`ipFilter: блокирован запрос с небелого IP=${remoteIp}`);
                 ctx.text = deniedText;
                 return;
@@ -353,13 +361,10 @@ export function ipFilter(
         }
 
         // Если задан blacklist — должен НЕ быть match
-        if (blacklistRules && blacklistRules.length) {
-            const ipParsed = parseIp(remoteIp);
-            if (ipParsed !== null && ipInRules(ipParsed, blacklistRules)) {
-                ctx.appContext.logWarn(`ipFilter: блокирован запрос с чёрного IP=${remoteIp}`);
-                ctx.text = deniedText;
-                return;
-            }
+        if (activeBlacklist && ipInRules(remoteIp, activeBlacklist)) {
+            ctx.appContext.logWarn(`ipFilter: блокирован запрос с чёрного IP=${remoteIp}`);
+            ctx.text = deniedText;
+            return;
         }
 
         await next();

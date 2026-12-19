@@ -5,6 +5,9 @@
  */
 import { Bot, BotController, TSlots } from '../../src';
 import { VkAdapter } from '../../src/plugins';
+import { LiteralIndex } from '../../src/core/utils/LiteralIndex';
+import { anchoredLiteralPrefix } from '../../src/core/utils/RegexPrefilter';
+import { __$usedRe2 } from '../../src/utils/standard/RegExp';
 
 class NoopController extends BotController {
     action(): void {
@@ -84,6 +87,135 @@ function addFiller(h: IHarness, count: number, prefix = 'filler'): void {
 const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 80));
 
 describe('План поиска команд', () => {
+    it.each([
+        ['^order_[0-9]+$', '', 'order_'],
+        ['^order?[0-9]+$', '', 'orde'],
+        ['^ord*[0-9]+$', '', null],
+        ['^order|refund', '', null],
+        ['^order_', 'i', null],
+        ['^order_', 'm', null],
+        ['order_', '', null],
+        ['^order_(?<number>[0-9]+)', 'u', 'order_'],
+    ])('выделяет только обязательное начало слота %s с флагами %s', (source, flags, expected) => {
+        expect(anchoredLiteralPrefix(source, flags)).toBe(expected);
+    });
+
+    it('в режиме auto проверяет один слот по префиксу и сохраняет победителя и именованные группы', async () => {
+        const automatic = createHarness('auto');
+        const explicit = createHarness('group');
+        const resolved: string[][] = [[], []];
+        try {
+            for (const [index, h] of [automatic, explicit].entries()) {
+                for (let i = 0; i < 300; i++) {
+                    h.add('preset' + i, [new RegExp('^preset' + i + '_[0-9]+$')]);
+                }
+                h.add('literal-priority', ['priority']);
+                h.bot.addCommand('order', [/^order_(?<quantity>[0-9]+)_priority$/], (_, ctx) => {
+                    resolved[index]?.push(ctx.match?.groups?.quantity ?? '');
+                    ctx.skipAutoReply = true;
+                });
+                h.bot.addCommand('quantity', [/^quantity_(?<amount>[0-9]+)$/], (_, ctx) => {
+                    resolved[index]?.push(ctx.match?.groups?.amount ?? '');
+                    ctx.skipAutoReply = true;
+                });
+            }
+            await settle();
+            const prefixes = automatic.bot.getAppContext().command.getSearchPlan().groupPrefixes;
+            expect(prefixes?.size ?? 0).toBe(__$usedRe2 ? 0 : 1);
+            expect(explicit.bot.getAppContext().command.getSearchPlan().groupPrefixes).toBeNull();
+            for (const text of ['quantity_12', 'order_2_priority', 'x quantity_5', 'quantity_no']) {
+                expect(await automatic.ask(text)).toBe(await explicit.ask(text));
+            }
+            expect(resolved).toEqual([['12'], ['12']]);
+
+            automatic.bot.removeCommand('quantity');
+            await settle();
+            expect(await automatic.ask('quantity_12')).toBe('*');
+        } finally {
+            await Promise.all([automatic.bot.close(), explicit.bot.close()]);
+        }
+    });
+
+    it('в режиме auto оставляет общий поиск для слота с переопределённым test', async () => {
+        const h = createHarness();
+        try {
+            for (let i = 0; i < 300; i++) {
+                h.add('preset' + i, [new RegExp('^preset' + i + '_[0-9]+$')]);
+            }
+            const slot = /^order_[0-9]+$/;
+            slot.test = slot.test.bind(slot);
+            h.add('first', [slot]);
+            h.add('second', [/^quantity_[0-9]+$/]);
+            await settle();
+            const plan = h.bot.getAppContext().command.getSearchPlan();
+            expect(plan.groups.some(Boolean)).toBe(true);
+            expect(plan.groupPrefixes).toBeNull();
+            expect(await h.ask('order_4')).toBe('first');
+        } finally {
+            await h.bot.close();
+        }
+    });
+
+    it('в режиме auto оставляет общий поиск для участников с одинаковым префиксом', async () => {
+        const h = createHarness();
+        try {
+            for (let i = 0; i < 300; i++) {
+                h.add('preset' + i, [new RegExp('^preset' + i + '_[0-9]+$')]);
+            }
+            h.add('first', [/^order_[a-z]+$/]);
+            h.add('second', [/^order_[0-9]+$/]);
+            await settle();
+            const plan = h.bot.getAppContext().command.getSearchPlan();
+            expect(plan.groups.some(Boolean)).toBe(true);
+            expect(plan.groupPrefixes).toBeNull();
+            expect(await h.ask('order_7')).toBe('second');
+            expect(await h.ask('order_ru')).toBe('first');
+            expect(await h.ask('order_!')).toBe('*');
+        } finally {
+            await h.bot.close();
+        }
+    });
+
+    it.each([
+        [
+            ['кот', 3],
+            ['код', 7],
+        ],
+        [
+            ['', 9],
+            ['кот', 3],
+            ['котик', 1],
+        ],
+        [
+            ['🌍', 4],
+            ['🌎', 2],
+        ],
+        [
+            ['лес', 0],
+            ['кот', 3],
+        ],
+    ] satisfies [string, number][][])(
+        'индекс подстрок сохраняет приоритет для короткого, редкого и плотного входа (%j)',
+        (...patterns: [string, number][]) => {
+            const index = new LiteralIndex(patterns);
+            for (const text of [
+                '',
+                'мимо',
+                'кот и код',
+                'котик и лес',
+                'ц'.repeat(150) + 'код и кот',
+                'к'.repeat(200) + 'котик',
+                'к'.repeat(200),
+                '🌍'.repeat(100) + '🌎',
+            ]) {
+                const positions = patterns
+                    .filter(([slot]) => text.includes(slot))
+                    .map(([, position]) => position);
+                expect(index.firstMatch(text)).toBe(positions.length ? Math.min(...positions) : -1);
+            }
+        },
+    );
+
     it('индекс подстрок: побеждает команда, зарегистрированная раньше, а не стоящая раньше в тексте', async () => {
         const h = createHarness();
         h.add('order', ['заказ']);

@@ -208,7 +208,9 @@ export class YandexImageRequest extends YandexRequest {
                         );
                         success = false;
                     }
-                    await new Promise((resolve) => setTimeout(resolve, 200).unref());
+                    // Пауза ожидается внутри deleteImages: без unref, иначе
+                    // скрипт завершится после первого удаления.
+                    await new Promise((resolve) => setTimeout(resolve, 200));
                 }
                 return success;
             } else {

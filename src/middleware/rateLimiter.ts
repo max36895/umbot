@@ -58,6 +58,10 @@ interface PlatformState {
     prev: PlatformState | null;
     /** Запись, активная позже */
     next: PlatformState | null;
+    /** Таймер ожидания окна очереди; ref'd, пока в очереди есть задачи */
+    waitTimer: ReturnType<typeof setTimeout> | null;
+    /** Разрешает ожидание таймера при вытеснении или уничтожении записи */
+    waitResolve: (() => void) | null;
 }
 
 /**
@@ -152,6 +156,40 @@ const limiterInstances = new Set<IRateLimiterInstance>();
 const EVICTION_ERROR = 'rateLimiter: eviction due to overflow';
 
 /**
+ * Пауза перед следующим окном лимита. Таймер остаётся ref'd: пока в очереди
+ * есть задачи, процесс не должен завершиться, не выполнив ожидающие запросы.
+ * @param st Запись пользователя
+ * @param ms Время ожидания, мс
+ * @returns Промис завершения паузы
+ */
+function waitQueue(st: PlatformState, ms: number): Promise<void> {
+    return new Promise((resolve) => {
+        const done = (): void => {
+            st.waitTimer = null;
+            st.waitResolve = null;
+            resolve();
+        };
+        st.waitResolve = done;
+        st.waitTimer = setTimeout(done, ms);
+    });
+}
+
+/**
+ * Снимает ожидание активной очереди при вытеснении или уничтожении записи,
+ * чтобы мёртвая запись не удерживала процесс ref-таймером.
+ * @param st Запись пользователя
+ */
+function cancelQueueWait(st: PlatformState): void {
+    if (st.waitTimer !== null) {
+        clearTimeout(st.waitTimer);
+        st.waitTimer = null;
+    }
+    const resolve = st.waitResolve;
+    st.waitResolve = null;
+    resolve?.();
+}
+
+/**
  * Отклоняет элементы очереди начиная с индекса `from`. Ошибка пользовательского
  * обработчика `reject` не должна ломать цикл отклонения остальных задач.
  * @param items Массив или очередь задач
@@ -220,7 +258,7 @@ async function processBatch(
             touch(store, st);
             if (st.queue.length > 0) {
                 // -1 для подстраховки
-                await new Promise((r) => setTimeout(r, Math.ceil(1000 / limit) - 1).unref());
+                await waitQueue(st, Math.ceil(1000 / limit) - 1);
             }
         }
     } finally {
@@ -254,7 +292,7 @@ async function processQueue(
             const timePassed = now - st.lastReset;
             // Если текущая секунда ещё не закончилась, ждём её окончания
             if (timePassed < 1000) {
-                await new Promise((r) => setTimeout(r, 1000 - timePassed).unref());
+                await waitQueue(st, 1000 - timePassed);
             }
             if (st.dead) {
                 return;
@@ -356,6 +394,7 @@ function evictEntry(store: IStateStore, old: PlatformState): void {
     const queue = old.queue;
     old.queue = [];
     rejectItems(queue, 0, new Error(EVICTION_ERROR));
+    cancelQueueWait(old);
     removeState(store, old);
 }
 
@@ -397,6 +436,8 @@ function getOrCreateState(store: IStateStore, platform: string, key: string): Pl
             key,
             prev: null,
             next: null,
+            waitTimer: null,
+            waitResolve: null,
         };
         map.set(key, st);
         store.size++;
@@ -438,7 +479,8 @@ function getOrCreateState(store: IStateStore, platform: string, key: string): Pl
  *   (у Алисы — около 4,5 секунды, внутренний порог `MAX_TIME_REQUEST` — 3,9 с), поэтому включайте middleware осознанно:
  *   при срабатывании лимита платформа может не дождаться ответа.
  * - Функцию необходимо **вызвать** при подключении: `bot.use(rateLimiter())`.
- * - Все внутренние таймеры используют `unref()`, поэтому не блокируют завершение процесса.
+ * - Таймеры ожидания очереди удерживают процесс, пока есть невыполненные запросы; служебный
+ *   таймер очистки использует `unref()` и не блокирует выход процесса в простое.
  *
  * @param maxQueueSize - Максимальное количество ожидающих запросов в очереди для одного ключа (по умолчанию 100).
  *                       При превышении очередь перестаёт принимать новые запросы и выбрасывается исключение.
@@ -564,12 +606,15 @@ function rejectDestroyed(state: PlatformState): void {
     const queue = state.queue;
     state.queue = [];
     rejectItems(queue, 0, new Error('Rate limiter destroyed'));
+    cancelQueueWait(state);
 }
 
 /**
- * Очищает все ресурсы всех созданных инстансов rateLimiter: интервалы очистки и карты состояний.
- * Нужен для hot-reload и тестов: останавливает интервалы очистки и отклоняет ожидающие промисы.
- * При обычном завершении процесса вызывать не обязательно — таймеры используют unref().
+ * Очищает все ресурсы всех созданных инстансов rateLimiter: интервалы очистки,
+ * таймеры ожидания очереди и карты состояний.
+ * Нужен для hot-reload и тестов: останавливает таймеры и отклоняет ожидающие промисы.
+ * При обычном завершении процесса вызывать не обязательно: таймер ожидания живёт
+ * только пока в очереди есть запросы, а интервал очистки использует unref().
  *
  * @example
  * ```ts

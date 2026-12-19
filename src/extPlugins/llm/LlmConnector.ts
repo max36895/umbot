@@ -658,46 +658,61 @@ class LlmConnector implements ILlmConnector {
     }
 
     /**
-     * Токены ответа: из `usage` провайдера или приблизительной оценкой.
-     * @param response Ответ модели
-     * @returns Число токенов
+     * Оценка токенов входа: сообщения и описания инструментов.
+     * @param messages Сообщения запроса
+     * @param tools Описания инструментов
+     * @returns Приблизительное число токенов
      */
-    #tokensForResponse(response: ILlmResponse): number {
+    #estimateInput(messages: readonly ILlmMessage[], tools: readonly ILlmToolDefinition[]): number {
+        return estimateTokens({
+            messages,
+            ...(tools.length > 0 ? { tools } : {}),
+        });
+    }
+
+    /**
+     * Токены шага: из `usage` провайдера, а недостающие стороны — оценкой.
+     * @param response Ответ модели
+     * @param estimatedInput Оценка токенов входа запроса
+     * @returns Число токенов (вход + выход)
+     */
+    #tokensForResponse(response: ILlmResponse, estimatedInput: number): number {
         const usage = asRecord(response.usage);
         const input = usage?.inputTokens;
         const output = usage?.outputTokens;
-        const inputValid =
-            input === undefined ||
-            (typeof input === 'number' && Number.isFinite(input) && input >= 0);
-        const outputValid =
-            output === undefined ||
-            (typeof output === 'number' && Number.isFinite(output) && output >= 0);
-        if (inputValid && outputValid) {
-            const inputTokens = typeof input === 'number' ? Math.ceil(input) : 0;
-            const outputTokens = typeof output === 'number' ? Math.ceil(output) : 0;
-            if (inputTokens > 0 || outputTokens > 0) {
-                return inputTokens + outputTokens;
-            }
+        const inputTokens =
+            typeof input === 'number' && Number.isFinite(input) && input >= 0
+                ? Math.ceil(input)
+                : null;
+        const outputTokens =
+            typeof output === 'number' && Number.isFinite(output) && output >= 0
+                ? Math.ceil(output)
+                : null;
+        const estimateOutput = (): number =>
+            estimateTokens({
+                text: response.text,
+                ...(response.toolCalls ? { toolCalls: response.toolCalls } : {}),
+            });
+        if (
+            (inputTokens !== null && inputTokens > 0) ||
+            (outputTokens !== null && outputTokens > 0)
+        ) {
+            return (inputTokens ?? estimatedInput) + (outputTokens ?? estimateOutput());
         }
-        return estimateTokens({
-            text: response.text,
-            ...(response.toolCalls ? { toolCalls: response.toolCalls } : {}),
-        });
+        return estimatedInput + estimateOutput();
     }
 
     /**
      * Проверяет бюджет до вызова провайдера.
      * @param turnTokens Потрачено токенов за ход
      * @param conversationKey Ключ разговора
-     * @param messages Контекст запроса
-     * @param tools Описания инструментов
+     * @param estimatedInput Оценка токенов входа запроса
      * @throws LlmError kind `'budget'`, если лимит исчерпан или вход не помещается
      */
     #assertBudget(
         turnTokens: number,
         conversationKey: string | null,
-        messages: readonly ILlmMessage[],
-        tools: readonly ILlmToolDefinition[],
+        estimatedInput: number,
     ): void {
         const turnLimit = this.#options.maxTokensPerTurn;
         const conversationLimit = this.#options.maxTokensPerConversation;
@@ -705,10 +720,6 @@ class LlmConnector implements ILlmConnector {
         if (turnLimit === null && !trackConversation) {
             return;
         }
-        const estimatedInput = estimateTokens({
-            messages,
-            ...(tools.length > 0 ? { tools } : {}),
-        });
         if (turnLimit !== null) {
             if (turnTokens >= turnLimit) {
                 throw new LlmError('Превышен бюджет токенов на ход (maxTokensPerTurn).', {
@@ -783,7 +794,8 @@ class LlmConnector implements ILlmConnector {
                 timedOut = true;
                 controller.abort();
             }, timeoutMs);
-            timer.unref();
+            // Без unref(): таймер — единственная причина, по которой ожидается
+            // reply()/complete() в скрипте без других активных handles.
         }
         let onExternal: (() => void) | null = null;
         if (external) {
@@ -906,22 +918,17 @@ class LlmConnector implements ILlmConnector {
         // Признак точнее сравнения текста: false — текущего входящего в
         // истории нет (запись выключена/не удалась), поэтому повторный
         // одинаковый текст тоже добавляется. true — входящее уже в истории;
-        // ввод добавляется, если последнее user-сообщение не совпало с текущим
-        // (явный input или усечённая запись истории).
+        // ввод добавляется, если последнее сообщение контекста не совпало с текущим
+        // (явный input, усечённая запись истории или свой store без признака).
         if (history?.hasCurrentIncoming?.(controller) === false) {
             messages.push({ role: 'user', content: current });
             return;
         }
-        let lastUser: ILlmMessage | undefined;
-        for (let index = messages.length - 1; index >= 0; index -= 1) {
-            const message = messages[index];
-            if (message?.role === 'user') {
-                lastUser = message;
-                break;
-            }
-        }
-        // Признака нет (свой store) — прежняя эвристика по тексту.
-        if (lastUser?.content !== current) {
+        // Ввод уже в контексте, только если он — последнее сообщение: если после
+        // него идёт ответ ассистента, повторный ввод «да» — новый ход, и без
+        // добавления модель отвечает на старый диалог.
+        const lastMessage = messages[messages.length - 1];
+        if (lastMessage?.role !== 'user' || lastMessage.content !== current) {
             messages.push({ role: 'user', content: current });
         }
     }
@@ -1128,7 +1135,7 @@ class LlmConnector implements ILlmConnector {
                 cleanup();
                 resolve();
             }, ms);
-            timer.unref();
+            // Без unref(): пауза перед повтором ожидается внутри reply/complete.
             deadline.signal.addEventListener('abort', onAbort, { once: true });
             if (deadline.signal.aborted) {
                 onAbort();
@@ -1383,11 +1390,12 @@ class LlmConnector implements ILlmConnector {
         const trackTokens = this.#options.maxTokensPerTurn !== null || conversationKey !== null;
         for (let iteration = 0; iteration < this.#options.maxIterations; iteration += 1) {
             this.#throwIfAborted(deadline);
-            this.#assertBudget(turnTokens, conversationKey, messages, definitions);
+            const estimatedInput = trackTokens ? this.#estimateInput(messages, definitions) : 0;
+            this.#assertBudget(turnTokens, conversationKey, estimatedInput);
             const response = await this.#completeWithRetry(messages, definitions, deadline);
             const toolCalls = this.#validateResponse(response);
             if (trackTokens) {
-                const tokens = this.#tokensForResponse(response);
+                const tokens = this.#tokensForResponse(response, estimatedInput);
                 turnTokens += tokens;
                 if (conversationKey !== null) {
                     this.#addConversationTokens(conversationKey, tokens);
@@ -1395,6 +1403,8 @@ class LlmConnector implements ILlmConnector {
             }
             const finalText = this.#takeFinalAnswer(response, toolCalls);
             if (finalText !== null) {
+                // Финальный текст последнего вызова возвращается: превышение
+                // фактического usage на последнем шаге не отбирает ответ.
                 return finalText;
             }
             if (this.#options.tools.length === 0) {

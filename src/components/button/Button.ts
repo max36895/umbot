@@ -48,6 +48,24 @@ export interface IButtonType<TButtonPayload = TBtnPayload> {
     options: IButtonOptions;
 }
 
+/** Собирает стандартную UTM-разметку, кодируя пользовательские значения при необходимости. */
+function getUtmSuffix(options: IButtonOptions): string {
+    const source = options.utmSource || 'umbot';
+    const medium = options.utmMedium || 'cpc';
+    const campaign = options.utmCampaign || 'phone';
+    if (source === 'umbot' && medium === 'cpc' && campaign === 'phone') {
+        return 'utm_source=umbot&utm_medium=cpc&utm_campaign=phone';
+    }
+    return (
+        'utm_source=' +
+        encodeURIComponent(source) +
+        '&utm_medium=' +
+        encodeURIComponent(medium) +
+        '&utm_campaign=' +
+        encodeURIComponent(campaign)
+    );
+}
+
 function init<TButtonPayload = TBtnPayload>(
     appContext: AppContext,
     title: string | null,
@@ -74,7 +92,7 @@ function init<TButtonPayload = TBtnPayload>(
             if (appContext?.platformParams.utm_text === null) {
                 if (!baseUrl.includes('utm_source')) {
                     const separator = baseUrl.includes('?') ? '&' : '?';
-                    correctUrl = `${baseUrl}${separator}utm_source=${encodeURIComponent(options.utmSource || 'umbot')}&utm_medium=${encodeURIComponent(options.utmMedium || 'cpc')}&utm_campaign=${encodeURIComponent(options.utmCampaign || 'phone')}${fragment}`;
+                    correctUrl = baseUrl + separator + getUtmSuffix(options) + fragment;
                 }
             } else if (appContext?.platformParams.utm_text) {
                 if (!baseUrl.includes('utm_source')) {

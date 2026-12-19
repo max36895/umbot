@@ -2,9 +2,9 @@ import { Bot } from 'umbot';
 import { getAttachments, sendDocument, TelegramAdapter } from 'umbot/plugins';
 
 /**
- * Демонстрация вложений без сети: «Telegram API» подменён функцией
- * `appContext.httpClient`, поэтому getFile, скачивание и sendDocument
- * работают офлайн и детерминированно.
+ * Демонстрация вложений без сети: «Telegram API» подменён функциями
+ * `appContext.httpClient` и `appContext.attachmentHttpClient`, поэтому getFile,
+ * скачивание и sendDocument работают офлайн и детерминированно.
  *
  * Вход — настоящий update Telegram (документ); ответ — тот же файл,
  * отправленный обратно через sendDocument.
@@ -39,13 +39,20 @@ bot.getAppContext().httpClient = async (input, init) => {
             result: { file_path: 'documents/report.txt', file_size: fileBytes.length },
         });
     }
-    if (url.includes('/file/bot')) {
-        return new Response(fileBytes, { status: 200 });
-    }
     if (url.includes('/sendDocument')) {
         return json({ ok: true, result: { message_id: 99, document: { file_id: 'demo-doc' } } });
     }
     return json({ ok: true, result: {} });
+};
+
+// Скачивание вложений идёт отдельным транспортом, мимо httpClient.
+bot.getAppContext().attachmentHttpClient = async (input) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    console.log(`[mock-api] GET ${url.replace(/\/bot[^/]+/, '/bot***')}`);
+    if (url.includes('/file/bot')) {
+        return new Response(fileBytes, { status: 200 });
+    }
+    return new Response('', { status: 404 });
 };
 
 /**

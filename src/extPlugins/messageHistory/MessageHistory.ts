@@ -66,6 +66,10 @@ const EMPTY_PAGE: IHistoryPage = Object.freeze({
  * @returns Ключ разговора
  */
 function defaultConversationKey(controller: BotController): string {
+    const custom = controller.appContext?.appConfig?.conversationKey;
+    if (custom) {
+        return custom(controller);
+    }
     const userId = controller.userId;
     if (userId === null || userId === undefined || userId === '') {
         return '';
@@ -269,9 +273,18 @@ class MessageHistory implements IMessageHistory {
      * @throws BotUnsupportedError Без платформы/пользователя и ключа разговора
      */
     #scopeFromController(controller: BotController): IHistoryScope {
+        // Готовую область turn'а переиспользуем, только если контроллер не
+        // переиспользовали после clearStoreData: иначе userId/chatId сменились
+        // и старый scope указал бы на чужой разговор.
         const cached = this.#scopes.get(controller);
         const scope =
-            cached === undefined ? this.#resolveScope(controller, controller.appType) : cached;
+            cached &&
+            cached.platform === controller.appType &&
+            (cached.userId ?? null) === (controller.userId ?? null) &&
+            (cached.chatId ?? null) === (controller.chatId ?? null) &&
+            (cached.threadId ?? null) === (controller.threadId ?? null)
+                ? cached
+                : this.#resolveScope(controller, controller.appType);
         if (!scope) {
             throw new BotUnsupportedError(
                 'Не удалось определить область истории: нужен platform и conversationKey.',
@@ -572,10 +585,15 @@ class MessageHistory implements IMessageHistory {
      * @param action Действие записи
      * @returns Промис завершения действия (всегда выполняется)
      */
-    #schedule(scope: IHistoryScope, action: () => void | Promise<void>): Promise<void> {
+    #schedule(
+        scope: IHistoryScope,
+        action: () => void | Promise<void>,
+        throwOnError: boolean = false,
+    ): Promise<void> {
         if (this.#pending >= this.#options.maxPendingWrites) {
-            this.#logFailure('очередь записи переполнена, запись пропущена', undefined);
-            return Promise.resolve();
+            const message = 'очередь записи переполнена, запись пропущена';
+            this.#logFailure(message, undefined);
+            return throwOnError ? Promise.reject(new Error(message)) : Promise.resolve();
         }
         this.#pending++;
         let platform = this.#chains.get(scope.platform);
@@ -593,23 +611,34 @@ class MessageHistory implements IMessageHistory {
         };
         const state: { promise: Promise<void> | null } = { promise: null };
         const start = previous ? previous.then(run) : Promise.resolve().then(run);
-        const next = start
-            .catch((error: unknown) => {
+        let failure: { error: unknown } | null = null;
+        const handled = start.catch((error: unknown) => {
+            if (throwOnError) {
+                failure = { error };
+            } else {
                 this.#logFailure('не удалось записать историю', error);
-            })
-            .finally(() => {
-                this.#pending--;
-                const current = this.#chains.get(scope.platform);
-                if (current?.get(scope.conversationKey) === state.promise) {
-                    current.delete(scope.conversationKey);
-                    if (current.size === 0) {
-                        this.#chains.delete(scope.platform);
-                    }
+            }
+        });
+        const next = handled.finally(() => {
+            this.#pending--;
+            const current = this.#chains.get(scope.platform);
+            if (current?.get(scope.conversationKey) === state.promise) {
+                current.delete(scope.conversationKey);
+                if (current.size === 0) {
+                    this.#chains.delete(scope.platform);
                 }
-            });
+            }
+        });
         state.promise = next;
         platform.set(scope.conversationKey, next);
-        return next;
+        if (!throwOnError) {
+            return next;
+        }
+        return next.then(() => {
+            if (failure !== null) {
+                throw failure.error;
+            }
+        });
     }
 
     /**
@@ -632,9 +661,14 @@ class MessageHistory implements IMessageHistory {
     async #appendAndTrim(
         scope: IHistoryScope,
         messages: readonly IHistoryMessage[],
+        strict: boolean = false,
     ): Promise<boolean> {
         const store = this.#requireStore();
-        const appended = await this.#runStore('append', () => store.append(scope, messages));
+        const appended = await this.#runStore(
+            'append',
+            () => store.append(scope, messages),
+            strict,
+        );
         if (!appended) {
             return false;
         }
@@ -643,7 +677,7 @@ class MessageHistory implements IMessageHistory {
                 maxMessages: this.#options.maxMessages,
                 maxAgeMs: this.#options.maxAgeMs,
             };
-            await this.#runStore('trim', () => store.trim(scope, policy));
+            await this.#runStore('trim', () => store.trim(scope, policy), strict);
         }
         return true;
     }
@@ -698,16 +732,77 @@ class MessageHistory implements IMessageHistory {
      * @param operation Операция
      * @returns `true` при успехе
      */
-    async #runStore(label: string, operation: () => void | Promise<void>): Promise<boolean> {
+    async #runStore(
+        label: string,
+        operation: () => void | Promise<void>,
+        strict: boolean = false,
+    ): Promise<boolean> {
         let pending: Promise<void>;
         try {
             const result = operation();
             pending = isPromise(result) ? (result as Promise<void>) : Promise.resolve();
         } catch (error) {
             this.#logFailure(`${label}: store бросил исключение`, error);
+            if (strict) {
+                throw error;
+            }
             return false;
         }
+        if (strict) {
+            await this.#awaitStoreStrict(pending, label);
+            return true;
+        }
         return this.#withTimeout(pending, label);
+    }
+
+    /**
+     * Строго дожидается операции store: ошибка и таймаут пробрасываются.
+     * @param pending Операция
+     * @param label Название для лога
+     */
+    #awaitStoreStrict(pending: Promise<void>, label: string): Promise<void> {
+        const timeout = this.#options.storeTimeoutMs;
+        const onError = (error: unknown): void => {
+            this.#logFailure(`${label}: ошибка store`, error);
+        };
+        if (timeout <= 0) {
+            return pending.catch((error: unknown) => {
+                onError(error);
+                throw error;
+            });
+        }
+        return new Promise<void>((resolve, reject) => {
+            let settled = false;
+            const timer = setTimeout(() => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                const error = new Error(`${label}: store не ответил за ${timeout} мс`);
+                this.#logFailure(error.message, undefined);
+                reject(error);
+            }, timeout);
+            // Без unref(): таймаут — причина ожидания ответа store в скрипте.
+            pending.then(
+                () => {
+                    if (settled) {
+                        return;
+                    }
+                    settled = true;
+                    clearTimeout(timer);
+                    resolve();
+                },
+                (error: unknown) => {
+                    if (settled) {
+                        return;
+                    }
+                    settled = true;
+                    clearTimeout(timer);
+                    onError(error);
+                    reject(error);
+                },
+            );
+        });
     }
 
     /**
@@ -743,7 +838,7 @@ class MessageHistory implements IMessageHistory {
                 this.#logFailure(`${label}: store не ответил за ${timeout} мс`, undefined);
                 resolve(fallback);
             }, timeout);
-            timer.unref();
+            // Без unref(): таймаут — причина ожидания ответа store в скрипте.
             pending.then(
                 (value) => {
                     if (settled) {
@@ -793,7 +888,7 @@ class MessageHistory implements IMessageHistory {
                 this.#logFailure(`${label}: store не ответил за ${timeout} мс`, undefined);
                 resolve(false);
             }, timeout);
-            timer.unref();
+            // Без unref(): таймаут — причина ожидания ответа store в скрипте.
             pending.then(
                 () => {
                     if (settled) {
@@ -879,9 +974,13 @@ class MessageHistory implements IMessageHistory {
             ...(message.eventType ? { eventType: message.eventType } : {}),
             ...(message.meta ? { meta: message.meta } : {}),
         };
-        await this.#schedule(scope, async (): Promise<void> => {
-            await this.#appendAndTrim(scope, [entry]);
-        });
+        await this.#schedule(
+            scope,
+            async (): Promise<void> => {
+                await this.#appendAndTrim(scope, [entry], true);
+            },
+            true,
+        );
     }
 
     /** @inheritdoc */

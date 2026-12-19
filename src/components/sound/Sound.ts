@@ -3,7 +3,50 @@ import { TSoundProcessing } from '../../core';
 import { BotController } from '../../controller';
 import { isPromise } from '../../utils/isPromise';
 
-const regReplace = /((?:^|\s)#\w+#(?:\s|$))/g;
+/** Оставшиеся плейсхолдеры звуков: ключи с кириллицей/дефисом тоже вычищаются. */
+const regReplace = /#[^#\s]+#/g;
+
+/**
+ * Удаляет оставшиеся плейсхолдеры звуков, заменяя группу плейсхолдеров
+ * с пробелами вокруг одним пробелом. Намеренные двойные пробелы в остальном
+ * тексте сохраняются.
+ * @param text Текст ответа
+ * @returns Текст без плейсхолдеров
+ */
+function stripSoundPlaceholders(text: string): string {
+    const marked = text.replace(regReplace, '\u0000');
+    let result = '';
+    let i = 0;
+    while (i < marked.length) {
+        const ch = marked.charAt(i);
+        if (ch !== '\u0000') {
+            result += ch;
+            i++;
+            continue;
+        }
+        while (i < marked.length) {
+            const current = marked.charAt(i);
+            if (current !== '\u0000' && current !== ' ' && current !== '\t') {
+                break;
+            }
+            i++;
+        }
+        const next = marked.charAt(i);
+        if (result.length === 0 || next === '') {
+            continue;
+        }
+        if (next === '\n' || next === '\r') {
+            if (result.endsWith(' ') || result.endsWith('\t')) {
+                result = result.slice(0, -1);
+            }
+            continue;
+        }
+        if (!result.endsWith(' ') && !result.endsWith('\t')) {
+            result += ' ';
+        }
+    }
+    return result.trim();
+}
 
 /**
  * @class Sound
@@ -133,9 +176,12 @@ export class Sound {
         const stringRes = isPromise(res) ? await res : res;
         if (stringRes) {
             if (typeof stringRes === 'string') {
-                return (
-                    stringRes.includes('#') ? stringRes.replace(regReplace, ' ').trim() : stringRes
-                ) as TResult;
+                if (!stringRes.includes('#')) {
+                    return stringRes as TResult;
+                }
+                // Плейсхолдеры и пробелы вокруг них заменяются одним пробелом;
+                // остальные (намеренные) двойные пробелы в тексте сохраняются.
+                return stripSoundPlaceholders(stringRes) as TResult;
             }
             return stringRes;
         }

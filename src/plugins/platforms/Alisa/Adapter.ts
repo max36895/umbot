@@ -2,7 +2,12 @@ import { Text, BotController, AppContext, IButtonType, INlu } from '../../../ind
 import type { TEventType } from '../../../core/events';
 import { keysCount } from '../../../utils';
 import { BasePlatform, EMPTY_QUERY_ERROR } from '../Base/Base';
-import { initUserCommand, hasAnyNluKey, verifyPlainSecret } from '../Base/utils';
+import {
+    initUserCommand,
+    hasAnyNluKey,
+    verifyPlainSecret,
+    isNonEmptyStateObject,
+} from '../Base/utils';
 import { buttonProcessing } from './Button';
 import { cardProcessing } from './Card';
 import { soundProcessing } from './Sound';
@@ -22,6 +27,15 @@ import { T_ALISA, VERSION, ALISA_STATE_MAX_BYTES } from './constants';
 
 const ALISA_TTS_MAX_LENGTH = 1024;
 const ALISA_TTS_TAG_REGEXP = /<speaker\b[^>]*>|sil\s*<\[\d+\]>/gi;
+
+/**
+ * Допустимый объект состояния (не массив и не null) для fallback при пустых `{}`.
+ * @param value Значение из state
+ * @returns true для объекта состояния
+ */
+function isStateObject(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 /**
  * Обрезает произносимый текст Алисы, не считая служебные звуковые теги.
@@ -256,22 +270,52 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
      * @param controller Контроллер приложения
      * @param state Объект состояния из запроса
      */
-    #setState(controller: BotController, state: IAlisaRequestState): void {
-        const populatedStates = [state.user, state.application, state.session].filter(Boolean);
-        if (populatedStates.length > 1 && !this.#warnedMultipleStates) {
+    #setState(controller: BotController, state: IAlisaRequestState | null | undefined): void {
+        if (!state || typeof state !== 'object') {
+            return;
+        }
+        const { user, application, session } = state;
+        const hasUser = isNonEmptyStateObject(user);
+        const hasApplication = isNonEmptyStateObject(application);
+        const hasSession = isNonEmptyStateObject(session);
+        const multipleStates = hasUser
+            ? hasApplication || hasSession
+            : hasApplication && hasSession;
+        if (multipleStates && !this.#warnedMultipleStates) {
             this.#warnedMultipleStates = true;
             this.appContext?.logWarn(
                 'AlisaAdapter.setQueryData(): запрос содержит несколько хранилищ state; выбран наиболее приоритетный доступный уровень user → application → session.',
             );
         }
-        if (state.user) {
-            controller.state = state.user;
+        if (hasUser) {
+            controller.state = user;
             controller.platformOptions.stateName = 'user_state_update';
-        } else if (state.application) {
-            controller.state = state.application;
+            return;
+        }
+        if (hasApplication) {
+            controller.state = application;
             controller.platformOptions.stateName = 'application_state';
-        } else if (state.session) {
-            controller.state = state.session;
+            return;
+        }
+        if (hasSession) {
+            controller.state = session;
+            controller.platformOptions.stateName = 'session_state';
+            return;
+        }
+        // Пустые {} приходят в каждом каноническом payload; сохраняем прежний
+        // приоритет, чтобы платформа знала выбранный stateName для локального хранения.
+        if (isStateObject(user)) {
+            controller.state = user;
+            controller.platformOptions.stateName = 'user_state_update';
+            return;
+        }
+        if (isStateObject(application)) {
+            controller.state = application;
+            controller.platformOptions.stateName = 'application_state';
+            return;
+        }
+        if (isStateObject(session)) {
+            controller.state = session;
             controller.platformOptions.stateName = 'session_state';
         }
     }
@@ -361,6 +405,11 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
      * @returns {Promise<IAlisaResponse>} Объект ответа для Алисы
      */
     protected async _getResponse(controller: BotController): Promise<IAlisaResponse> {
+        if (controller.text.length > 1024) {
+            this.appContext?.logWarn(
+                'AlisaAdapter._getResponse(): текст превышает лимит 1024 символа и будет сокращён.',
+            );
+        }
         const resizedText = Text.resize(controller.text, 1024);
         // Если строки совпадают и целиком входят в ответ, отдельный разбор TTS не нужен.
         const tts =

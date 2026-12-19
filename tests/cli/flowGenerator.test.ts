@@ -820,10 +820,15 @@ describe('flowGenerator', () => {
         it('{{env.NAME}} в тексте ответа не раскрывается: секрет не уходит пользователю', () => {
             const code = writeJsonAndGenerate(
                 'env_in_text',
-                httpDoc([{ headers: { 'X-Id': '{{env.MY_KEY}}' } }], 'Ключ: {{env.MY_KEY}}'),
+                httpDoc(
+                    [{ headers: { 'X-Id': '{{env.HTTP_MY_KEY}}' } }],
+                    'Ключ: {{env.HTTP_MY_KEY}}',
+                ),
             );
-            expect(code).toContain("setText(ctrl, `Ключ: ${ctrl.userData['env.MY_KEY'] ?? ''}`)");
-            expect(code.match(/env\('MY_KEY'\)/g)).toHaveLength(1);
+            expect(code).toContain(
+                "setText(ctrl, `Ключ: ${ctrl.userData['env.HTTP_MY_KEY'] ?? ''}`)",
+            );
+            expect(code.match(/env\('HTTP_MY_KEY'\)/g)).toHaveLength(1);
         });
     });
 

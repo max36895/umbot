@@ -11,7 +11,7 @@ import {
     ITelegramParams,
     ITelegramResult,
 } from './interfaces/ITelegramPlatform';
-import { getChatText, getImageToken, cacheMediaToken } from '../Base/utils';
+import { getChatText, getImageToken, cacheMediaToken, consumeUploadRate } from '../Base/utils';
 import { T_TELEGRAM } from './constants';
 import { buttonProcessing } from './Button';
 import { getMessageAddressParams, getTelegramChatId, rememberSentMessage } from './utils';
@@ -192,6 +192,11 @@ export async function getImageInDB(
 ): Promise<string | null> {
     let isCbCalled = false;
     const result = await getImageToken(path, T_TELEGRAM, controller, async (model: ImageTokens) => {
+        // Отправка фото для получения file_id — дополнительный вызов Bot API.
+        // Проактивную отправку уже учитывает #sendChatContent (один слот на карточку).
+        if (controller.platformOptions.isProactive !== true) {
+            consumeUploadRate(controller, T_TELEGRAM, 1);
+        }
         const photo = await sendPhotoChecked(controller, path, caption || undefined, params);
         isCbCalled = true;
 

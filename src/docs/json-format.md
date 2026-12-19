@@ -411,7 +411,7 @@ npm start
         "url": "https://api.example.com/events",
         "method": "POST",
         "headers": {
-            "Authorization": "{{env.SERVICE_AUTHORIZATION}}",
+            "Authorization": "{{env.HTTP_SERVICE_AUTHORIZATION}}",
             "Content-Type": "application/json"
         },
         "body": { "number": "{{num}}" },
@@ -421,7 +421,9 @@ npm start
 ```
 
 В HTTP-действии замените адрес сервиса и передайте полное значение заголовка
-`Authorization` через `SERVICE_AUTHORIZATION`, включая схему авторизации, например `Bearer`.
+`Authorization` через `HTTP_SERVICE_AUTHORIZATION`, включая схему авторизации, например `Bearer`.
+Префикс `HTTP_` обязателен: имена платформенных/БД-секретов и имена, похожие на секреты
+(`*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_KEY`), сценарию недоступны.
 В тело запроса попадёт число `num`, полученное предыдущим действием.
 
 | Поле             | Тип              | Описание                                                                                      |
@@ -899,6 +901,10 @@ ctrl.userData.result = data; // тип unknown, не Promise
 - `{{env.NAME}}` — переменная окружения (имя: латиница, цифры, `_`). Значение подставляется как есть, в том числе в
   адрес сервера: `{{env.API_BASE}}/items/{{id}}`. В коде это `env('NAME')` из `./utils`: сначала окружение процесса
   (Docker, serverless), затем `.env` проекта. Переменная добавляется в `.env` пустой строкой, если её там нет.
+  Имена секретов платформ и БД (`TELEGRAM_TOKEN`, `DB_PASSWORD`, …) и имена, похожие на секреты
+  (`*_TOKEN`, `*_SECRET`, `*_KEY`, `*_AUTH`, …), из `flow.json` читать нельзя — `validate` отклонит
+  такую ссылку, чтобы недоверенный сценарий не отправил секрет на свой URL. Для секретов самого
+  запроса используйте префикс `HTTP_` (`{{env.HTTP_WEATHER_KEY}}`).
 
 **Секреты не попадают в код.** Если значение заголовка, параметра URL или ключа JSON-тела с «секретным» именем
 (`Authorization`, `Cookie`, `token`, `secret`, `password`, `api_key`, `X-Api-Key`, `key` и т.п.) записано в
@@ -910,7 +916,7 @@ flow.json открытым текстом, генератор переносит
 ```json
 {
     "type": "http_request",
-    "url": "https://api.example.com/weather/{{city}}?key={{env.WEATHER_KEY}}",
+    "url": "https://api.example.com/weather/{{city}}?key={{env.HTTP_WEATHER_KEY}}",
     "method": "GET",
     "headers": { "Authorization": "Bearer sk-live-123" },
     "saveResponseTo": "weather"
@@ -918,9 +924,9 @@ flow.json открытым текстом, генератор переносит
 ```
 
 ```typescript
-// .env: HTTP_AUTHORIZATION=Bearer sk-live-123, WEATHER_KEY=
+// .env: HTTP_AUTHORIZATION=Bearer sk-live-123, HTTP_WEATHER_KEY=
 const response = await fetchWithTimeout(
-    `https://api.example.com/weather/${encodeURIComponent(String(ctrl.userData.city ?? ''))}?key=${env('WEATHER_KEY')}`,
+    `https://api.example.com/weather/${encodeURIComponent(String(ctrl.userData.city ?? ''))}?key=${env('HTTP_WEATHER_KEY')}`,
     { headers: { Authorization: `${env('HTTP_AUTHORIZATION')}` } },
 );
 ```

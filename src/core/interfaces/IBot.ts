@@ -1331,9 +1331,14 @@ export type TFormContext = Record<string, unknown> & { history?: number[] };
 export type TFormParseResult<TResult = unknown> = { value: TResult } | { error: string };
 
 /**
- * Тип для функции валидации
+ * Тип для функции валидации ответа поля формы.
+ * Второй аргумент передаётся FormWizard: встроенное правило `date` читает из
+ * контекста нативную сущность NLU (голосовые платформы размечают дату сами).
  */
-export type TValidateCb = (value: string) => boolean | string | Promise<boolean | string>;
+export type TValidateCb = (
+    value: string,
+    ctx?: BotController,
+) => boolean | string | Promise<boolean | string>;
 /**
  * Тип для функции преобразования
  */

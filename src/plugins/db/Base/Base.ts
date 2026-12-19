@@ -50,6 +50,49 @@ export abstract class Base<TDbInfo extends IDatabaseInfo = IDatabaseInfo>
      * Дополнительные опции для работы базы данных
      */
     protected _dbOptions?: IAppDB;
+    /**
+     * databaseInfo, принадлежавший адаптеру до замены на другой.
+     * После замены `appContext.database` уже указывает на новый адаптер,
+     * а старый destroy/close обязан работать со своим кэшем/соединением.
+     */
+    private _detachedDatabaseInfo: TDbInfo | undefined;
+    /** Адаптер заменён другим: databaseInfo живёт отдельно от appContext. */
+    private _detached = false;
+
+    /**
+     * Хранилище состояния текущего адаптера: у активного — из appContext,
+     * у заменённого — его собственный объект, захваченный при замене.
+     * Наследникам `Base` следует читать и писать `databaseInfo` через это
+     * свойство, а не через `appContext.database.databaseInfo`: после замены
+     * адаптера последний принадлежит уже новому адаптеру.
+     * @protected
+     */
+    protected get databaseInfo(): TDbInfo | undefined {
+        return this._detached ? this._detachedDatabaseInfo : this._appContext.database.databaseInfo;
+    }
+
+    /**
+     * Записывает хранилище состояния в привязанное место адаптера.
+     * @protected
+     * @param value Новое значение databaseInfo
+     */
+    protected set databaseInfo(value: TDbInfo | undefined) {
+        if (this._detached) {
+            this._detachedDatabaseInfo = value;
+        } else {
+            this._appContext.database.databaseInfo = value as TDbInfo;
+        }
+    }
+
+    /**
+     * Захватывает старый databaseInfo перед вызовом destroy у заменяемого адаптера.
+     * @param previousInfo Старое хранилище состояния
+     * @internal
+     */
+    private _detachDatabaseInfo(previousInfo: TDbInfo | undefined): void {
+        this._detached = true;
+        this._detachedDatabaseInfo = previousInfo;
+    }
 
     /**
      * Конструктор для адаптера базы данных
@@ -73,15 +116,26 @@ export abstract class Base<TDbInfo extends IDatabaseInfo = IDatabaseInfo>
      */
     init(appContext: AppContext<unknown>): void {
         this._appContext = appContext as AppContext<TDbInfo>;
-        if (appContext.database.adapter) {
-            appContext.database.adapter.destroy()?.catch((e) => {
-                appContext.logError(
-                    `Произошла ошибка при уничтожении предыдущего адаптера! Текст ошибки: ${e.message}`,
-                    {
-                        error: e,
-                    },
-                );
-            });
+        this._detachedDatabaseInfo = undefined;
+        this._detached = false;
+        const previous = appContext.database.adapter;
+        if (previous) {
+            // Старый адаптер должен завершать destroy/close со своим
+            // databaseInfo: appContext.database сейчас будет заменён новым.
+            if (previous !== this && previous instanceof Base) {
+                previous._detachDatabaseInfo(appContext.database.databaseInfo as IDatabaseInfo);
+            }
+            const destroyed = previous.destroy();
+            if (isPromise(destroyed)) {
+                destroyed.catch((e: unknown) => {
+                    appContext.logError(
+                        `Произошла ошибка при уничтожении предыдущего адаптера! Текст ошибки: ${(e as Error).message}`,
+                        {
+                            error: e,
+                        },
+                    );
+                });
+            }
         }
         appContext.database = {
             adapter: this,
@@ -367,8 +421,10 @@ export abstract class Base<TDbInfo extends IDatabaseInfo = IDatabaseInfo>
             }
             // Гонка двух первых запросов одного пользователя: оба увидели отсутствие
             // записи и оба вызвали insert, вставка одного отклонена по занятому ключу.
-            // Повторяем update — иначе правки второго запроса теряются молча.
-            return await this.update(saveData);
+            // Повторяем update только если запись действительно есть: часть адаптеров
+            // (FileAdapter) при отсутствии совпадения возвращает true, и без проверки
+            // отказ вставки (невалидный ключ) выглядел бы успешным сохранением.
+            return await this.#updateExisting(saveData);
         }
         const select = await this.selectOne(saveData, saveData.query);
         if (select?.status) {
@@ -381,8 +437,26 @@ export abstract class Base<TDbInfo extends IDatabaseInfo = IDatabaseInfo>
             }
             // Гонка select→insert: запись создал параллельный запрос между selectOne
             // и insert. Повторяем update (upsert-семантика) вместо тихой потери правок.
-            return await this.update(saveData);
+            return await this.#updateExisting(saveData);
         }
+    }
+
+    /**
+     * Обновляет запись по условию только если она существует.
+     * Проверка нужна после неудачного insert: контракт адаптеров допускает
+     * `update() === true` и при отсутствии совпавшей строки (FileAdapter).
+     * @param saveData Данные запроса
+     * @returns true, если запись найдена и обновлена
+     */
+    async #updateExisting(saveData: IQuery): Promise<boolean> {
+        if (!saveData.query) {
+            return false;
+        }
+        const existing = await this.selectOne(saveData, saveData.query);
+        if (!existing?.status) {
+            return false;
+        }
+        return await this.update(saveData);
     }
 
     /**

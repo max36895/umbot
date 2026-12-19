@@ -214,9 +214,8 @@ function getImageOnlyItem(
 }
 
 /**
- * Тексты элемента списка с fallback на данные карточки.
+ * Тексты элемента списка с fallback на заголовок кнопки.
  * @param image Изображение карточки
- * @param cardInfo Данные карточки
  * @returns Заголовок, описание и склеенный текст
  */
 function getCardItemTexts(image: IImageType<ISberSmartImageParam>): {

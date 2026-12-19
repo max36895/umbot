@@ -17,6 +17,12 @@ describe('Text', () => {
         expect('testing te').toEqual(Text.resize('testing te', 20, true));
     });
 
+    it('Resize не превышает size, когда многоточие не помещается', () => {
+        expect(Text.resize('testing te', 2)).toBe('te');
+        expect(Text.resize('testing te', 1)).toBe('t');
+        expect(Text.resize('testing te', 0)).toBe('');
+    });
+
     it('Resize не разрывает суррогатную пару', () => {
         // 😀 занимает два code unit'а UTF-16. Обрезка ровно между ними оставляла
         // одинокий суррогат — невалидную для UTF-8 строку, которую платформы отбивают.

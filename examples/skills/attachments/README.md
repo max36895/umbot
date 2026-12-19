@@ -1,8 +1,8 @@
 # Пример: вложения и исходящие документы (`getAttachments`, `sendDocument`)
 
 Показывает нормализованные вложения umbot 3.2 на настоящем update Telegram — **без сети**:
-HTTP-клиент приложения подменён моком, поэтому `getFile`, скачивание файла и `sendDocument`
-проходят офлайн и воспроизводимо.
+HTTP-клиент приложения и транспорт скачивания вложений подменены моками, поэтому `getFile`,
+скачивание файла и `sendDocument` проходят офлайн и воспроизводимо.
 
 - **`getAttachments(ctx)`** — дескрипторы вложений текущего запроса (`kind`, `mimeType`,
   `fileName`, `fileSize`, `url`, нативные данные). Файл **не загружен**: `download()` читает
@@ -38,7 +38,8 @@ npm run attachments
 - `sendDocument(ctx, { buffer, filename, caption })` — голосовые платформы и адаптеры без
   capability бросают `BotUnsupportedError`; Viber принимает только публичный `url` + `size`;
 - мок `httpClient` — тот же приём, что в примере `http-client`: в тестах и демо внешние API
-  заменяются без monkey-patching.
+  заменяются без monkey-patching; для `getAttachments(...).download()` задан отдельный
+  `appContext.attachmentHttpClient`.
 
 Настоящие платформы требуют токены; ограничения и SSRF-политика — `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration`
 (разделы «Входящие вложения» и «Исходящие документы»).

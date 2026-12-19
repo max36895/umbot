@@ -4,10 +4,18 @@ import type { IRequestDiagnostics } from '../core/utils/diagnostics/types';
 import { Buttons, Card, Sound, Nlu, INluThisUser } from '../components';
 import { Text } from '../utils/standard/Text';
 import { AppContext, IAppIntent, ICommandParam, TAppType, EMetric } from '../core';
-import { FALLBACK_COMMAND, HELP_INTENT_NAME, WELCOME_INTENT_NAME } from '../core/constants';
+import {
+    FALLBACK_COMMAND,
+    HELP_INTENT_NAME,
+    HELP_INTENT_SLOTS,
+    WELCOME_INTENT_NAME,
+    WELCOME_INTENT_SLOTS,
+} from '../core/constants';
 import { isPromise } from '../utils/isPromise';
 import {
     IGroupData,
+    IGroupMember,
+    type IGroupPrefixIndex,
     getGroupRegExpCompiled,
     IEventParam,
     ISearchPlan,
@@ -25,6 +33,91 @@ import { __$usedRe2, type TPatternRegExp } from '../utils/standard/RegExp';
 const DEFAULT_FALLBACK_COMMAND = FALLBACK_COMMAND;
 const DEFAULT_HELP_INTENT_NAME = HELP_INTENT_NAME;
 const DEFAULT_WELCOME_INTENT_NAME = WELCOME_INTENT_NAME;
+
+/** Снимок стандартных слотов: изменение экспортируемых массивов не должно ломать быстрый путь. */
+const DEFAULT_WELCOME_SLOTS = [...WELCOME_INTENT_SLOTS];
+const DEFAULT_HELP_SLOTS = [...HELP_INTENT_SLOTS];
+
+/**
+ * Минимальная длина текста для быстрого пути: короче самого короткого
+ * стандартного слота совпадение невозможно, и проверка длины уже отсекает текст.
+ */
+const DEFAULT_INTENT_FAST_PATH_MIN_LENGTH = Math.min(
+    ...DEFAULT_WELCOME_SLOTS.map((slot) => slot.length),
+    ...DEFAULT_HELP_SLOTS.map((slot) => slot.length),
+);
+
+/**
+ * Собирает regex для проверки наличия любой из строковых подстрок за один проход.
+ * Флаги не заданы: как и `Text.isSayText` для строк, поиск регистрозависимый.
+ * @param slots Строковые слоты интента
+ * @returns Regex проверки подстрок
+ */
+function compileSlotSubstrings(slots: readonly string[]): RegExp | null {
+    if (slots.length === 0) {
+        return null;
+    }
+    return new RegExp(slots.map((slot) => slot.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'));
+}
+
+const DEFAULT_WELCOME_SLOTS_RE = compileSlotSubstrings(DEFAULT_WELCOME_SLOTS);
+const DEFAULT_HELP_SLOTS_RE = compileSlotSubstrings(DEFAULT_HELP_SLOTS);
+
+/**
+ * Совпадает ли массив слотов со стандартными литеральными слотами интента.
+ * @param slots Слоты проверяемого интента
+ * @param defaultSlots Стандартные слоты
+ * @returns true, если слоты совпадают поэлементно
+ */
+function matchesDefaultSlots(
+    slots: readonly (string | RegExp)[],
+    defaultSlots: readonly string[],
+): boolean {
+    if (slots.length !== defaultSlots.length) {
+        return false;
+    }
+    for (let i = 0; i < defaultSlots.length; i++) {
+        if (slots[i] !== defaultSlots[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * Возвращает однопроходную regex-проверку для стандартного интента, если
+ * его слоты совпадают со стандартными; для остальных интентов — `null`.
+ * @param intent Проверяемый интент
+ * @returns Regex или `null` для обычного `Text.isSayText`
+ */
+function getDefaultIntentPattern(intent: IAppIntent): RegExp | null {
+    if (intent.is_pattern || !Array.isArray(intent.slots)) {
+        return null;
+    }
+    if (
+        intent.name === DEFAULT_WELCOME_INTENT_NAME &&
+        DEFAULT_WELCOME_SLOTS_RE !== null &&
+        matchesDefaultSlots(intent.slots, DEFAULT_WELCOME_SLOTS)
+    ) {
+        return DEFAULT_WELCOME_SLOTS_RE;
+    }
+    if (
+        intent.name === DEFAULT_HELP_INTENT_NAME &&
+        DEFAULT_HELP_SLOTS_RE !== null &&
+        matchesDefaultSlots(intent.slots, DEFAULT_HELP_SLOTS)
+    ) {
+        return DEFAULT_HELP_SLOTS_RE;
+    }
+    return null;
+}
+
+/** Найденное в группе совпадение до применения приоритета регистрации. */
+interface IGroupMatchCandidate {
+    readonly commandName: string;
+    readonly command: ICommandParam;
+    readonly position: number;
+    readonly directRegExp: boolean;
+}
 
 /**
  * Тип статуса операции
@@ -1619,18 +1712,24 @@ export abstract class BotController<
         }
         const start = this.#getStartMetric();
         const intents: IAppIntent[] = this._intents();
+        const fastCheck = text.length >= DEFAULT_INTENT_FAST_PATH_MIN_LENGTH;
         for (let i = 0; i < intents.length; i++) {
             const intent = intents[i];
-            if (
-                intent &&
-                Text.isSayText(
-                    intent.slots || [],
-                    text,
-                    intent.is_pattern,
-                    false,
-                    this.#getCustomRegExp,
-                )
-            ) {
+            if (!intent) {
+                continue;
+            }
+            const slots = intent.slots;
+            const fastPattern = fastCheck ? getDefaultIntentPattern(intent) : null;
+            const matched = fastPattern
+                ? fastPattern.test(text)
+                : Text.isSayText(
+                      slots || [],
+                      text,
+                      intent.is_pattern,
+                      false,
+                      this.#getCustomRegExp,
+                  );
+            if (matched) {
                 if (this.appContext.usedMetric) {
                     this.appContext.logMetric(EMetric.GET_INTENT, performance.now() - start, {
                         intent,
@@ -1837,6 +1936,132 @@ export abstract class BotController<
     }
 
     /**
+     * Можно ли проверять команду в плане поиска (не fallback и есть слоты).
+     * @param commandName Имя команды
+     * @param command Параметры команды
+     * @returns true, если команда участвует в поиске по слотам
+     */
+    #isPlanRunnableCommand(
+        commandName: string,
+        command: ICommandParam | undefined,
+    ): command is ICommandParam {
+        if (commandName === DEFAULT_FALLBACK_COMMAND || !command) {
+            return false;
+        }
+        return Boolean(command.slots && command.slots.length > 0);
+    }
+
+    /**
+     * Ищет кандидата группы и решает, запускать ли его сразу или отложить до позиции регистрации.
+     * @param plan План поиска
+     * @param index Позиция команды в списке
+     * @param command Параметры команды
+     * @param commandList Снимок команд
+     * @param userCommand Текст пользователя
+     * @param literalPos Позиция литеральной команды
+     * @param useDirectRegExp Разрешить прямое использование RegExp
+     * @param getCustomRegExp Кастомный движок RegExp
+     * @returns Немедленный/отложенный кандидат либо null, если группа не совпала
+     */
+    #resolveGroupCandidate(
+        plan: ISearchPlan,
+        index: number,
+        command: ICommandParam,
+        commandList: [string, ICommandParam][],
+        userCommand: string,
+        literalPos: number,
+        useDirectRegExp: boolean,
+        getCustomRegExp: RegExpConstructor | undefined,
+    ): { run?: IGroupMatchCandidate; pending?: IGroupMatchCandidate } | null {
+        if (!command.isPattern) {
+            return null;
+        }
+        const group = plan.groups[index];
+        const members = plan.groupMembers[index];
+        if (!group || !members) {
+            return null;
+        }
+        const prefixes = getCustomRegExp === undefined ? plan.groupPrefixes?.get(index) : undefined;
+        const candidate = prefixes
+            ? this.#findPrefixedGroupMatch(
+                  prefixes,
+                  commandList,
+                  userCommand,
+                  useDirectRegExp,
+                  getCustomRegExp,
+              )
+            : this.#findGroupMatch(
+                  group,
+                  members,
+                  commandList,
+                  userCommand,
+                  useDirectRegExp,
+                  getCustomRegExp,
+              );
+        if (!this.#isGroupCandidateEligible(candidate, literalPos)) {
+            return null;
+        }
+        return candidate.position <= index ? { run: candidate } : { pending: candidate };
+    }
+
+    /**
+     * Пора ли выполнить отложенного кандидата группы до текущей позиции.
+     * @param pending Отложенный кандидат
+     * @param index Текущая позиция в списке команд
+     * @returns true, если кандидат готов к запуску
+     */
+    #isPendingGroupReady(pending: IGroupMatchCandidate | null, index: number): boolean {
+        return pending !== null && pending.position < index;
+    }
+
+    /**
+     * Остановлен ли обход из-за найденной литеральной команды раньше текущей позиции.
+     * @param index Текущая позиция
+     * @param literalPos Позиция литеральной команды (-1 — нет)
+     * @returns true, если дальше проверять не нужно
+     */
+    #isPastLiteral(index: number, literalPos: number): boolean {
+        return literalPos !== -1 && index > literalPos;
+    }
+
+    /**
+     * Относится ли проверяемая команда к группе регулярок.
+     * @param command Параметры команды
+     * @param plan План поиска
+     * @param index Позиция команды
+     * @returns true, если у позиции есть группа
+     */
+    #hasPlanGroup(command: ICommandParam, plan: ISearchPlan, index: number): boolean {
+        return Boolean(command.isPattern && plan.groups[index]);
+    }
+
+    /**
+     * Нужно ли заменить отложенного кандидата группы более ранним.
+     * @param current Текущий отложенный кандидат
+     * @param candidate Новый кандидат
+     * @returns true, если новый кандидат раньше по регистрации
+     */
+    #shouldReplacePending(
+        current: IGroupMatchCandidate | null,
+        candidate: IGroupMatchCandidate | undefined,
+    ): boolean {
+        return Boolean(candidate) && (current === null || candidate!.position < current.position);
+    }
+
+    /**
+     * Допустим ли кандидат группы с учётом точной литеральной позиции.
+     * @param candidate Кандидат группы
+     * @param literalPos Позиция литеральной команды (-1 — такой нет)
+     * @returns true, если кандидат может победить
+     */
+    #isGroupCandidateEligible(
+        candidate: IGroupMatchCandidate | null,
+        literalPos: number,
+    ): candidate is IGroupMatchCandidate {
+        return candidate !== null && (literalPos === -1 || candidate.position <= literalPos);
+    }
+
+    /**
      * Поиск по плану. Литеральные команды проверяет индекс подстрок (`literalPos`),
      * остальные — по порядку регистрации; с префильтром — только те, чья
      * обязательная подстрока есть в тексте. Команда с меньшей позицией
@@ -1864,6 +2089,7 @@ export abstract class BotController<
         const count =
             plan.prefilter === null ? order.length : this.#collectCandidates(plan, userCommand);
         let prev = -1;
+        let pending: IGroupMatchCandidate | null = null;
         for (let k = 0; k < count; k++) {
             const i = order[k] as number;
             // Одна команда может попасть в кандидаты по нескольким подстрокам.
@@ -1871,8 +2097,13 @@ export abstract class BotController<
                 continue;
             }
             prev = i;
-            if (literalPos !== -1 && i > literalPos) {
+            if (this.#isPastLiteral(i, literalPos)) {
                 break;
+            }
+            // Найденное в группе совпадение может быть зарегистрировано позже
+            // текущей проверяемой команды: до его позиции идут обычные проверки.
+            if (this.#isPendingGroupReady(pending, i)) {
+                return this.#runGroupCandidate(pending as IGroupMatchCandidate, userCommand, start);
             }
             const commandTuple = commandList[i];
             if (commandTuple === undefined) {
@@ -1880,23 +2111,34 @@ export abstract class BotController<
             }
             const commandName = commandTuple[0];
             const command = commandTuple[1];
-            if (commandName === DEFAULT_FALLBACK_COMMAND || !command) {
+            if (!this.#isPlanRunnableCommand(commandName, command)) {
                 continue;
             }
-            if (!command.slots || command.slots.length === 0) {
-                continue;
-            }
-            const groups = command.isPattern ? plan.groups[i] : undefined;
-            if (groups) {
-                const groupRes = this.#searchCommandsInGroup(groups, userCommand, start);
-                if (groupRes !== null) {
-                    return groupRes;
+            if (this.#hasPlanGroup(command, plan, i)) {
+                const groupResult = this.#resolveGroupCandidate(
+                    plan,
+                    i,
+                    command,
+                    commandList,
+                    userCommand,
+                    literalPos,
+                    useDirectRegExp,
+                    getCustomRegExp,
+                );
+                if (groupResult?.run) {
+                    return this.#runGroupCandidate(groupResult.run, userCommand, start);
+                }
+                if (this.#shouldReplacePending(pending, groupResult?.pending)) {
+                    pending = groupResult!.pending as IGroupMatchCandidate;
                 }
                 continue;
             }
             if (this.#isCommandMatch(command, userCommand, useDirectRegExp, getCustomRegExp)) {
                 return this.#commandCb(commandName, command, start);
             }
+        }
+        if (pending !== null) {
+            return this.#runGroupCandidate(pending, userCommand, start);
         }
         if (literalPos !== -1) {
             const tuple = commandList[literalPos] as [string, ICommandParam];
@@ -1962,6 +2204,27 @@ export abstract class BotController<
         useDirectRegExp: boolean,
         getCustomRegExp: RegExpConstructor | undefined,
     ): boolean {
+        if (!this.#commandMatches(command, userCommand, useDirectRegExp, getCustomRegExp)) {
+            return false;
+        }
+        this.#scheduleMatchedCommand(command, userCommand, useDirectRegExp);
+        return true;
+    }
+
+    /**
+     * Проверяет совпадение команды без побочных эффектов (не трогает `match`).
+     * @param command Параметры команды
+     * @param userCommand Текст пользователя
+     * @param useDirectRegExp Разрешить прямое использование RegExp
+     * @param getCustomRegExp Кастомный движок RegExp
+     * @returns true, если слоты команды совпали
+     */
+    #commandMatches(
+        command: ICommandParam,
+        userCommand: string,
+        useDirectRegExp: boolean,
+        getCustomRegExp: RegExpConstructor | undefined,
+    ): boolean {
         // Быстрый путь: один stateless-RegExp — .test напрямую, без обёртки
         // isSayText (сброс lastIndex сохранён для побитовой совместимости).
         const fastReg = command.__$singleStatelessRegExp;
@@ -1969,13 +2232,7 @@ export abstract class BotController<
             if (fastReg.lastIndex !== 0) {
                 fastReg.lastIndex = 0;
             }
-            const isMatch = fastReg.test(userCommand);
-            if (isMatch) {
-                // match ленивый: только запоминаем регулярку — exec произойдёт
-                // при первом чтении controller.match.
-                this.#scheduleMatch(fastReg, userCommand);
-            }
-            return isMatch;
+            return fastReg.test(userCommand);
         }
         // Слот-массив не пуст: проверено выше по command.slots.length в цикле,
         // но тип допускает undefined — сужаем с явным fallback.
@@ -1984,53 +2241,196 @@ export abstract class BotController<
             return false;
         }
         const directRegExp = command.isRegExpString || useDirectRegExp;
-        const isMatch = Text.isSayText(
-            slots,
-            userCommand,
-            command.isPattern,
-            directRegExp,
-            getCustomRegExp,
-        );
-        if (isMatch) {
-            // match ленивый: запоминаем регулярку команды, сам прогон будет
-            // при первом чтении controller.match (группы — только у regex-команд).
-            this.#scheduleCommandMatch(command, userCommand, directRegExp);
-        }
-        return isMatch;
+        return Text.isSayText(slots, userCommand, command.isPattern, directRegExp, getCustomRegExp);
     }
 
-    #searchCommandsInGroup(
-        groups: IGroupData,
+    /**
+     * Запоминает совпадение команды для ленивого `controller.match`.
+     * @param command Команда
+     * @param userCommand Текст пользователя
+     * @param useDirectRegExp Разрешить прямое использование RegExp
+     */
+    #scheduleMatchedCommand(
+        command: ICommandParam,
         userCommand: string,
-        startTimer: number,
-    ): void | null | Promise<void> {
+        useDirectRegExp: boolean,
+    ): void {
+        const fastReg = command.__$singleStatelessRegExp;
+        if (fastReg) {
+            // match ленивый: только запоминаем регулярку — exec произойдёт
+            // при первом чтении controller.match.
+            this.#scheduleMatch(fastReg, userCommand);
+            return;
+        }
+        this.#scheduleCommandMatch(command, userCommand, command.isRegExpString || useDirectRegExp);
+    }
+
+    /** По общему префиксу может совпасть только один участник; его слот проверяем штатно. */
+    #findPrefixedGroupMatch(
+        prefixes: IGroupPrefixIndex,
+        commandList: [string, ICommandParam][],
+        userCommand: string,
+        useDirectRegExp: boolean,
+        getCustomRegExp: RegExpConstructor | undefined,
+    ): IGroupMatchCandidate | null {
+        const member = prefixes.members.get(userCommand.slice(0, prefixes.length));
+        if (!member) {
+            return null;
+        }
+        const candidate = this.#groupMemberCandidate(member, commandList, useDirectRegExp);
+        return candidate &&
+            this.#commandMatches(candidate.command, userCommand, useDirectRegExp, getCustomRegExp)
+            ? candidate
+            : null;
+    }
+
+    /**
+     * В общем выражении захват есть только у каждой команды целиком.
+     * @param match Результат проверки общего выражения
+     * @returns Индекс участника или -1
+     */
+    #matchedGroupIndex(match: RegExpExecArray): number {
+        for (let i = 1; i < match.length; i++) {
+            if (match[i] !== undefined) {
+                return i - 1;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Кандидат на запуск для участника группы.
+     * @param member Участник группы
+     * @param commandList Снимок команд
+     * @param useDirectRegExp Разрешить прямое использование RegExp
+     * @returns Кандидат или null, если команда не подходит
+     */
+    #groupMemberCandidate(
+        member: IGroupMember,
+        commandList: [string, ICommandParam][],
+        useDirectRegExp: boolean,
+    ): IGroupMatchCandidate | null {
+        const entry = commandList[member.position];
+        if (!entry || entry[0] !== member.name) {
+            return null;
+        }
+        const command = entry[1];
+        if (!command || command.isExact || !command.slots?.length) {
+            return null;
+        }
+        return {
+            commandName: member.name,
+            command,
+            position: member.position,
+            directRegExp: command.isRegExpString || useDirectRegExp,
+        };
+    }
+
+    /**
+     * Находит в группе самую раннюю по регистрации совпавшую команду.
+     *
+     * Объединённая регулярка находит leftmost-совпадение, но приоритет задаёт
+     * порядок регистрации: поэтому после успешного exec проверяются участники
+     * с позицией раньше совпавшего. Возвращает кандидата без запуска handler'а:
+     * его позиция может оказаться позже ещё не проверенной команды.
+     * @param group Данные группы
+     * @param members Участники группы в порядке регистрации
+     * @param commandList Снимок команд
+     * @param userCommand Текст пользователя
+     * @param useDirectRegExp Разрешить прямое использование RegExp
+     * @param getCustomRegExp Кастомный движок RegExp
+     * @returns Кандидат или null
+     */
+    #findGroupMatch(
+        group: IGroupData,
+        members: readonly IGroupMember[],
+        commandList: [string, ICommandParam][],
+        userCommand: string,
+        useDirectRegExp: boolean,
+        getCustomRegExp: RegExpConstructor | undefined,
+    ): IGroupMatchCandidate | null {
         // Компиляция с кэшем: строковые паттерны групп больше не пересобираются
         // на каждый запрос (горячий путь поиска команд).
-        const reg = getGroupRegExpCompiled(groups, this.#getCustomRegExp);
+        const reg = getGroupRegExpCompiled(group, this.#getCustomRegExp);
         if (!reg) {
             return null;
         }
         const match = reg.exec(userCommand);
-        if (match) {
-            // Находим первую совпавшую подгруппу (index в массиве parts)
-            const commands = this.appContext.commands;
-            for (const key in match.groups) {
-                if (match.groups[key] === undefined) {
-                    continue;
+        if (!match) {
+            return null;
+        }
+        const matchedIndex = this.#matchedGroupIndex(match);
+        const matchedName = group.commands[matchedIndex];
+        if (matchedIndex < 0 || !matchedName) {
+            return null;
+        }
+        const candidateOf = (member: IGroupMember): IGroupMatchCandidate | null =>
+            this.#groupMemberCandidate(member, commandList, useDirectRegExp);
+        let matchedMember: IGroupMember | undefined;
+        for (const member of members) {
+            if (member.name === matchedName) {
+                matchedMember = member;
+                break;
+            }
+        }
+        if (matchedMember) {
+            if (matchedMember.position > 0) {
+                for (const member of members) {
+                    if (member.position >= matchedMember.position) {
+                        break;
+                    }
+                    const candidate = candidateOf(member);
+                    if (
+                        candidate &&
+                        this.#commandMatches(
+                            candidate.command,
+                            userCommand,
+                            useDirectRegExp,
+                            getCustomRegExp,
+                        )
+                    ) {
+                        return candidate;
+                    }
                 }
-                const commandName = groups.commands[+key.slice(1)];
-                if (!commandName || !commands.has(commandName)) {
-                    continue;
-                }
-                const command = commands.get(commandName) as ICommandParam;
-                // Совпадение объединённой группы неинформативно (именованные
-                // подгруппы g0..gN) — для controller.match запоминаем
-                // индивидуальную регулярку найденной команды (лениво).
-                this.#scheduleCommandMatch(command, userCommand, false);
-                return this.#commandCb(commandName, command, startTimer);
+            }
+            const matched = candidateOf(matchedMember);
+            if (matched) {
+                return matched;
+            }
+        }
+        // Согласованность плана нарушена (участник удалён/перерегистрирован) —
+        // проверяем оставшихся участников по порядку.
+        for (const member of members) {
+            const candidate = candidateOf(member);
+            if (
+                candidate &&
+                this.#commandMatches(
+                    candidate.command,
+                    userCommand,
+                    useDirectRegExp,
+                    getCustomRegExp,
+                )
+            ) {
+                return candidate;
             }
         }
         return null;
+    }
+
+    /**
+     * Запускает найденного группового кандидата: запоминает match и вызывает handler.
+     * @param candidate Кандидат из группы
+     * @param userCommand Текст пользователя
+     * @param startTimer Время начала поиска
+     * @returns Результат обработчика
+     */
+    #runGroupCandidate(
+        candidate: IGroupMatchCandidate,
+        userCommand: string,
+        startTimer: number,
+    ): void | null | Promise<void> {
+        this.#scheduleMatchedCommand(candidate.command, userCommand, candidate.directRegExp);
+        return this.#commandCb(candidate.commandName, candidate.command, startTimer);
     }
 
     /**

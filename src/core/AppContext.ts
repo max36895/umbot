@@ -1005,9 +1005,9 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
             !this.#logger?.error &&
             Date.now() < this.#logStoragePausedUntil
         ) {
-            if (this.appMode !== 'dev') {
-                process.stderr.write(`[umbot] ${this.#maskSecrets(safeStr)}\n`);
-            }
+            // Пауза записи в файл не должна глотать ошибку в dev: без своего логгера
+            // она идёт в stderr всегда, как и в prod.
+            process.stderr.write(`[umbot] ${this.#maskSecrets(safeStr)}\n`);
             return;
         }
         const [maskedText, maskedMeta] = this.#maskLogData(safeStr, meta);

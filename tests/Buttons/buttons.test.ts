@@ -49,6 +49,22 @@ describe('Buttons test', () => {
         expect(button?.url).toEqual('https://google.com?my_utm_text');
     });
 
+    it('ссылка сохраняет хост и фрагмент, пользовательские UTM кодируются отдельно', () => {
+        appContext.platformParams.utm_text = null;
+        const button = getButton(appContext, 'btn', 'HTTPS://пример.рф/путь?q=да#часть', null, {
+            utmSource: 'бот&друг',
+            utmMedium: 'a b',
+            utmCampaign: '',
+        });
+        expect(button?.url).toBe(
+            'HTTPS://пример.рф/путь?q=да&utm_source=' +
+                encodeURIComponent('бот&друг') +
+                '&utm_medium=a%20b&utm_campaign=phone#часть',
+        );
+        expect(getButton(appContext, 'btn', 'https://[::1]:65536/')?.url).toBeNull();
+        expect(getButton(appContext, 'btn', 'ftp://example.com')?.url).toBeNull();
+    });
+
     it('Get buttons Alisa', () => {
         const alisaButtons = [
             {
@@ -555,16 +571,28 @@ describe('Buttons test', () => {
         expect(result).toBeNull();
     });
 
-    it('VK принимает payload длиной 255 символов, включая кириллицу', () => {
+    it.each(['я', '🙂'])('VK принимает payload длиной 255 символов (%s)', (character) => {
         const logWarn = jest.spyOn(appContext, 'logWarn').mockImplementation(() => {});
         defaultButtons.clear();
-        defaultButtons.addBtn('Кнопка', null, 'я'.repeat(255));
+        defaultButtons.addBtn('Кнопка', null, character.repeat(255));
 
         const result = defaultButtons.getButtons((buttons) =>
             VkButton.buttonProcessing(buttons, appContext),
         );
         expect(result?.buttons).toHaveLength(1);
         expect(logWarn).not.toHaveBeenCalled();
+    });
+
+    it('VK отклоняет payload из 256 кодовых точек и сообщает его длину', () => {
+        const logWarn = jest.spyOn(appContext, 'logWarn').mockImplementation(() => {});
+        defaultButtons.clear();
+        defaultButtons.addBtn('Кнопка', null, '🙂'.repeat(255) + 'я');
+
+        const result = defaultButtons.getButtons((buttons) =>
+            VkButton.buttonProcessing(buttons, appContext),
+        );
+        expect(result).toBeNull();
+        expect(logWarn).toHaveBeenCalledWith(expect.stringContaining('(256 символов)'));
     });
 
     it('VK обрезает label до 40 символов и предупреждает', () => {

@@ -194,7 +194,8 @@ bot.setAppConfig({ env: process.env.ENV_FILE ?? './.env' });
 
 Ключи своих интеграций (API погоды, CRM) удобно держать в том же файле. Фреймворк читает из него только
 известные ему переменные, а остальные можно прочитать тем же разбором — функцией `loadEnvFile` из
-`umbot/utils`: те же правила комментариев, кавычек и пустых значений.
+`umbot/utils`: те же правила комментариев, кавычек и пустых значений, строки `export NAME=value`
+поддерживаются наравне с `NAME=value`.
 
 ```ts
 import { loadEnvFile } from 'umbot/utils';
@@ -907,26 +908,26 @@ console.log({
 `setAppConfig()` принимает `Partial<IAppConfig>`: незаданные поля получают значения по умолчанию.
 Таблица — полный справочник полей; в конкретном проекте задавайте только нужные.
 
-| Поле                         | Тип                                     | По умолчанию                            | Описание                                                                                                       |
-| ---------------------------- | --------------------------------------- | --------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `env`                        | `string`                                | `''`                                    | Путь к `.env` или `'local'`. Без `env` токены читаются из окружения при `setAppConfig()`/`setPlatformParams()` |
-| `tokens`                     | `ITokenPlatform`                        | `{}`                                    | Токены и секреты платформ; обновляет только переданные поля записи                                             |
-| `db`                         | `IAppDB`                                | Пустые строки                           | Подключение к БД; `DB_*` заполняют его при настроенном `env`                                                   |
-| `dbTables`                   | `readonly IDbTableSchema[]`             | `[]`                                    | Свои таблицы для `ensureSchema()` вместе со встроенными                                                        |
-| `json`                       | `string`                                | `<cwd>/json`                            | Каталог JSON-файлов `FileAdapter`                                                                              |
-| `error_log`                  | `string`                                | `<cwd>/logs`                            | Каталог `error.log` и `warn.log`; ротация на 10 МБ, хранится одна копия                                        |
-| `isLocalStorage`             | `boolean`                               | `false`                                 | Хранилище платформы; для чат-платформ без БД включает сессию в памяти                                          |
-| `memorySession`              | `IMemorySessionConfig \| false`         | 10 000 разговоров, 24 часа              | Сессия `userData` в памяти; `maxSize` — на платформу; `false` выключает                                        |
-| `turnConcurrency`            | `ITurnConcurrency`                      | `wait`, `maxWait` 10 000, `maxQueue` 32 | Очередь запросов одного разговора                                                                              |
-| `conversationKey`            | `(controller: BotController) => string` | Не задан                                | Свой ключ разговора; пустая строка отключает очередь, БД и сессию в памяти                                     |
-| `webhookAckTimeout`          | `number`                                | `0`                                     | Срок HTTP-подтверждения для `ackEarly: { when: 'deadline' }`, мс                                               |
-| `deliveryDedupSize`          | `number`                                | `10000`                                 | Сколько доставок помнит дедупликация: от `100` до `1 000 000`                                                  |
-| `deliveryDedupResponseBytes` | `number`                                | `16777216` (16 МиБ)                     | Бюджет на ответы с содержимым: от `0` до `268435456`; один ответ — до 64 КБ                                    |
-| `shutdownTimeoutMs`          | `number`                                | `10000`                                 | Предел остановки по SIGTERM/SIGINT, мс; `bot.close()` им не ограничивается                                     |
-| `logFormat`                  | `'text' \| 'json'`                      | `'text'`                                | Формат встроенного логгера                                                                                     |
-| `autoTyping`                 | `boolean`                               | `false`                                 | Автоматический индикатор «печатает», если адаптер поддерживает `sendTyping`                                    |
-| `nluTimeoutMs`               | `number`                                | `5000`                                  | Предел ожидания асинхронного `plugins.nlu`, мс; `0` — без предела                                              |
-| `diagnostics`                | `IDiagnosticsConfig`                    | Выключена                               | Явно включаемая диагностика; см. [Диагностику](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/diagnostics)     |
+| Поле                         | Тип                                     | По умолчанию                            | Описание                                                                                                                                                    |
+| ---------------------------- | --------------------------------------- | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `env`                        | `string`                                | `''`                                    | Путь к `.env` или `'local'`. Без `env` токены читаются из окружения при `setAppConfig()`/`setPlatformParams()`                                              |
+| `tokens`                     | `ITokenPlatform`                        | `{}`                                    | Токены и секреты платформ; обновляет только переданные поля записи                                                                                          |
+| `db`                         | `IAppDB`                                | Пустые строки                           | Подключение к БД; `DB_*` заполняют его при настроенном `env`                                                                                                |
+| `dbTables`                   | `readonly IDbTableSchema[]`             | `[]`                                    | Свои таблицы для `ensureSchema()` вместе со встроенными                                                                                                     |
+| `json`                       | `string`                                | `<cwd>/json`                            | Каталог JSON-файлов `FileAdapter`                                                                                                                           |
+| `error_log`                  | `string`                                | `<cwd>/logs`                            | Каталог `error.log` и `warn.log`; ротация на 10 МБ, хранится одна копия                                                                                     |
+| `isLocalStorage`             | `boolean`                               | `false`                                 | Хранилище платформы; для чат-платформ без БД включает сессию в памяти                                                                                       |
+| `memorySession`              | `IMemorySessionConfig \| false`         | 10 000 разговоров, 24 часа              | Сессия `userData` в памяти; `maxSize` — на платформу; `false` выключает. Значения по умолчанию — константы `MEMORY_SESSION_MAX_SIZE` и `MEMORY_SESSION_TTL` |
+| `turnConcurrency`            | `ITurnConcurrency`                      | `wait`, `maxWait` 10 000, `maxQueue` 32 | Очередь запросов одного разговора                                                                                                                           |
+| `conversationKey`            | `(controller: BotController) => string` | Не задан                                | Свой ключ разговора; пустая строка отключает очередь, БД и сессию в памяти                                                                                  |
+| `webhookAckTimeout`          | `number`                                | `0`                                     | Срок HTTP-подтверждения для `ackEarly: { when: 'deadline' }`, мс                                                                                            |
+| `deliveryDedupSize`          | `number`                                | `10000`                                 | Сколько доставок помнит дедупликация: от `100` до `1 000 000`                                                                                               |
+| `deliveryDedupResponseBytes` | `number`                                | `16777216` (16 МиБ)                     | Бюджет на ответы с содержимым: от `0` до `268435456`; один ответ — до 64 КБ                                                                                 |
+| `shutdownTimeoutMs`          | `number`                                | `10000`                                 | Предел остановки по SIGTERM/SIGINT, мс; `bot.close()` им не ограничивается                                                                                  |
+| `logFormat`                  | `'text' \| 'json'`                      | `'text'`                                | Формат встроенного логгера                                                                                                                                  |
+| `autoTyping`                 | `boolean`                               | `false`                                 | Автоматический индикатор «печатает», если адаптер поддерживает `sendTyping`                                                                                 |
+| `nluTimeoutMs`               | `number`                                | `5000`                                  | Предел ожидания асинхронного `plugins.nlu`, мс; `0` — без предела                                                                                           |
+| `diagnostics`                | `IDiagnosticsConfig`                    | Выключена                               | Явно включаемая диагностика; см. [Диагностику](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/diagnostics)                                                  |
 
 Вложенные типы:
 

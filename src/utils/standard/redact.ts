@@ -9,6 +9,7 @@ const SENSITIVE_PARAM_PATTERNS = [
     'password',
     'passwd',
     'pass',
+    'key',
     'api[-_]?key',
     'access[-_]?key',
     'private[-_]?key',
@@ -22,6 +23,10 @@ const SENSITIVE_PARAM_PATTERNS = [
     'credential',
     'client[-_]?secret',
     'salt',
+    'session(?:[-_]?id)?',
+    'auth(?:[-_]?code)?',
+    'jwt',
+    'code',
 ];
 const SENSITIVE_PARAM = new RegExp(`^(?:${SENSITIVE_PARAM_PATTERNS.join('|')})$`, 'i');
 const SENSITIVE_WORDS = new Set([
@@ -162,14 +167,23 @@ export function redactUrl(raw: string): string {
         }
     }
     parsed.pathname = segments.join('/');
-    if (parsed.hash.includes('=')) {
-        const fragment = new URLSearchParams(parsed.hash.slice(1));
-        for (const key of new Set(fragment.keys())) {
-            if (isSensitiveParamName(key)) {
-                fragment.set(key, '***');
+    if (parsed.hash) {
+        const rawFragment = parsed.hash.slice(1);
+        const queryIndex = rawFragment.indexOf('?');
+        // SPA-маршрут в fragment (`#/route?token=...`) сохраняет путь: разбираем
+        // только часть после `?`, а не весь fragment как query-строку.
+        const prefix = queryIndex === -1 ? '' : rawFragment.slice(0, queryIndex);
+        const queryPart = queryIndex === -1 ? rawFragment : rawFragment.slice(queryIndex + 1);
+        if (queryIndex !== -1 || queryPart.includes('=')) {
+            const fragment = new URLSearchParams(queryPart);
+            for (const key of new Set(fragment.keys())) {
+                if (isSensitiveParamName(key)) {
+                    fragment.set(key, '***');
+                }
             }
+            const suffix = fragment.toString();
+            parsed.hash = prefix ? `${prefix}?${suffix}` : suffix;
         }
-        parsed.hash = fragment.toString();
     }
     return parsed.toString();
 }

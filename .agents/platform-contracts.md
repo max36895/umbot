@@ -138,7 +138,8 @@
 - **Marusia** — custom skills were shut down by VK on 2024-12-20 and the protocol docs were removed
   from dev.vk.com; the format was checked against the archived copy. Response requires `session`
   (echo) and a NON-empty `text` (unlike Alisa). Cards: `BigImage {type, image_id:int}`,
-  `ItemsList {type, items:[{image_id:int}]}`, `MiniApp`, `Link` — no ImageGallery, no titles/buttons.
+  `ItemsList {type, items:[{image_id:int}]}` (1–5 items; the adapter's gallery uses the same type
+  and limit), `MiniApp`, `Link` — no ImageGallery, no titles/buttons.
   Buttons: only `title`/`url`/`payload` (payload is a JSON object).
   `x-marusia-signature` is used by `MarusiaAdapter.isPlatformOnQuery` ONLY to detect the platform.
   Signature verification is OPT-IN via `marusia_verify_signature: true`: the header must be

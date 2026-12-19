@@ -8,7 +8,12 @@ import {
     ITelegramInlineKeyboard,
     ITelegramReplyButton,
 } from './interfaces/ITelegramPlatform';
-import { getCorrectButtons, layoutButtonRows, serializePlatformPayload } from '../Base/utils';
+import {
+    getCorrectButtons,
+    IButtonRowItem,
+    layoutButtonRows,
+    serializePlatformPayload,
+} from '../Base/utils';
 import { TG_BUTTON_STYLES, TG_CALLBACK_DATA_MAX_LENGTH } from './constants';
 
 /**
@@ -52,17 +57,17 @@ function getButtonStyle(button: IButtonType, appContext?: AppContext): string | 
  * неприменим: проверка payload до ветки url отбрасывала валидную url-кнопку,
  * у которой просто задан крупный payload для других платформ.
  *
- * @param button Универсальная кнопка umbot (нужна только для options.style)
+ * @param button Универсальная кнопка umbot (нужна для options.style и группы ряда)
  * @param title Проверенный (непустой) текст кнопки
  * @param url Ссылка кнопки
- * @param inlines Накопитель inline-кнопок
+ * @param inlines Накопитель inline-кнопок с группами рядов
  * @param appContext Контекст приложения для логирования ошибок валидации
  */
 function pushUrlButton(
     button: IButtonType,
     title: string,
     url: string,
-    inlines: ITelegramInlineKeyboard[],
+    inlines: IButtonRowItem<ITelegramInlineKeyboard>[],
     appContext?: AppContext,
 ): void {
     // url и callback_data взаимоисключающие в Telegram API
@@ -75,7 +80,7 @@ function pushUrlButton(
     if (style) {
         urlButton.style = style;
     }
-    inlines.push(urlButton);
+    inlines.push({ group: button.options?._group, item: urlButton });
 }
 
 /**
@@ -85,14 +90,14 @@ function pushUrlButton(
  * @param button Универсальная кнопка umbot (нужна только для options)
  * @param title Проверенный (непустой) текст кнопки
  * @param payload Payload кнопки для сериализации в callback_data
- * @param inlines Накопитель inline-кнопок
+ * @param inlines Накопитель inline-кнопок с группами рядов
  * @param appContext Контекст приложения для логирования ошибок валидации
  */
 function pushCallbackButton(
     button: IButtonType,
     title: string,
     payload: object | string,
-    inlines: ITelegramInlineKeyboard[],
+    inlines: IButtonRowItem<ITelegramInlineKeyboard>[],
     appContext?: AppContext,
 ): void {
     const callbackData = serializePlatformPayload(payload, 'Telegram', appContext);
@@ -100,14 +105,12 @@ function pushCallbackButton(
     if (callbackData === null) {
         return;
     }
-    if (typeof callbackData === 'string') {
-        const byteLength = Buffer.byteLength(callbackData, 'utf8');
-        if (byteLength > TG_CALLBACK_DATA_MAX_LENGTH) {
-            appContext?.logWarn(
-                `[Telegram] callback_data превышает лимит ${TG_CALLBACK_DATA_MAX_LENGTH} байт (${byteLength} байт). Кнопка будет пропущена без изменения данных.`,
-            );
-            return;
-        }
+    const byteLength = Buffer.byteLength(callbackData, 'utf8');
+    if (byteLength > TG_CALLBACK_DATA_MAX_LENGTH) {
+        appContext?.logWarn(
+            `[Telegram] callback_data превышает лимит ${TG_CALLBACK_DATA_MAX_LENGTH} байт (${byteLength} байт). Кнопка будет пропущена без изменения данных.`,
+        );
+        return;
     }
     const inline: ITelegramInlineKeyboard = {
         text: title,
@@ -117,7 +120,7 @@ function pushCallbackButton(
     if (style) {
         inline.style = style;
     }
-    inlines.push(inline);
+    inlines.push({ group: button.options?._group, item: inline });
 }
 
 /**
@@ -137,13 +140,13 @@ const TEXT_BUTTON_TOKEN = /^#t\d+$/;
  *
  * @param button Универсальная кнопка umbot (нужна только для options)
  * @param title Проверенный (непустой) текст кнопки
- * @param inlines Накопитель inline-кнопок
+ * @param inlines Накопитель inline-кнопок с группами рядов
  * @param appContext Контекст приложения для логирования ошибок валидации
  */
 function pushTextInlineButton(
     button: IButtonType,
     title: string,
-    inlines: ITelegramInlineKeyboard[],
+    inlines: IButtonRowItem<ITelegramInlineKeyboard>[],
     appContext?: AppContext,
 ): void {
     const trimmed = title.trim();
@@ -159,7 +162,7 @@ function pushTextInlineButton(
     if (style) {
         inline.style = style;
     }
-    inlines.push(inline);
+    inlines.push({ group: button.options?._group, item: inline });
 }
 
 /**
@@ -172,17 +175,36 @@ function pushTextInlineButton(
  * @param replyMarkup Клавиатура сообщения, к которому привязана кнопка
  * @returns Текст кнопки либо `null`, если это не токен или кнопка не найдена
  */
-export function getTextButtonTitle(
-    data: string | undefined,
-    replyMarkup: { inline_keyboard?: ITelegramInlineKeyboard[][] } | undefined,
-): string | null {
-    if (!data || !TEXT_BUTTON_TOKEN.test(data)) {
+export function getTextButtonTitle(data: unknown, replyMarkup: unknown): string | null {
+    if (typeof data !== 'string' || !TEXT_BUTTON_TOKEN.test(data)) {
         return null;
     }
-    for (const row of replyMarkup?.inline_keyboard ?? []) {
+    let markup = replyMarkup;
+    if (typeof markup === 'string') {
+        try {
+            markup = JSON.parse(markup);
+        } catch {
+            return null;
+        }
+    }
+    if (!markup || typeof markup !== 'object') {
+        return null;
+    }
+    const rows = (markup as { inline_keyboard?: unknown }).inline_keyboard;
+    if (!Array.isArray(rows)) {
+        return null;
+    }
+    for (const row of rows) {
+        if (!Array.isArray(row)) {
+            continue;
+        }
         for (const btn of row) {
-            if (btn.callback_data === data && btn.text) {
-                return btn.text;
+            if (btn === null || typeof btn !== 'object') {
+                continue;
+            }
+            const button = btn as { callback_data?: unknown; text?: unknown };
+            if (button.callback_data === data && typeof button.text === 'string' && button.text) {
+                return button.text;
             }
         }
     }
@@ -194,13 +216,13 @@ export function getTextButtonTitle(
  *
  * @param button Универсальная кнопка umbot (нужна только для options)
  * @param title Проверенный (непустой) текст кнопки
- * @param reply Накопитель reply-кнопок
+ * @param reply Накопитель reply-кнопок с группами рядов
  * @param appContext Контекст приложения для логирования ошибок валидации
  */
 function pushReplyButton(
     button: IButtonType,
     title: string,
-    reply: ITelegramReplyButton[],
+    reply: IButtonRowItem<ITelegramReplyButton>[],
     appContext?: AppContext,
 ): void {
     const replyBtn: ITelegramReplyButton = { text: title };
@@ -214,7 +236,7 @@ function pushReplyButton(
     if (style) {
         replyBtn.style = style;
     }
-    reply.push(replyBtn);
+    reply.push({ group: button.options?._group, item: replyBtn });
 }
 
 /**
@@ -250,8 +272,8 @@ function isInlineButton(button: IButtonType): boolean {
  */
 function pushButton(
     button: IButtonType,
-    inlines: ITelegramInlineKeyboard[],
-    reply: ITelegramReplyButton[],
+    inlines: IButtonRowItem<ITelegramInlineKeyboard>[],
+    reply: IButtonRowItem<ITelegramReplyButton>[],
     preferInline: boolean,
     appContext?: AppContext,
 ): void {
@@ -284,27 +306,16 @@ export function buttonProcessing(
     appContext?: AppContext,
 ): ITelegramKeyboard | null {
     const object: ITelegramKeyboard = {};
-    const inlines: ITelegramInlineKeyboard[] = [];
-    const reply: ITelegramReplyButton[] = [];
+    const inlines: IButtonRowItem<ITelegramInlineKeyboard>[] = [];
+    const reply: IButtonRowItem<ITelegramReplyButton>[] = [];
 
     const correctButtons = getCorrectButtons(buttons, 40, appContext);
     // Telegram не совмещает inline- и обычную клавиатуру в одном сообщении. Если есть хоть
     // одна inline-кнопка, текстовые кнопки тоже показываем inline — иначе они бы пропали.
     const preferInline = correctButtons.some(isInlineButton);
-    // Группы рядов (options._group / buttons.row()) — параллельно готовым кнопкам.
-    const inlineGroups: unknown[] = [];
-    const replyGroups: unknown[] = [];
-    correctButtons.forEach((button) => {
-        const inlineCount = inlines.length;
-        const replyCount = reply.length;
+    for (const button of correctButtons) {
         pushButton(button, inlines, reply, preferInline, appContext);
-        if (inlines.length > inlineCount) {
-            inlineGroups.push(button.options?._group);
-        }
-        if (reply.length > replyCount) {
-            replyGroups.push(button.options?._group);
-        }
-    });
+    }
     const rCount = reply.length;
     const rInline = inlines.length;
     if (rCount || rInline) {
@@ -320,14 +331,14 @@ export function buttonProcessing(
                 );
             }
             object.inline_keyboard = layoutButtonRows(
-                inlines.map((item, i) => ({ group: inlineGroups[i], item })),
+                inlines,
                 () => TG_MAX_BUTTONS_PER_ROW,
                 'Telegram',
                 appContext,
             );
         } else if (rCount) {
             object.keyboard = layoutButtonRows(
-                reply.map((item, i) => ({ group: replyGroups[i], item })),
+                reply,
                 () => TG_MAX_BUTTONS_PER_ROW,
                 'Telegram',
                 appContext,

@@ -298,9 +298,19 @@ export abstract class Model<TState extends IModelState> {
         if (!idName) {
             return this.queryData.query;
         }
-        const query: IQueryData = { [idName]: this.state[idName] };
+        const idValue = this.state[idName];
+        if (idValue === undefined || idValue === null) {
+            return null;
+        }
+        const query: IQueryData = { [idName]: idValue };
         for (const key of this.queryData.uniqueKeys ?? []) {
-            query[key] = this.state[key];
+            const value = this.state[key];
+            // Поля составного ключа с undefined не передаются в фильтр:
+            // Mongo не отличает их от null/отсутствия, а легаси-строка без поля
+            // должна находиться по оставшимся ключам.
+            if (value !== undefined && value !== null) {
+                query[key] = value;
+            }
         }
         return query;
     }
@@ -359,8 +369,12 @@ export abstract class Model<TState extends IModelState> {
      * @returns Promise с результатом запроса
      */
     public async selectOne(): Promise<ISelectOneModelRes> {
-        this.queryData.query = this.#getKeyQuery();
+        const query = this.#getKeyQuery();
+        this.queryData.query = query;
         this.queryData.data = null;
+        if (query === null) {
+            return { status: false };
+        }
         if (this._appContext.database.adapter) {
             return (await this._appContext.database.adapter.select(
                 this.queryData,
@@ -408,6 +422,9 @@ export abstract class Model<TState extends IModelState> {
      */
     public async save(isNew: boolean = false): Promise<boolean> {
         this.#initData();
+        if (!isNew && this.queryData.query === null) {
+            return false;
+        }
         if (this._appContext.database.adapter) {
             return await this._appContext.database.adapter.save(this.queryData, isNew);
         }
@@ -427,6 +444,9 @@ export abstract class Model<TState extends IModelState> {
      */
     public async update(): Promise<boolean> {
         this.#initData();
+        if (this.queryData.query === null) {
+            return false;
+        }
         if (this._appContext.database.adapter) {
             return await this._appContext.database.adapter.update(this.queryData);
         }
@@ -470,8 +490,12 @@ export abstract class Model<TState extends IModelState> {
      */
     public async remove(): Promise<boolean> {
         this.validate();
-        this.queryData.query = this.#getKeyQuery();
+        const query = this.#getKeyQuery();
+        this.queryData.query = query;
         this.queryData.data = null;
+        if (query === null) {
+            return false;
+        }
         if (this._appContext.database.adapter) {
             return await this._appContext.database.adapter.remove(this.queryData);
         }
@@ -544,10 +568,12 @@ export abstract class Model<TState extends IModelState> {
      *
      * const result = await model.query(async (client: MongoClient, db: Db) => {
      *   const collection = db.collection('users');
-     *   return await collection.aggregate([
+     *   const rows = await collection.aggregate([
      *     { $match: { age: { $gt: 18 } } },
      *     { $group: { _id: '$city', count: { $sum: 1 } } }
      *   ]).toArray();
+     *   // Callback возвращает обёртку IModelRes; model.query() отдаёт data.
+     *   return { status: true, data: rows };
      * });
      * ```
      *

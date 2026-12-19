@@ -1,8 +1,14 @@
 'use strict';
 const path = require('node:path');
 const fs = require('node:fs');
+const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const utils = require(path.join(__dirname, '..', 'utils.js')).utils;
+
+/** Проверяет, что значение — обычный объект (не массив и не null). */
+function isPlainObject(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
 
 /**
  * Приводит порт из параметров/контекста проекта к целому числу 0..65535.
@@ -71,6 +77,13 @@ class CreateController {
      */
     #writtenFiles = new Set();
     /**
+     * Резервные копии файлов текущей генерации для отката при ошибке записи:
+     * `Map<абсолютный путь, {kind: 'missing'|'file'|'other', content?}>`.
+     */
+    #backups = null;
+    /** Каталоги, созданные генератором за текущую операцию (удаляются при откате). */
+    #createdDirs = [];
+    /**
      * Параметры для создания приложения
      */
     params;
@@ -111,7 +124,7 @@ class CreateController {
      */
     _initParams(defaultParams) {
         let params;
-        if (this.params && this.params.params) {
+        if (isPlainObject(this.params?.params)) {
             params = { ...defaultParams, ...this.params.params };
         } else {
             params = defaultParams;
@@ -121,8 +134,11 @@ class CreateController {
         content += "import { IAppParam } from 'umbot';\n\n";
         content += 'export default function(): IAppParam {\n';
         content += '\treturn ';
+        // Приведение к IAppParam: JSON-конфиг может содержать дополнительные поля
+        // редактора — без него TS отклоняет литерал как excess property, и проект
+        // из create config.json не компилируется.
         content += JSON.stringify(params, null, '\t');
-        content += ';\n';
+        content += ' as IAppParam;\n';
         content += '}\n';
 
         return content;
@@ -136,8 +152,16 @@ class CreateController {
      */
     _initConfig(defaultConfig) {
         let config;
-        if (this.params && this.params.config) {
+        if (isPlainObject(this.params?.config)) {
             config = { ...defaultConfig, ...this.params.config };
+            // db из JSON может быть частичным (например, только host/options):
+            // shallow-merge терял обязательные host/database из шаблона.
+            if (isPlainObject(this.params.config.db)) {
+                config.db = {
+                    ...(isPlainObject(defaultConfig?.db) ? defaultConfig.db : {}),
+                    ...this.params.config.db,
+                };
+            }
         } else {
             config = defaultConfig;
         }
@@ -148,8 +172,10 @@ class CreateController {
         content += "import { IAppConfig } from 'umbot';\n\n";
         content += 'export default function (): IAppConfig {\n';
         content += '\treturn ';
+        // Приведение к IAppConfig: лишние/частичные поля из JSON-конфига не должны
+        // ломать компиляцию сгенерированного проекта (excess property checking).
         content += JSON.stringify(config, null, '\t');
-        content += ';\n';
+        content += ' as IAppConfig;\n';
         content += '}\n';
 
         return content;
@@ -177,6 +203,92 @@ class CreateController {
                 res = res.split(f).join(r);
             });
             return res;
+        }
+    }
+
+    /**
+     * Запоминает исходное состояние файла и ещё не созданных родительских
+     * каталогов: при сбое `--force` проект возвращается к прежнему виду.
+     * @param {string} filePath Путь записываемого файла
+     */
+    #recordBackup(filePath) {
+        if (!this.#backups) {
+            return;
+        }
+        const absolute = path.resolve(filePath);
+        if (this.#backups.has(absolute)) {
+            return;
+        }
+        const stat = fs.lstatSync(absolute, { throwIfNoEntry: false });
+        if (!stat) {
+            this.#backups.set(absolute, { kind: 'missing' });
+        } else if (stat.isFile()) {
+            this.#backups.set(absolute, { kind: 'file', content: fs.readFileSync(absolute) });
+        } else {
+            this.#backups.set(absolute, { kind: 'other' });
+        }
+        const root = path.resolve(this.#path || path.dirname(absolute));
+        let dir = path.dirname(absolute);
+        while (dir.length > root.length && dir.startsWith(`${root}${path.sep}`)) {
+            if (fs.existsSync(dir)) {
+                break;
+            }
+            if (!this.#createdDirs.includes(dir)) {
+                this.#createdDirs.push(dir);
+            }
+            dir = path.dirname(dir);
+        }
+    }
+
+    /**
+     * Создаёт каталог с запоминанием факта создания для отката.
+     * @param {string} dir Путь каталога
+     */
+    #ensureDir(dir) {
+        const existed = fs.existsSync(dir);
+        utils.ensureDir(this.#path, dir);
+        if (!existed && !this.#createdDirs.includes(dir)) {
+            this.#createdDirs.push(dir);
+        }
+    }
+
+    /**
+     * Откатывает записанные файлы и созданные каталоги после ошибки генерации.
+     */
+    #rollbackWrites() {
+        const backups = this.#backups;
+        const createdDirs = this.#createdDirs;
+        this.#backups = null;
+        this.#createdDirs = [];
+        if (backups) {
+            const failures = [];
+            for (const [file, backup] of [...backups.entries()].reverse()) {
+                try {
+                    if (backup.kind === 'file') {
+                        utils.writeProjectFile(
+                            this.#path || path.dirname(file),
+                            file,
+                            backup.content,
+                        );
+                    } else if (backup.kind === 'missing') {
+                        fs.rmSync(file, { force: true });
+                    }
+                } catch (error) {
+                    failures.push(error);
+                }
+            }
+            if (failures.length) {
+                console.warn(
+                    `Не удалось полностью откатить файлы проекта: ${failures.map((e) => e.message).join('; ')}`,
+                );
+            }
+        }
+        for (const dir of [...createdDirs].sort((a, b) => b.length - a.length)) {
+            try {
+                fs.rmdirSync(dir);
+            } catch {
+                // Каталог занят (не пуст/параллельная запись) — оставляем как есть.
+            }
         }
     }
 
@@ -229,6 +341,7 @@ class CreateController {
         ];
         fileName = this._replace(find, replace, fileName);
         const content = this._replace(find, replace, templateContent);
+        this.#recordBackup(fileName);
         utils.writeProjectFile(root, fileName, content);
         this.#writtenFiles.add(path.resolve(fileName));
         return fileName;
@@ -316,7 +429,7 @@ class CreateController {
         let projectName = '';
         if (utils.isFile(packageFile)) {
             try {
-                const pkg = JSON.parse(utils.read(packageFile));
+                const pkg = JSON.parse(utils.read(packageFile).replace(/^\uFEFF/, ''));
                 if (pkg && typeof pkg.name === 'string') {
                     projectName = pkg.name;
                 }
@@ -345,9 +458,9 @@ class CreateController {
         } else {
             const standardPath = path.join(__dirname, '..', 'template');
             const srcPath = `${this.#path}/src`;
-            utils.ensureDir(this.#path, srcPath);
+            this.#ensureDir(srcPath);
             const configFile = `${srcPath}/config`;
-            utils.ensureDir(this.#path, configFile);
+            this.#ensureDir(configFile);
             const typeToLower = type.toLowerCase();
 
             this._getConfigFile(standardPath);
@@ -355,7 +468,7 @@ class CreateController {
 
             if (!(this.flags.includes('--minimal') && type === CreateController.T_DEFAULT)) {
                 let controllerFile = `${srcPath}/controller`;
-                utils.ensureDir(this.#path, controllerFile);
+                this.#ensureDir(controllerFile);
                 controllerFile += '/{{className}}Controller.ts';
                 const controllerContent = this._getFileContent(
                     `${standardPath}/controller/${type}Controller.ts.text`,
@@ -394,7 +507,7 @@ class CreateController {
             // package.json собирает бандл (build = tsc && node ./scripts/bundle.js):
             // без этого файла сборка проекта падала бы на отсутствующем скрипте.
             const scriptsDir = `${this.#path}/scripts`;
-            utils.ensureDir(this.#path, scriptsDir);
+            this.#ensureDir(scriptsDir);
             const bundleContent = this._getFileContent(`${standardPath}/scripts/bundle.js.text`);
             if (!bundleContent) {
                 throw new Error(
@@ -434,6 +547,7 @@ class CreateController {
      */
     generateFile(fileName, content) {
         const filePath = path.resolve(this.#path, fileName);
+        this.#recordBackup(filePath);
         utils.writeProjectFile(this.#path, filePath, content);
         this.#writtenFiles.add(filePath);
         console.log(`Создан файл ${fileName} / File created: ${fileName}`);
@@ -540,6 +654,13 @@ class CreateController {
         if (correctName && !/^[\p{ID_Start}_]/u.test(correctName)) {
             correctName = `_${correctName}`;
         }
+        // Длинное имя рвёт имена файлов (*Config.ts) на ФС (ENAMETOOLONG/MAX_PATH).
+        // Ограничиваем, добавляя короткий хэш исходного имени — без коллизий префиксов.
+        if (Array.from(correctName).length > 64) {
+            const chars = Array.from(correctName);
+            const suffix = crypto.createHash('sha1').update(rawName).digest('hex').slice(0, 8);
+            correctName = `${chars.slice(0, 55).join('')}_${suffix}`;
+        }
         if (correctName) {
             this.#name = correctName;
             this.#packageName = utils.slugify(rawName, { fallback: 'bot', separator: '_' });
@@ -570,10 +691,39 @@ class CreateController {
                 }
             }
             this._checkOutputDir(this.#path);
-            if (!utils.isDir(this.#path)) {
+            const projectDirExisted = utils.isDir(this.#path);
+            if (!projectDirExisted) {
                 fs.mkdirSync(this.#path, { recursive: true });
             }
-            this._create(type);
+            // .env проекта не должен быть ссылкой или каталогом: конфиг читает
+            // './.env', запись секрета иначе ушла бы наружу/не туда. Проверяем
+            // до _create, чтобы не оставить частично созданный проект.
+            const envPath = path.join(this.#path, '.env');
+            if (utils.isSymlink(envPath)) {
+                throw new Error(
+                    `Файл "${envPath}" является символической ссылкой — запись отклонена.`,
+                );
+            }
+            if (fs.existsSync(envPath) && !utils.isFile(envPath)) {
+                throw new Error(`Путь "${envPath}" должен указывать на обычный файл.`);
+            }
+            this.#backups = new Map();
+            this.#createdDirs = [];
+            try {
+                this._create(type);
+            } catch (error) {
+                this.#rollbackWrites();
+                if (!projectDirExisted) {
+                    try {
+                        fs.rmdirSync(this.#path);
+                    } catch {
+                        // Каталог не пуст (восстановить полностью не удалось) — не трогаем.
+                    }
+                }
+                throw error;
+            }
+            this.#backups = null;
+            this.#createdDirs = [];
             return this.#path;
         } else {
             console.error('Не указано имя проекта / Project name is not specified');

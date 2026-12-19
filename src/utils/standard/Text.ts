@@ -102,6 +102,11 @@ interface ICacheItem {
     regex: RegExp;
 }
 
+interface IRegexCacheBucket {
+    readonly strings: Map<string, ICacheItem>;
+    readonly objects: WeakMap<RegExp, RegExp>;
+}
+
 // Границы слова задаются через lookaround: ключевое слово не должно граничить
 // с буквой/цифрой, но может заканчиваться пунктуацией — «Да!», «Нет, спасибо».
 const CONFIRM_WORD_BOUNDARY = '(?<![a-zа-яё0-9_])';
@@ -176,6 +181,13 @@ export class Text {
     static readonly #regexObjectCache = new WeakMap<RegExp, RegExp>();
 
     /**
+     * Кэш для кастомного движка RegExp (например, re2): свой набор кэшей на
+     * каждый конструктор, чтобы закэшированное нативным движком выражение
+     * не подменяло результат customReg.
+     */
+    static readonly #customRegexCaches = new WeakMap<RegExpConstructor, IRegexCacheBucket>();
+
+    /**
      * Порог вытеснения записей из кэша: удаляются паттерны, чей счётчик
      * использований не выше этого значения. После вытеснения сбрасывается в 0
      * (см. #evictRegexCache).
@@ -211,6 +223,8 @@ export class Text {
      *
      * Обрезка выполняется по границе символа: суррогатные пары (эмодзи) не разрываются,
      * поэтому результат остаётся валидной строкой для отправки платформе.
+     * Результат не длиннее `size`: если места под многоточие нет (`size < 3`),
+     * текст обрезается без него.
      *
      * @param {string | null} text - Исходный текст
      * @param {number} [size=950] - Максимальная длина результата
@@ -221,6 +235,7 @@ export class Text {
      * ```ts
      * Text.resize('Длинный текст', 6); // -> 'Дли...'
      * Text.resize('Длинный текст', 6, false); // -> 'Длинны'
+     * Text.resize('Длинный текст', 2); // -> 'Дл'
      * Text.resize('aaa😀bbb', 4, false); // -> 'aaa' (эмодзи не разрезано пополам)
      * ```
      */
@@ -229,7 +244,7 @@ export class Text {
         size: number = 950,
         isEllipsis: boolean = true,
     ): string {
-        if (!text) {
+        if (!text || size <= 0) {
             return '';
         }
 
@@ -237,12 +252,11 @@ export class Text {
             return text;
         }
 
-        if (!isEllipsis) {
+        if (!isEllipsis || size < 3) {
             return Text.#safeCut(text, size);
         }
 
-        const ellipsisSize = Math.max(0, size - 3);
-        return Text.#safeCut(text, ellipsisSize) + '...';
+        return Text.#safeCut(text, size - 3) + '...';
     }
 
     /**
@@ -258,10 +272,9 @@ export class Text {
      * ```
      */
     public static isUrl(link: string): boolean {
-        if (link.startsWith('https://') || link.startsWith('http://')) {
+        if (/^https?:\/\//i.test(link)) {
             try {
-                new URL(link);
-                return true;
+                return URL.canParse(link);
             } catch {
                 return false;
             }
@@ -349,12 +362,15 @@ export class Text {
             for (let i = 0; i < patterns.length; i++) {
                 const patternBase = patterns[i];
                 if (isRegex(patternBase)) {
+                    const objectCache = customReg
+                        ? Text.#getCustomRegexBucket(customReg).objects
+                        : Text.#regexObjectCache;
                     const cachedRegex = useDirectRegExp
                         ? patternBase
-                        : (Text.#regexObjectCache.get(patternBase) ??
+                        : (objectCache.get(patternBase) ??
                           ((): RegExp => {
                               const re = getRegExpOrSelf(patternBase, 'ium', customReg);
-                              Text.#regexObjectCache.set(patternBase, re);
+                              objectCache.set(patternBase, re);
                               return re;
                           })());
                     if (cachedRegex.global) {
@@ -428,12 +444,15 @@ export class Text {
         if (useDirectRegExp) {
             return slot;
         }
-        const cached = Text.#regexObjectCache.get(slot);
+        const objectCache = customReg
+            ? Text.#getCustomRegexBucket(customReg).objects
+            : Text.#regexObjectCache;
+        const cached = objectCache.get(slot);
         if (cached) {
             return cached;
         }
         const re = getRegExpOrSelf(slot, 'ium', customReg);
-        Text.#regexObjectCache.set(slot, re);
+        objectCache.set(slot, re);
         return re;
     }
 
@@ -512,13 +531,13 @@ export class Text {
      * Вместо сортировки всего кэша (O(n log n)) удаляет записи на уровне минимума (O(n)).
      * Стремится удалить ~30% записей кэша; гарантированная доля не обеспечивается.
      */
-    static #evictRegexCache(): void {
+    static #evictRegexCache(map: Map<string, ICacheItem> = Text.#regexCache): void {
         const target = Math.floor(MAX_CACHE_SIZE * 0.3);
         let removed = 0;
 
-        for (const [k, item] of Text.#regexCache) {
+        for (const [k, item] of map) {
             if (item.cReq <= Text.#minCacheUsage) {
-                Text.#regexCache.delete(k);
+                map.delete(k);
                 removed++;
                 if (removed >= target) {
                     break;
@@ -526,17 +545,17 @@ export class Text {
             }
         }
 
-        if (removed < target && Text.#regexCache.size > 0) {
+        if (removed < target && map.size > 0) {
             let newMin = Infinity;
-            for (const item of Text.#regexCache.values()) {
+            for (const item of map.values()) {
                 if (item.cReq < newMin) {
                     newMin = item.cReq;
                 }
             }
             Text.#minCacheUsage = newMin;
-            for (const [k, item] of Text.#regexCache) {
+            for (const [k, item] of map) {
                 if (item.cReq <= Text.#minCacheUsage) {
-                    Text.#regexCache.delete(k);
+                    map.delete(k);
                     removed++;
                     if (removed >= target) {
                         break;
@@ -546,6 +565,23 @@ export class Text {
         }
 
         Text.#minCacheUsage = 0;
+    }
+
+    /**
+     * Возвращает отдельный кэш для кастомного движка RegExp.
+     * @param customReg Конструктор регулярных выражений
+     * @returns Бакет кэшей этого движка
+     */
+    static #getCustomRegexBucket(customReg: RegExpConstructor): IRegexCacheBucket {
+        let bucket = Text.#customRegexCaches.get(customReg);
+        if (!bucket) {
+            bucket = {
+                strings: new Map<string, ICacheItem>(),
+                objects: new WeakMap<RegExp, RegExp>(),
+            };
+            Text.#customRegexCaches.set(customReg, bucket);
+        }
+        return bucket;
     }
 
     /**
@@ -562,22 +598,25 @@ export class Text {
     ): RegExp {
         // Hot-path: если это RegExp-объект, используем WeakMap без eviction.
         // Быстро (нет string concat), и не накапливает записи.
+        const bucket = customReg ? Text.#getCustomRegexBucket(customReg) : null;
         if (typeof pattern !== 'string') {
-            let cached = Text.#regexObjectCache.get(pattern);
+            const objectCache = bucket ? bucket.objects : Text.#regexObjectCache;
+            let cached = objectCache.get(pattern);
             if (!cached) {
                 cached = getRegExpOrSelf(pattern, 'ium', customReg);
-                Text.#regexObjectCache.set(pattern, cached);
+                objectCache.set(pattern, cached);
             }
             return cached;
         }
-        const cache = Text.#regexCache.get(pattern);
+        const stringCache = bucket ? bucket.strings : Text.#regexCache;
+        const cache = stringCache.get(pattern);
         let regex = cache?.regex;
         if (!regex) {
-            if (Text.#regexCache.size >= MAX_CACHE_SIZE) {
-                Text.#evictRegexCache();
+            if (stringCache.size >= MAX_CACHE_SIZE) {
+                Text.#evictRegexCache(stringCache);
             }
             regex = getRegExp(pattern, 'ium', customReg);
-            Text.#regexCache.set(pattern, {
+            stringCache.set(pattern, {
                 cReq: 1,
                 regex,
             });
@@ -611,7 +650,11 @@ export class Text {
      */
     public static getText(str?: TPattern): string {
         if (str) {
-            return Array.isArray(str) ? str[rand(0, str.length - 1)] : (str as string);
+            return Array.isArray(str)
+                ? str.length > 0
+                    ? (str[rand(0, str.length - 1)] ?? '')
+                    : ''
+                : (str as string);
         }
         return '';
     }

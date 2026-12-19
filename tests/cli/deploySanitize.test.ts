@@ -113,18 +113,18 @@ describe('deploy.js: санитизация значений .env для spawnSy
         expect(deployScript).toContain("spawnSync(['yc', ...args.map(quoteArg)].join(' ')");
         // Цепочка replace собрана из escape-последовательностей, а не из
         // литеральных CR/LF внутри регулярок (иначе deploy.js падал с SyntaxError).
-        const chain = [
-            'const sanitizeEnvValue = (value) => String(value)',
-            String.raw`.replace(/[\r\n\0]/g, '')`,
-            String.raw`.replace(/[\u0000-\u001f\u007f]/g, '')`,
-            `.replace(/"/g, '')`,
-            `.replace(/%/g, '');`,
-        ].join('\n    ');
-        expect(deployScript).toContain(chain);
+        expect(deployScript).toContain(String.raw`.replace(/[\r\n\0]/g, '')`);
+        expect(deployScript).toContain(String.raw`.replace(/[\u0000-\u001f\u007f]/g, '')`);
+        expect(deployScript).toContain(
+            "return process.platform === 'win32' ? clean.replace(/\"/g, '').replace(/%/g, '') : clean;",
+        );
+        // export в .env разбирается так же, как loadEnvFile фреймворка.
+        expect(deployScript).toContain(".map((line) => line.replace(/^export\\s+/, ''))");
     });
 
     it('вырезает кавычки, % и управляющие символы в реальном запуске deploy.js', () => {
         const projectDir = generateProject('placeholder');
+        const isWindows = process.platform === 'win32';
         const { status, stderr, args } = runDeploy(projectDir, [
             'TELEGRAM_TOKEN=abc"def%PATH%&pipe|caret^',
             'VK_TOKEN=has\x01ctrl',
@@ -132,18 +132,28 @@ describe('deploy.js: санитизация значений .env для spawnSy
         ]);
 
         expect(status).toBe(0);
-        expect(stderr).toContain('[deploy] TELEGRAM_TOKEN: вырезаны символы');
         expect(stderr).toContain('[deploy] VK_TOKEN: вырезаны символы');
-        expect(stderr).toContain('[deploy] DB_PASSWORD: вырезаны символы');
+        if (isWindows) {
+            expect(stderr).toContain('[deploy] TELEGRAM_TOKEN: вырезаны символы');
+            expect(stderr).toContain('[deploy] DB_PASSWORD: вырезаны символы');
+        }
 
         const environment = args[args.indexOf('--environment') + 1]!;
         const pairs = environment.split(',');
         // & | ^ внутри двойных кавычек аргумента литеральны для cmd и сохраняются.
-        expect(pairs).toContain('TELEGRAM_TOKEN=abcdefPATH&pipe|caret^');
+        expect(pairs).toContain(
+            isWindows
+                ? 'TELEGRAM_TOKEN=abcdefPATH&pipe|caret^'
+                : 'TELEGRAM_TOKEN=abc"def%PATH%&pipe|caret^',
+        );
         expect(pairs).toContain('VK_TOKEN=hasctrl');
-        expect(pairs).toContain('DB_PASSWORD=password100');
-        expect(environment).not.toContain('"');
-        expect(environment).not.toContain('%PATH%');
+        expect(pairs).toContain(
+            isWindows ? 'DB_PASSWORD=password100' : 'DB_PASSWORD=pass"word%100',
+        );
+        if (isWindows) {
+            expect(environment).not.toContain('"');
+            expect(environment).not.toContain('%PATH%');
+        }
         expect(environment).not.toContain('\x01');
     });
 });

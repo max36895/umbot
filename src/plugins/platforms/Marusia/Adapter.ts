@@ -18,12 +18,26 @@ import {
     IMarusiaWebhookResponse,
     IMarusiaRequestMeta,
 } from './interfaces/IMarusiaPlatform';
-import { initUserCommand, hasAnyNluKey, verifyHmacSha256 } from '../Base/utils';
+import {
+    initUserCommand,
+    hasAnyNluKey,
+    verifyHmacSha256,
+    isNonEmptyStateObject,
+} from '../Base/utils';
 
 type TState = 'user_state_update' | 'session_state';
 
 const MARUSIA_TTS_MAX_LENGTH = 1024;
 const MARUSIA_TTS_TAG_REGEXP = /<speaker\b[^>]*>|sil\s*<\[\d+\]>/gi;
+
+/**
+ * Допустимый объект состояния (не массив и не null) для fallback при пустых `{}`.
+ * @param value Значение из state
+ * @returns true для объекта состояния
+ */
+function isStateObject(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 /**
  * Обрезает произносимый текст Маруси, не считая служебные звуковые теги.
@@ -275,19 +289,38 @@ export class MarusiaAdapter extends BasePlatform<string | IMarusiaWebhookRequest
      * @param controller Контроллер приложения
      * @param state Объект состояния из запроса Маруси (`user` или `session`)
      */
-    #setState(controller: BotController, state: IMarusiaRequestState): void {
-        // Оба хранилища в запросе — штатная ситуация: сообщаем о выборе один раз.
-        if (state.user && state.session && !this.#warnedMultipleStates) {
+    #setState(controller: BotController, state: IMarusiaRequestState | null | undefined): void {
+        if (!state || typeof state !== 'object') {
+            return;
+        }
+        const { user, session } = state;
+        const hasUser = isNonEmptyStateObject(user);
+        const hasSession = isNonEmptyStateObject(session);
+        if (hasUser && hasSession && !this.#warnedMultipleStates) {
             this.#warnedMultipleStates = true;
             this.appContext?.logWarn(
                 'MarusiaAdapter.setQueryData(): запрос содержит user и session state; выбран более приоритетный user state.',
             );
         }
-        if (state.user) {
-            controller.state = state.user;
+        if (hasUser) {
+            controller.state = user;
             controller.platformOptions.stateName = 'user_state_update';
-        } else if (state.session) {
-            controller.state = state.session;
+            return;
+        }
+        if (hasSession) {
+            controller.state = session;
+            controller.platformOptions.stateName = 'session_state';
+            return;
+        }
+        // Пустые {} приходят в каноническом payload; сохраняем прежний приоритет,
+        // чтобы платформа знала выбранный stateName для локального хранения.
+        if (isStateObject(user)) {
+            controller.state = user;
+            controller.platformOptions.stateName = 'user_state_update';
+            return;
+        }
+        if (isStateObject(session)) {
+            controller.state = session;
             controller.platformOptions.stateName = 'session_state';
         }
     }
@@ -384,6 +417,11 @@ export class MarusiaAdapter extends BasePlatform<string | IMarusiaWebhookRequest
      * @returns {Promise<IMarusiaResponse>} Объект ответа для Маруси
      */
     protected async _getResponse(controller: BotController): Promise<IMarusiaResponse> {
+        if (controller.text.length > 1024) {
+            this.appContext?.logWarn(
+                'MarusiaAdapter._getResponse(): текст превышает лимит 1024 символа и будет сокращён.',
+            );
+        }
         const response: IMarusiaResponse = {
             text: Text.resize(controller.text, 1024),
             tts: resizeMarusiaTts(controller.tts),

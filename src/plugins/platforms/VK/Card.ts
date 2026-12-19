@@ -227,51 +227,75 @@ function alignElementButtons(
  * }
  * ```
  */
+/**
+ * Собирает одиночную карточку VK: с кнопкой — карусель из одного элемента,
+ * иначе — фото-вложение.
+ * @param cardInfo Информация о карточке
+ * @param firstImage Первое изображение
+ * @param controller Контроллер приложения
+ * @returns Карточка/вложение либо `null`, если изображение не загрузилось
+ */
+async function processSingleCard(
+    cardInfo: ICardInfo,
+    firstImage: ICardInfo['images'][number],
+    controller: BotController,
+): Promise<IVkCard | string[] | null> {
+    if (!firstImage.imageToken && firstImage.imageDir) {
+        // Над объектом изображения работает только текущая загрузка карточки.
+        // eslint-disable-next-line require-atomic-updates
+        firstImage.imageToken = await getImageInDB(controller, firstImage.imageDir);
+    }
+    if (!firstImage.imageToken) {
+        controller.appContext.logWarn(
+            `[VK] Не удалось получить image_id для изображения 0 — карточка пропущена.`,
+        );
+        return null;
+    }
+    const button = getCardButton(firstImage, cardInfo, controller);
+    if (button?.buttons?.length) {
+        // Одиночная карточка с кнопкой уходит каруселью из одного элемента:
+        // обычное фото-вложение VK не умеет заголовок, описание и кнопку.
+        return {
+            type: 'carousel',
+            elements: [
+                {
+                    title: Text.resize(firstImage.title || cardInfo.title || '', 80),
+                    description: Text.resize(firstImage.desc || cardInfo.description || '', 80),
+                    photo_id: firstImage.imageToken.replace('photo', ''),
+                    buttons: button.buttons.flat().slice(0, 3) as IVkButton[],
+                    action: { type: 'open_photo' },
+                },
+            ],
+        };
+    }
+    if (firstImage.title || cardInfo.title || firstImage.desc || cardInfo.description) {
+        controller.appContext.logWarn(
+            '[VK] Одиночная карточка без кнопки уходит обычным фото: заголовок и описание вне карусели не отображаются.',
+        );
+    }
+    return [firstImage.imageToken];
+}
+
 export async function cardProcessing(
     cardInfo: ICardInfo,
     controller: BotController,
 ): Promise<IVkCard | string[]> {
-    const object: IVkCard | string[] = [];
     const countImage = cardInfo.images.length;
-    if (countImage) {
-        const firstImage = cardInfo.images[0];
-        if ((countImage === 1 || cardInfo.showOne) && firstImage) {
-            if (!firstImage.imageToken && firstImage.imageDir) {
-                firstImage.imageToken = await getImageInDB(controller, firstImage.imageDir);
-            }
-            if (firstImage.imageToken) {
-                const button = getCardButton(firstImage, cardInfo, controller);
-                if (button?.buttons?.length) {
-                    // Одиночная карточка с кнопкой уходит каруселью из одного элемента:
-                    // обычное фото-вложение VK не умеет заголовок, описание и кнопку.
-                    return {
-                        type: 'carousel',
-                        elements: [
-                            {
-                                title: Text.resize(firstImage.title || cardInfo.title || '', 80),
-                                description: Text.resize(
-                                    firstImage.desc || cardInfo.description || '',
-                                    80,
-                                ),
-                                photo_id: firstImage.imageToken.replace('photo', ''),
-                                buttons: button.buttons.flat().slice(0, 3) as IVkButton[],
-                                action: { type: 'open_photo' },
-                            },
-                        ],
-                    };
-                }
-                object.push(firstImage.imageToken);
-                return object;
-            }
-        } else if (countImage > 1) {
-            const elements = await getElements(cardInfo, controller);
-            if (elements.length) {
-                return {
-                    type: 'carousel',
-                    elements,
-                };
-            }
+    if (!countImage) {
+        return [];
+    }
+    const firstImage = cardInfo.images[0];
+    if ((countImage === 1 || cardInfo.showOne) && firstImage) {
+        return (await processSingleCard(cardInfo, firstImage, controller)) ?? [];
+    }
+    if (countImage > 1) {
+        const elements = await getElements(cardInfo, controller);
+        if (elements.length) {
+            return {
+                type: 'carousel',
+                elements,
+            };
         }
     }
-    return object;
+    return [];
 }

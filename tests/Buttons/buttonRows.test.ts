@@ -123,6 +123,15 @@ describe('layoutButtonRows: лимиты платформ', () => {
         expect(warns.some((w) => w.includes('[Test]'))).toBe(true);
     });
 
+    it('кнопки одной группы не подряд остаются в одном ряду', () => {
+        const items = [
+            { group: 'g', item: 'a' },
+            { group: undefined, item: 'b' },
+            { group: 'g', item: 'c' },
+        ];
+        expect(layoutButtonRows(items, () => 5, 'Test')).toEqual([['a', 'c'], ['b']]);
+    });
+
     it('MAX: ряд с кнопкой-ссылкой ограничен 3 кнопками', () => {
         buttons.clear();
         buttons.addBtn('1').addBtn('2').addBtn('3').addLink('Сайт', 'https://example.com').row();

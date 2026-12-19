@@ -726,10 +726,13 @@ bot.setCoordination({
 | setPlatformResolver      | resolver: TPlatformResolver                                                                                                                            | Bot                            | Установка функции определения платформы                                                                                                                                                                                                                                                                                                                                                                   |
 | setLogger                | logger: ILogger \| null                                                                                                                                | Bot                            | Установка кастомного логгера (`null` — вернуться к встроенному)                                                                                                                                                                                                                                                                                                                                           |
 | onTurn                   | hooks: ITurnHooks (`{ beforeTurn?, afterHandler?, afterResponse?, afterSave? }`)                                                                       | () => void                     | Хуки вокруг всего turn: до/после handler'а, формирования ответа и сохранения. Возвращает идемпотентную отписку; ошибка хука не влияет на ответ                                                                                                                                                                                                                                                            |
+| onDiagnostic             | handler: (event: ISafeDiagnosticEvent) => void \| Promise\<void\>                                                                                      | () => void                     | Подписка на события диагностики (при `diagnostics.enabled: true`); возвращает идемпотентную отписку                                                                                                                                                                                                                                                                                                       |
+| onError                  | handler: (report: IErrorReport) => void \| Promise\<void\>                                                                                             | () => void                     | Подписка на отчёты об ошибках без замены стандартной обработки ответа                                                                                                                                                                                                                                                                                                                                     |
+| onSlowRequest            | handler: (report: ISlowReport) => void \| Promise\<void\>                                                                                              | () => void                     | Подписка на запросы длиннее `diagnostics.slowRequestMs`                                                                                                                                                                                                                                                                                                                                                   |
 | beforeCommand            | check: TBeforeCommandCb, platform?: string                                                                                                             | () => void                     | Проверка после выбора команды, до callback и action; только true разрешает запуск. Отказ завершает обработку без fallback                                                                                                                                                                                                                                                                                 |
 | getAppContext            | -                                                                                                                                                      | AppContext                     | Получение контекста приложения                                                                                                                                                                                                                                                                                                                                                                            |
 | setContent               | content: TBotContent (`object \| string \| null`)                                                                                                      | void                           | Установка содержимого запроса (для тестирования)                                                                                                                                                                                                                                                                                                                                                          |
-| run                      | appType?: TAppType \| null, content?: string \| object \| null, auth?: TBotAuth, clientIp?: string                                                     | Promise\<TRunResult\>          | Обработка входящего запроса. `appType`, `content` и `auth` по умолчанию `null`, `clientIp` — `undefined`: вызов без аргументов валиден. `clientIp` доступен middleware через `ctx.platformOptions.clientIp`                                                                                                                                                                                               |
+| run                      | appType?: TAppType \| null, content?: string \| object \| null, auth?: TBotAuth, clientIp?: string                                                     | Promise\<TRunResult\>          | Обработка входящего запроса. `appType`, `content` и `auth` по умолчанию `null`, `clientIp` — `undefined`. Без `content` (и без `setContent()`) запрос отклоняется `BotBadRequestError`: параметры по умолчанию не делают пустой вызов валидным. `clientIp` доступен middleware через `ctx.platformOptions.clientIp`                                                                                       |
 | webhookHandle            | req: IncomingMessage, res: ServerResponse, responseCb?: TBotResponseCb                                                                                 | Promise\<void\>                | Обработчик HTTP-запроса (для Express/Fastify интеграции)                                                                                                                                                                                                                                                                                                                                                  |
 | webhookEvent             | data: string \| Buffer \| object \| null, headers?: Record\<string, unknown\>, clientIp?: string, options?: IWebhookEventOptions (`{ method?, url? }`) | Promise\<IWebhookEventResult\> | Обработка события serverless-платформы с проверкой подписи вебхука. Ingress (`handleIngress`) для POST включается автоматически, если его реализует хотя бы один адаптер; `options` нужны для GET-challenge и URL-маршрутов. Без `options`, если платформа распознана, её адаптер реализует `handleIngress`, но ingress не принял запрос, возвращается `500`. Возвращает `{ statusCode, body, headers? }` |
 | start                    | hostname?: string, port?: number, responseCb?: TBotResponseCb                                                                                          | Server                         | Запуск HTTP-сервера (возвращает экземпляр Server)                                                                                                                                                                                                                                                                                                                                                         |
@@ -2655,11 +2658,12 @@ bot.addCommand('weather', ['погода'], async (_, ctx) => {
 
 #### Методы
 
-| Метод                            | Возвращает                  | Описание                                                                                                                           |
-| -------------------------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `send<T>(url?)`                  | `Promise<IRequestSend<T>>`  | Выполняет запрос. Не бросает: `{ status: true, data }` или `{ status: false, data: null, err, httpStatus?, errorBody?, headers? }` |
-| `getError()`                     | `Error \| string \| null`   | Ошибка последнего запроса                                                                                                          |
-| `getAttachFile(filePath, name?)` | `Promise<FormData \| null>` | `FormData` с файлом — для `post`. При ошибке чтения файла или исключении возвращается `null`                                       |
+| Метод                                          | Возвращает                  | Описание                                                                                                                           |
+| ---------------------------------------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `addAttachFile(formData, filePath, fileName?)` | `Promise<void>`             | Добавляет файл в готовую `FormData`; при ошибке чтения пишет лог и не добавляет файл                                               |
+| `send<T>(url?)`                                | `Promise<IRequestSend<T>>`  | Выполняет запрос. Не бросает: `{ status: true, data }` или `{ status: false, data: null, err, httpStatus?, errorBody?, headers? }` |
+| `getError()`                                   | `Error \| string \| null`   | Ошибка последнего запроса                                                                                                          |
+| `getAttachFile(filePath, name?)`               | `Promise<FormData \| null>` | `FormData` с файлом — для `post`. При ошибке чтения файла или исключении возвращается `null`                                       |
 
 `httpStatus`, `errorBody` (до 1000 символов) и `headers` (имена в нижнем регистре) есть, только если сервер ответил
 не 2xx: по ним отличают 429 от 400 и читают `Retry-After`, который Slack и некоторые API отдают только заголовком.
@@ -2819,11 +2823,19 @@ interface IPluginFn {
 
 Утилита для работы со строками.
 
-| Метод            | Параметры                                                                                                                                             | Возвращаемое значение | Описание                             |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- | ------------------------------------ |
-| `Text.resize`    | `text: string \| null`, `size?: number`, `isEllipsis?: boolean`                                                                                       | `string`              | Обрезка строки по длине              |
-| `Text.getText`   | `str?: string \| string[]`                                                                                                                            | `string`              | Выбор случайного элемента из массива |
-| `Text.isSayText` | `find: string \| RegExp \| (string \| RegExp)[]`, `text: string`, `isPattern?: boolean`, `useDirectRegExp?: boolean`, `customReg?: RegExpConstructor` | `boolean`             | Проверка совпадения слота с текстом  |
+| Метод                 | Параметры                                                                                                                                             | Возвращаемое значение | Описание                                                          |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- | ----------------------------------------------------------------- |
+| `Text.resize`         | `text: string \| null`, `size?: number`, `isEllipsis?: boolean`                                                                                       | `string`              | Обрезка строки по длине                                           |
+| `Text.getText`        | `str?: string \| string[]`                                                                                                                            | `string`              | Выбор случайного элемента из массива                              |
+| `Text.isSayText`      | `find: string \| RegExp \| (string \| RegExp)[]`, `text: string`, `isPattern?: boolean`, `useDirectRegExp?: boolean`, `customReg?: RegExpConstructor` | `boolean`             | Проверка совпадения слота с текстом                               |
+| `Text.isUrl`          | `link: string`                                                                                                                                        | `boolean`             | Проверка HTTP/HTTPS-ссылки; схема сравнивается без учёта регистра |
+| `Text.isSayTrue`      | `text: string`                                                                                                                                        | `boolean`             | Ответ пользователя «да»                                           |
+| `Text.isSayFalse`     | `text: string`                                                                                                                                        | `boolean`             | Ответ пользователя «нет»                                          |
+| `Text.getMatchRegExp` | `slot: string \| RegExp`, `useDirectRegExp?: boolean`, `customReg?: RegExpConstructor`                                                                | `RegExp \| null`      | Компилирует слот с кэшем — для `ctx.match` и собственных проверок |
+| `Text.clearCache`     | —                                                                                                                                                     | `void`                | Очищает кэш строковых шаблонов регулярных выражений               |
+| `Text.textReplace`    | `key: string`, `value: string \| string[]`, `text: string`                                                                                            | `string`              | Замена ключа на значение (или случайный элемент массива)          |
+| `Text.getEnding`      | `num: number`, `titles: readonly string[]`, `index?: number \| null`                                                                                  | `string \| null`      | Окончание слова по числу                                          |
+| `Text.textSimilarity` | `origText: string`, `compareText: string \| string[]`, `threshold?: number`                                                                           | `ITextSimilarity`     | Сравнение текстов и процент схожести                              |
 
 ## Диагностика
 
@@ -3092,6 +3104,7 @@ import type {
     IHistoryAppend,
     IHistoryPatch,
     IHistoryTrimPolicy,
+    IHistoryRecordOptions,
     THistoryRole,
     THistoryTarget,
     IMemoryMessageHistoryStoreOptions,
@@ -3129,6 +3142,15 @@ import { Preload, IOptions as IPreloadOptions } from 'umbot/preload';
 import { run, IConfig, TMode } from 'umbot/build';
 ```
 
+`umbot/utils` (кроме `Text` и `loadEnvFile`) экспортирует файловые и строковые хелперы:
+`fread`, `freadSync`, `fwrite`, `fwriteSync`, `unlink`, `unlinkSync`, `getFileInfo`,
+`getFileInfoSync`, `isFile`, `isFileSync`, `mkdir`, `mkdirSync`, `isDir`, `isDirSync`, `saveData`,
+`saveDataSync`, `safeStringify`, `stripTags`, `similarText`, `rand`, `keysCount`, `httpBuildQuery`,
+`getRegExp`, `getRegExpOrSelf`, `isRegex`, `isPromise` и флаг подключённого re2 `__$usedRe2`.
+`isFile`/`isFileSync` проверяют существование обычного файла по любому пути (без ограничений на
+расширение; символическая ссылка на файл считается файлом), `safeStringify` всегда возвращает
+строку.
+
 ### Дополнительные плагины (`umbot/extPlugins`)
 
 История сообщений и LLM-коннектор подключаются явно через `bot.use(...)`; руководства — в
@@ -3156,6 +3178,9 @@ makePlatformApi(controller: BotController): TApiFacade | null
 `telegramMessageEvent`, `viberMessageEvent`), сборка ответа (`getChatText`, `getSpeechText`,
 `getCorrectButtons`, `serializePlatformPayload`) и кодирование сегмента URL-пути
 (`encodePathSegment`).
+
+Для разметки Telegram из `umbot/plugins` экспортируются `escapeHtml()` и `escapeMarkdownV2()` —
+экранируют пользовательский ввод для режимов HTML и MarkdownV2.
 
 ### Replay webhook-сценариев
 

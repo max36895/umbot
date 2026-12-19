@@ -139,7 +139,8 @@
 
 Показаны `ensureSchema` и тип `databaseInfo`, поэтому класс объявлен `abstract`. Остальные
 обязательные методы (`_select`, `_insert`, `_update`, `_remove`, `isConnected`) опущены. Пул
-создаётся в `connect()` с таймаутами и сохраняется в `this._appContext.database.databaseInfo`.
+создаётся в `connect()` с таймаутами и сохраняется в `this.databaseInfo` (защищённое свойство
+`BaseDbAdapter`; оно не теряется при замене адаптера на другой).
 
 ```ts
 import { createHash } from 'node:crypto';
@@ -180,7 +181,7 @@ export abstract class PgAdapter extends BaseDbAdapter<IPgDbInfo> {
      *   тот запишет её в лог и продолжит работу
      */
     async ensureSchema(tables: readonly IDbTableSchema[]): Promise<boolean> {
-        const pool = this._appContext.database.databaseInfo?.pool;
+        const pool = this.databaseInfo?.pool;
         if (!pool) {
             return false;
         }

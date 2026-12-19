@@ -24,6 +24,7 @@ const FLAT_TOKEN_KEYS = [
     'yandex_token',
     'marusia_token',
     'max_token',
+    'smartapp_token',
 ];
 
 /**
@@ -152,12 +153,19 @@ async function main(
         '\n\t --force    Перезаписать существующие файлы/непустую директорию' +
         '\n - version | -v - Вывести версию CLI';
     if (param && param.command) {
+        const command = String(param.command).toLowerCase();
         const create = new CreateController();
         create.flags = getFlags(argv);
-        switch (param.command) {
+        switch (command) {
             case 'create': {
                 // Проверяем, не является ли второй аргумент "from-flow"
-                if (argv[3] === 'from-flow') {
+                const fromFlowIndex = argv
+                    .slice(3)
+                    .findIndex(
+                        (arg) => typeof arg === 'string' && arg.toLowerCase() === 'from-flow',
+                    );
+                if (fromFlowIndex !== -1) {
+                    const fromFlowArg = fromFlowIndex + 3;
                     // Путь к flow.json — первый позиционный аргумент после from-flow.
                     // Флаги можно ставить как до, так и после пути:
                     // работают и `create from-flow flow.json --output ./x`,
@@ -171,7 +179,7 @@ async function main(
                         break;
                     }
                     let flowJsonPath = null;
-                    for (let i = 4; i < argv.length; i++) {
+                    for (let i = fromFlowArg + 1; i < argv.length; i++) {
                         if (argv[i] === '--output') {
                             i++; // пропускаем значение флага
                             continue;
@@ -219,6 +227,11 @@ async function main(
                 create.params = param.params ?? param;
                 let type = CreateController.T_DEFAULT;
                 if (param.params && param.params.type) {
+                    if (typeof param.params.type !== 'string') {
+                        throw new Error(
+                            'Поле type в JSON-конфиге должно быть строкой ("default" или "quiz")',
+                        );
+                    }
                     let paramType = param.params.type.toLowerCase();
                     paramType = paramType.substring(0, 1).toUpperCase() + paramType.substring(1);
                     if ([CreateController.T_DEFAULT, CreateController.T_QUIZ].includes(paramType)) {
@@ -245,6 +258,7 @@ async function main(
                     ],
                     ['MARUSIA_TOKEN', create.params?.params?.marusia_token],
                     ['MAX_TOKEN', create.params?.params?.max_token],
+                    ['SMARTAPP_TOKEN', create.params?.params?.smartapp_token],
                     ['DB_HOST', create.params?.config?.db?.host],
                     ['DB_USER', create.params?.config?.db?.user],
                     ['DB_PASSWORD', create.params?.config?.db?.pass],
@@ -363,7 +377,19 @@ async function main(
                             utils.formatEnvValue(String(value).replace(/[\r\n\0]+/g, '')),
                         ]);
 
-                    delete create.params?.config?.db;
+                    const dbConfig = create.params?.config?.db;
+                    if (dbConfig && typeof dbConfig === 'object' && !Array.isArray(dbConfig)) {
+                        // credentials уехали в .env; db.options (порт, TLS, authSource) —
+                        // не секрет и нужен подключению, поэтому сохраняем его в Config.ts.
+                        for (const field of ['host', 'user', 'pass', 'database']) {
+                            delete dbConfig[field];
+                        }
+                        if (Object.keys(dbConfig).length === 0) {
+                            delete create.params.config.db;
+                        }
+                    } else {
+                        delete create.params?.config?.db;
+                    }
                     for (const key of FLAT_TOKEN_KEYS) {
                         delete create.params?.params?.[key];
                     }
@@ -788,7 +814,9 @@ function computeLogStats(logPath) {
     if (durations.length) {
         durations.sort((a, b) => a - b);
         const at = (q) =>
-            durations[Math.min(durations.length - 1, Math.floor(durations.length * q))];
+            durations[
+                Math.min(durations.length - 1, Math.max(0, Math.ceil(durations.length * q) - 1))
+            ];
         result.p50 = at(0.5);
         result.p95 = at(0.95);
         result.p99 = at(0.99);

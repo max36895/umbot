@@ -193,16 +193,17 @@ export function makeVkApi(controller: BotController): IControllerApi {
                 return null;
             }
             // Адаптер после обработки подтверждает событие сам; повторный ответ
-            // на тот же event_id не нужен — помечаем, что он уже дан.
-            data.callbackAnswered = true;
-            return toRecord(
-                await request().sendMessageEvent(
-                    controller.userId as number,
-                    data.eventId,
-                    { type: 'show_snackbar', text },
-                    data.peerId as number,
-                ),
+            // на тот же event_id не нужен — помечаем только после успешного ответа.
+            const result = await request().sendMessageEvent(
+                controller.userId as number,
+                data.eventId,
+                { type: 'show_snackbar', text },
+                data.peerId as number,
             );
+            if (result) {
+                data.callbackAnswered = true;
+            }
+            return toRecord(result);
         },
         can(method: TApiMethod): boolean {
             return (VK_SUPPORTED as readonly string[]).includes(method);
