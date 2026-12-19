@@ -1,4 +1,8 @@
-import { Text, BotController, AppContext, IButtonType, INlu } from '../../../index';
+import { IButtonType } from '../../../components/button/Button';
+import { INlu } from '../../../components/nlu/interfaces/INlu';
+import { BotController } from '../../../controller/BotController';
+import { AppContext } from '../../../core/AppContext';
+import { Text } from '../../../utils/standard/Text';
 import type { TEventType } from '../../../core/events';
 import { keysCount } from '../../../utils';
 import { BasePlatform, EMPTY_QUERY_ERROR } from '../Base/Base';

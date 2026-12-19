@@ -1,4 +1,7 @@
-import { Text, BotController, Request, IRequestSend } from '../../../index';
+import { IRequestSend } from '../../../api/interfaces/IRequest';
+import { Request } from '../../../api/request/Request';
+import { BotController } from '../../../controller/BotController';
+import { Text } from '../../../utils/standard/Text';
 import type { TEventType } from '../../../core/events';
 import { BasePlatform, EMPTY_QUERY_ERROR } from '../Base/Base';
 import { buttonProcessing, SMART_APP_DEFAULT_ACTION_ID } from './Button';

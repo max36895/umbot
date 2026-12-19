@@ -2,7 +2,8 @@
  * Построение кнопок Viber: сетка 6 колонок, до 24 рядов клавиатуры; для rich_media
  * (карточки) — до 7 рядов.
  */
-import { AppContext, IButtonType } from '../../../index';
+import { IButtonType } from '../../../components/button/Button';
+import { AppContext } from '../../../core/AppContext';
 import { IViberButton, IViberButtonObject } from './interfaces/IViberPlatform';
 import { IButtonRowItem, layoutButtonRows, serializePlatformPayload } from '../Base/utils';
 

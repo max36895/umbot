@@ -1,7 +1,10 @@
 /**
  * Обработка звуков MAX: TTS через Yandex SpeechKit и отправка аудиофайлов через /uploads.
  */
-import { ISoundInfo, isFile, Text, BotController } from '../../../index';
+import { BotController } from '../../../controller/BotController';
+import { ISoundInfo } from '../../../core/interfaces/IBot';
+import { Text } from '../../../utils/standard/Text';
+import { isFile } from '../../../utils/standard/util';
 import {
     getSoundToken,
     cacheMediaToken,

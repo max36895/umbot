@@ -3,7 +3,8 @@
  * и ItemsList (набор изображений). Элементы карточек Маруси содержат только
  * `image_id` (integer) — заголовков, описаний и кнопок в карточках нет.
  */
-import { ICardInfo, BotController } from '../../../index';
+import { BotController } from '../../../controller/BotController';
+import { ICardInfo } from '../../../core/interfaces/IBot';
 
 import { MarusiaRequest } from '../API';
 import { getImageToken, cacheMediaToken } from '../Base/utils';

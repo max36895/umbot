@@ -2,7 +2,8 @@
  * Построение кнопок MAX: до 30 рядов, 7 в ряду (3 для link/open_app/geo/contact),
  * текст обязателен, URL до 2048 символов. Без `buttons.row()` каждая кнопка идёт отдельным рядом.
  */
-import { AppContext, IButtonType } from '../../../index';
+import { IButtonType } from '../../../components/button/Button';
+import { AppContext } from '../../../core/AppContext';
 
 import { IMaxButtonObject, IMaxButton } from './interfaces/IMaxPlatform';
 import { IButtonRowItem, layoutButtonRows, serializePlatformPayload } from '../Base/utils';

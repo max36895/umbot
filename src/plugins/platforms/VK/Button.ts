@@ -1,7 +1,9 @@
 /**
  * Построение клавиатуры VK: label до 40 символов, payload до 255 байт, цвета и группировка в ряды.
  */
-import { Buttons, IButtonType, Text } from '../../../index';
+import { IButtonType } from '../../../components/button/Button';
+import { Buttons } from '../../../components/button/Buttons';
+import { Text } from '../../../utils/standard/Text';
 import { IVkButton, IVkButtonObject } from './interfaces/IVkPlatform';
 import {
     getCorrectButtons,

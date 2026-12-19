@@ -1,4 +1,5 @@
-import { AppContext, BotController } from '../../../index';
+import { BotController } from '../../../controller/BotController';
+import { AppContext } from '../../../core/AppContext';
 import type { IControllerApi } from '../../../controller';
 import type { TEventType } from '../../../core/events';
 import { ViberRequest, IViberParams, IViberSender } from '../API';

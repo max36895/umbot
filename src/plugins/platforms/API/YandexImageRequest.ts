@@ -7,7 +7,8 @@ import {
     IYandexRequestDownloadImageRequest,
     IYandexRequestDownloadImagesRequest,
 } from './interfaces';
-import { AppContext, Request } from '../../../index';
+import { Request } from '../../../api/request/Request';
+import { AppContext } from '../../../core/AppContext';
 import { encodePathSegment } from '../Base/utils';
 import path from 'path';
 

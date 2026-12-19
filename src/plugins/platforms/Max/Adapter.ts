@@ -1,4 +1,6 @@
-import { AppContext, BotController, Request } from '../../../index';
+import { Request } from '../../../api/request/Request';
+import { BotController } from '../../../controller/BotController';
+import { AppContext } from '../../../core/AppContext';
 import type { IControllerApi } from '../../../controller';
 import type { TEventType } from '../../../core/events';
 import type { IMessageRef, IPlatformOperationOutcome } from '../../../core/interfaces/IBot';

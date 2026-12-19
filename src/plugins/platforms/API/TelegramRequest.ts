@@ -4,7 +4,11 @@ import {
     ITelegramResult,
     TTelegramChatId,
 } from '../Telegram/interfaces/ITelegramPlatform';
-import { AppContext, IRequestSend, isFile, Request, Text, stripTags } from '../../../index';
+import { IRequestSend } from '../../../api/interfaces/IRequest';
+import { Request } from '../../../api/request/Request';
+import { AppContext } from '../../../core/AppContext';
+import { Text } from '../../../utils/standard/Text';
+import { isFile, stripTags } from '../../../utils/standard/util';
 import {
     extractRetryAfterSeconds,
     platformErrorFromRequest,

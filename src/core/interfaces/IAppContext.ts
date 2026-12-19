@@ -702,9 +702,10 @@ export interface IAppParam {
     intents: IAppIntent[] | null;
 
     /**
-     * UTM-метка для ссылок
+     * UTM-метка для ссылок: если не задана — метки не добавляются; `null` — добавлять
+     * стандартные utm_source=umbot&utm_medium=cpc&utm_campaign=phone; строка — свои метки.
      *
-     * @defaultValue null — при этом к кнопкам-ссылкам автоматически добавляется utm_source=umbot&utm_medium=cpc&utm_campaign=phone
+     * @defaultValue '' — ссылки сохраняются как есть
      */
     utm_text?: string | null;
 }

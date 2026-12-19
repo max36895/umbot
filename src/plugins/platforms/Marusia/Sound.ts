@@ -1,7 +1,10 @@
 /**
  * Обработка звуков Маруси: стандартные звуки из набора marusia-sounds и загруженные аудиофайлы.
  */
-import { ISoundInfo, ISound, BotController, SoundConstants } from '../../../index';
+import { SoundConstants } from '../../../components/sound/index';
+import { ISound } from '../../../components/sound/interfaces/index';
+import { BotController } from '../../../controller/BotController';
+import { ISoundInfo } from '../../../core/interfaces/IBot';
 import {
     getSoundToken,
     defaultSoundProcessing,

@@ -1,7 +1,10 @@
 /**
  * Построение карточек MAX: загрузка изображений через /uploads и вложения до 12 элементов в сообщении.
  */
-import { ICardInfo, ImageTokens, Text, BotController } from '../../../index';
+import { BotController } from '../../../controller/BotController';
+import { ICardInfo } from '../../../core/interfaces/IBot';
+import { ImageTokens } from '../../../models/ImageTokens';
+import { Text } from '../../../utils/standard/Text';
 
 import { IMaxCard, MaxRequest } from '../API';
 import { getImageToken, cacheMediaToken, consumeUploadRate } from '../Base/utils';

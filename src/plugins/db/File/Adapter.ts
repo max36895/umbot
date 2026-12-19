@@ -2,18 +2,13 @@ import { setImmediate as yieldToLoop } from 'node:timers/promises';
 import { defaultSaveFileData, saveJsonFile } from '../../../core/AppContext';
 import { Base } from '../Base/Base';
 import type { IDbTableSchema } from '../../../models/db/schema';
-import {
-    AppContext,
-    IQueryData,
-    IQuery,
-    IModelRes,
-    IDatabaseInfo,
-    Text,
-    getFileInfoSync,
-    freadSync,
-    keysCount,
-    isPromise,
-} from '../../../index';
+import { AppContext } from '../../../core/AppContext';
+import { IDatabaseInfo } from '../../../core/interfaces/IBot';
+import { IQuery, IQueryData } from '../../../models/db/QueryData';
+import { IModelRes } from '../../../models/interface/IModel';
+import { isPromise } from '../../../utils/isPromise';
+import { Text } from '../../../utils/standard/Text';
+import { freadSync, getFileInfoSync, keysCount } from '../../../utils/standard/util';
 
 /**
  * Тип для данных, которые хранятся в файловой базе данных

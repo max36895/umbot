@@ -1,7 +1,11 @@
 /**
  * Построение карточек SmartApp: list_card с image_cell_view/text_cell_view, только URL-изображения.
  */
-import { IButtonType, ICardInfo, IImageType, Text, type BotController } from '../../../index';
+import { IButtonType } from '../../../components/button/Button';
+import { IImageType } from '../../../components/image/Image';
+import { BotController } from '../../../controller/BotController';
+import { ICardInfo } from '../../../core/interfaces/IBot';
+import { Text } from '../../../utils/standard/Text';
 import { buttonProcessing } from './Button';
 import {
     ISberSmartAppCardItem,

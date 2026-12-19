@@ -189,7 +189,7 @@ describe('Bot', () => {
             bot.setPlatformParams(params);
             expect(bot.getAppContext().platformParams).toEqual({
                 ...params,
-                utm_text: null,
+                utm_text: '',
                 welcome_text: 'Текст приветствия',
                 isAuthUser: false,
                 help_text: 'Текст помощи',

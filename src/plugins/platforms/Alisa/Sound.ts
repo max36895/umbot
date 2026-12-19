@@ -1,7 +1,10 @@
 /**
  * Обработка звуков Алисы: стандартные звуки, `<speaker>` и TTS-эффекты в тексте озвучки.
  */
-import { ISoundInfo, ISound, BotController, SoundConstants, IEffect } from '../../../index';
+import { SoundConstants } from '../../../components/sound/index';
+import { IEffect, ISound } from '../../../components/sound/interfaces/index';
+import { BotController } from '../../../controller/BotController';
+import { ISoundInfo } from '../../../core/interfaces/IBot';
 import {
     getSoundToken,
     defaultSoundProcessing,

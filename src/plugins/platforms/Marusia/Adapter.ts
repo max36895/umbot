@@ -1,4 +1,8 @@
-import { Text, BotController, AppContext, IButtonType, stripTags } from '../../../index';
+import { IButtonType } from '../../../components/button/Button';
+import { BotController } from '../../../controller/BotController';
+import { AppContext } from '../../../core/AppContext';
+import { Text } from '../../../utils/standard/Text';
+import { stripTags } from '../../../utils/standard/util';
 import type { TEventType } from '../../../core/events';
 import { BasePlatform, EMPTY_QUERY_ERROR } from '../Base/Base';
 import { buttonProcessing } from './Button';

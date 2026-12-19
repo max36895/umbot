@@ -1,7 +1,9 @@
 /**
  * Обработка звуков VK: загрузка аудио через docs.getMessagesUploadServer и отправка вложением.
  */
-import { ISoundInfo, Text, BotController } from '../../../index';
+import { BotController } from '../../../controller/BotController';
+import { ISoundInfo } from '../../../core/interfaces/IBot';
+import { Text } from '../../../utils/standard/Text';
 import { VkRequest, IVkDocSave } from '../API';
 import { withSpeechKitAudio } from '../API/YandexSpeechKit';
 import {

@@ -59,8 +59,7 @@ describe('SmartApp Card', () => {
                     actions: [
                         {
                             type: 'deep_link',
-                            deep_link:
-                                'https://example.com?utm_source=umbot&utm_medium=cpc&utm_campaign=phone',
+                            deep_link: 'https://example.com',
                         },
                     ],
                 }),

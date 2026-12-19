@@ -1,7 +1,8 @@
 /**
  * Построение кнопок Telegram: inline-клавиатуры до 40 кнопок, callback_data 1–64 байта, style (Bot API 9.4+).
  */
-import { IButtonType, AppContext } from '../../../index';
+import { IButtonType } from '../../../components/button/Button';
+import { AppContext } from '../../../core/AppContext';
 
 import {
     ITelegramKeyboard,

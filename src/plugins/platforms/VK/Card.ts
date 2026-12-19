@@ -1,7 +1,10 @@
 /**
  * Построение карусели VK: до 10 элементов, токены изображений через upload-flow photos.saveMessagesPhoto.
  */
-import { ICardInfo, ImageTokens, BotController, Text } from '../../../index';
+import { BotController } from '../../../controller/BotController';
+import { ICardInfo } from '../../../core/interfaces/IBot';
+import { ImageTokens } from '../../../models/ImageTokens';
+import { Text } from '../../../utils/standard/Text';
 
 import { buttonProcessing } from './Button';
 import { VkRequest } from '../API';

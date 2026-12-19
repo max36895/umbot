@@ -466,7 +466,7 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
             { name: WELCOME_INTENT_NAME, slots: WELCOME_INTENT_SLOTS },
             { name: HELP_INTENT_NAME, slots: HELP_INTENT_SLOTS },
         ],
-        utm_text: null,
+        utm_text: '',
     };
 
     /**

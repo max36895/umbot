@@ -1,7 +1,11 @@
 /**
  * Построение карточек Алисы: BigImage, ItemsList (до 5) и ImageGallery (до 10) с лимитами полей по протоколу Яндекс.Диалогов.
  */
-import { IButtonType, ICardInfo, Text, BotController, AppContext } from '../../../index';
+import { IButtonType } from '../../../components/button/Button';
+import { BotController } from '../../../controller/BotController';
+import { AppContext } from '../../../core/AppContext';
+import { ICardInfo } from '../../../core/interfaces/IBot';
+import { Text } from '../../../utils/standard/Text';
 
 import { buttonProcessing } from './Button';
 import { YandexImageRequest } from '../API';

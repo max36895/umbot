@@ -12,7 +12,6 @@
 /dist/*
 /docs/*
 /coverage/*
-/package-lock.json
 benchmark/comparison/node_modules/*
 benchmark/comparison/package-lock.json
 # baseline.json — JIT-метрики машины CI; создаётся npm run baseline:update

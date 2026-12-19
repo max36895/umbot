@@ -2,7 +2,8 @@
  * Обработка звуков Telegram: TTS-часть синтезируется через Yandex SpeechKit и отправляется
  * голосовым сообщением (sendVoice, OGG/Opus); звуковые файлы — через sendAudio.
  */
-import { ISoundInfo, BotController } from '../../../index';
+import { BotController } from '../../../controller/BotController';
+import { ISoundInfo } from '../../../core/interfaces/IBot';
 import { TelegramRequest } from '../API';
 import { withSpeechKitAudio } from '../API/YandexSpeechKit';
 import {

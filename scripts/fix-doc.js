@@ -69,7 +69,7 @@ const CONFIG_FILE_RE = /^(?:typedoc|tsconfig)[\w.-]*\.json$/i;
 // Ссылка на гайд: текущий формат (v-3.1/guides/…) и прежний — имя файла typedoc
 // (documents/umbot_v-3.1_.src_docs_GUIDE.html). Прежний переписывается на текущий.
 const GUIDE_URL_RE = /^v-\d+\.\d+\/guides\/(.+)$/;
-const LEGACY_GUIDE_URL_RE = /^documents\/(?:umbot_v-\d+\.\d+_\.)?(.+?)(?:\.html)+$/;
+// Прежний формат: documents/[umbot_v-X.Y_.]<путь>.html — разбирается строками.
 
 // Тело URL гайда до пробела, скобок, кавычек, бэктика или многоточия.
 const GUIDE_LINK_RE = new RegExp(
@@ -176,8 +176,23 @@ function urlToFilePath(url) {
         const inDocs = `src/docs/${docPath}.md`;
         return fs.existsSync(path.resolve(PROJECT_ROOT, inDocs)) ? inDocs : `${docPath}.md`;
     }
-    const legacy = urlPath.match(LEGACY_GUIDE_URL_RE);
-    return legacy ? `${legacy[1].replace(/_/g, '/')}.md` : null;
+    if (!urlPath.startsWith('documents/')) {
+        return null;
+    }
+    let legacyPath = urlPath.slice('documents/'.length);
+    if (legacyPath.startsWith('umbot_v-')) {
+        const separator = legacyPath.indexOf('_.');
+        if (separator !== -1) {
+            const version = legacyPath.slice('umbot_v-'.length, separator);
+            if (/^\d+\.\d+$/.test(version)) {
+                legacyPath = legacyPath.slice(separator + 2);
+            }
+        }
+    }
+    while (legacyPath.endsWith('.html')) {
+        legacyPath = legacyPath.slice(0, -5);
+    }
+    return legacyPath ? `${legacyPath.replace(/_/g, '/')}.md` : null;
 }
 
 /** Путь markdown-файла от корня проекта → URL гайда указанной версии. */
@@ -310,8 +325,9 @@ function findLinksInFile(filePath) {
         });
     }
 
-    const mdLinkRegex = /\[([^\]]+)\]\((?!https?:\/\/)([^)]+\.md(?:#[^)]*)?)\)/g;
+    const mdLinkRegex = /\[([^\]]+)]\((?!https?:\/\/)([^)]+)\)/g;
     while ((match = mdLinkRegex.exec(content)) !== null) {
+        if (!match[2].split('#')[0].endsWith('.md')) continue;
         links.push({
             type: 'path',
             value: match[2],

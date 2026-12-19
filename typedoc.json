@@ -2,20 +2,18 @@
     "entryPoints": [
         "src/index.ts",
         "src/build.ts",
-        "cli/index.ts",
         "src/plugins.ts",
         "src/extPlugins.ts",
         "src/middleware.ts",
         "src/test.ts",
         "src/Preload.ts",
         "src/utils/index.ts",
-        "src/validate.ts",
-        "src/docs"
+        "src/validate.ts"
     ],
     "cleanOutputDir": true,
     "entryPointStrategy": "resolve",
     "readme": "README.ru.md",
-    "projectDocuments": ["src/docs/**/*.md", "src/**/*.md", "cli/README.md"],
+    "projectDocuments": ["src/**/*.md", "cli/README.md"],
     "name": "umbot",
     "out": "./docs/",
     "tsconfig": "tsconfigForDoc.json",

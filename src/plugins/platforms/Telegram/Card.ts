@@ -2,7 +2,11 @@
  * Построение карточек Telegram: одиночное фото с подписью/клавиатурой, медиагруппа
  * для галереи и текстовые сообщения для карточек без изображения.
  */
-import { ICardInfo, ImageTokens, Text, BotController, type Buttons } from '../../../index';
+import { Buttons } from '../../../components/button/Buttons';
+import { BotController } from '../../../controller/BotController';
+import { ICardInfo } from '../../../core/interfaces/IBot';
+import { ImageTokens } from '../../../models/ImageTokens';
+import { Text } from '../../../utils/standard/Text';
 
 import { TelegramRequest } from '../API';
 import {

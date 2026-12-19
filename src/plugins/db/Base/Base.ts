@@ -1,17 +1,10 @@
-import {
-    AppContext,
-    EMetric,
-    IAppDB,
-    IDatabaseAdapter,
-    IDatabaseInfo,
-    IDbResult,
-    IModelRes,
-    TQueryCb,
-    IQueryData,
-    IQuery,
-    isPromise,
-    IDbTableSchema,
-} from '../../../index';
+import { AppContext } from '../../../core/AppContext';
+import { EMetric, IAppDB } from '../../../core/interfaces/IAppContext';
+import { IDatabaseAdapter, IDatabaseInfo, IDbResult } from '../../../core/interfaces/IBot';
+import { IQuery, IQueryData } from '../../../models/db/QueryData';
+import { IDbTableSchema } from '../../../models/db/schema';
+import { IModelRes, TQueryCb } from '../../../models/interface/IModel';
+import { isPromise } from '../../../utils/isPromise';
 import { BasePlugin } from '../../Base';
 
 /**

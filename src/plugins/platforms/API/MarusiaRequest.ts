@@ -6,7 +6,7 @@ import {
     IMarusiaApiRemove,
     IMarusiaApiSavePicture,
 } from './interfaces';
-import { AppContext } from '../../../index';
+import { AppContext } from '../../../core/AppContext';
 import { T_MARUSIA } from '../Marusia/constants';
 import { getApiErrorLogMeta, getErrorMsg } from './constants';
 

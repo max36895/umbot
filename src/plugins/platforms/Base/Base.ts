@@ -1,14 +1,13 @@
 import { BasePlugin } from '../../Base';
+import { BaseBotController } from '../../../controller/BaseBotController';
+import { BotController, IControllerApi } from '../../../controller/BotController';
+import { AppContext } from '../../../core/AppContext';
 import {
-    AppContext,
-    IPlatformAdapter,
-    BotController,
-    BaseBotController,
     IDatabaseInfo,
-    IControllerApi,
     IMessageDestination,
     IMessageRef,
-} from '../../../index';
+    IPlatformAdapter,
+} from '../../../core/interfaces/IBot';
 import type { TEventType } from '../../../core/events';
 import { isPromise } from '../../../utils/isPromise';
 import { similarText } from '../../../utils/standard/util';

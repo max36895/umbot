@@ -1,6 +1,8 @@
 import { IMaxSendMessage, IMaxParams, IMaxAppApi } from './interfaces';
 import { IMaxUploadFile, TMaxUploadFile } from './interfaces/IMaxAppApi';
-import { AppContext, Request, Text } from '../../../index';
+import { Request } from '../../../api/request/Request';
+import { AppContext } from '../../../core/AppContext';
+import { Text } from '../../../utils/standard/Text';
 import type { IRequestSend } from '../../../api/interfaces/IRequest';
 import { platformErrorFromRequest } from '../../../api/request/PlatformError';
 import type { BotPlatformError } from '../../../core/utils/errors';

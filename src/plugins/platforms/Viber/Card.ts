@@ -1,7 +1,11 @@
 /**
  * Построение карточек Viber: rich_media с min_api_version 7 и лимитом тела запроса 30 КБ.
  */
-import { BotController, ICardInfo, Text, IImageType, IButtonType } from '../../../index';
+import { IButtonType } from '../../../components/button/Button';
+import { IImageType } from '../../../components/image/Image';
+import { BotController } from '../../../controller/BotController';
+import { ICardInfo } from '../../../core/interfaces/IBot';
+import { Text } from '../../../utils/standard/Text';
 
 import { buttonProcessing } from './Button';
 import { IViberCard, IViberButtonObject } from './interfaces/IViberPlatform';

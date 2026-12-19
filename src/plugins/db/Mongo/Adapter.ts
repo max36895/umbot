@@ -1,15 +1,11 @@
 import { Base } from '../Base/Base';
-import {
-    IModelRes,
-    TQueryCb,
-    IQueryData,
-    IQuery,
-    Text,
-    AppContext,
-    IDatabaseInfo,
-    IAppDB,
-    IDbTableSchema,
-} from '../../../index';
+import { AppContext } from '../../../core/AppContext';
+import { IAppDB } from '../../../core/interfaces/IAppContext';
+import { IDatabaseInfo } from '../../../core/interfaces/IBot';
+import { IQuery, IQueryData } from '../../../models/db/QueryData';
+import { IDbTableSchema } from '../../../models/db/schema';
+import { IModelRes, TQueryCb } from '../../../models/interface/IModel';
+import { Text } from '../../../utils/standard/Text';
 import type { MongoClient, MongoClientOptions, Db, Document, Filter, OptionalId } from 'mongodb';
 
 /**

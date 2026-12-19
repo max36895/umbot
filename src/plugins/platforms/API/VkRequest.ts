@@ -12,7 +12,10 @@ import {
     TVkDocType,
     TVkPeerId,
 } from './interfaces';
-import { AppContext, Request, Text, httpBuildQuery, keysCount } from '../../../index';
+import { Request } from '../../../api/request/Request';
+import { AppContext } from '../../../core/AppContext';
+import { Text } from '../../../utils/standard/Text';
+import { httpBuildQuery, keysCount } from '../../../utils/standard/util';
 import type { IRequestSend } from '../../../api/interfaces/IRequest';
 import { delayUnlessAborted } from '../../../core/utils/promise';
 import { T_VK } from '../VK/constants';

@@ -2,7 +2,7 @@
  * scripts/i18n-docs.js: разбиение на блоки, проверки перевода и полный цикл
  * export → import → build во временной папке (UMBOT_I18N_ROOT).
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
@@ -155,6 +155,20 @@ describe('i18n-docs: export → import → build', () => {
     }
 
     /**
+     * Запускает скрипт и возвращает код возврата и объединённый вывод.
+     * @param args Аргументы
+     * @returns Код возврата и вывод
+     */
+    function runResult(...args: string[]): { status: number | null; output: string } {
+        const res = spawnSync(process.execPath, [SCRIPT, ...args], {
+            encoding: 'utf8',
+            env: { ...process.env, UMBOT_I18N_ROOT: root },
+            stdio: 'pipe',
+        });
+        return { status: res.status, output: `${res.stdout ?? ''}${res.stderr ?? ''}` };
+    }
+
+    /**
      * Перевод в формате pending.md.
      * @param translations Хэш → перевод
      */
@@ -239,7 +253,9 @@ describe('i18n-docs: export → import → build', () => {
         run('import', writeTranslation({ [textHash]: 'Text.' }));
 
         writeFileSync(join(root, 'docs', 'page.md'), '# Заголовок\n\nНовый текст.\n');
-        expect(run('status')).toContain('без перевода: 2 из 2');
+        const incomplete = runResult('status');
+        expect(incomplete.status).toBe(1);
+        expect(incomplete.output).toContain('без перевода: 2 из 2');
         run('build');
         expect(readFileSync(join(root, 'i18n/en/build/docs/page.md'), 'utf8')).toContain(
             'Новый текст.',

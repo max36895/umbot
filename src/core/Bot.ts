@@ -3300,8 +3300,6 @@ export class Bot<
         return content;
     }
 
-    /* eslint-enable require-atomic-updates*/
-
     /**
      * Регистрирует middleware, вызываемый **до** выполнения `BotController.action()`.
      *

@@ -1,7 +1,7 @@
 /**
  * Обработка звуков SmartApp: маркеры звуков вычищаются, текст уходит с типом application/ssml.
  */
-import { ISoundInfo } from '../../../index';
+import { ISoundInfo } from '../../../core/interfaces/IBot';
 import { stripSoundMarkup } from '../Base/utils';
 
 /**

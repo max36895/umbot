@@ -1,4 +1,8 @@
-import { BotController, AppContext, Request, Text, httpBuildQuery } from '../../../index';
+import { Request } from '../../../api/request/Request';
+import { BotController } from '../../../controller/BotController';
+import { AppContext } from '../../../core/AppContext';
+import { Text } from '../../../utils/standard/Text';
+import { httpBuildQuery } from '../../../utils/standard/util';
 import type { IControllerApi } from '../../../controller';
 import type { TEventType } from '../../../core/events';
 import type { IMessageRef } from '../../../core/interfaces/IBot';

@@ -2,3 +2,5 @@ dist/
 coverage/
 server/
 cli/AGENTS.md
+
+package-lock.json

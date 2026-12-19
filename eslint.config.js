@@ -121,6 +121,33 @@ module.exports = [
         },
     },
     {
+        files: [
+            'scripts/**/*.js',
+            'benchmark/**/*.js',
+            'live-test/**/*.js',
+            'eslint.config.js',
+            'jest.config.js',
+        ],
+        languageOptions: {
+            ecmaVersion: 2023,
+            sourceType: 'commonjs',
+            globals: {
+                ...globals.node,
+            },
+        },
+        plugins: {
+            '@typescript-eslint': tseslint.plugin,
+            security: require('eslint-plugin-security'),
+        },
+        rules: {
+            // Служебные JS-скрипты не входят в пакет: проверяем главное — безопасность.
+            'security/detect-unsafe-regex': 'error',
+            'no-eval': 'error',
+            'no-implied-eval': 'error',
+            'no-new-func': 'error',
+        },
+    },
+    {
         files: ['cli/**/*.js', 'cli/**/*.ts'],
         languageOptions: {
             ecmaVersion: 2023,

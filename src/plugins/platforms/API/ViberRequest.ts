@@ -8,7 +8,9 @@ import {
 } from './interfaces';
 import { IViberButton } from '../Viber/interfaces/IViberPlatform';
 
-import { AppContext, Request, Text } from '../../../index';
+import { Request } from '../../../api/request/Request';
+import { AppContext } from '../../../core/AppContext';
+import { Text } from '../../../utils/standard/Text';
 import { T_VIBER, VIBER_DEFAULT_API_VERSION } from '../Viber/constants';
 import { getApiErrorLogMeta, getErrorMsg, getErrorToken } from './constants';
 
