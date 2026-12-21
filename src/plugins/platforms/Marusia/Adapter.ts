@@ -3,6 +3,7 @@ import { BotController } from '../../../controller/BotController';
 import { AppContext } from '../../../core/AppContext';
 import { Text } from '../../../utils/standard/Text';
 import { stripTags } from '../../../utils/standard/util';
+import { isPromise } from '../../../utils/isPromise';
 import type { TEventType } from '../../../core/events';
 import { BasePlatform, EMPTY_QUERY_ERROR } from '../Base/Base';
 import { buttonProcessing } from './Button';
@@ -28,6 +29,7 @@ import {
     verifyHmacSha256,
     isNonEmptyStateObject,
 } from '../Base/utils';
+import { stateWithinLimit } from '../Base/stateSize';
 
 type TState = 'user_state_update' | 'session_state';
 
@@ -418,9 +420,12 @@ export class MarusiaAdapter extends BasePlatform<string | IMarusiaWebhookRequest
      * Формирует ответ для пользователя.
      * Собирает текст, TTS, карточки и кнопки в единый объект ответа
      * @param controller Контроллер приложения
-     * @returns {Promise<IMarusiaResponse>} Объект ответа для Маруси
+     * @returns {IMarusiaResponse | Promise<IMarusiaResponse>} Объект ответа для Маруси;
+     *   промис — только с карточкой, для которой загружаются картинки
      */
-    protected async _getResponse(controller: BotController): Promise<IMarusiaResponse> {
+    protected _getResponse(
+        controller: BotController,
+    ): IMarusiaResponse | Promise<IMarusiaResponse> {
         if (controller.text.length > 1024) {
             this.appContext?.logWarn(
                 'MarusiaAdapter._getResponse(): текст превышает лимит 1024 символа и будет сокращён.',
@@ -433,35 +438,33 @@ export class MarusiaAdapter extends BasePlatform<string | IMarusiaWebhookRequest
         };
         if (controller.isScreen) {
             if (controller.isCardInit() && controller.card.images.length) {
-                // cardProcessing асинхронный (загрузка картинок в VK/Марусю), сбой
-                // слоя БД/API не должен ронять весь ответ в 500. Деградируем:
-                // ответ уходит без карточки, ошибка — в лог.
-                try {
-                    response.card = <IMarusiaItemsList | IMarusiaBigImage | IMarusiaImageGallery>(
-                        await controller.card.getCards(cardProcessing, controller)
-                    );
-                } catch (e) {
-                    this.appContext?.logError(
-                        `MarusiaAdapter.getContent(): ошибка формирования карточки, ответ отправлен без неё. Текст ошибки: "${e instanceof Error ? e.message : String(e)}"`,
-                        { error: e },
-                    );
-                }
-                if (!response.card) {
-                    // exactOptionalPropertyTypes: отсутствие карточки в ответе —
-                    // это отсутствие поля, а не undefined-значение.
-                    delete response.card;
-                }
+                // Карточка грузит картинки в VK/Марусю — ждать нужно только здесь.
+                return this.#responseWithCard(controller, response);
             }
-            response.buttons = controller.isButtonsInit()
-                ? (controller.buttons.getButtons(
-                      (buttons: IButtonType[]) =>
-                          buttonProcessing(buttons, false, this.appContext) as IMarusiaButton[],
-                  ) as IMarusiaButton[])
-                : [];
+            response.buttons = this.#screenButtons(controller);
         }
-        // В отличие от Алисы, протокол Маруси требует непустой text («Не должен
-        // быть пустым»). Если бизнес-логика заполнила только tts, показываем его
-        // без звуковой разметки и знаков ударения.
+        this.#ensureText(response);
+        return response;
+    }
+
+    /** Кнопки для устройства с экраном; без кнопок адаптер возвращает пустой массив. */
+    #screenButtons(controller: BotController): IMarusiaButton[] | null {
+        if (!controller.isButtonsInit()) {
+            return [];
+        }
+        return controller.buttons.getButtons(
+            (buttons: IButtonType[]) =>
+                buttonProcessing(buttons, false, this.appContext) as IMarusiaButton[],
+        ) as IMarusiaButton[];
+    }
+
+    /**
+     * Гарантирует непустой text: протокол Маруси требует его («Не должен быть
+     * пустым»), поэтому ответ только с tts показывается как текст — без звуковой
+     * разметки и знаков ударения. Пустой ответ сохранён без подстановки.
+     * @param response Ответ без text
+     */
+    #ensureText(response: IMarusiaResponse): void {
         if (!response.text && response.tts) {
             response.text = Text.resize(
                 stripTags(response.tts.replace(/sil\s*<\[\d+\]>/g, ''))
@@ -476,6 +479,37 @@ export class MarusiaAdapter extends BasePlatform<string | IMarusiaWebhookRequest
                 'MarusiaAdapter._getResponse(): text и tts пусты. Ответ сохранён без подстановки; такой вариант находится вне документированного контракта Маруси.',
             );
         }
+    }
+
+    /**
+     * Дорабатывает ответ после загрузки карточки. cardProcessing асинхронный
+     * (загрузка картинок в VK/Марусю), и сбой слоя БД/API не должен ронять весь
+     * ответ в 500. Деградируем: ответ уходит без карточки, ошибка — в лог.
+     * @param controller Контроллер приложения
+     * @param response Ответ без карточки и кнопок
+     * @returns {Promise<IMarusiaResponse>} Готовый объект ответа
+     */
+    async #responseWithCard(
+        controller: BotController,
+        response: IMarusiaResponse,
+    ): Promise<IMarusiaResponse> {
+        try {
+            response.card = <IMarusiaItemsList | IMarusiaBigImage | IMarusiaImageGallery>(
+                await controller.card.getCards(cardProcessing, controller)
+            );
+        } catch (e) {
+            this.appContext?.logError(
+                `MarusiaAdapter.getContent(): ошибка формирования карточки, ответ отправлен без неё. Текст ошибки: "${e instanceof Error ? e.message : String(e)}"`,
+                { error: e },
+            );
+        }
+        if (!response.card) {
+            // exactOptionalPropertyTypes: отсутствие карточки в ответе —
+            // это отсутствие поля, а не undefined-значение.
+            delete response.card;
+        }
+        response.buttons = this.#screenButtons(controller);
+        this.#ensureText(response);
         return response;
     }
 
@@ -484,18 +518,52 @@ export class MarusiaAdapter extends BasePlatform<string | IMarusiaWebhookRequest
      * данные сессии и выбранное state-хранилище (с проверкой лимита байт).
      * @param controller Контроллер приложения
      * @param stateData Состояние для сохранения (user/session)
-     * @returns {Promise<IMarusiaWebhookResponse>} Готовый ответ для webhook Маруси
+     * @returns {IMarusiaWebhookResponse | Promise<IMarusiaWebhookResponse>} Готовый ответ для webhook Маруси;
+     *   промис — только когда обрабатывается звук или загружается карточка
      */
-    async getContent(
+    getContent(
         controller: BotController,
         stateData?: Record<string, unknown> | null,
-    ): Promise<IMarusiaWebhookResponse> {
+    ): IMarusiaWebhookResponse | Promise<IMarusiaWebhookResponse> {
         const result: IMarusiaWebhookResponse = {
             version: VERSION,
         };
 
-        await this._initTTS(controller);
-        result.response = await this._getResponse(controller);
+        const tts = this._initTTS(controller);
+        if (tts) {
+            // Обработка звука меняет tts, поэтому ответ собирается после неё.
+            return this.#contentAfterSound(tts, controller, result, stateData);
+        }
+        const response = this._getResponse(controller);
+        return isPromise(response)
+            ? response.then((ready) => this.#completeContent(controller, result, ready, stateData))
+            : this.#completeContent(controller, result, response, stateData);
+    }
+
+    /** Ждёт обработку звука и только потом собирает ответ. */
+    async #contentAfterSound(
+        sound: Promise<void>,
+        controller: BotController,
+        result: IMarusiaWebhookResponse,
+        stateData?: Record<string, unknown> | null,
+    ): Promise<IMarusiaWebhookResponse> {
+        await sound;
+        return this.#completeContent(
+            controller,
+            result,
+            await this._getResponse(controller),
+            stateData,
+        );
+    }
+
+    /** Дополняет готовый response данными сессии и состоянием хранилища. */
+    #completeContent(
+        controller: BotController,
+        result: IMarusiaWebhookResponse,
+        response: IMarusiaResponse,
+        stateData?: Record<string, unknown> | null,
+    ): IMarusiaWebhookResponse {
+        result.response = response;
         const sessionObj = controller.platformOptions.session as IMarusiaSession | undefined;
         result.session = {
             session_id: sessionObj?.session_id ?? '',
@@ -507,17 +575,24 @@ export class MarusiaAdapter extends BasePlatform<string | IMarusiaWebhookRequest
                 'MarusiaAdapter.getContent(): stateData передан без выбранного state-хранилища и не будет отправлен.',
             );
         } else if (controller.platformOptions.stateName && stateData) {
+            // Оценка читает поля состояния, как и сериализация, поэтому ошибка чтения
+            // (геттер, прокси) обрабатывается здесь же: state не уходит, ответ уходит.
             try {
-                const stateJson = JSON.stringify(stateData);
-                const stateBytes = Buffer.byteLength(stateJson, 'utf8');
-                if (stateBytes <= MARUSIA_STATE_MAX_BYTES) {
+                if (stateWithinLimit(stateData, MARUSIA_STATE_MAX_BYTES)) {
                     result[controller.platformOptions.stateName as TState] = stateData;
                 } else {
-                    this.appContext?.logError(
-                        `MarusiaAdapter.getContent(): Размер state "${controller.platformOptions.stateName}" ` +
-                            `(${stateBytes} байт) превышает лимит API ` +
-                            `(${MARUSIA_STATE_MAX_BYTES} байт). Поле не будет отправлено.`,
-                    );
+                    // Оценка не доказала, что состояние помещается: проверяется точный размер.
+                    const stateJson = JSON.stringify(stateData);
+                    const stateBytes = Buffer.byteLength(stateJson, 'utf8');
+                    if (stateBytes <= MARUSIA_STATE_MAX_BYTES) {
+                        result[controller.platformOptions.stateName as TState] = stateData;
+                    } else {
+                        this.appContext?.logError(
+                            `MarusiaAdapter.getContent(): Размер state "${controller.platformOptions.stateName}" ` +
+                                `(${stateBytes} байт) превышает лимит API ` +
+                                `(${MARUSIA_STATE_MAX_BYTES} байт). Поле не будет отправлено.`,
+                        );
+                    }
                 }
             } catch (error) {
                 this.appContext?.logError(

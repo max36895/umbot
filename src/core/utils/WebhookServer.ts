@@ -1,4 +1,4 @@
-import { IncomingMessage, ServerResponse, createServer, Server } from 'node:http';
+import type { IncomingMessage, ServerResponse, Server } from 'node:http';
 import type { AppContext } from '../AppContext';
 import type { TBotResponseCb } from '../interfaces/IBot';
 import type { ShutdownSignals } from './ShutdownSignals';
@@ -58,6 +58,8 @@ export class WebhookServer {
 
         this.#warnOnInsecureStart(hostname);
 
+        // node:http подключается при запуске сервера: боту со своим сервером и в serverless он не нужен.
+        const { createServer } = require('node:http') as typeof import('node:http');
         this.#serverInst = createServer(
             async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
                 if (req.method === 'GET' && req.url === '/health') {

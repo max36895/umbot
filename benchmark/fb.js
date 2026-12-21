@@ -1,6 +1,7 @@
 // fallback.js
 // Запуск: node --expose-gc fb.js
 // Бенчмарк для проверки скорости обработки fallback команд.
+// Реплики готовятся до замера: в RPS только обработка, без генерации и сериализации запроса.
 
 const { Bot } = require('../dist/index');
 const { fullPlatforms, T_ALISA } = require('../dist/plugins');
@@ -8,6 +9,9 @@ const { fullPlatforms, T_ALISA } = require('../dist/plugins');
 const crypto = require('node:crypto');
 
 const COMMAND_COUNT = 1000;
+
+// Размер пула реплик: дальше он ходит по кругу.
+const REQUESTS = 10000;
 
 const PHRASES = [
     'привет',
@@ -36,7 +40,7 @@ function setupCommands(bot, count) {
     }
 }
 
-function mockRequest(text) {
+function mockRequest(text, n) {
     return JSON.stringify({
         meta: {
             locale: 'ru-Ru',
@@ -46,10 +50,10 @@ function mockRequest(text) {
         },
         session: {
             message_id: 1,
-            session_id: `s_${Date.now()}`,
+            session_id: `s_${n}`,
             skill_id: 'stress',
-            user_id: `u_${crypto.randomBytes(8).toString('hex')}`,
-            new: Math.random() > 0.9,
+            user_id: `u_${n}`,
+            new: n % 10 === 0,
         },
         request: { command: text, original_utterance: text, type: 'SimpleUtterance', nlu: {} },
         state: { session: {} },
@@ -89,12 +93,13 @@ async function fallbackTest() {
 
     const results = [];
     const iterations = 50000;
+    const requests = Array.from({ length: REQUESTS }, (_, n) =>
+        mockRequest(crypto.randomBytes(20).toString('hex'), n),
+    );
     const start = performance.now();
     for (let i = 0; i < iterations; i++) {
-        // Создаем случайный текст, которого точно нет в командах
-        const randomText = crypto.randomBytes(20).toString('hex');
         const startReq = performance.now();
-        const result = await bot.run('alisa', mockRequest(randomText));
+        const result = await bot.run('alisa', requests[i % requests.length]);
         if (result?.response?.text !== 'hello my friend') throw new Error('Не сработал fallback');
         results.push(performance.now() - startReq);
     }

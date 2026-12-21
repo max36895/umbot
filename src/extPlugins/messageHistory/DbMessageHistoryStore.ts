@@ -12,11 +12,11 @@
  * @module extPlugins/messageHistory/DbMessageHistoryStore
  * @group Дополнительные плагины
  */
-import { createHash } from 'node:crypto';
 import type { AppContext } from '../../core/AppContext';
 import type { IDatabaseAdapter } from '../../core/interfaces/IBot';
 import { BotUnsupportedError } from '../../core/utils/errors';
 import { isPromise } from '../../utils/isPromise';
+import { getCrypto } from '../../utils/lazyModule';
 import type { IModelRes, IQueryData } from '../../models';
 import { MESSAGE_HISTORY_TABLE, MessageHistoryModel } from './MessageHistoryModel';
 import type { IHistoryModelState } from './MessageHistoryModel';
@@ -252,7 +252,7 @@ export class DbMessageHistoryStore implements IMessageHistoryStore {
         const key = scope.conversationKey;
         return key.length <= 250
             ? key
-            : createHash('sha256').update(key).digest('hex').slice(0, 250);
+            : getCrypto().createHash('sha256').update(key).digest('hex').slice(0, 250);
     }
 
     /**

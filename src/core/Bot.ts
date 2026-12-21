@@ -159,6 +159,12 @@ export type MiddlewareNext = () => Promise<void>;
  */
 export type MiddlewareFn = (ctx: BotController, next: MiddlewareNext) => void | Promise<void>;
 
+/**
+ * Готовый промис для `next()` в конце цепочки middleware: контракт требует промис,
+ * а общий экземпляр экономит по аллокации на каждый запрос.
+ */
+const MIDDLEWARE_CHAIN_END: Promise<void> = Promise.resolve();
+
 /** Проверенная конфигурация turnConcurrency (см. `Bot.#resolveTurnConcurrency`). */
 interface TResolvedTurnConcurrency {
     /** Значение конфигурации, из которого получены значения: с новым значением пересчитываются */
@@ -1311,9 +1317,10 @@ export class Bot<
      *
      * Под капотом создаётся цепочка `addStep` — по одному на каждое поле. Состояние формы
      * (частичные ответы) сохраняется в `ctx.userData.__formdata_<formName>`, контекст из
-     * {@link startForm} — в `ctx.userData.__formctx_<formName>`; после заполнения или отмены
-     * формы поля получают значение `null` (не удаляются: Алиса очищает поле
-     * `user_state_update` только значением `null`).
+     * {@link startForm} — в `ctx.userData.__formctx_<formName>`, служебные история
+     * переходов и счётчик попыток — в `ctx.userData.__formmeta_<formName>`; после
+     * заполнения или отмены формы поля получают значение `null` (не удаляются: Алиса
+     * очищает поле `user_state_update` только значением `null`).
      *
      * Запускайте форму через {@link startForm}: он задаёт первый вопрос (с кнопками вариантов)
      * и передаёт контекст. Ручной запуск `ctx.thisIntentName = '__form_<formName>_0'` тоже
@@ -1325,7 +1332,8 @@ export class Bot<
      * @remarks
      * Метод использует зарезервированные префиксы:
      * - имена шагов — `__form_<formName>_<idx>`
-     * - ключи `userData` — `__formdata_<formName>` (ответы) и `__formctx_<formName>` (контекст)
+     * - ключи `userData` — `__formdata_<formName>` (ответы), `__formctx_<formName>`
+     *   (контекст) и `__formmeta_<formName>` (служебное состояние формы)
      *
      * Не создавайте свои команды, шаги или поля `userData` с такими префиксами: шаги
      * формы удаляются при `removeForm`, а её ключи в `userData` перезаписываются при
@@ -1386,7 +1394,7 @@ export class Bot<
      * @param formName Имя формы
      * @param context Данные для формы (например, id комнаты): доступны в `prompt(ctx, context)`
      *   и `onComplete(ctx, answers, context)`. Хранятся в `userData` до конца формы, поэтому
-     *   должны сериализоваться в JSON
+     *   должны сериализоваться в JSON. Служебные поля формы в этот объект не добавляются.
      * @returns `true`, если форма запущена; `false`, если форма не найдена или в ней нет полей
      *
      * @example
@@ -3446,13 +3454,22 @@ export class Bot<
             let isEnd = false;
             try {
                 let middlewares = this.#globalMiddlewares;
-                const next = async (): Promise<void> => {
+                // Без async-кадра: промис middleware уходит вызвавшему напрямую, без лишнего
+                // промиса и микротаска. Синхронный бросок middleware превращается в отклонённый промис.
+                const next = (): Promise<void> => {
                     const mw = middlewares[index];
-                    if (mw) {
-                        index++;
-                        await mw(controller, next);
-                    } else {
+                    if (!mw) {
                         isEnd = true;
+                        return MIDDLEWARE_CHAIN_END;
+                    }
+                    index++;
+                    try {
+                        const result = mw(controller, next);
+                        // Нативный промис отдаём как есть, thenable оборачиваем:
+                        // контракт next() — настоящий Promise без лишнего промиса на пути.
+                        return result instanceof Promise ? result : Promise.resolve(result);
+                    } catch (error) {
+                        return Promise.reject(error);
                     }
                 };
                 // Запускаем цепочку

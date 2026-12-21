@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { getCrypto } from '../../../utils/lazyModule';
 import { openAsBlob } from 'node:fs';
 import { basename } from 'node:path';
 import type { AppContext } from '../../../core/AppContext';
@@ -138,7 +138,9 @@ export async function sendUploadedDocument(
             return false;
         }
         if (source.cache !== false && context.database.adapter) {
-            const hash = createHash('sha256').update(JSON.stringify([...scope, file.name]));
+            const hash = getCrypto()
+                .createHash('sha256')
+                .update(JSON.stringify([...scope, file.name]));
             for await (const chunk of file.stream() as unknown as AsyncIterable<Uint8Array>) {
                 hash.update(chunk);
             }

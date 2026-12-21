@@ -1,4 +1,4 @@
-import { randomInt } from 'node:crypto';
+import { getCrypto } from '../../../utils/lazyModule';
 import {
     IVkApi,
     IVkDocSave,
@@ -893,7 +893,7 @@ export class VkRequest {
         // crypto.randomInt вместо Math.random(): random_id — ключ дедупликации VK,
         // коллизии по парадоксу дней рождения ожидались от ~54 тыс. сообщений,
         // и VK молча терял дубликат (рассылки на большие базы).
-        return randomInt(0, 2_147_483_647);
+        return getCrypto().randomInt(0, 2_147_483_647);
     }
 
     /**

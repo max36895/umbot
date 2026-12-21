@@ -757,8 +757,9 @@ bot.addCommand('guest', ['анкета'], (_, ctx) => {
 });
 ```
 
-Ответы хранятся в `userData` под служебными ключами `__formdata_<имя>` и `__formctx_<имя>`; не
-занимайте эти префиксы и не создавайте шаги `__form_<имя>_*`. Проверки с опциями (минимальная
+Ответы хранятся в `userData` под служебными ключами `__formdata_<имя>`, контекст — под
+`__formctx_<имя>`, история переходов и счётчик попыток — под `__formmeta_<имя>`; не занимайте
+эти префиксы и не создавайте шаги `__form_<имя>_*`. Проверки с опциями (минимальная
 длина, диапазон дат, формат телефона) берутся из `umbot/validate`. Правило с опциями создаётся
 фабрикой, а в поле передаются его колбеки: `import { validators } from 'umbot/validate'`,
 `const name = validators.text({ min: 2 })`, затем `validate: name.validate` и
@@ -1719,7 +1720,7 @@ bot.use(
 bot.use(
     new ViberAdapter(process.env.VIBER_TOKEN ?? '', {
         viber_sender: 'CoffeeBot', // обязательно для Viber, ≤ 28 символов
-        viber_api_version: '8', // опционально
+        viber_api_version: '8', // версия для проактивных отправок; ответы берут api_version отправителя
     }),
 );
 bot.use(new MaxAdapter(process.env.MAX_TOKEN ?? ''));

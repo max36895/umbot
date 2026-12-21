@@ -8,9 +8,11 @@
 
 import { BotController } from '../../../controller';
 import type { IControllerApi, TApiMethod } from '../../../controller';
+import { Text } from '../../../utils/standard/Text';
 import { MaxRequest } from '../API/MaxRequest';
 import { IMaxAudio, IMaxCard, IMaxFile, IMaxParams, IMaxVideo } from '../API/interfaces';
 import { sendUploadedDocument } from '../Base/outgoingDocument';
+import { resolveUploadFile } from '../Base/uploadFile';
 import { getPlatformRequestData } from '../Base/utils';
 import { T_MAX_APP } from './constants';
 
@@ -32,15 +34,29 @@ const MAX_SUPPORTED: readonly TApiMethod[] = [
     'answerCallback',
 ];
 
-/** Что отправителю медиа нужно от фасада: клиент, получатель и его тип. */
+/** Что отправителю медиа нужно от фасада: контроллер, клиент, получатель и его тип. */
 interface IMaxSendContext {
+    controller: BotController;
     request: () => MaxRequest;
     recipient: () => string | number;
     recipientType: () => 'chat' | 'user';
 }
 
+type TMaxSendType = 'image' | 'audio' | 'file' | 'video';
+
+/** Запасные имена для URL без расширения — resolveUploadFile добавит расширение из имени. */
+const MAX_UPLOAD_FALLBACK_NAMES: Record<TMaxSendType, string> = {
+    image: 'image.jpg',
+    audio: 'audio.mp3',
+    video: 'video.mp4',
+    file: 'file.bin',
+};
+
 /**
  * Создаёт отправителя вложения MAX: upload → messagesSend с токеном.
+ *
+ * Изображение по URL отправляется ссылкой (`payload.url`) без промежуточной
+ * загрузки; остальные типы и локальные файлы загружаются через `/uploads`.
  *
  * Тип вложения обязан совпадать с типом загрузки: токен видео — это
  * видео-токен, токен файла — файловый. Mismatch MAX отклоняет.
@@ -50,26 +66,37 @@ interface IMaxSendContext {
  */
 function makeSendUploaded(
     context: IMaxSendContext,
-): (
-    file: string,
-    type: 'image' | 'audio' | 'file' | 'video',
-    caption?: string,
-) => Promise<Record<string, unknown> | null> {
+): (file: string, type: TMaxSendType, caption?: string) => Promise<Record<string, unknown> | null> {
     return async (file, type, caption) => {
-        const upload = await context.request().upload(file, type);
-        if (!upload?.token) {
-            return null;
+        let attachment: IMaxCard | IMaxAudio | IMaxVideo | IMaxFile;
+        if (type === 'image' && Text.isUrl(file)) {
+            attachment = { type: 'image', payload: { url: file } };
+        } else {
+            const source = await resolveUploadFile(context.controller, file, {
+                fallbackName: MAX_UPLOAD_FALLBACK_NAMES[type],
+            });
+            if (!source) {
+                return null;
+            }
+            const upload =
+                typeof source === 'string'
+                    ? await context.request().upload(source, type)
+                    : await context.request().upload(source, type);
+            if (!upload?.token) {
+                return null;
+            }
+            const attachmentsByType: Record<
+                TMaxSendType,
+                IMaxCard | IMaxAudio | IMaxVideo | IMaxFile
+            > = {
+                image: { type: 'image', payload: { token: upload.token } },
+                audio: { type: 'audio', payload: { token: upload.token } },
+                video: { type: 'video', payload: { token: upload.token } },
+                file: { type: 'file', payload: { token: upload.token } },
+            };
+            attachment = attachmentsByType[type];
         }
-        const attachmentsByType: Record<
-            'image' | 'audio' | 'file' | 'video',
-            IMaxCard | IMaxAudio | IMaxVideo | IMaxFile
-        > = {
-            image: { type: 'image', payload: { token: upload.token } },
-            audio: { type: 'audio', payload: { token: upload.token } },
-            video: { type: 'video', payload: { token: upload.token } },
-            file: { type: 'file', payload: { token: upload.token } },
-        };
-        const params: IMaxParams = { attachments: [attachmentsByType[type]] };
+        const params: IMaxParams = { attachments: [attachment] };
         return context
             .request()
             .messagesSend(context.recipient(), caption ?? '', params, context.recipientType());
@@ -79,7 +106,8 @@ function makeSendUploaded(
 /**
  * Создаёт API-фасад MAX для контроллера.
  *
- * Медиа загружаются через `POST /uploads` (token) и отправляются вложением.
+ * Медиа загружаются через `POST /uploads` (token) и отправляются вложением;
+ * изображение по URL отправляется ссылкой в `payload.url` без загрузки.
  *
  * Публично реэкспортируется из umbot/plugins.
  */
@@ -88,7 +116,7 @@ export function makeMaxApi(controller: BotController): IControllerApi {
     const data = (): IMaxApiData => getPlatformRequestData<IMaxApiData>(controller, T_MAX_APP);
     const recipient = (): string | number => data().chatId ?? controller.userId ?? 0;
     const recipientType = (): 'chat' | 'user' => (data().chatId !== undefined ? 'chat' : 'user');
-    const sendUploaded = makeSendUploaded({ request, recipient, recipientType });
+    const sendUploaded = makeSendUploaded({ controller, request, recipient, recipientType });
     return {
         async sendPhoto(
             image: string,

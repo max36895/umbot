@@ -126,6 +126,37 @@ describe('ViberRequest', () => {
         expect(global.fetch).not.toHaveBeenCalled();
     });
 
+    it('не отправляет текстовое сообщение из одних пробелов', async () => {
+        const warn = jest.spyOn(appContext, 'logWarn').mockImplementation(() => {});
+
+        await expect(viber.sendMessage('user123', 'BotName', '   ')).resolves.toBeNull();
+
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('пустой текст'));
+        warn.mockRestore();
+    });
+
+    it('не падает на null и undefined вместо текста', async () => {
+        const warn = jest.spyOn(appContext, 'logWarn').mockImplementation(() => {});
+
+        await expect(
+            viber.sendMessage('user123', 'BotName', undefined as unknown as string),
+        ).resolves.toBeNull();
+        expect(viber.buildWelcomeMessage('BotName', null as unknown as string)).toBeNull();
+
+        expect(global.fetch).not.toHaveBeenCalled();
+        warn.mockRestore();
+    });
+
+    it('не собирает приветствие из одних пробелов', () => {
+        const warn = jest.spyOn(appContext, 'logWarn').mockImplementation(() => {});
+
+        expect(viber.buildWelcomeMessage('BotName', '   ')).toBeNull();
+
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('пустой текст приветствия'));
+        warn.mockRestore();
+    });
+
     it('should keep required text fields and enforce the 7000 character limit', async () => {
         (global.fetch as jest.Mock).mockResolvedValueOnce({
             ok: true,

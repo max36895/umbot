@@ -78,7 +78,8 @@ describe('Контракты платформ', () => {
         adapter.init(context);
         const logWarn = jest.spyOn(context, 'logWarn').mockImplementation(() => {});
 
-        await expect(adapter.getContent(new TestController(context))).resolves.toEqual(
+        // Ждать нечего: адаптер возвращает готовый ответ объектом, а не промисом.
+        expect(adapter.getContent(new TestController(context))).toEqual(
             expect.objectContaining({
                 response: expect.objectContaining({ text: '', tts: '' }),
             }),
@@ -108,7 +109,8 @@ describe('Контракты платформ', () => {
         adapter.init(context);
         const logWarn = jest.spyOn(context, 'logWarn').mockImplementation(() => {});
 
-        await expect(adapter.getContent(new TestController(context))).resolves.toEqual(
+        // Ждать нечего: адаптер возвращает готовый ответ объектом, а не промисом.
+        expect(adapter.getContent(new TestController(context))).toEqual(
             expect.objectContaining({
                 response: expect.objectContaining({ text: '', tts: '' }),
             }),

@@ -9,7 +9,6 @@
  * @module extPlugins/messageHistory
  * @group Дополнительные плагины
  */
-import { createHash, randomUUID } from 'node:crypto';
 import { BotController } from '../../controller';
 import { createPlugin } from '../../core/plugin';
 import type { AppContext } from '../../core/AppContext';
@@ -18,6 +17,7 @@ import type { IAfterSaveContext, IBeforeTurnContext } from '../../core/interface
 import { BotUnsupportedError } from '../../core/utils/errors';
 import { formatSessionKey } from '../../core/utils/sessionKey';
 import { isPromise } from '../../utils/isPromise';
+import { getCrypto } from '../../utils/lazyModule';
 import { DbMessageHistoryStore } from './DbMessageHistoryStore';
 import { MemoryMessageHistoryStore } from './MemoryMessageHistoryStore';
 import type {
@@ -379,7 +379,8 @@ class MessageHistory implements IMessageHistory {
         if (platformMessageId !== null && platformMessageId !== undefined) {
             return (
                 kind +
-                createHash('sha256')
+                getCrypto()
+                    .createHash('sha256')
                     .update(kind)
                     .update('\0')
                     .update(scope.platform)
@@ -392,7 +393,7 @@ class MessageHistory implements IMessageHistory {
                     .slice(0, 40)
             );
         }
-        return kind + '_' + Date.now().toString(36) + '_' + randomUUID().slice(0, 13);
+        return kind + '_' + Date.now().toString(36) + '_' + getCrypto().randomUUID().slice(0, 13);
     }
 
     /**

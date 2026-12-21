@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { getCrypto } from '../../../utils/lazyModule';
 import type { IDiagnosticsConfig } from './types';
 
 const CONTROL_CHARS = /\p{Cc}/gu;
@@ -33,7 +33,8 @@ export class Redactor {
         }
         return (
             'h1_' +
-            createHmac('sha256', salt)
+            getCrypto()
+                .createHmac('sha256', salt)
                 .update(JSON.stringify([platform, String(value)]))
                 .digest('base64url')
                 .slice(0, 16)

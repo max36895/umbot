@@ -32,7 +32,16 @@ interface IFormRuntime {
 }
 
 /**
- * Ключ счётчика неверных попыток в контексте формы: попытки считаются для
+ * Служебное состояние формы: история переходов для `back` и счётчик неверных
+ * попыток текущего поля. Хранится отдельно от пользовательского контекста.
+ */
+interface IFormMeta {
+    history?: number[];
+    __attempts?: number;
+}
+
+/**
+ * Ключ счётчика неверных попыток в служебном состоянии формы: попытки считаются для
  * текущего поля, поэтому одного счётчика на форму достаточно.
  */
 const ATTEMPTS_KEY = '__attempts';
@@ -54,7 +63,8 @@ export interface IFormWizardHooks {
  * пропуск, проверка и переход к следующему полю.
  *
  * Состояние формы (частичные ответы) лежит в `ctx.userData.__formdata_<formName>`,
- * контекст — в `ctx.userData.__formctx_<formName>`; после заполнения или отмены
+ * контекст — в `ctx.userData.__formctx_<formName>`, служебные история и счётчик
+ * попыток — в `ctx.userData.__formmeta_<formName>`; после заполнения или отмены
  * поля получают значение `null` (не удаляются: Алиса очищает поле
  * `user_state_update` только значением `null`).
  *
@@ -154,6 +164,7 @@ export class FormWizard {
         }
         const dataRec = ctx.userData as unknown as Record<string, unknown>;
         dataRec[`__formdata_${formName}`] = {};
+        dataRec[`__formmeta_${formName}`] = {};
         const contextKey = `__formctx_${formName}`;
         if (Object.keys(context).length) {
             dataRec[contextKey] = context;
@@ -212,31 +223,31 @@ export class FormWizard {
             return;
         }
         const dataRec = ctx.userData as unknown as Record<string, unknown>;
-        const formCtx = this.#formContext(ctx, name) as {
-            history?: number[];
-        } & Record<string, unknown>;
+        const meta = this.#formMeta(ctx, name);
+        const context = this.#formContext(ctx, name);
         const answers = (dataRec[`__formdata_${name}`] ?? {}) as Record<string, unknown>;
+        const history = meta.history;
 
         // Если истории нет или мы в самом начале (history.length <= 1)
-        if (!formCtx.history || formCtx.history.length <= 1) {
+        if (!history || history.length <= 1) {
             // Не даем выйти за начало формы, просто показываем первый вопрос снова
             // или можно написать "Вы уже в начале формы"
-            formCtx[ATTEMPTS_KEY] = 0;
-            dataRec[`__formctx_${name}`] = formCtx;
+            meta[ATTEMPTS_KEY] = 0;
+            dataRec[`__formmeta_${name}`] = meta;
             ctx.thisIntentName = `__form_${name}_0`;
-            this.#askFormField(ctx, form, form.fields[0], formCtx, null);
+            this.#askFormField(ctx, form, form.fields[0], context, null);
             return;
         }
 
-        formCtx.history.pop(); // Удаляем текущий шаг
-        let prevIndex = formCtx.history[formCtx.history.length - 1] || 0;
+        history.pop(); // Удаляем текущий шаг
+        let prevIndex = history[history.length - 1] || 0;
         // История персистится в userData: после изменения числа полей формы у
         // «старых» пользователей индекс мог указывать за пределы списка — тогда
         // форма просто возвращается к началу, а не падает TypeError на каждом
         // запросе (500 с вечным реплаитом доставки).
         if (prevIndex < 0 || prevIndex >= form.fields.length) {
             prevIndex = 0;
-            formCtx.history = [0];
+            meta.history = [0];
         }
         const prevField = form.fields[prevIndex] as IAddFormField;
 
@@ -248,14 +259,14 @@ export class FormWizard {
         }
         dataRec[`__formdata_${name}`] = answers;
         // Назад — редактирование, а не продолжение счёта попыток.
-        formCtx[ATTEMPTS_KEY] = 0;
-        dataRec[`__formctx_${name}`] = formCtx;
+        meta[ATTEMPTS_KEY] = 0;
+        dataRec[`__formmeta_${name}`] = meta;
 
         // Переходим на предыдущий шаг
         ctx.thisIntentName = `__form_${name}_${prevIndex}`;
         // Задаем вопрос, подставляя СТАРОЕ значение, чтобы пользователь мог его отредактировать
         const oldAnswer = answers[prevField.name];
-        this.#askFormField(ctx, form, prevField, formCtx, null, oldAnswer);
+        this.#askFormField(ctx, form, prevField, context, null, oldAnswer);
     }
 
     /**
@@ -308,7 +319,7 @@ export class FormWizard {
      * @param ctx Контроллер
      * @param runtime Форма
      * @param field Поле
-     * @param context Контекст формы (с уже очищаемым счётчиком попыток)
+     * @param context Пользовательский контекст формы (без служебных полей)
      */
     #exhaustForm(
         ctx: BotController,
@@ -380,18 +391,18 @@ export class FormWizard {
         }
         return this.#readFormAnswer(ctx, runtime, field, optionIndex).then((result) => {
             if ('error' in result) {
-                const context = this.#formContext(ctx, runtime.name) as TFormContext &
-                    Record<string, unknown>;
+                const meta = this.#formMeta(ctx, runtime.name);
+                const context = this.#formContext(ctx, runtime.name);
                 const limit = this.#effectiveMaxAttempts(runtime, field);
                 if (limit !== null) {
                     const attempts =
-                        typeof context[ATTEMPTS_KEY] === 'number'
-                            ? (context[ATTEMPTS_KEY] as number) + 1
+                        typeof meta[ATTEMPTS_KEY] === 'number'
+                            ? (meta[ATTEMPTS_KEY] as number) + 1
                             : 1;
                     // Счётчик сразу в состоянии: попытки одного поля должны
                     // пережить перезапуск процесса, как и остальные ответы формы.
-                    context[ATTEMPTS_KEY] = attempts;
-                    dataRec[`__formctx_${runtime.name}`] = context;
+                    meta[ATTEMPTS_KEY] = attempts;
+                    dataRec[`__formmeta_${runtime.name}`] = meta;
                     if (attempts >= limit) {
                         return this.#exhaustForm(ctx, runtime, field, context);
                     }
@@ -509,7 +520,8 @@ export class FormWizard {
             delete answers[fieldName];
         }
         dataRec[`__formdata_${name}`] = answers;
-        const context = this.#formContext(ctx, name) as TFormContext & Record<string, unknown>;
+        const meta = this.#formMeta(ctx, name);
+        const context = this.#formContext(ctx, name);
 
         const nextCb = form.fields[index]?.next;
         let nextIndex = index + 1;
@@ -545,17 +557,61 @@ export class FormWizard {
             return form.onComplete(ctx, answers, context);
         }
         if (nextIndex !== index) {
-            if (!context.history) {
-                context.history = [0];
+            if (!meta.history) {
+                meta.history = [0];
             }
-            context.history.push(nextIndex);
+            meta.history.push(nextIndex);
             // Новое поле — новая жизнь попыток: лимит считает подряд идущие
             // неверные ответы на текущее поле, а не по всей форме.
-            context[ATTEMPTS_KEY] = 0;
-            dataRec[`__formctx_${name}`] = context;
+            meta[ATTEMPTS_KEY] = 0;
+            dataRec[`__formmeta_${name}`] = meta;
         }
         ctx.thisIntentName = `__form_${name}_${nextIndex}`;
         this.#askFormField(ctx, form, nextField, context, null);
+    }
+
+    /**
+     * Служебное состояние формы из `userData`. Для незавершённых форм,
+     * начатых до разделения контекста и служебных полей, переносит `history`
+     * и `__attempts` из `__formctx_<имя>` в `__formmeta_<имя>`.
+     * @param ctx Контроллер
+     * @param formName Имя формы
+     * @returns Служебное состояние
+     */
+    #formMeta(ctx: BotController, formName: string): IFormMeta {
+        const dataRec = ctx.userData as unknown as Record<string, unknown>;
+        const metaKey = `__formmeta_${formName}`;
+        const stored = dataRec[metaKey];
+        if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
+            return stored as IFormMeta;
+        }
+        if (stored !== undefined) {
+            return {};
+        }
+        const contextKey = `__formctx_${formName}`;
+        const legacy = dataRec[contextKey];
+        if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy)) {
+            return {};
+        }
+        const legacyContext = legacy as Record<string, unknown>;
+        const meta: IFormMeta = {};
+        let migrated = false;
+        if (Array.isArray(legacyContext.history)) {
+            meta.history = legacyContext.history as number[];
+            delete legacyContext.history;
+            migrated = true;
+        }
+        if (typeof legacyContext[ATTEMPTS_KEY] === 'number') {
+            meta[ATTEMPTS_KEY] = legacyContext[ATTEMPTS_KEY] as number;
+            delete legacyContext[ATTEMPTS_KEY];
+            migrated = true;
+        }
+        if (!migrated) {
+            return {};
+        }
+        dataRec[metaKey] = meta;
+        dataRec[contextKey] = legacyContext;
+        return meta;
     }
 
     /**
@@ -570,7 +626,7 @@ export class FormWizard {
     }
 
     /**
-     * Завершает форму: очищает ответы и контекст, снимает шаг.
+     * Завершает форму: очищает ответы, контекст и служебное состояние, снимает шаг.
      * @param ctx Контроллер
      * @param formName Имя формы
      */
@@ -581,6 +637,9 @@ export class FormWizard {
         dataRec[`__formdata_${formName}`] = null;
         if (dataRec[`__formctx_${formName}`] !== undefined) {
             dataRec[`__formctx_${formName}`] = null;
+        }
+        if (dataRec[`__formmeta_${formName}`] !== undefined) {
+            dataRec[`__formmeta_${formName}`] = null;
         }
         ctx.thisIntentName = null;
     }

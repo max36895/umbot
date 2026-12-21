@@ -106,6 +106,16 @@ describe('middleware', () => {
             await requestId()(ctx, () => Promise.resolve());
             expect(ctx.appContext.lastRequestId).toBe(ctx.platformOptions.requestId);
         });
+
+        it('возвращает промис next() как есть, без собственного async-кадра', () => {
+            const ctx = makeCtx();
+            const chain = Promise.resolve();
+
+            const result = requestId()(ctx, () => chain);
+
+            // Тот же объект промиса: ожидание rest-цепочки не добавляет микротасков.
+            expect(result).toBe(chain);
+        });
     });
 
     describe('maintenance', () => {

@@ -1319,10 +1319,13 @@ export type TCommandGroupMode = 'auto' | 'no-group' | 'group';
 /**
  * Контекст формы — данные, переданные в {@link Bot.startForm} (например, id комнаты).
  * Хранится в `userData` между шагами, поэтому должен сериализоваться в JSON.
- * Ключ `history` — служебный путь пройденных полей для back-навигации форм,
- * его не задают вручную.
+ * Служебная история переходов и счётчик попыток в контекст не попадают:
+ * они лежат отдельно в `userData.__formmeta_<имя>`.
  */
-export type TFormContext = Record<string, unknown> & { history?: number[] };
+export type TFormContext = Record<string, unknown> & {
+    /** Поле оставлено для совместимости типов: в новом контексте форма его не заполняет. */
+    history?: number[];
+};
 
 /**
  * Результат `parse` поля формы: преобразованное значение либо текст ошибки

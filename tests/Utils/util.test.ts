@@ -22,6 +22,7 @@ import {
     saveData,
     httpBuildQuery,
     stripTags,
+    stdin,
 } from '../../src/utils/standard/util';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
@@ -550,5 +551,31 @@ describe('stripTags', () => {
         const start = performance.now();
         expect(stripTags(text)).toBe(text);
         expect(performance.now() - start).toBeLessThan(200);
+    });
+});
+
+describe('stdin', () => {
+    it('читает строку из консоли и закрывает интерфейс после неё', async () => {
+        const readline = require('readline') as typeof import('readline');
+        const close = jest.fn();
+        const once = jest.fn((_event: string, listener: (line: string) => void) => {
+            listener('текст из консоли');
+        });
+        const createInterface = jest
+            .spyOn(readline, 'createInterface')
+            .mockReturnValue({ once, close } as unknown as ReturnType<
+                typeof readline.createInterface
+            >);
+        try {
+            await expect(stdin()).resolves.toBe('текст из консоли');
+            expect(createInterface).toHaveBeenCalledWith({
+                input: process.stdin,
+                output: process.stdout,
+            });
+            expect(once).toHaveBeenCalledWith('line', expect.any(Function));
+            expect(close).toHaveBeenCalledTimes(1);
+        } finally {
+            createInterface.mockRestore();
+        }
     });
 });

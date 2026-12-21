@@ -1,6 +1,6 @@
 import { TRACE_HOST } from './context';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { randomUUID } from 'node:crypto';
+import { getCrypto } from '../../../utils/lazyModule';
 import { performance } from 'node:perf_hooks';
 import type { IPlatformAdapter } from '../../interfaces/IBot';
 import type { AppContext } from '../../AppContext';
@@ -306,12 +306,12 @@ export class Diagnostics {
                     // UUID-токены маскируются в legacy-логах, идентификатор отделяем префиксом.
                     const id = UUID_ID.test(candidate) ? 'd_' + candidate : candidate;
                     const safe = this.#redactor.text(id);
-                    host.id = safe === id && safe ? safe : 'd_' + randomUUID();
+                    host.id = safe === id && safe ? safe : 'd_' + getCrypto().randomUUID();
                 } else {
-                    host.id = 'd_' + randomUUID();
+                    host.id = 'd_' + getCrypto().randomUUID();
                 }
             } catch {
-                host.id = 'd_' + randomUUID();
+                host.id = 'd_' + getCrypto().randomUUID();
             }
         }
         return host.id;

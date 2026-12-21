@@ -146,4 +146,103 @@ describe('Middleware', () => {
         await bot.run();
         expect(order).toEqual([1, 4, 2, 3]);
     });
+
+    it('should await a sync middleware that returns next() together with the whole chain', async () => {
+        const order: string[] = [];
+        bot.use((_, next) => {
+            order.push('sync global');
+            return next();
+        });
+        bot.use(async (_, next) => {
+            order.push('async global');
+            await next();
+            order.push('async global done');
+        });
+        bot.use(T_ALISA, (_, next) => {
+            order.push('sync platform');
+            // Конец цепочки тоже отдаёт промис: контракт MiddlewareNext всегда промис.
+            const end = next();
+            expect(end).toBeInstanceOf(Promise);
+            return end;
+        });
+        bot.initBotController(
+            class extends BotController {
+                action(): void {
+                    order.push('action');
+                }
+            },
+        );
+
+        bot.setContent(getContent('test'));
+        await bot.run();
+
+        expect(order).toEqual([
+            'sync global',
+            'async global',
+            'async global done',
+            'sync platform',
+            'action',
+        ]);
+    });
+
+    it('should log a sync throw of a middleware and still build the response', async () => {
+        const errorSpy = jest.fn();
+        bot.setLogger({ error: errorSpy, warn: () => {} });
+        const actionSpy = jest.fn();
+        bot.initBotController(
+            class extends BotController {
+                action(): void {
+                    actionSpy();
+                }
+            },
+        );
+        bot.use(() => {
+            throw new Error('sync boom');
+        });
+
+        bot.setContent(getContent('test'));
+        const result = (await bot.run()) as IAlisaWebhookResponse;
+
+        expect(actionSpy).not.toHaveBeenCalled();
+        expect(errorSpy).toHaveBeenCalledWith(
+            expect.stringContaining('Произошла ошибка при обработке middleware'),
+            expect.anything(),
+        );
+        expect(result).toHaveProperty('response');
+    });
+
+    it('should return a promise from next() at the end of the chain and reject on a sync throw', async () => {
+        const errorSpy = jest.fn();
+        bot.setLogger({ error: errorSpy, warn: () => {} });
+        const actionSpy = jest.fn();
+        bot.initBotController(
+            class extends BotController {
+                action(): void {
+                    actionSpy();
+                }
+            },
+        );
+        const order: string[] = [];
+        const caught: unknown[] = [];
+        bot.use(async (_, next) => {
+            await next().then(() => order.push('chain end'));
+        });
+        // Ошибка следующего middleware обрабатывается здесь, а не ядром.
+        bot.use((_, next) =>
+            next().catch((error: unknown) => {
+                caught.push(error);
+            }),
+        );
+        bot.use(() => {
+            throw new Error('downstream boom');
+        });
+
+        bot.setContent(getContent('test'));
+        await bot.run();
+
+        expect(caught).toEqual([expect.objectContaining({ message: 'downstream boom' })]);
+        expect(order).toEqual(['chain end']);
+        expect(actionSpy).not.toHaveBeenCalled();
+        expect(errorSpy).not.toHaveBeenCalled();
+    });
 });

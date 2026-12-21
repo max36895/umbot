@@ -11,8 +11,8 @@
  * @module extPlugins/messageHistory/MemoryMessageHistoryStore
  * @group Дополнительные плагины
  */
-import { randomUUID } from 'node:crypto';
 import { MemorySessionStorage } from '../../core/utils/MemorySessionStorage';
+import { getCrypto } from '../../utils/lazyModule';
 import { compareHistoryMessages, paginateHistory } from './pagination';
 import type {
     IHistoryListOptions,
@@ -77,7 +77,7 @@ export class MemoryMessageHistoryStore implements IMessageHistoryStore {
     readonly #platforms = new Map<string, MemorySessionStorage<IHistoryMessage[]>>();
     readonly #maxConversations: number;
     readonly #cursors = new WeakMap<IHistoryMessage, string>();
-    readonly #cursorPrefix = randomUUID() + ':';
+    readonly #cursorPrefix = getCrypto().randomUUID() + ':';
     #cursorSequence = 0;
     readonly #cursorOf = (message: IHistoryMessage): string =>
         this.#cursors.get(message) ?? message.id;

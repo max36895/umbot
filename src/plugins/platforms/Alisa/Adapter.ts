@@ -3,8 +3,8 @@ import { INlu } from '../../../components/nlu/interfaces/INlu';
 import { BotController } from '../../../controller/BotController';
 import { AppContext } from '../../../core/AppContext';
 import { Text } from '../../../utils/standard/Text';
+import { isPromise } from '../../../utils/isPromise';
 import type { TEventType } from '../../../core/events';
-import { keysCount } from '../../../utils';
 import { BasePlatform, EMPTY_QUERY_ERROR } from '../Base/Base';
 import {
     initUserCommand,
@@ -12,6 +12,7 @@ import {
     verifyPlainSecret,
     isNonEmptyStateObject,
 } from '../Base/utils';
+import { stateWithinLimit } from '../Base/stateSize';
 import { buttonProcessing } from './Button';
 import { cardProcessing } from './Card';
 import { soundProcessing } from './Sound';
@@ -406,9 +407,10 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
      * Формирует ответ для пользователя.
      * Собирает текст, TTS, карточки и кнопки в единый объект ответа
      * @param controller Контроллер приложения
-     * @returns {Promise<IAlisaResponse>} Объект ответа для Алисы
+     * @returns {IAlisaResponse | Promise<IAlisaResponse>} Объект ответа для Алисы;
+     *   промис — только с карточкой, для которой загружается image_id
      */
-    protected async _getResponse(controller: BotController): Promise<IAlisaResponse> {
+    protected _getResponse(controller: BotController): IAlisaResponse | Promise<IAlisaResponse> {
         if (controller.text.length > 1024) {
             this.appContext?.logWarn(
                 'AlisaAdapter._getResponse(): текст превышает лимит 1024 символа и будет сокращён.',
@@ -427,39 +429,64 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
         };
         if (controller.isScreen) {
             if (controller.isCardInit() && controller.card.images.length) {
-                // cardProcessing асинхронный (загрузка image_id в Яндекс), и сбой
-                // слоя БД/API не должен ронять весь ответ в 500. Деградируем:
-                // ответ уходит без карточки, ошибка — в лог.
-                try {
-                    response.card = <IAlisaItemsList | IAlisaBigImage>(
-                        await controller.card.getCards(cardProcessing, controller)
-                    );
-                } catch (e) {
-                    this.appContext?.logError(
-                        `AlisaAdapter.getContent(): ошибка формирования карточки, ответ отправлен без неё. Текст ошибки: "${e instanceof Error ? e.message : String(e)}"`,
-                        { error: e },
-                    );
-                }
-                if (!response.card) {
-                    // exactOptionalPropertyTypes: отсутствие карточки в ответе —
-                    // это отсутствие поля, а не undefined-значение.
-                    delete response.card;
-                }
+                // Карточка грузит image_id в Яндекс — ждать нужно только здесь.
+                return this.#responseWithCard(controller, response);
             }
-            if (controller.isButtonsInit()) {
-                const fn = (buttons: IButtonType[]): IAlisaButton[] | null => {
-                    return buttonProcessing(buttons, false, this.appContext) as IAlisaButton[];
-                };
-                response.buttons = controller.buttons.getButtons(fn);
-            } else {
-                response.buttons = [];
-            }
+            response.buttons = this.#screenButtons(controller);
         }
+        this.#warnIfEmpty(response);
+        return response;
+    }
+
+    /** Кнопки для устройства с экраном; без кнопок адаптер возвращает пустой массив. */
+    #screenButtons(controller: BotController): IAlisaButton[] | null {
+        if (!controller.isButtonsInit()) {
+            return [];
+        }
+        const fn = (buttons: IButtonType[]): IAlisaButton[] | null => {
+            return buttonProcessing(buttons, false, this.appContext) as IAlisaButton[];
+        };
+        return controller.buttons.getButtons(fn);
+    }
+
+    /** Предупреждает, если в ответе пусты и text, и tts. */
+    #warnIfEmpty(response: IAlisaResponse): void {
         if (!response.text && !response.tts) {
             this.appContext?.logWarn(
                 'AlisaAdapter._getResponse(): text и tts пусты. Ответ сохранён без подстановки; такой вариант находится вне документированного контракта Алисы.',
             );
         }
+    }
+
+    /**
+     * Дорабатывает ответ после загрузки карточки. cardProcessing асинхронный
+     * (загрузка image_id в Яндекс), и сбой слоя БД/API не должен ронять весь
+     * ответ в 500. Деградируем: ответ уходит без карточки, ошибка — в лог.
+     * @param controller Контроллер приложения
+     * @param response Ответ без карточки и кнопок
+     * @returns {Promise<IAlisaResponse>} Готовый объект ответа
+     */
+    async #responseWithCard(
+        controller: BotController,
+        response: IAlisaResponse,
+    ): Promise<IAlisaResponse> {
+        try {
+            response.card = <IAlisaItemsList | IAlisaBigImage>(
+                await controller.card.getCards(cardProcessing, controller)
+            );
+        } catch (e) {
+            this.appContext?.logError(
+                `AlisaAdapter.getContent(): ошибка формирования карточки, ответ отправлен без неё. Текст ошибки: "${e instanceof Error ? e.message : String(e)}"`,
+                { error: e },
+            );
+        }
+        if (!response.card) {
+            // exactOptionalPropertyTypes: отсутствие карточки в ответе —
+            // это отсутствие поля, а не undefined-значение.
+            delete response.card;
+        }
+        response.buttons = this.#screenButtons(controller);
+        this.#warnIfEmpty(response);
         return response;
     }
 
@@ -468,20 +495,51 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
      * директивы авторизации и выбранное state-хранилище (с проверкой лимита байт).
      * @param controller Контроллер приложения
      * @param stateData Состояние для сохранения (user/application/session)
-     * @returns {Promise<IAlisaWebhookResponse>} Готовый ответ для webhook Алисы
+     * @returns {IAlisaWebhookResponse | Promise<IAlisaWebhookResponse>} Готовый ответ для webhook Алисы;
+     *   промис — только когда обрабатывается звук или загружается карточка
      */
-    async getContent(
+    getContent(
         controller: BotController,
         stateData?: Record<string, unknown> | null,
-    ): Promise<IAlisaWebhookResponse> {
+    ): IAlisaWebhookResponse | Promise<IAlisaWebhookResponse> {
         const result: IAlisaWebhookResponse = {
             version: VERSION,
         };
-        const resTts = this._initTTS(controller);
-        if (resTts) {
-            await resTts;
+        const tts = this._initTTS(controller);
+        if (tts) {
+            // Обработка звука меняет tts, поэтому ответ собирается после неё.
+            return this.#contentAfterSound(tts, controller, result, stateData);
         }
-        result.response = await this._getResponse(controller);
+        const response = this._getResponse(controller);
+        return isPromise(response)
+            ? response.then((ready) => this.#completeContent(controller, result, ready, stateData))
+            : this.#completeContent(controller, result, response, stateData);
+    }
+
+    /** Ждёт обработку звука и только потом собирает ответ. */
+    async #contentAfterSound(
+        sound: Promise<void>,
+        controller: BotController,
+        result: IAlisaWebhookResponse,
+        stateData?: Record<string, unknown> | null,
+    ): Promise<IAlisaWebhookResponse> {
+        await sound;
+        return this.#completeContent(
+            controller,
+            result,
+            await this._getResponse(controller),
+            stateData,
+        );
+    }
+
+    /** Дополняет готовый response директивами авторизации и состоянием хранилища. */
+    #completeContent(
+        controller: BotController,
+        result: IAlisaWebhookResponse,
+        response: IAlisaResponse,
+        stateData?: Record<string, unknown> | null,
+    ): IAlisaWebhookResponse {
+        result.response = response;
         if (controller.isAuth && controller.userToken === null) {
             result.response.directives = { start_account_linking: {} };
         }
@@ -493,13 +551,14 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
             // Для session_state отсутствие поля = сброс стейта (документация Яндекса:
             // «Стейт сессии перестанет храниться, если в ответе навыка не вернуть
             // свойство session_state»). Поэтому пустой объект ВСЕГДА отправляем как {}:
-            // форма ответа не меняется. Но лимит для него не проверяем — {} весит
-            // 2 байта, а JSON.stringify + Buffer.byteLength на каждый ответ
-            // заметны в горячем пути.
-            if (keysCount(stateData) === 0) {
-                result[controller.platformOptions.stateName as keyof IState] = {};
-            } else {
-                try {
+            // форма ответа не меняется.
+            // Оценка читает поля состояния, как и сериализация, поэтому ошибка чтения
+            // (геттер, прокси) обрабатывается здесь же: state не уходит, ответ уходит.
+            try {
+                if (stateWithinLimit(stateData, ALISA_STATE_MAX_BYTES)) {
+                    result[controller.platformOptions.stateName as keyof IState] = stateData;
+                } else {
+                    // Оценка не доказала, что состояние помещается: проверяется точный размер.
                     const stateJson = JSON.stringify(stateData);
                     const stateBytes = Buffer.byteLength(stateJson, 'utf8');
                     if (stateBytes <= ALISA_STATE_MAX_BYTES) {
@@ -511,12 +570,12 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
                                 `(${ALISA_STATE_MAX_BYTES} байт). Поле не будет отправлено.`,
                         );
                     }
-                } catch (error) {
-                    this.appContext?.logError(
-                        `AlisaAdapter.getContent(): state "${controller.platformOptions.stateName}" не сериализуется и не будет отправлен.`,
-                        { error },
-                    );
                 }
+            } catch (error) {
+                this.appContext?.logError(
+                    `AlisaAdapter.getContent(): state "${controller.platformOptions.stateName}" не сериализуется и не будет отправлен.`,
+                    { error },
+                );
             }
         }
         this._timeLimitLog(controller);

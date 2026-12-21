@@ -13,7 +13,7 @@
  */
 import { Bot, IAppConfig, IAppParam, keysCount, TBotControllerClass, TPlugin } from './index';
 import type { BotTest as IBotTest, IBotTestParams } from './test';
-import { Server } from 'node:http';
+import type { Server } from 'node:http';
 
 /**
  * Режим работы приложения

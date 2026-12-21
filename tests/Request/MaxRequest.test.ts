@@ -293,6 +293,56 @@ describe('MaxRequest', () => {
         expect(global.fetch).not.toHaveBeenCalled();
     });
 
+    it('не отправляет сообщение из одних пробелов', async () => {
+        await expect(max.messagesSend(12345, '   ')).resolves.toBeNull();
+
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(appContext.logWarn).toHaveBeenCalledWith(
+            expect.stringContaining('не содержит текста'),
+        );
+    });
+
+    it('не падает на null и undefined вместо текста', async () => {
+        await expect(max.messagesSend(12345, null as unknown as string)).resolves.toBeNull();
+        await expect(max.messagesSend(12345, undefined as unknown as string)).resolves.toBeNull();
+        await expect(
+            max.answerCallback('callback-id', undefined as unknown as string),
+        ).resolves.toBeNull();
+
+        expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('не отправляет пробельный текст и при вложении — только вложение', async () => {
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({ message_id: 1000 }),
+        });
+
+        await max.messagesSend(12345, '   ', {
+            attachments: [{ type: 'image', payload: { token: 'file_123' } }],
+        });
+
+        expect(JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body as string)).toEqual({
+            attachments: [{ type: 'image', payload: { token: 'file_123' } }],
+        });
+    });
+
+    it('не отправляет правку с пробельным текстом без вложений и клавиатуры', async () => {
+        await expect(max.messagesEdit('mid-1', '   ')).resolves.toBeNull();
+
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(appContext.logWarn).toHaveBeenCalledWith(
+            expect.stringContaining('не указан текст или вложения'),
+        );
+    });
+
+    it('не отправляет пробельный ответ на callback', async () => {
+        await expect(max.answerCallback('callback-id', '   ')).resolves.toBeNull();
+
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(appContext.logWarn).toHaveBeenCalledWith(expect.stringContaining('answerCallback'));
+    });
+
     it('should enforce the MAX 4000 character text limit for direct requests', async () => {
         (global.fetch as jest.Mock).mockResolvedValueOnce({
             ok: true,

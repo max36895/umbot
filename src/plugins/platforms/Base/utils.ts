@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from 'crypto';
+import { getCrypto } from '../../../utils/lazyModule';
 import { ImageTokens, SoundTokens } from '../../../models';
 import { BotController } from '../../../controller';
 import { ISoundInfo } from '../../../core';
@@ -1091,7 +1091,8 @@ export function verifyHmacSha256(
         }
         received = received.slice(options.prefix.length);
     }
-    const expected = createHmac('sha256', secret)
+    const expected = getCrypto()
+        .createHmac('sha256', secret)
         .update(body)
         .digest(options.encoding ?? 'hex');
     return verifyPlainSecret(expected, received);
@@ -1119,7 +1120,7 @@ export function verifyPlainSecret(expected: string, received: unknown): boolean 
     if (expectedBuffer.length !== receivedBuffer.length) {
         return false;
     }
-    return timingSafeEqual(expectedBuffer, receivedBuffer);
+    return getCrypto().timingSafeEqual(expectedBuffer, receivedBuffer);
 }
 
 /**

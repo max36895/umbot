@@ -1,10 +1,6 @@
-import { lookup } from 'node:dns';
-import { Agent as HttpAgent, get as httpGet, type IncomingMessage } from 'node:http';
-import { Agent as HttpsAgent, get as httpsGet } from 'node:https';
-import { isIP, type LookupFunction } from 'node:net';
-import { Readable, type Transform } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
-import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
+import type { IncomingMessage } from 'node:http';
+import type { LookupFunction } from 'node:net';
+import type { Transform } from 'node:stream';
 import {
     MAX_REDIRECTS,
     REDIRECT_STATUSES,
@@ -19,6 +15,10 @@ import type {
     TAttachmentKind,
 } from '../../../core/interfaces/IAttachment';
 
+// node:https (с ним tls и crypto), node:dns, node:stream и node:zlib заметно утяжеляют
+// холодный старт, поэтому модули загрузки файлов подключаются при первой загрузке,
+// а не при импорте адаптеров.
+
 /** Предел размера по умолчанию: максимум, который Telegram отдаёт через getFile. */
 const DEFAULT_MAX_BYTES = 20 * 1024 * 1024;
 /** Тайм-аут загрузки по умолчанию. */
@@ -28,12 +28,25 @@ const MAX_CONTENT_ENCODINGS = 5;
 /** Префикс ошибок кодировки тела, которые безопасно писать в лог. */
 const ATTACHMENT_ENCODING_ERROR_PREFIX = 'getAttachments(): ';
 
-const contentDecoders = new Map([
-    ['br', createBrotliDecompress],
-    ['gzip', createGunzip],
-    ['x-gzip', createGunzip],
-    ['deflate', createInflate],
-]);
+/** Кодировки тела, которые загрузчик раскодирует потоком. */
+const CONTENT_ENCODINGS = new Set(['br', 'gzip', 'x-gzip', 'deflate']);
+
+/**
+ * Создаёт поток декодирования для кодировки из {@link CONTENT_ENCODINGS}.
+ * @param encoding Кодировка из Content-Encoding
+ * @returns Поток декодирования
+ */
+function createContentDecoder(encoding: string): Transform {
+    const zlib = require('node:zlib') as typeof import('node:zlib');
+    switch (encoding) {
+        case 'br':
+            return zlib.createBrotliDecompress();
+        case 'deflate':
+            return zlib.createInflate();
+        default:
+            return zlib.createGunzip();
+    }
+}
 
 type TAttachmentReader = Pick<ReadableStreamDefaultReader<Uint8Array>, 'read' | 'cancel'>;
 
@@ -52,6 +65,7 @@ type TAttachmentClient = (url: string, init: RequestInit) => Promise<IAttachment
 
 /** Возвращает сетевому клиенту только адреса из проверенного результата DNS. */
 const lookupPublicAddresses: LookupFunction = (hostname, options, callback) => {
+    const { lookup } = require('node:dns') as typeof import('node:dns');
     lookup(hostname, { all: true }, (error, addresses) => {
         if (error) {
             callback(error, '');
@@ -95,28 +109,30 @@ function attachmentBodyReader(
         response.destroy();
         throw new Error(`${ATTACHMENT_ENCODING_ERROR_PREFIX}слишком много кодировок тела файла.`);
     }
-    const decoders: Array<() => Transform> = [];
+    const decodings: string[] = [];
     for (const encoding of encodings) {
         // identity означает отсутствие сжатия и не требует декодера.
         if (encoding === 'identity') {
             continue;
         }
-        const decode = contentDecoders.get(encoding);
-        if (!decode) {
+        if (!CONTENT_ENCODINGS.has(encoding)) {
             response.destroy();
             const safeEncoding = encoding.replace(/[^a-z0-9._+-]/gi, '').slice(0, 64) || 'unknown';
             throw new Error(
                 `${ATTACHMENT_ENCODING_ERROR_PREFIX}неподдерживаемая кодировка тела файла "${safeEncoding}".`,
             );
         }
-        decoders.push(decode);
+        decodings.push(encoding);
     }
-    const transforms = decoders.reverse().map((decode) => decode());
+    const transforms = decodings.reverse().map((encoding) => createContentDecoder(encoding));
     const body = transforms.at(-1) ?? response;
     if (transforms.length > 0) {
         // pipeline передаёт ошибку читающему потоку и закрывает всю цепочку при отмене.
+        const { pipeline } =
+            require('node:stream/promises') as typeof import('node:stream/promises');
         pipeline([response, ...transforms], { signal }).catch(() => undefined);
     }
+    const { Readable } = require('node:stream') as typeof import('node:stream');
     return Readable.toWeb(body, { strategy: { highWaterMark: 0 } }).getReader();
 }
 
@@ -132,13 +148,16 @@ function requestPublicAttachment(input: string, init: RequestInit): Promise<IAtt
     const requestHeaders: Record<string, string> = Object.create(null);
     headers.forEach((value, name) => (requestHeaders[name] = value));
     const signal = init.signal ?? undefined;
-    const get = secure ? httpsGet : httpGet;
+    const { Agent, get } = (
+        secure ? require('node:https') : require('node:http')
+    ) as typeof import('node:http');
+    const { isIP } = require('node:net') as typeof import('node:net');
     return new Promise((resolve, reject) => {
         const request = get(
             url,
             {
                 // Глобальный агент приложения может передать разрешение имени прокси.
-                agent: secure ? new HttpsAgent() : new HttpAgent(),
+                agent: new Agent(),
                 lookup: lookupPublicAddresses,
                 signal,
                 headers: requestHeaders,

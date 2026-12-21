@@ -286,7 +286,7 @@ export class ViberRequest {
      * @param sender Информация об отправителе:
      * - name: имя (до 28 символов)
      * - avatar: URL аватара (до 100 Кб, 720x720)
-     * @param text Текст сообщения
+     * @param text Текст сообщения; для type=text пустой или пробельный не отправляется
      * @param params Дополнительные параметры:
      * - type: тип сообщения (text, picture, video, file, location, contact, sticker, url)
      * - tracking_data: данные для отслеживания
@@ -299,7 +299,7 @@ export class ViberRequest {
      * - contact: контактная информация
      * - location: координаты
      * - sticker_id: ID стикера
-     * @returns Результат отправки или null при ошибке
+     * @returns Результат отправки или null, если текстовое сообщение пустое либо запрос не выполнен
      */
     public sendMessage(
         receiver: string,
@@ -311,6 +311,15 @@ export class ViberRequest {
         if (!normalizedSender) {
             return Promise.resolve(null);
         }
+        // params.type задаёт картинку/видео/файл: дефолт 'text' не должен его затирать.
+        const type = typeof params?.type === 'string' && params.type ? params.type : 'text';
+        // Viber отклоняет type=text с пустым или пробельным text — запрос не отправляем.
+        if (type === 'text' && !text?.trim()) {
+            this.#appContext.logWarn(
+                'ViberRequest.sendMessage(): пустой текст не отправляется — Viber требует непустой text.',
+            );
+            return Promise.resolve(null);
+        }
         this.#request.post ??= {};
         if (!(this.#request.post instanceof FormData)) {
             this.#request.post = {
@@ -318,8 +327,7 @@ export class ViberRequest {
                 receiver,
                 sender: normalizedSender,
                 text: this.#resizeText(text, 'sendMessage'),
-                // params.type задаёт картинку/видео/файл: дефолт 'text' не должен его затирать.
-                type: typeof params?.type === 'string' && params.type ? params.type : 'text',
+                type,
             };
         }
         return this.call<IViberApi>('send_message');
@@ -337,9 +345,10 @@ export class ViberRequest {
      * тело 30 КБ, `min_api_version`) применяются те же, что при отправке.
      *
      * @param sender Отправитель (имя/объект); если не задан — из конфигурации
-     * @param text Текст сообщения
+     * @param text Текст сообщения; для type=text пустой или пробельный не отправляется
      * @param params Дополнительные параметры (клавиатура, tracking_data и т.д.)
-     * @returns Тело ответа webhook либо `null`, если sender не задан или тело превышает 30 КБ
+     * @returns Тело ответа webhook либо `null`, если sender не задан, текст приветствия пустой
+     *   или тело превышает 30 КБ
      *
      * @example
      * ```ts
@@ -356,11 +365,18 @@ export class ViberRequest {
         if (!normalizedSender) {
             return null;
         }
+        const type = typeof params?.type === 'string' && params.type ? params.type : 'text';
+        if (type === 'text' && !text?.trim()) {
+            this.#appContext.logWarn(
+                'ViberRequest.buildWelcomeMessage(): пустой текст приветствия не отправляется.',
+            );
+            return null;
+        }
         const body: Record<string, unknown> = {
             ...(params ?? {}),
             sender: normalizedSender,
             text: this.#resizeText(text, 'buildWelcomeMessage'),
-            type: typeof params?.type === 'string' && params.type ? params.type : 'text',
+            type,
         };
         body.min_api_version = normalizeApiVersion(
             body.min_api_version ??

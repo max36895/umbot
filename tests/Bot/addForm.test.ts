@@ -416,7 +416,50 @@ describe('Bot.startForm и расширенные поля формы', () => {
         const data = ctx.userData as Record<string, unknown>;
         expect(data.__formdata_join).toBeNull();
         expect(data.__formctx_join).toBeNull();
+        expect(data.__formmeta_join).toBeNull();
         expect(ctx.thisIntentName).toBeNull();
+    });
+
+    it('служебные history и __attempts не попадают в пользовательский контекст формы', async () => {
+        const bot = makeBot();
+        const seenContexts: Array<Record<string, unknown>> = [];
+        bot.addForm('clean', {
+            fields: [
+                {
+                    name: 'a',
+                    prompt: (_ctx, context): string => {
+                        seenContexts.push(context);
+                        return 'A?';
+                    },
+                },
+                {
+                    name: 'b',
+                    prompt: (_ctx, context): string => {
+                        seenContexts.push(context);
+                        return 'B?';
+                    },
+                },
+            ],
+            onComplete: (_ctx, _answers, context) => {
+                seenContexts.push(context as Record<string, unknown>);
+            },
+        });
+        const ctx = new BaseBotController(bot.getAppContext());
+        const userContext = { roomId: 'K7', history: [9, 8], __attempts: 'user' };
+        expect(bot.startForm(ctx, 'clean', userContext)).toBe(true);
+        await reply(bot, ctx, 'x');
+        await reply(bot, ctx, 'y');
+
+        expect(seenContexts).toHaveLength(3);
+        for (const context of seenContexts) {
+            expect(context).toBe(userContext);
+            expect(context).toEqual(userContext);
+            expect(context.history).toEqual([9, 8]);
+            expect(context.__attempts).toBe('user');
+        }
+        const data = ctx.userData as Record<string, unknown>;
+        expect(data.__formctx_clean).toBeNull();
+        expect(data.__formmeta_clean).toBeNull();
     });
 
     it('startForm неизвестной формы — false', () => {
@@ -803,11 +846,43 @@ describe('Bot.startForm и расширенные поля формы', () => {
         // У «старого» пользователя история указывает на удалённое поле (индекс 5):
         // форма возвращается к началу вместо TypeError на каждом запросе.
         const data = ctx.userData as Record<string, unknown>;
-        (data.__formctx_signup as Record<string, unknown>).history = [0, 5];
+        // Состояние формы старого формата: history и __attempts лежали в __formctx_.
+        delete data.__formmeta_signup;
+        data.__formctx_signup = { history: [0, 5] };
 
         await reply(bot, ctx, 'назад');
         expect(ctx.thisIntentName).toBe('__form_signup_0');
         expect(ctx.text).toBe('(Текущее значение: Иван)\nИмя?');
+        expect(data.__formctx_signup).toEqual({});
+        expect(data.__formmeta_signup).toEqual({ history: [0], __attempts: 0 });
+    });
+
+    it('служебное состояние старого формата переносится из __formctx_ в __formmeta_', async () => {
+        const bot = makeBot();
+        bot.addForm('legacy', {
+            fields: [
+                { name: 'a', prompt: 'A?' },
+                { name: 'b', prompt: 'B?' },
+            ],
+            back: { command: 'назад' },
+            onComplete: () => undefined,
+        });
+        const ctx = new BaseBotController(bot.getAppContext());
+        ctx.thisIntentName = '__form_legacy_1';
+        const data = ctx.userData as Record<string, unknown>;
+        data.__formdata_legacy = { a: 'старое' };
+        data.__formctx_legacy = {
+            roomId: 'K7',
+            history: [0, 1],
+            __attempts: 2,
+        };
+
+        await reply(bot, ctx, 'назад');
+
+        expect(ctx.thisIntentName).toBe('__form_legacy_0');
+        expect(ctx.text).toBe('(Текущее значение: старое)\nA?');
+        expect(data.__formctx_legacy).toEqual({ roomId: 'K7' });
+        expect(data.__formmeta_legacy).toEqual({ history: [0], __attempts: 0 });
     });
 
     it('back: зависимые ответы после предыдущего поля очищаются при ветвлении', async () => {

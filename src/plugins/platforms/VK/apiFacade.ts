@@ -11,6 +11,7 @@ import type { IControllerApi, TApiMethod } from '../../../controller';
 import type { TOutgoingDocument } from '../../../core/interfaces/IOutgoingDocument';
 import { VkRequest } from '../API/VkRequest';
 import { sendUploadedDocument } from '../Base/outgoingDocument';
+import { resolveUploadFile } from '../Base/uploadFile';
 import { getPlatformRequestData } from '../Base/utils';
 import { getVkDocAttachment } from './Sound';
 import { basename } from 'node:path';
@@ -65,14 +66,14 @@ async function uploadVkDocument(
  *
  * @param request Фабрика клиента VK
  * @param peer Получатель
- * @param image Путь или URL изображения
+ * @param image Путь, URL (скачан заранее) или File изображения
  * @param caption Подпись
  * @returns Ответ messages.send или `null`
  */
 async function sendVkPhoto(
     request: () => VkRequest,
     peer: () => string | number,
-    image: string,
+    image: string | File,
     caption?: string,
 ): Promise<Record<string, unknown> | null> {
     const uploadServer = await request().photosGetMessagesUploadServer(peer());
@@ -139,7 +140,8 @@ async function sendVkOutgoingDocument(
  * Создаёт API-фасад VK для контроллера.
  *
  * Фото и документы загружаются через штатную трёхшаговую схему VK
- * (getUploadServer → upload → save) и отправляются как attachment.
+ * (getUploadServer → upload → save) и отправляются как attachment; URL
+ * предварительно скачивается безопасным загрузчиком.
  *
  * Публично реэкспортируется из umbot/plugins.
  */
@@ -148,17 +150,27 @@ export function makeVkApi(controller: BotController): IControllerApi {
     const peerId = (): string | number =>
         getPlatformRequestData<IVkApiData>(controller, 'vk').peerId ?? controller.userId ?? 0;
     return {
-        sendPhoto(
+        async sendPhoto(
             image: string,
             params?: { caption?: string },
         ): Promise<Record<string, unknown> | null> {
-            return sendVkPhoto(request, peerId, image, params?.caption);
+            const file = await resolveUploadFile(controller, image, { fallbackName: 'image.jpg' });
+            if (!file) {
+                return null;
+            }
+            return sendVkPhoto(request, peerId, file, params?.caption);
         },
         async sendDocument(
             file: string,
             params?: { caption?: string },
         ): Promise<Record<string, unknown> | null> {
-            const attachment = await uploadVkDocument(request(), peerId(), file);
+            const uploadFile = await resolveUploadFile(controller, file, {
+                fallbackName: 'document.bin',
+            });
+            if (!uploadFile) {
+                return null;
+            }
+            const attachment = await uploadVkDocument(request(), peerId(), uploadFile);
             if (!attachment) {
                 return null;
             }

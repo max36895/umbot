@@ -37,7 +37,8 @@ export interface IDBFileInfo {
     timeOutId?: ReturnType<typeof setTimeout> | null;
     /**
      * Идентификатор тайм-аута для принудительного (force) сохранения (не реже 1 раза в 3 минуты).
-     * Необходим для случаев, когда идет постоянная нагрузка на сервер, и нет возможности сохранить информацию в файл.
+     * Страхует отложенное сохранение: записывает таблицу, если его окно не закрылось из-за
+     * долго блокирующего цикл событий кода.
      */
     forceTimeOutId?: ReturnType<typeof setTimeout> | null;
     /**
@@ -59,9 +60,9 @@ export interface IFileDbInfo extends IDatabaseInfo {
  */
 export type IDBFileData = { [key: string]: IDBFileInfo | undefined };
 
-// Сохраняем данные не чаще 1 раза в 500мс
+// Отложенное сохранение: через 500 мс после первой записи в окне, не чаще 1 раза в 500 мс
 const LAZY_DELAY_SAVE_TIME = 500;
-// Принудительно сохраняем данные каждые 3 минуты. Актуально для случаев, когда идет постоянная нагрузка на сервер.
+// Принудительное сохранение — через 3 минуты, если отложенное окно не закрылось (цикл событий был занят).
 const FORCE_DELAY_SAVE_TIME = 60 * 1000 * 3;
 // Порог детекции внешних изменений файла (multi-process доступ): перекрывает
 // гранулярность mtime файловой системы и запись «своих» таблиц в момент
@@ -86,7 +87,8 @@ export const fileMediaQueries = new WeakSet<object>();
  *   (PM2 cluster, несколько реплик) приводит к тихой потере записей — используйте MongoAdapter;
  * - таблица целиком загружается в память: при размере файла больше 270 МБ пишется
  *   предупреждение, больше 360 МБ — ошибка, около 400 МБ приложение может упасть;
- * - записи отложенные: lazy-сохранение через 500 мс и принудительное не реже раза в 3 минуты;
+ * - записи отложенные: таблица сохраняется через 500 мс после первой записи (под нагрузкой —
+ *   каждые 500 мс), принудительно — не реже раза в 3 минуты;
  * - TTL из ensureSchema применяется при чтении и вставке.
  *
  * @example
@@ -518,27 +520,30 @@ export class FileAdapter extends Base<IFileDbInfo> {
                 this.#setCachedFileData(tableName, 'forceTimeOutId', null);
             }
         };
-        const timeOutId = this.getCachedFileData(tableName).timeOutId;
-        if (timeOutId) {
-            clearTimeout(timeOutId);
-            this.#setCachedFileData(tableName, 'timeOutId', null);
-        }
-        const forceTimeOutId = this.getCachedFileData(tableName).forceTimeOutId;
         if (force) {
+            const timeOutId = this.getCachedFileData(tableName).timeOutId;
+            if (timeOutId) {
+                clearTimeout(timeOutId);
+            }
             cb();
-        } else {
+            return;
+        }
+        // Окно не переносится новыми записями: под непрерывной нагрузкой таблица уходит
+        // на диск каждые 500 мс. Перенос окна каждой записью откладывал бы сохранение
+        // до принудительного таймера — на 3 минуты.
+        if (!this.getCachedFileData(tableName).timeOutId) {
             this.#setCachedFileData(
                 tableName,
                 'timeOutId',
                 setTimeout(cb, LAZY_DELAY_SAVE_TIME).unref(),
             );
-            if (!forceTimeOutId) {
-                this.#setCachedFileData(
-                    tableName,
-                    'forceTimeOutId',
-                    setTimeout(cb, FORCE_DELAY_SAVE_TIME).unref(),
-                );
-            }
+        }
+        if (!this.getCachedFileData(tableName).forceTimeOutId) {
+            this.#setCachedFileData(
+                tableName,
+                'forceTimeOutId',
+                setTimeout(cb, FORCE_DELAY_SAVE_TIME).unref(),
+            );
         }
     }
 

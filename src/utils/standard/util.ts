@@ -10,7 +10,6 @@
 import * as fs from 'fs';
 // Импорт fs/promises — легитимная работа с файловой системой (чтение/запись конфигов, логов, загрузок).
 import * as fsPromises from 'fs/promises';
-import * as readline from 'readline';
 import { TLoggerCb } from '../../core/interfaces/ILogger';
 import { IDir } from '../../core/interfaces/IAppContext';
 import { join } from 'node:path';
@@ -832,6 +831,8 @@ export function httpBuildQuery(formData: IGetParams, separator: string = '&'): s
  * ```
  */
 export function stdin(): Promise<string> {
+    // readline нужен только для чтения консоли: подключается при первом вызове.
+    const readline = require('readline') as typeof import('readline');
     const rl = readline.createInterface({
         input: process.stdin,
         output: process.stdout,

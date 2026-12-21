@@ -1,8 +1,10 @@
 // stress-test.js
 // Запуск: node --expose-gc stress-test.js
 // Бенчмарк для теста стабильности. Показывает производительность фреймворка в различных сценариях.
+// Запросы готовятся до замера: RPS — это обработка ядром, без генерации и сериализации
+// запроса. Исключение — «реалистичный» тест: он эмулирует сервер и сериализует запрос и ответ.
 
-const { Bot, BotController, rand } = require('../dist/index');
+const { Bot, BotController } = require('../dist/index');
 const { fullPlatforms, FileAdapter, T_ALISA } = require('../dist/plugins');
 
 const { mkdtempSync, rmSync } = require('node:fs');
@@ -62,29 +64,54 @@ function setupCommands(bot, count) {
     }
 }
 
-function mockRequest(text) {
-    return JSON.stringify({
-        meta: {
-            locale: 'ru-Ru',
-            timezone: 'UTC',
-            client_id: 'local',
-            interfaces: { screen: true },
-        },
-        session: {
-            message_id: 1,
-            session_id: `s_${Date.now()}`,
-            skill_id: 'stress',
-            user_id: `u_${crypto.randomBytes(8).toString('hex')}`,
-            new: Math.random() > 0.9,
-        },
-        request: {
-            command: text,
-            original_utterance: text,
-            type: 'SimpleUtterance',
-            nlu: {},
-        },
-        state: { session: {} },
-        version: '1.0',
+// Случайные «хвосты» реплик: за именем команды идёт произвольный текст.
+const SUFFIXES = Array.from({ length: 256 }, () => crypto.randomBytes(20).toString('hex'));
+
+// Запросы для стендов ядра готовятся до замера: генерация данных и сериализация
+// не входят в RPS. Каждый запрос получает своего пользователя и сессию, чтобы
+// параллельные запросы не выстраивались в очередь одного диалога.
+let sequence = 0;
+
+/**
+ * Готовит запросы к Алисе с уникальными пользователями.
+ * @param {'hit'|'fallback'} kind Найденная команда или промах
+ * @param count Число запросов
+ */
+function makeRequests(kind, count) {
+    return Array.from({ length: count }, () => {
+        const n = sequence++;
+        const suffix = SUFFIXES[n % SUFFIXES.length];
+        const id = kind === 'hit' ? commandIds[n % commandIds.length] : null;
+        const text =
+            id === null
+                ? suffix
+                : `${PHRASES[id % PHRASES.length]}_${Math.floor(id / PHRASES.length)} ${suffix}`;
+        return {
+            id,
+            body: JSON.stringify({
+                meta: {
+                    locale: 'ru-Ru',
+                    timezone: 'UTC',
+                    client_id: 'local',
+                    interfaces: { screen: true },
+                },
+                session: {
+                    message_id: 1,
+                    session_id: `s_${n}`,
+                    skill_id: 'stress',
+                    user_id: `u_${n}`,
+                    new: n % 10 === 0,
+                },
+                request: {
+                    command: text,
+                    original_utterance: text,
+                    type: 'SimpleUtterance',
+                    nlu: {},
+                },
+                state: { session: {} },
+                version: '1.0',
+            }),
+        };
     });
 }
 
@@ -123,16 +150,13 @@ bot.addCommand('*', ['*'], (_, bt) => {
 });
 
 const commandIds = COMMAND_COUNT > 51 ? [0, 32, 51] : [0, 2, 3];
-async function run() {
-    const id = commandIds[rand(0, commandIds.length - 1)];
-    const text =
-        PHRASES[id % PHRASES.length] +
-        '_' +
-        Math.floor(id / PHRASES.length) +
-        ' ' +
-        crypto.randomBytes(20).toString('hex');
-    const result = await bot.run(T_ALISA, mockRequest(text));
-    if (result?.response?.text !== 'OK: cmd_' + id) throw new Error('Неверная команда для ' + id);
+async function run({ id, body }) {
+    const result = await bot.run(T_ALISA, body);
+    if (id === null) {
+        if (result?.response?.text !== 'fallback') throw new Error('Не сработал fallback');
+    } else if (result?.response?.text !== 'OK: cmd_' + id) {
+        throw new Error('Неверная команда для ' + id);
+    }
     return result;
 }
 
@@ -163,13 +187,15 @@ async function normalLoadTest(iterations = 200, concurrency = 2) {
     const rssStart = getMemoryRSSMB();
 
     for (let round = 0; round < iterations; round++) {
+        // Реплики раунда готовы до старта секундомера.
+        const requests = makeRequests('hit', concurrency);
         const promises = [];
         for (let i = 0; i < concurrency; i++) {
             promises.push(
                 (async () => {
                     const start = process.hrtime.bigint();
                     try {
-                        const result = await run();
+                        const result = await run(requests[i]);
                         const latencyMs = Number(process.hrtime.bigint() - start) / 1e6;
                         if (!validateResult(result)) {
                             throw new Error(result);
@@ -260,10 +286,6 @@ async function waitBatch(promises, start, timeoutMs) {
 async function burstTest(count = 5, timeoutMs = 10_000) {
     global.gc();
 
-    const memStart = getMemoryMB();
-    const rssStart = getMemoryRSSMB();
-    const start = performance.now();
-
     const predicted = predictMemoryUsage(COMMAND_COUNT);
     const available = getAvailableMemoryMB();
     if (predicted > available * 0.9) {
@@ -272,13 +294,19 @@ async function burstTest(count = 5, timeoutMs = 10_000) {
         );
         return { status: false, outMemory: true };
     }
+    // Реплики и точка отсчёта памяти — после их подготовки.
+    const requests = makeRequests('hit', count);
+    const memStart = getMemoryMB();
+    const rssStart = getMemoryRSSMB();
+    const start = performance.now();
+
     console.log(`\n🔥 Burst-тест: ${count} параллельных вызовов`);
     let isMess = false;
     const eluBefore = eventLoopUtilization();
 
     const promises = Array.from({ length: count }, (_, index) => {
         if (index % 256 === 0 && getMemoryMB() > 3700) isMess = true;
-        return isMess ? null : run();
+        return isMess ? null : run(requests[index]);
     });
     try {
         const results = await waitBatch(promises, start, timeoutMs);
@@ -331,6 +359,9 @@ async function sequentialThroughputTest(durationSeconds = 10) {
         `\n📊 Тест последовательной пропускной способности (${durationSeconds} секунд)\nПокажет сколько запросов может обработать один поток за ${durationSeconds} секунд`,
     );
 
+    // Пул реплик готов до старта: в замере только обработка.
+    const requests = makeRequests('hit', 10000);
+    let next = 0;
     const startTime = Date.now();
     const headStart = getMemoryMB();
     const rssStart = getMemoryRSSMB();
@@ -339,7 +370,7 @@ async function sequentialThroughputTest(durationSeconds = 10) {
 
     // Запускаем непрерывный поток запросов
     while (Date.now() - startTime < durationSeconds * 1000) {
-        if (!validateResult(await run())) throw new Error('Пустой ответ');
+        await run(requests[next++ % requests.length]);
         totalRequests++;
         if (totalRequests % 1024 === 0) await new Promise((resolve) => setImmediate(resolve));
         const dur = Date.now() - startTime;
@@ -406,6 +437,7 @@ async function realisticTest() {
             version: '1.0',
         };
 
+        // Этот сценарий сериализует запрос и ответ внутри замера — так же, как сервер.
         const result = await bot.run(T_ALISA, JSON.stringify(requestObj));
         if (!validateResult(result)) throw new Error('Пустой ответ');
         JSON.stringify(result);
@@ -433,15 +465,15 @@ async function fallbackTest() {
             'Проверяет сценарий, когда все запросы пользователя не удалось найти среди команд',
     );
 
+    // Пул реплик готов до старта и ходит по кругу.
+    const requests = makeRequests('fallback', 10000);
     const results = [];
     const iterations = 50000;
     const start = performance.now();
     for (let i = 0; i < iterations; i++) {
-        // Создаем случайный текст, которого точно нет в командах
-        const randomText = crypto.randomBytes(20).toString('hex');
+        const request = requests[i % requests.length];
         const startReq = performance.now();
-        const result = await bot.run(T_ALISA, mockRequest(randomText));
-        if (result?.response?.text !== 'fallback') throw new Error('Не сработал fallback');
+        await run(request);
         results.push(performance.now() - startReq);
     }
 
@@ -459,15 +491,14 @@ async function fallbackTest() {
 
 async function parallelFallbackTest(count = 30000, timeoutMs = 10_000) {
     global.gc();
-
+    // Реплики и точка отсчёта памяти — после их подготовки.
+    const requests = makeRequests('fallback', count);
     const memStart = getMemoryMB();
     const rssStart = getMemoryRSSMB();
     const start = performance.now();
     const eluBefore = eventLoopUtilization();
 
-    const promises = Array.from({ length: count }, () =>
-        bot.run(T_ALISA, mockRequest(crypto.randomBytes(20).toString('hex'))),
-    );
+    const promises = requests.map((request) => run(request));
     try {
         const results = await waitBatch(promises, start, timeoutMs);
         const totalMs = Number(performance.now() - start);
@@ -588,6 +619,7 @@ async function runAllTests() {
     console.log('');
     console.log(
         '⚠️ Важно: данный тест измеряет производительность только ядра фреймворка в изолированной среде.\n' +
+            'Запросы подготовлены заранее: в RPS входит обработка ядром, но не генерация и сериализация запроса.\n' +
             'В реальном production-сценарии итоговый RPS будет ниже из-за внешних факторов:\n' +
             '   • Ограничения сетевого стека (порты, TCP-соединения, обработка входящих запросов)\n' +
             '   • Накладные расходы HTTP-сервера (парсинг заголовков, тело запроса, сериализация ответа)\n' +

@@ -179,10 +179,11 @@ describe('Bot.addForm: предел попыток ввода', () => {
         await answer(bot, ctrl, 'x'); // попытка 1 из 2 на поле a
         await answer(bot, ctrl, 'a'); // успех — переход на b
 
-        const context = (ctrl.userData as Record<string, unknown>)[
-            '__formctx_reset-next'
-        ] as Record<string, unknown>;
-        expect(context.__attempts).toBe(0);
+        const meta = (ctrl.userData as Record<string, unknown>)['__formmeta_reset-next'] as Record<
+            string,
+            unknown
+        >;
+        expect(meta.__attempts).toBe(0);
     });
 
     it('пропуск optional-поля не тратит попытки и сбрасывает счётчик', async () => {
@@ -209,10 +210,11 @@ describe('Bot.addForm: предел попыток ввода', () => {
         await answer(bot, ctrl, 'x'); // попытка 1 из 2
         await answer(bot, ctrl, 'Пропустить'); // пропуск a → поле b
 
-        const context = (ctrl.userData as Record<string, unknown>)[
-            '__formctx_skip-reset'
-        ] as Record<string, unknown>;
-        expect(context.__attempts).toBe(0);
+        const meta = (ctrl.userData as Record<string, unknown>)['__formmeta_skip-reset'] as Record<
+            string,
+            unknown
+        >;
+        expect(meta.__attempts).toBe(0);
         expect(ctrl.thisIntentName).toBe('__form_skip-reset_1');
     });
 

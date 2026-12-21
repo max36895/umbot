@@ -217,7 +217,8 @@ export class MaxRequest {
      */
     #buildMessage(text: string, params: IMaxParams | null): Record<string, unknown> | null {
         const message: Record<string, unknown> = {};
-        if (text) {
+        // Пробельный текст — пустое сообщение: без вложений MAX такой запрос не нужен.
+        if (text?.trim()) {
             if (text.length > MAX_TEXT_LENGTH) {
                 this.#appContext.logWarn(
                     `MaxRequest: текст превышает лимит ${MAX_TEXT_LENGTH} символов и будет сокращён.`,
@@ -370,7 +371,7 @@ export class MaxRequest {
      */
     public upload(file: string, type: TMaxUploadFile): Promise<IMaxUploadFile | null>;
     /** @internal */
-    public upload(file: File, type: 'file'): Promise<IMaxUploadFile | null>;
+    public upload(file: File, type: TMaxUploadFile): Promise<IMaxUploadFile | null>;
     public async upload(file: string | File, type: TMaxUploadFile): Promise<IMaxUploadFile | null> {
         if (this.token) {
             // MAX сначала выдаёт временный upload URL, а файл принимается уже этим URL.
@@ -437,10 +438,10 @@ export class MaxRequest {
      * 1 сообщения в 500 мс на диалог.
      *
      * @param peerId Идентификатор получателя (user_id или chat_id)
-     * @param message Текст сообщения
+     * @param message Текст сообщения; пустой или пробельный считается отсутствием текста
      * @param params Дополнительные параметры (клавиатура, вложения и т.д.)
      * @param recipientType 'user' | 'chat' = 'user' — адресат: user_id или chat_id в query
-     * @returns Информация об отправленном сообщении или null при ошибке
+     * @returns Информация об отправленном сообщении или null, если отправлять нечего либо запрос не выполнен
      */
     public async messagesSend(
         peerId: number | string,
@@ -470,10 +471,10 @@ export class MaxRequest {
 
     /**
      * Отправляет результат обработки нажатия callback-кнопки MAX.
-     * Пустой ответ не отправляется: MAX требует содержимое сообщения или уведомления.
+     * Пустой или пробельный ответ не отправляется: MAX требует содержимое сообщения или уведомления.
      *
      * @param callbackId Идентификатор callback из входящего webhook
-     * @param text Текст сообщения, отображаемого после нажатия
+     * @param text Текст сообщения, отображаемого после нажатия; пустой или пробельный считается отсутствием текста
      * @param params Клавиатура и вложения для сообщения
      * @param dialogId Идентификатор диалога для соблюдения лимита двух callback-ответов в секунду
      * @returns Ответ MAX API или `null`, если запрос не выполнен
@@ -516,9 +517,9 @@ export class MaxRequest {
      * Отсутствие attachments сохраняет текущие вложения, явный пустой список
      * удаляет их. Непустые вложения и клавиатура собираются как при отправке.
      * @param mid Идентификатор сообщения (`body.mid`)
-     * @param message Новый текст
+     * @param message Новый текст; пустой или пробельный считается отсутствием текста
      * @param params Клавиатура и вложения
-     * @returns Ответ MAX API или `null` при ошибке
+     * @returns Ответ MAX API или `null`, если менять нечего либо запрос не выполнен
      *
      * @example
      * ```ts

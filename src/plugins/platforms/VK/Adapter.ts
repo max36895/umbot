@@ -1149,13 +1149,15 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
         // Если в процессе обработки возникла ошибка — показываем её пользователю через show_snackbar
         // и не отправляем обычное сообщение.
         if (eventId) {
-            if (controller.platformOptions.error) {
+            const callbackError =
+                controller.platformOptions.error || controller.platformOptions.handlerError;
+            if (callbackError) {
                 await vkApi.sendMessageEvent(
                     controller.userId as string,
                     eventId,
                     {
                         type: 'show_snackbar',
-                        text: Text.resize(controller.platformOptions.error as string, 90),
+                        text: Text.resize(callbackError, 90),
                     },
                     callbackPeerId,
                 );

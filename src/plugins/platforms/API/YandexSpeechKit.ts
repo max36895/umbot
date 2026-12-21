@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { getCrypto } from '../../../utils/lazyModule';
 import { mkdir, open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -372,7 +372,7 @@ export class YandexSpeechKit extends YandexRequest {
             return null;
         }
         const directory = this._appContext.appConfig.error_log || tmpdir();
-        const fileName = join(directory, `tts_${randomUUID()}.ogg`);
+        const fileName = join(directory, `tts_${getCrypto().randomUUID()}.ogg`);
         let created = false;
         try {
             await mkdir(directory, { recursive: true });

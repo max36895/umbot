@@ -304,6 +304,13 @@ export interface IPlatformOptions {
      */
     error?: string;
     /**
+     * Текст ошибки бизнес-логики текущего запроса (`action()`, команда, обработчик
+     * события). Ядро заполняет поле при исключении; адаптеры могут показать его
+     * пользователю вместо обычного ответа (VK — snackbar на callback-кнопке).
+     * В лог ошибка пишется контроллером; ядро поле не логирует.
+     */
+    handlerError?: string;
+    /**
      * Ответ на текущий запрос должен быть виден только его автору
      * (Slack-style ephemeral). Флаг — контракт для адаптеров, которые умеют
      * скрывать сообщение: они читают его в `getContent` и формируют скрытый
@@ -316,9 +323,8 @@ export interface IPlatformOptions {
     /**
      * Время начала обработки запроса в шкале `Date.now()`.
      *
-     * @remarks Ставится адаптером в `updateTimeStart` из общих грубых часов
-     * процесса (обновляются раз в 10 мс): точность — около 10 мс. Прошедшее
-     * время лучше читать через `getProcessingTime`.
+     * @remarks Ставится адаптером в `updateTimeStart`. Прошедшее время читайте
+     * через `getProcessingTime`.
      */
     timeStart?: number;
     /**
@@ -1914,7 +1920,8 @@ export abstract class BotController<
      *
      * Порядок: кастомный резолвер → точное совпадение (хэш-таблица) → план
      * поиска (индекс подстрок и префильтр регулярок, см. `CommandReg.getSearchPlan()`).
-     * При любом пути побеждает команда, зарегистрированная раньше других.
+     * Точное совпадение строкового слота проверяется раньше подстрок и регулярок;
+     * среди кандидатов одного этапа побеждает команда, зарегистрированная раньше.
      *
      * @returns {void | null | Promise<void | null>} результат выполнения обработчика
      * найденной команды или null, если подходящая команда не найдена
@@ -2564,6 +2571,7 @@ export abstract class BotController<
         const getErrorCb = (): ((e: Error | Record<string, unknown>) => void) => {
             if (!errorCb) {
                 errorCb = (e: Error | Record<string, unknown>): void => {
+                    this.#recordHandlerError(e);
                     this.appContext.logError(
                         `BotController: Произошла ошибка во время обработки команды "${commandName}". Текст ошибки: "${e}"`,
                         {
@@ -2647,6 +2655,7 @@ export abstract class BotController<
      * @param error Ошибка
      */
     #onActionError(commandName: string | null, error: unknown): void {
+        this.#recordHandlerError(error);
         const diagnostics = this.appContext?.diagnostics;
         const host = diagnostics?.host(this);
         diagnostics?.error(
@@ -2665,6 +2674,18 @@ export abstract class BotController<
         if (!this.text) {
             this.text = 'Не удалось выполнить команду. Попробуйте ещё раз.';
         }
+    }
+
+    /**
+     * Запоминает текст ошибки бизнес-логики для адаптеров, показывающих её
+     * пользователю (VK — snackbar вместо сообщения на callback-кнопке).
+     * @param error Исключение обработчика
+     */
+    #recordHandlerError(error: unknown): void {
+        const message =
+            error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+        this.platformOptions.handlerError =
+            message.trim() || 'Не удалось выполнить запрос. Попробуйте ещё раз.';
     }
 
     /**
@@ -3015,6 +3036,7 @@ export abstract class BotController<
             try {
                 res = handler(this);
             } catch (error) {
+                this.#recordHandlerError(error);
                 this.appContext.logError(
                     `BotController: Произошла ошибка во время обработки события "${this.eventType}". Текст ошибки: "${error}"`,
                     {
@@ -3044,6 +3066,7 @@ export abstract class BotController<
                         return this._actionMetric(this.eventType, false, false);
                     },
                     (error: unknown) => {
+                        this.#recordHandlerError(error);
                         this.appContext.logError(
                             `BotController: Произошла ошибка во время обработки события "${this.eventType}". Текст ошибки: "${error}"`,
                             {

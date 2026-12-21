@@ -651,3 +651,156 @@ describe('Контракты загрузки: VK photo-поле, MAX dialogId �
         spy.mockRestore();
     });
 });
+
+describe('API-фасад: URL в sendPhoto и sendDocument', () => {
+    beforeEach(() => {
+        (global.fetch as jest.Mock).mockReset();
+    });
+
+    it('VK sendPhoto скачивает URL и загружает фото в multipart-поле photo', async () => {
+        const context = createContext();
+        context.appConfig.tokens[T_VK] = { token: 'vk-token', v: '5.199' };
+        const download = jest
+            .fn()
+            .mockResolvedValue(new Response(new Uint8Array([1, 2, 3]), { status: 200 }));
+        context.attachmentHttpClient = download;
+        const controller = new TestController(context);
+        controller.appType = 'vk';
+        controller.userId = 42;
+        (global.fetch as jest.Mock)
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({ response: { upload_url: 'http://localhost/u' } }),
+            })
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({ server: 1, photo: '[{"photo":"x"}]', hash: 'h' }),
+            })
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({ response: [{ id: 7, owner_id: 3 }] }),
+            })
+            .mockResolvedValueOnce({ ok: true, json: async () => ({ response: 1 }) });
+
+        const api = makePlatformApi(controller) as IControllerApi;
+        const result = await api.sendPhoto('https://cdn.example/photo.jpg', { caption: 'фото' });
+
+        expect(result).not.toBeNull();
+        expect(download).toHaveBeenCalledWith('https://cdn.example/photo.jpg', expect.anything());
+        const calls = (global.fetch as jest.Mock).mock.calls;
+        expect(calls).toHaveLength(4);
+        const uploadBody = calls[1]?.[1]?.body as FormData;
+        const uploaded = uploadBody.get('photo');
+        expect(uploaded).toBeInstanceOf(File);
+        expect((uploaded as File).name).toBe('photo.jpg');
+        expect(String(calls[3]?.[1]?.body)).toContain(
+            `attachment=${encodeURIComponent('photo3_7')}`,
+        );
+    });
+
+    it('VK sendDocument скачивает URL и загружает документ', async () => {
+        const context = createContext();
+        context.appConfig.tokens[T_VK] = { token: 'vk-token', v: '5.199' };
+        const download = jest
+            .fn()
+            .mockResolvedValue(new Response(new Uint8Array([1, 2, 3]), { status: 200 }));
+        context.attachmentHttpClient = download;
+        const controller = new TestController(context);
+        controller.appType = 'vk';
+        controller.userId = 42;
+        (global.fetch as jest.Mock)
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({ response: { upload_url: 'http://localhost/u' } }),
+            })
+            .mockResolvedValueOnce({ ok: true, json: async () => ({ file: 'file-key' }) })
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({ response: { type: 'doc', doc: { id: 10, owner_id: 5 } } }),
+            })
+            .mockResolvedValueOnce({ ok: true, json: async () => ({ response: 123 }) });
+
+        const api = makePlatformApi(controller) as IControllerApi;
+        const result = await api.sendDocument('https://cdn.example/report.pdf', {
+            caption: 'отчёт',
+        });
+
+        expect(result).not.toBeNull();
+        expect(download).toHaveBeenCalledTimes(1);
+        const calls = (global.fetch as jest.Mock).mock.calls;
+        expect(calls).toHaveLength(4);
+        const uploadBody = calls[1]?.[1]?.body as FormData;
+        const uploaded = uploadBody.get('file');
+        expect(uploaded).toBeInstanceOf(File);
+        expect((uploaded as File).name).toBe('report.pdf');
+        expect(String(calls[3]?.[1]?.body)).toContain(
+            `attachment=${encodeURIComponent('doc5_10')}`,
+        );
+    });
+
+    it('MAX sendPhoto отправляет URL изображения вложением без загрузки', async () => {
+        const context = createContext();
+        context.appConfig.tokens[T_MAX_APP] = { token: 'max-token' };
+        const controller = new TestController(context);
+        controller.appType = 'max_app';
+        controller.userId = 100;
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({ message: { body: { mid: 'm1' } } }),
+        });
+
+        const api = makePlatformApi(controller) as IControllerApi;
+        const result = await api.sendPhoto('https://cdn.example/cat.png', { caption: 'кот' });
+
+        expect(result).not.toBeNull();
+        const calls = (global.fetch as jest.Mock).mock.calls;
+        expect(calls).toHaveLength(1);
+        const [url, init] = calls[0] as [string, RequestInit];
+        expect(String(url)).toContain('/messages');
+        const body = JSON.parse(String(init.body)) as {
+            text?: string;
+            attachments?: { type: string; payload: { url?: string } }[];
+        };
+        expect(body.text).toBe('кот');
+        expect(body.attachments).toEqual([
+            { type: 'image', payload: { url: 'https://cdn.example/cat.png' } },
+        ]);
+    });
+
+    it('MAX sendDocument скачивает URL и загружает файл через /uploads', async () => {
+        const context = createContext();
+        context.appConfig.tokens[T_MAX_APP] = { token: 'max-token' };
+        const download = jest
+            .fn()
+            .mockResolvedValue(new Response(new Uint8Array([1, 2, 3]), { status: 200 }));
+        context.attachmentHttpClient = download;
+        const controller = new TestController(context);
+        controller.appType = 'max_app';
+        controller.userId = 100;
+        (global.fetch as jest.Mock)
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({ url: 'http://localhost/upload', token: 'tok-doc' }),
+            })
+            .mockResolvedValueOnce({ ok: true, text: async () => '{}' })
+            .mockResolvedValueOnce({ ok: true, json: async () => ({ message: { body: {} } }) });
+
+        const api = makePlatformApi(controller) as IControllerApi;
+        const result = await api.sendDocument('https://cdn.example/doc.pdf', { caption: 'док' });
+
+        expect(result).not.toBeNull();
+        expect(download).toHaveBeenCalledTimes(1);
+        const calls = (global.fetch as jest.Mock).mock.calls;
+        expect(calls).toHaveLength(3);
+        const uploadBody = calls[1]?.[1]?.body as FormData;
+        const uploaded = uploadBody.get('data');
+        expect(uploaded).toBeInstanceOf(File);
+        expect((uploaded as File).name).toBe('doc.pdf');
+        const messageBody = JSON.parse(String(calls[2]?.[1]?.body)) as {
+            text?: string;
+            attachments?: { type: string; payload: { token?: string } }[];
+        };
+        expect(messageBody.text).toBe('док');
+        expect(messageBody.attachments).toEqual([{ type: 'file', payload: { token: 'tok-doc' } }]);
+    });
+});

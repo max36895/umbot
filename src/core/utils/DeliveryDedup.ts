@@ -1,4 +1,4 @@
-import { hash } from 'node:crypto';
+import { getCrypto } from '../../utils/lazyModule';
 import type { AppContext } from '../AppContext';
 import type { IAckEarly, IPlatformAdapter } from '../interfaces/IBot';
 import type {
@@ -121,7 +121,11 @@ type TDeliveryOutcome = boolean | 'ack';
  * @returns Хэш тела
  */
 function hashBody(body: string | object): string {
-    return hash('sha1', typeof body === 'string' ? body : JSON.stringify(body), 'base64');
+    return getCrypto().hash(
+        'sha1',
+        typeof body === 'string' ? body : JSON.stringify(body),
+        'base64',
+    );
 }
 
 /**

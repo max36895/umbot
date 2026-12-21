@@ -134,6 +134,17 @@ describe('Точный индекс команд: маршрутизация л�
         expect(await ask(bot, `покажи ${words[0]}`)).toBe('ответ-0');
     });
 
+    it('точное совпадение строкового слота сильнее зарегистрированной раньше регулярки', async () => {
+        const bot = createBot();
+        bot.addCommand('regex', [/^код$/], (_, ctx) => {
+            ctx.text = 'regex';
+        });
+        bot.addCommand('literal', ['код'], (_, ctx) => {
+            ctx.text = 'literal';
+        });
+        expect(await ask(bot, 'код')).toBe('literal');
+    });
+
     it('действие кнопки (exact-команда) находится через индекс точных совпадений', async () => {
         // addAction регистрирует exact-команду: она ищется ТОЛЬКО по
         // #exactMatchMap (getExactMatchCommand), минуя план подстрочного поиска.

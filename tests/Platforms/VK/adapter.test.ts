@@ -1,4 +1,4 @@
-import { AppContext, BotController } from '../../../src';
+import { AppContext, Bot, BotController } from '../../../src';
 import {
     clearVkUserCache,
     T_VK,
@@ -655,6 +655,109 @@ describe('VkAdapter', () => {
             adapter.init(appContext);
 
             expect(appContext.appConfig.tokens[T_VK]?.secret_key).toBeUndefined();
+        });
+    });
+
+    describe('ошибка бизнес-логики в callback-кнопке', () => {
+        const callbackQuery = {
+            type: 'message_event',
+            group_id: 1,
+            object: {
+                user_id: 12345,
+                peer_id: 12345,
+                event_id: 'evt-1',
+                payload: 'buy',
+            },
+        };
+
+        async function expectSnackbarOnHandlerError(
+            register: (bot: Bot) => void,
+            expectedError: string,
+        ): Promise<void> {
+            const sendMessageEvent = jest
+                .spyOn(VkRequest.prototype, 'sendMessageEvent')
+                .mockResolvedValue({});
+            const sendMessage = jest
+                .spyOn(VkRequest.prototype, 'messagesSend')
+                .mockResolvedValue(vkSendResult());
+
+            const bot = new Bot();
+            bot.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
+            bot.setAppConfig({ tokens: { vk: { token: 'vk-token' } } });
+            bot.use(new VkAdapter());
+            bot.setPlatformParams({ intents: [] });
+            register(bot);
+
+            await bot.run(T_VK, callbackQuery);
+
+            expect(sendMessageEvent).toHaveBeenCalledTimes(1);
+            expect(sendMessageEvent).toHaveBeenCalledWith(
+                12345,
+                'evt-1',
+                { type: 'show_snackbar', text: expectedError },
+                12345,
+            );
+            expect(sendMessage).not.toHaveBeenCalled();
+        }
+
+        it('показывает snackbar с текстом ошибки action(), а не сообщение', async () => {
+            await expectSnackbarOnHandlerError(
+                (bot) =>
+                    bot.addAction('buy', () => {
+                        throw new Error('Касса недоступна');
+                    }),
+                'Касса недоступна',
+            );
+        });
+
+        it('показывает snackbar с текстом ошибки обработчика команды', async () => {
+            await expectSnackbarOnHandlerError(
+                (bot) =>
+                    bot.addCommand('buy', ['buy'], () => {
+                        throw new Error('Сбой команды');
+                    }),
+                'Сбой команды',
+            );
+        });
+
+        it('показывает snackbar с текстом ошибки обработчика события', async () => {
+            await expectSnackbarOnHandlerError(
+                (bot) =>
+                    bot.addEvent('callback', () => {
+                        throw new Error('Сбой события');
+                    }),
+                'Сбой события',
+            );
+        });
+
+        it('показывает snackbar при отклонённом промиса action()', async () => {
+            await expectSnackbarOnHandlerError(
+                (bot) =>
+                    bot.addAction('buy', async () => {
+                        throw new Error('Асинхронный сбой action');
+                    }),
+                'Асинхронный сбой action',
+            );
+        });
+
+        it('показывает snackbar при отклонённом промиса команды', async () => {
+            await expectSnackbarOnHandlerError(
+                (bot) =>
+                    bot.addCommand('buy', ['buy'], async () => {
+                        throw new Error('Асинхронный сбой команды');
+                    }),
+                'Асинхронный сбой команды',
+            );
+        });
+
+        it('показывает snackbar при отклонённом промиса события', async () => {
+            await expectSnackbarOnHandlerError(
+                (bot) =>
+                    bot.addEvent('callback', async () => {
+                        throw new Error('Асинхронный сбой события');
+                    }),
+                'Асинхронный сбой события',
+            );
         });
     });
 });
