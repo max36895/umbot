@@ -129,6 +129,9 @@ export async function cardProcessing(
         return imageId === undefined ? null : { type: MARUSIA_CARD_BIG_IMAGE, image_id: imageId };
     }
     const limit = cardInfo.usedGallery ? MARUSIA_MAX_GALLERY_IMAGES : MARUSIA_MAX_IMAGES;
+    if (cardInfo.images.length > limit) {
+        controller.appContext.logWarn(`Маруся: показаны первые ${limit} изображений карточки.`);
+    }
     const ids = await getImageIds(cardInfo, controller, limit);
     if (!ids.length) {
         return null;

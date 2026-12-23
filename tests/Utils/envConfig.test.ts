@@ -8,6 +8,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { readEnv } from '../../cli/controllers/WebhookController';
 import { loadEnvFile } from '../../src/utils/EnvConfig';
 
 describe('EnvConfig: loadEnvFile', () => {
@@ -45,6 +46,20 @@ describe('EnvConfig: loadEnvFile', () => {
         expect(res.status).toBe(true);
         expect(res.data?.DB_HOST).toBe('localhost');
         expect(res.data?.TOKEN).toBe('abc');
+    });
+
+    it.each([
+        ['"abc" # label "note"', 'abc'],
+        ["'abc # def' # comment 'more'", 'abc # def'],
+        ['`abc # def` # comment', 'abc # def'],
+        ['"a = b # literal"', 'a = b # literal'],
+        ['abc#def # inline', 'abc#def'],
+        ['"abc\\"def" # comment', 'abc\\"def'],
+        ['"" # empty', ''],
+    ])('бот и webhook одинаково читают %s', (raw, expected) => {
+        const file = writeEnv('export VK_TOKEN=' + raw);
+        expect(loadEnvFile(file).data?.VK_TOKEN).toBe(expected);
+        expect(readEnv(file).VK_TOKEN).toBe(expected);
     });
 
     it('сохраняет # внутри кавычек', () => {

@@ -29,6 +29,22 @@ describe('Bot: graceful shutdown', () => {
         exitSpy.mockRestore();
     });
 
+    it('ошибка очистки доставляется до закрытия диагностики', async () => {
+        bot.setAppConfig({ diagnostics: { enabled: true } });
+        const seen: string[] = [];
+        bot.onError(({ event }) => {
+            seen.push(event.name);
+        });
+        jest.spyOn(bot.getAppContext().command, 'clearCommands').mockImplementation(() => {
+            throw new Error('cleanup');
+        });
+        const server = bot.start('127.0.0.1', 0);
+        await once(server, 'listening');
+        process.emit('SIGTERM');
+        await bot.close();
+        expect(seen).toContain('shutdown.error');
+    });
+
     it('не завершает процесс принудительно после чистого shutdown', async () => {
         const server = bot.start('127.0.0.1', 0);
         await once(server, 'listening');

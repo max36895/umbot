@@ -75,7 +75,7 @@ function init<TButtonPayload = TBtnPayload>(
     options: IButtonOptions = {},
 ): IButtonType<TButtonPayload> | null {
     let res: IButtonType<TButtonPayload> | null = null;
-    if (title !== null) {
+    if (title?.trim()) {
         res = {
             title,
             type: null,
@@ -139,7 +139,7 @@ function init<TButtonPayload = TBtnPayload>(
  * });
  * ```
  *
- * @returns {IButtonType | null} Возвращается null, только если title === null (кнопка не создаётся); невалидный URL не отклоняет кнопку — он превращается в `url: null`
+ * @returns {IButtonType | null} При пустой подписи или `null` кнопка не создаётся и возвращается `null`. Невалидный URL не отклоняет кнопку — он превращается в `url: null`
  */
 export function getLinkButton<TButtonPayload = TBtnPayload>(
     appContext: AppContext,
@@ -164,7 +164,7 @@ export function getLinkButton<TButtonPayload = TBtnPayload>(
  * - utmMedium: тип рекламного канала
  * - utmCampaign: название рекламной кампании
  *
- * @returns {IButtonType | null} Возвращается null, только если title === null (кнопка не создаётся); невалидный URL не отклоняет кнопку — он превращается в `url: null`
+ * @returns {IButtonType | null} При пустой подписи или `null` кнопка не создаётся и возвращается `null`. Невалидный URL не отклоняет кнопку — он превращается в `url: null`
  *
  * @example
  * ```ts

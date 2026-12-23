@@ -98,6 +98,23 @@ describe('keysCount', () => {
 });
 
 describe('similarText', () => {
+    it.each([
+        ['абв', 'ахбув', 3],
+        ['абб', 'ахб', 2],
+        ['аб', 'ааб', 2],
+        ['abcde', 'acbde', 4],
+        ['😀б😀', '😀в😀', 4],
+    ] as const)('учитывает общие края %s и %s ровно один раз', (left, right, length) => {
+        const score = (length * 200) / (left.length + right.length);
+        expect(similarText(left, right)).toBe(score);
+        expect(similarText(right, left)).toBe(score);
+    });
+
+    it('сравнивает единицы UTF-16 в обоих направлениях и на границе длины LCS', () => {
+        expect(similarText('😀', '😁')).toBe(50);
+        expect(similarText('а'.repeat(1999), 'а')).toBe(0.1);
+        expect(similarText('а', 'а'.repeat(1999))).toBe(0.1);
+    });
     it('возвращает 100 для одинаковых строк', () => {
         expect(similarText('test', 'test')).toBe(100);
     });
@@ -555,11 +572,37 @@ describe('stripTags', () => {
 });
 
 describe('stdin', () => {
+    it.each(['close', 'error'])(
+        'завершает ожидание при событии %s до первой строки',
+        async (event) => {
+            const readline = require('readline') as typeof import('readline');
+            const { EventEmitter } = require('node:events') as typeof import('node:events');
+            const input = Object.assign(new EventEmitter(), { close: jest.fn() });
+            const mock = jest
+                .spyOn(readline, 'createInterface')
+                .mockReturnValue(input as unknown as ReturnType<typeof readline.createInterface>);
+            try {
+                const pending = stdin();
+                input.emit(event, new Error('read'));
+                if (event === 'close') {
+                    await expect(pending).resolves.toBe('');
+                } else {
+                    await expect(pending).rejects.toThrow('read');
+                    expect(input.close).toHaveBeenCalledTimes(1);
+                }
+            } finally {
+                mock.mockRestore();
+            }
+        },
+    );
+
     it('читает строку из консоли и закрывает интерфейс после неё', async () => {
         const readline = require('readline') as typeof import('readline');
         const close = jest.fn();
         const once = jest.fn((_event: string, listener: (line: string) => void) => {
-            listener('текст из консоли');
+            if (_event === 'line') {
+                listener('текст из консоли');
+            }
         });
         const createInterface = jest
             .spyOn(readline, 'createInterface')

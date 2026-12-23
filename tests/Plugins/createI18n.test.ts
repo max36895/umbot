@@ -75,6 +75,14 @@ function makeI18n(options?: Parameters<typeof createI18n>[0]): {
 }
 
 describe('createI18n: перевод ключей', () => {
+    it('раскрывает кириллические имена параметров', () => {
+        const { i18n } = makeI18n({
+            catalogs: { ru: { hello: 'Привет, {имя}!' } },
+            defaultLocale: 'ru',
+        });
+        expect(i18n.t('hello', { имя: 'Иван' })).toBe('Привет, Иван!');
+    });
+
     it('ключ переводится в локали по умолчанию и в явной локали', () => {
         const { i18n } = makeI18n();
         expect(i18n.t('menu.profile')).toBe('Профиль');

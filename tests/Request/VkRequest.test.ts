@@ -15,7 +15,7 @@ jest.mock('fs/promises', () => ({
 }));
 
 import { AppContext } from '../../src';
-import { VkRequest } from '../../src/plugins';
+import { VkAdapter, VkRequest } from '../../src/plugins';
 
 const appContext = new AppContext();
 appContext.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
@@ -28,6 +28,46 @@ describe('VkRequest', () => {
         vk = new VkRequest(appContext);
         (global.fetch as jest.Mock).mockClear();
         appContext.logError = jest.fn();
+    });
+
+    it.each([0, false, null, ''])('call сохраняет значение response %p', async (response) => {
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({ response }),
+        });
+        expect(await vk.call('test')).toBe(response);
+    });
+
+    it('отклоняет пустые вложения и возвращает единый объект для отправки и подтверждения', async () => {
+        expect(await vk.messagesSend(1, '', { attachments: [] })).toBeNull();
+        expect(global.fetch).not.toHaveBeenCalled();
+        (global.fetch as jest.Mock)
+            .mockResolvedValueOnce({ ok: true, json: async () => ({ response: 0 }) })
+            .mockResolvedValueOnce({ ok: true, json: async () => ({ response: 1 }) });
+        expect(await vk.messagesSend(1, 'ok')).toEqual({ response: 0 });
+        expect(await vk.sendMessageEvent(1, 'event')).toEqual({ response: 1 });
+    });
+
+    it('групповая отправка передаёт user_ids без второго адреса и возвращает результаты по получателям', async () => {
+        const response = [
+            { peer_id: 1, message_id: 2 },
+            { peer_id: 2, message_id: 3 },
+        ];
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({ response }),
+        });
+        const result = await vk.messagesSend(1, 'ok', { user_ids: [1, 2] });
+        expect(result).toEqual({ user_ids: response });
+        const adapter = new VkAdapter();
+        expect(adapter.getSentMessageId(result)).toBe(2);
+        expect(adapter.getSentMessageId({ user_ids: [] })).toBeNull();
+        expect(adapter.getSentMessageId({ user_ids: [{ error: {} }, response[1]] })).toBeNull();
+        expect(adapter.getSentMessageId(response)).toBe(2);
+        expect(adapter.getSentMessageId({ response })).toBe(2);
+        const body = new URLSearchParams((global.fetch as jest.Mock).mock.calls[0][1].body);
+        expect(body.get('user_ids')).toBe('1,2');
+        expect(body.has('peer_id')).toBe(false);
     });
 
     // === messagesSend ===
@@ -77,7 +117,12 @@ describe('VkRequest', () => {
         await vk.messagesSend(12345, 'Hi', { random_id: 999 });
 
         const body = (global.fetch as jest.Mock).mock.calls[0][1].body as string;
-        expect(body).toContain('random_id=999&peer_id=12345&message=Hi&access_token=test-token');
+        expect(Object.fromEntries(new URLSearchParams(body))).toMatchObject({
+            random_id: '999',
+            peer_id: '12345',
+            message: 'Hi',
+            access_token: 'test-token',
+        });
     });
 
     it('should handle attachments', async () => {
@@ -337,7 +382,7 @@ describe('VkRequest', () => {
                 });
             const pending = vk.messagesSend(12345, 'Hi');
             await jest.runAllTimersAsync();
-            await expect(pending).resolves.toBe(42);
+            await expect(pending).resolves.toEqual({ response: 42 });
             expect(global.fetch).toHaveBeenCalledTimes(2);
             const calls = (global.fetch as jest.Mock).mock.calls;
             expect(calls[1]?.[1]?.body).toBe(calls[0]?.[1]?.body);

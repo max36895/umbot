@@ -129,7 +129,17 @@ const SIMILAR_SAMPLE_COUNT = 8;
  * ```
  */
 export function similarText(first: string, second: string): number {
-    if (first === second || (first.length === 0 && second.length === 0)) {
+    return similarityScore(first, second, 0, 0);
+}
+
+/** @internal Может вернуть 0, если оценка заведомо ниже порога или не улучшит лучший результат. */
+export function similarityScore(
+    first: string,
+    second: string,
+    minimum: number,
+    best: number,
+): number {
+    if (first === second) {
         return 100;
     }
     if (first.length === 0 || second.length === 0) {
@@ -167,31 +177,63 @@ export function similarText(first: string, second: string): number {
         return Math.round(sampleRatio * lengthRatio * 100);
     }
 
-    // Вычисление длины LCS (Longest Common Subsequence) методом динамического программирования
-    const lcsLength = (shorter: string, longer: string): number => {
-        const dp = new Int32Array(longer.length + 1);
-        dp.fill(0, 0, longer.length + 1);
+    const shorter = first.length <= second.length ? first : second;
+    const longer = first.length <= second.length ? second : first;
+    const total = shorter.length + longer.length;
+    // У разных строк одной длины хотя бы одна позиция не войдёт в общую подпоследовательность.
+    const maxLength = shorter.length === longer.length ? shorter.length - 1 : shorter.length;
+    const maxScore = (maxLength * 200) / total;
+    if (maxScore < minimum || maxScore <= best) {
+        return 0;
+    }
+    const length = lcsLength(shorter, longer, Math.ceil((minimum * total) / 200));
+    return (length * 200) / total;
+}
 
-        for (let i = 0; i < shorter.length; i++) {
-            let prevDiag = 0;
-            for (let j = 0; j < longer.length; j++) {
-                const current = dp[j + 1] ?? 0;
-                dp[j + 1] =
-                    shorter.charAt(i) === longer.charAt(j)
-                        ? prevDiag + 1
-                        : Math.max(dp[j + 1] ?? 0, dp[j] ?? 0);
-                prevDiag = current;
+/** Общие края входят в одну из максимальных подпоследовательностей. Сравниваем только середины. */
+function lcsLength(shorter: string, longer: string, required: number): number {
+    let start = 0;
+    while (start < shorter.length && shorter.charCodeAt(start) === longer.charCodeAt(start)) {
+        start++;
+    }
+    let end = shorter.length;
+    let limit = longer.length;
+    while (end > start && shorter.charCodeAt(end - 1) === longer.charCodeAt(limit - 1)) {
+        end--;
+        limit--;
+    }
+    const width = end - start;
+    if (width === 0) {
+        return shorter.length;
+    }
+    const common = shorter.length - width;
+    if (width === 1) {
+        const code = shorter.charCodeAt(start);
+        for (let i = start; i < limit; i++) {
+            if (longer.charCodeAt(i) === code) {
+                return common + 1;
             }
         }
+        return common;
+    }
 
-        return dp[longer.length] ?? 0;
-    };
-
-    // Гарантируем, что короткая строка идёт первой для оптимизации
-    const [a, b] = first.length <= second.length ? [first, second] : [second, first];
-    const totalLength = first.length + second.length;
-
-    return (lcsLength(a, b) * 200) / totalLength;
+    const needed = required - common;
+    const dp = new Uint16Array(width + 1);
+    for (let i = start; i < limit; i++) {
+        const code = longer.charCodeAt(i);
+        let diagonal = 0;
+        for (let j = 0; j < width; j++) {
+            const above = dp[j + 1]!;
+            dp[j + 1] =
+                code === shorter.charCodeAt(start + j) ? diagonal + 1 : Math.max(above, dp[j]!);
+            diagonal = above;
+        }
+        // Каждый оставшийся символ добавит максимум одно совпадение.
+        if (dp[width]! + (limit - i - 1) < needed) {
+            return 0;
+        }
+    }
+    return common + dp[width]!;
 }
 
 /**
@@ -833,15 +875,23 @@ export function httpBuildQuery(formData: IGetParams, separator: string = '&'): s
 export function stdin(): Promise<string> {
     // readline нужен только для чтения консоли: подключается при первом вызове.
     const readline = require('readline') as typeof import('readline');
+    if (process.stdin.readableEnded || process.stdin.destroyed) {
+        return Promise.resolve('');
+    }
     const rl = readline.createInterface({
         input: process.stdin,
         output: process.stdout,
     });
 
-    return new Promise((resolve) => {
-        rl.once('line', (input) => {
+    return new Promise((resolve, reject) => {
+        rl.once('close', () => resolve(''));
+        rl.once('error', (error) => {
+            reject(error);
             rl.close();
+        });
+        rl.once('line', (input) => {
             resolve(input);
+            rl.close();
         });
     });
 }

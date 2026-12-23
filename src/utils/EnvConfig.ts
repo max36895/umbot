@@ -7,6 +7,7 @@
  * - Управления токенами для различных платформ
  * - Настройки подключения к базе данных
  */
+import { parseEnvValue } from './envValue';
 import { freadSync } from './standard/util';
 import * as path from 'path';
 
@@ -164,23 +165,13 @@ export function loadEnvFile(envPath: string): IEnvConfigStatus {
             // снимается, и токен читается ботом так же, как командой webhook/doctor.
             const trimmedLine = line.trim().replace(/^export\s+/, '');
             if (trimmedLine && !trimmedLine.startsWith('#')) {
-                const [key, ...valueParts] = trimmedLine.split('=');
-                let value = valueParts.join('=').trim();
-                // Убираем inline comments, но только если `#` начинается с пробела
-                // (конвенция dotenv): в `DB_PASSWORD=pass#word` решётка — часть
-                // значения, а не комментарий.
-                const commentMatch = value.match(/(?:^|\s)#/);
-                if (commentMatch && commentMatch.index !== undefined) {
-                    // Проверяем, что # не внутри кавычек
-                    const beforeComment = value.substring(0, commentMatch.index);
-                    const singleQuotes = (beforeComment.match(/'/g) || []).length;
-                    const doubleQuotes = (beforeComment.match(/"/g) || []).length;
-                    if (singleQuotes % 2 === 0 && doubleQuotes % 2 === 0) {
-                        value = beforeComment.trim();
-                    }
+                const eq = trimmedLine.indexOf('=');
+                if (eq <= 0) {
+                    return;
                 }
-                if (key && value) {
-                    envVars[key.trim() as keyof IEnvConfig] = value.replace(/^["']|["']$/g, '');
+                const value = parseEnvValue(trimmedLine.slice(eq + 1));
+                if (value !== undefined) {
+                    envVars[trimmedLine.slice(0, eq).trimEnd()] = value;
                 }
             }
         });

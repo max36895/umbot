@@ -188,6 +188,38 @@ describe('from-flow: старт диалога', () => {
         expect((await dialog.say('/start')).text).toBe('Как вас зовут?');
     });
 
+    it('читает поля вложенного JSON в ответе сгенерированного бота', async () => {
+        const mock = jest
+            .spyOn(global, 'fetch')
+            .mockResolvedValue(new Response(JSON.stringify({ weather: { temp: 0, rain: false } })));
+        try {
+            const dialog = startBot(
+                'nested_http',
+                flow('weather', {
+                    nodes: [
+                        welcomeNode(
+                            'Температура {{data.weather.temp}}, дождь {{data.weather.rain}}',
+                            {
+                                actions: [
+                                    {
+                                        type: 'http_request',
+                                        url: 'https://example.com/weather',
+                                        method: 'GET',
+                                        saveResponseTo: 'data',
+                                    },
+                                ],
+                            },
+                        ),
+                    ],
+                }),
+            );
+            expect((await dialog.say('')).text).toBe('Температура 0, дождь false');
+            expect(mock).toHaveBeenCalledTimes(1);
+        } finally {
+            mock.mockRestore();
+        }
+    });
+
     it('без приветствия (ни ноды, ни текста в настройках) старт уходит в fallback', async () => {
         const dialog = startBot('start_no_welcome', flow('start-none', {}));
         expect((await dialog.say('')).text).toBe('Не понял.');

@@ -645,6 +645,13 @@ export class OutboundSender {
             this.#reportFailure(ref.platform, ref.chatId ?? ref.userId, error);
             throw error;
         }
+        if (ref.chatId === undefined && ref.userId === undefined) {
+            const error = new BotBadRequestError(
+                'Bot.deleteMessage(): в IMessageRef нет chatId и userId — адрес сообщения неизвестен.',
+            );
+            this.#reportFailure(ref.platform, undefined, error);
+            throw error;
+        }
         const diagnostics = this.#appContext.diagnostics;
         return diagnostics
             ? diagnostics.operation(ref.platform, ref.chatId ?? ref.userId, () =>

@@ -136,7 +136,7 @@ export interface II18nPlugin extends IPluginFn {
  * долей времени обработки. Отсутствующий параметр остаётся `{имя}` — пропажа
  * данных видна в сообщении, а не тихо заменяется пустотой.
  */
-const PLACEHOLDER_PATTERN = /\{([a-zA-Z0-9_]+)\}/gu;
+const PLACEHOLDER_PATTERN = /\{([\p{L}\p{M}\p{N}_]+)\}/gu;
 
 /**
  * Боты, на которых createI18n уже переводит ответы по локали запроса.

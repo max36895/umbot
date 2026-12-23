@@ -50,7 +50,7 @@ const CYRILLIC_TO_LATIN = Object.freeze({
  */
 function formatEnvValue(value) {
     const clean = String(value ?? '').replace(/[\r\n\0]+/g, '');
-    const needsQuotes = /(?:^|\s)#|^\s|\s$|^["']|["']$/.test(clean);
+    const needsQuotes = /#|^\s|\s$|^["'`]|["'`]$/.test(clean);
     if (!needsQuotes) {
         return clean;
     }
@@ -60,9 +60,8 @@ function formatEnvValue(value) {
     if (!clean.includes("'")) {
         return `'${clean}'`;
     }
-    // Оба вида кавычек: util.parseEnv не умеет экранировать их внутри значения;
-    // оставляем значение как есть, чтобы не исказить его молча.
-    return clean;
+    if (!clean.includes('`')) return '`' + clean + '`';
+    throw new Error('Значение .env невозможно записать без потерь: заняты все виды кавычек.');
 }
 
 /**
@@ -608,8 +607,10 @@ function mergeEnvFile(envPath, entries) {
             }
         }
         for (const [envName, value] of requested) {
-            if (Object.hasOwn(parsed, envName)) {
-                if (parsed[envName] !== '' || value === '') {
+            // Некоторые версии Node оставляют export в имени пустой переменной.
+            const parsedName = Object.hasOwn(parsed, envName) ? envName : 'export ' + envName;
+            if (Object.hasOwn(parsed, parsedName)) {
+                if (parsed[parsedName] !== '' || value === '') {
                     continue;
                 }
                 const index = lineByName.get(envName);

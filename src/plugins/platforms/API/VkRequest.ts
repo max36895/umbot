@@ -15,7 +15,7 @@ import {
 import { Request } from '../../../api/request/Request';
 import { AppContext } from '../../../core/AppContext';
 import { Text } from '../../../utils/standard/Text';
-import { httpBuildQuery, keysCount } from '../../../utils/standard/util';
+import { httpBuildQuery } from '../../../utils/standard/util';
 import type { IRequestSend } from '../../../api/interfaces/IRequest';
 import { delayUnlessAborted } from '../../../core/utils/promise';
 import { T_VK } from '../VK/constants';
@@ -260,9 +260,13 @@ export class VkRequest {
     /**
      * Выполняет вызов метода VK API
      * @param method Название метода VK API
-     * @returns Результат выполнения метода или null при ошибке
+     * @returns Содержимое response или результат без обёртки. При ошибке возвращает null.
+     * @example
+     * ```ts
+     * const users = await vk.call<IVkUsersGet[]>('users.get');
+     * ```
      */
-    public async call<T extends IVkApi>(method: string): Promise<T | null> {
+    public async call<T = unknown>(method: string): Promise<T | null> {
         if (this.token) {
             if (!this._request.attach) {
                 // vk принимает post только в таком формате
@@ -282,7 +286,10 @@ export class VkRequest {
                 }
             }
             const state = this.#captureRequestState();
-            const data = await this.#sendWithRateLimitRetry<T>(VK_API_ENDPOINT + method, state);
+            const data = await this.#sendWithRateLimitRetry<IVkApi<T>>(
+                VK_API_ENDPOINT + method,
+                state,
+            );
             if (data.status && data.data) {
                 this._error = data.err || [];
                 if (data.data.error !== undefined) {
@@ -290,12 +297,12 @@ export class VkRequest {
                     this._log('call() Запрос к платформе вернулся с ошибкой.');
                     return null;
                 }
-                return (data.data.response as T) || data.data;
+                return (Object.hasOwn(data.data, 'response') ? data.data.response : data.data) as T;
             }
             this._error = data;
             this._log(data.err);
         } else {
-            this._log(getErrorToken(T_VK, 'call'));
+            this._log(getErrorToken(method.startsWith('marusia.') ? 'marusia' : T_VK, 'call'));
         }
         return null;
     }
@@ -524,15 +531,14 @@ export class VkRequest {
      * });
      * ```
      *
-     * @returns Информация об отправленном сообщении или null при ошибке
+     * @returns Объект `{response: id}`, для рассылки — `{user_ids: результаты}`, при ошибке — null.
      */
     public async messagesSend(
         peerId: TVkPeerId,
         message: string,
         params: IVkParams | null = null,
     ): Promise<IVKSendMessage | null> {
-        const hasParamsContent = !!params && Object.keys(params).some((key) => key !== 'random_id');
-        if (!message.trim() && !hasParamsContent) {
+        if (!message.trim() && !this.#hasMessageContent(params)) {
             if (!this._appContext.diagnostics) {
                 this._appContext.logWarn(
                     'VkRequest.messagesSend(): сообщение не содержит текста, вложений, клавиатуры или шаблона и не будет отправлено.',
@@ -545,64 +551,77 @@ export class VkRequest {
                 `VkRequest.messagesSend(): текст превышает лимит ${VK_MESSAGE_MAX_LENGTH} символов и будет сокращён.`,
             );
         }
-        const method = 'messages.send';
-        this._request.post = {
-            peer_id: peerId,
-            message: Text.resize(message, VK_MESSAGE_MAX_LENGTH),
-            random_id: this.#generateRandomId(),
-        };
-
-        if (typeof peerId === 'string' && VK_NUMERIC_ID.test(peerId)) {
-            // Числовой id строкой ('123' — после escapeString DB-адаптера или из
-            // bot.send('123', ...)) — это peer_id: короткий адрес VK не бывает чисто цифровым.
-            this._request.post.peer_id = Number(peerId);
-        } else if (typeof peerId !== 'number') {
-            // peer_id может быть строкой (screen_name) — тогда адресат идёт через domain.
-            this._request.post.domain = peerId;
-            delete this._request.post.peer_id;
-        }
-        if (params) {
-            const p = { ...params };
-            if (p.random_id === undefined) {
-                this._request.post.random_id = this.#generateRandomId();
+        const post: Record<string, unknown> = params ? this.#messageParams(params) : {};
+        post.message = Text.resize(message, VK_MESSAGE_MAX_LENGTH);
+        post.random_id ??= this.#generateRandomId();
+        if (!post.user_ids) {
+            // Числовая строка из БД обозначает peer_id. Короткий адрес VK не бывает чисто цифровым.
+            if (typeof peerId === 'string' && !VK_NUMERIC_ID.test(peerId)) {
+                post.domain = peerId;
             } else {
-                this._request.post.random_id = p.random_id;
-            }
-
-            if (p.attachments?.length) {
-                this._request.post.attachment = p.attachments.join(',');
-            }
-            delete p.attachments;
-
-            if (p.template !== undefined) {
-                if (typeof p.template !== 'string') {
-                    p.template = JSON.stringify(p.template);
-                }
-                this._request.post.template = p.template;
-                delete p.template;
-            }
-
-            if (p.keyboard !== undefined) {
-                if (this._request.post.template !== undefined) {
-                    this._appContext.logWarn(
-                        'VkRequest.messagesSend(): keyboard и template взаимоисключающи в VK API. Template будет удалён.',
-                    );
-                    // delete, а не `= undefined`: httpBuildQuery сериализует значение
-                    // через String(), и VK ответил бы ошибкой 100 на `template=undefined`.
-                    delete this._request.post.template;
-                }
-                if (typeof p.keyboard !== 'string') {
-                    p.keyboard = JSON.stringify(p.keyboard);
-                }
-                this._request.post.keyboard = p.keyboard;
-                delete p.keyboard;
-            }
-
-            if (keysCount(p)) {
-                this._request.post = { ...p, ...this._request.post };
+                post.peer_id = Number(peerId);
             }
         }
-        return await this.call(method);
+        this._request.post = post;
+        const result: unknown = await this.call('messages.send');
+        if (typeof result === 'number') {
+            return { response: result };
+        }
+        return Array.isArray(result) ? { user_ids: result } : null;
+    }
+
+    /** Подготавливает параметры messages.send, сохраняя исходный объект приложения. */
+    #messageParams(params: IVkParams): Record<string, unknown> {
+        const { attachments, keyboard, template, user_ids, ...rest } = params;
+        // Выбираем только один адрес: список user_ids либо аргумент peerId.
+        delete rest.peer_id;
+        delete rest.user_id;
+        delete rest.chat_id;
+        delete rest.domain;
+        const post: Record<string, unknown> = rest;
+        if (user_ids?.length) {
+            post.user_ids = user_ids.join(',');
+        }
+        if (attachments?.length) {
+            post.attachment = attachments.join(',');
+        }
+        if (keyboard !== undefined) {
+            if (template !== undefined) {
+                this._appContext.logWarn(
+                    'VkRequest.messagesSend(): keyboard и template взаимоисключающи в VK API. Template будет удалён.',
+                );
+            }
+            post.keyboard = typeof keyboard === 'string' ? keyboard : JSON.stringify(keyboard);
+        } else if (template !== undefined) {
+            post.template = typeof template === 'string' ? template : JSON.stringify(template);
+        }
+        return post;
+    }
+
+    /** Проверяет содержимое без текста. Адрес и параметры доставки сами по себе сообщение не создают. */
+    #hasMessageContent(params: IVkParams | null): boolean {
+        if (!params) {
+            return false;
+        }
+        const {
+            attachments,
+            keyboard,
+            template,
+            sticker_id,
+            forward,
+            forward_messages,
+            lat,
+            long,
+        } = params;
+        return Boolean(
+            attachments?.some((item) => item.trim()) ||
+            keyboard ||
+            (Array.isArray(template) ? template.length : template) ||
+            sticker_id ||
+            forward ||
+            forward_messages?.length ||
+            (lat !== undefined && long !== undefined),
+        );
     }
 
     /**
@@ -735,7 +754,7 @@ export class VkRequest {
         if (params) {
             this._request.post = { ...this._request.post, ...params };
         }
-        return (await this.call<IVkUsersGet>('users.get')) as unknown as IVkUsersGet[];
+        return this.call<IVkUsersGet[]>('users.get');
     }
 
     /**
@@ -765,9 +784,7 @@ export class VkRequest {
             server,
             hash,
         };
-        return (await this.call<IVkPhotosSave>(
-            'photos.saveMessagesPhoto',
-        )) as unknown as IVkPhotosSave[];
+        return this.call<IVkPhotosSave[]>('photos.saveMessagesPhoto');
     }
 
     /**
@@ -833,7 +850,7 @@ export class VkRequest {
      * @param eventId ID события из message_event
      * @param eventData Данные события (опционально): show_snackbar, open_link или open_modal
      * @param peerId ID диалога из message_event. Для обратной совместимости используется userId
-     * @returns Результат выполнения или null при ошибке
+     * @returns Объект `{response: 1}` при подтверждении события или null при ошибке.
      *
      * @example
      * ```ts
@@ -882,7 +899,8 @@ export class VkRequest {
             }
             this._request.post.event_data = serializedEventData;
         }
-        return this.call<IVKSendMessage>('messages.sendMessageEventAnswer');
+        const result: unknown = await this.call('messages.sendMessageEventAnswer');
+        return result === 1 ? { response: 1 } : null;
     }
 
     /**

@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { setImmediate as yieldToLoop } from 'node:timers/promises';
 import { defaultSaveFileData, saveJsonFile } from '../../../core/AppContext';
 import { Base } from '../Base/Base';
@@ -6,9 +7,8 @@ import { AppContext } from '../../../core/AppContext';
 import { IDatabaseInfo } from '../../../core/interfaces/IBot';
 import { IQuery, IQueryData } from '../../../models/db/QueryData';
 import { IModelRes } from '../../../models/interface/IModel';
-import { isPromise } from '../../../utils/isPromise';
 import { Text } from '../../../utils/standard/Text';
-import { freadSync, getFileInfoSync, keysCount } from '../../../utils/standard/util';
+import { freadSync, getFileInfoSync } from '../../../utils/standard/util';
 
 /**
  * Тип для данных, которые хранятся в файловой базе данных
@@ -36,9 +36,7 @@ export interface IDBFileInfo {
      */
     timeOutId?: ReturnType<typeof setTimeout> | null;
     /**
-     * Идентификатор тайм-аута для принудительного (force) сохранения (не реже 1 раза в 3 минуты).
-     * Страхует отложенное сохранение: записывает таблицу, если его окно не закрылось из-за
-     * долго блокирующего цикл событий кода.
+     * Дополнительный таймер внешнего кэша. Адаптер отменяет его при сохранении или сбросе таблицы.
      */
     forceTimeOutId?: ReturnType<typeof setTimeout> | null;
     /**
@@ -62,8 +60,6 @@ export type IDBFileData = { [key: string]: IDBFileInfo | undefined };
 
 // Отложенное сохранение: через 500 мс после первой записи в окне, не чаще 1 раза в 500 мс
 const LAZY_DELAY_SAVE_TIME = 500;
-// Принудительное сохранение — через 3 минуты, если отложенное окно не закрылось (цикл событий был занят).
-const FORCE_DELAY_SAVE_TIME = 60 * 1000 * 3;
 // Порог детекции внешних изменений файла (multi-process доступ): перекрывает
 // гранулярность mtime файловой системы и запись «своих» таблиц в момент
 // инициализации приложения — без него warn ложно срабатывал на файлы,
@@ -73,8 +69,16 @@ const EXTERNAL_CHANGE_GRACE_MS = 5000;
 const SAVE_CHUNK_ROWS = 500;
 const MEDIA_TABLES = new Set(['ImageTokens', 'SoundTokens']);
 
-const FORBIDDEN_KEYS = ['__proto__', 'constructor', 'prototype'];
-const EMPTY_UNIQUE_KEYS: readonly string[] = [];
+interface PendingWrite {
+    data: TFileData;
+    queued: boolean;
+    done: Promise<boolean>;
+}
+
+// При смене адаптера в одном контексте следующий владелец видит ещё не записанные строки.
+const writesByContext = new WeakMap<AppContext, Map<string, PendingWrite>>();
+
+type TablePolicy = NonNullable<IDbTableSchema['ttl']> | null;
 
 /** Запросы встроенного кэша медиа, которые не передают приложению строки FileAdapter. */
 export const fileMediaQueries = new WeakSet<object>();
@@ -87,8 +91,8 @@ export const fileMediaQueries = new WeakSet<object>();
  *   (PM2 cluster, несколько реплик) приводит к тихой потере записей — используйте MongoAdapter;
  * - таблица целиком загружается в память: при размере файла больше 270 МБ пишется
  *   предупреждение, больше 360 МБ — ошибка, около 400 МБ приложение может упасть;
- * - записи отложенные: таблица сохраняется через 500 мс после первой записи (под нагрузкой —
- *   каждые 500 мс), принудительно — не реже раза в 3 минуты;
+ * - первая запись ставит сохранение в очередь через 500 мс. Следующие записи не сдвигают срок;
+ *   close() запускает сохранение без ожидания таймера;
  * - TTL из ensureSchema применяется при чтении и вставке.
  *
  * @example
@@ -112,25 +116,15 @@ export class FileAdapter extends Base<IFileDbInfo> {
      */
     #cachedFileData: IDBFileData = {};
 
-    /**
-     * Незавершённые (in-flight) записи по таблицам.
-     *
-     * `#update()` пишет файл на диск асинхронно (fire-and-forget), и `close()`
-     * должен дождаться выполняемых записей — иначе graceful shutdown убьёт
-     * процесс раньше, и последние изменения потеряются.
-     * Ключ — имя таблицы, значение — промис выполняемой записи.
-     * @private
-     */
-    #inFlightSaves = new Map<string, Promise<boolean>>();
-    #queuedSaves = new Set<string>();
+    #directory: string | undefined;
 
     #mediaIndexes = new WeakMap<TFileData, Map<string, Map<string, IQueryData>>>();
     #ownedTables = new WeakMap<IDBFileInfo, TFileData>();
     #sharedTables = new WeakSet<TFileData>();
     #sharedRows = new WeakSet<IQueryData>();
     #rowExposure = new WeakMap<TFileData, number>();
-    /** TTL-политики из `ensureSchema`: устаревшие строки удаляются при обращении. */
-    #ttlTables = new Map<string, { field: string; seconds: number }>();
+    // Ключ существует только для проверенной таблицы. null означает отсутствие TTL.
+    readonly #tablePolicies = new Map<string, TablePolicy>();
 
     /**
      * Время старта адаптера (init). Используется для детекции внешних изменений
@@ -150,44 +144,47 @@ export class FileAdapter extends Base<IFileDbInfo> {
      * @param appContext Контекст приложения
      */
     init(appContext: AppContext): void {
-        this.#adapterStartedAtMs = Date.now();
+        if (appContext.database.adapter === this) {
+            return;
+        }
         super.init(appContext);
+        this.#adapterStartedAtMs = Date.now();
+        this.#directory = undefined;
+        this.#tablePolicies.clear();
     }
 
     /**
      * Подключение к файловой БД с side-effect: предзагрузка таблиц
      * UsersData/SoundTokens/ImageTokens (override), чтобы избежать
      * одновременного чтения одного файла под нагрузкой.
-     * @returns true — файловая БД всегда доступна
+     * @returns true, если имена встроенных таблиц прошли проверку
      */
     connect(): Promise<boolean> | boolean {
-        // Предварительная загрузка данных из файлов при подключении,
-        // чтобы избежать одновременного чтения одного файла под нагрузкой
-        this.#readTable('UsersData');
-        this.#readTable('SoundTokens');
-        this.#readTable('ImageTokens');
+        for (const name of ['UsersData', 'SoundTokens', 'ImageTokens']) {
+            if (this.#tablePolicy(name) === undefined) {
+                return false;
+            }
+            this.#readTable(name);
+        }
         return true;
     }
 
     /**
-     * Сохраняет TTL-политики таблиц: FileAdapter удаляет устаревшие строки сам
-     * при чтении и записи, как TTL-индекс MongoDB.
-     *
-     * Обновляются только переданные таблицы: частичный вызов (например, store
-     * истории передаёт одну свою таблицу) не сбрасывает политики остальных.
-     * @param tables Описание таблиц из `DB_TABLES_SCHEMA` и `appConfig.dbTables`
-     * @returns `true` — файловой БД схема не нужна
+     * Проверяет имена и применяет TTL только для переданных таблиц.
+     * При ошибке сохраняет предыдущие настройки всего набора.
+     * @param tables Описание таблиц из DB_TABLES_SCHEMA и appConfig.dbTables
+     * @returns false, если хотя бы одно имя таблицы недопустимо
      */
     public ensureSchema(tables: readonly IDbTableSchema[]): boolean {
-        for (const table of tables) {
-            if (table.ttl) {
-                this.#ttlTables.set(table.tableName, {
-                    field: table.ttl.field,
-                    seconds: table.ttl.seconds,
-                });
-            } else {
-                this.#ttlTables.delete(table.tableName);
+        const policies = new Map<string, TablePolicy>();
+        for (const { tableName, ttl } of tables) {
+            if (!this.#tablePolicies.has(tableName) && !this.#isSafeTableName(tableName)) {
+                return false;
             }
+            policies.set(tableName, ttl ? { field: ttl.field, seconds: ttl.seconds } : null);
+        }
+        for (const [name, policy] of policies) {
+            this.#tablePolicies.set(name, policy);
         }
         return true;
     }
@@ -198,26 +195,36 @@ export class FileAdapter extends Base<IFileDbInfo> {
      * @param data Сохраняемые данные
      */
     setCachedFileData(tableName: string, data: IDBFileInfo | undefined): void {
-        const databaseInfo = this.databaseInfo;
-        if (databaseInfo) {
-            if (data === undefined) {
-                databaseInfo[tableName] = undefined;
-            } else {
-                const timeOutId = databaseInfo[tableName]?.timeOutId;
-                databaseInfo[tableName] = data;
-                // Из-за асинхронности data может не содержать timeOutId, хотя он уже
-                // установлен предыдущим вызовом #update(): перезапись затерла бы
-                // идентификатор таймера, и lazy-сохранение перестало бы сбрасываться
-                // (утечка отложенных таймеров). Восстанавливаем его поверх новых данных.
-                if (data.timeOutId === undefined && timeOutId !== undefined) {
-                    databaseInfo[tableName].timeOutId = timeOutId;
+        if (this.#tablePolicy(tableName) === undefined) {
+            throw new TypeError('Недопустимое имя таблицы');
+        }
+        const tables = this.databaseInfo ?? this.#cachedFileData;
+        const previous = Object.hasOwn(tables, tableName) ? tables[tableName] : undefined;
+        if (!data) {
+            if (previous) {
+                this.#clearTimers(previous);
+            }
+            delete tables[tableName];
+            if (this.#tablePolicies.get(tableName) === null) {
+                this.#tablePolicies.delete(tableName);
+            }
+            return;
+        }
+        // Таймеры относятся к таблице и должны пережить замену её содержимого.
+        if (previous && previous !== data) {
+            for (const key of ['timeOutId', 'forceTimeOutId'] as const) {
+                const timer = previous[key];
+                if (timer === undefined) {
+                    continue;
+                }
+                if (data[key] === undefined) {
+                    data[key] = timer;
+                } else if (timer && data[key] !== timer) {
+                    clearTimeout(timer);
                 }
             }
-        } else if (data === undefined) {
-            this.#cachedFileData[tableName] = undefined;
-        } else {
-            this.#cachedFileData[tableName] = data;
         }
+        tables[tableName] = data;
     }
 
     /**
@@ -225,32 +232,28 @@ export class FileAdapter extends Base<IFileDbInfo> {
      * @param tableName Имя таблицы
      */
     getCachedFileData(tableName: string): IDBFileInfo {
-        const databaseInfo = this.databaseInfo;
-        if (databaseInfo) {
-            if (!databaseInfo[tableName]) {
-                databaseInfo[tableName] = this.#createCache({}, 0, false);
-            }
-            return databaseInfo[tableName];
+        if (this.#tablePolicy(tableName) === undefined) {
+            throw new TypeError('Недопустимое имя таблицы');
         }
-        this.#cachedFileData ??= {};
-        return (this.#cachedFileData[tableName] ??= this.#createCache({}, 0, false));
+        return this.#cache(tableName);
     }
 
-    /**
-     * Сохраняет значение поля в кэш таблицы (в памяти)
-     * @param tableName Имя таблицы
-     * @param field Поле, в которое происходит сохранение
-     * @param data Данные для сохранения
-     * @private
-     */
-    #setCachedFileData<T extends keyof IDBFileInfo = keyof IDBFileInfo>(
-        tableName: string,
-        field: T,
-        data: IDBFileInfo[T],
-    ): void {
-        const cachedData = this.getCachedFileData(tableName);
-        cachedData[field] = data;
-        this.setCachedFileData(tableName, cachedData);
+    /** Внутренние операции уже проверили имя. Переопределённый метод получает тот же вызов. */
+    #cacheForTable(tableName: string): IDBFileInfo {
+        return this.getCachedFileData === FileAdapter.prototype.getCachedFileData
+            ? this.#cache(tableName)
+            : this.getCachedFileData(tableName);
+    }
+
+    #cache(tableName: string): IDBFileInfo {
+        const tables = this.databaseInfo ?? this.#cachedFileData;
+        const cached = Object.hasOwn(tables, tableName) ? tables[tableName] : undefined;
+        if (cached) {
+            return cached;
+        }
+        const created = this.#createCache({}, 0, false);
+        tables[tableName] = created;
+        return created;
     }
 
     #createCache(initialRows: TFileData, version: number, isFileRead: boolean): IDBFileInfo {
@@ -307,61 +310,66 @@ export class FileAdapter extends Base<IFileDbInfo> {
     }
 
     #isForbiddenKey(key: string): boolean {
-        return FORBIDDEN_KEYS.includes(key);
+        return key === '__proto__' || key === 'constructor' || key === 'prototype';
     }
 
-    /**
-     * Поля составного ключа запроса (без самого первичного ключа).
-     * Если первичного ключа среди них нет, возвращается исходный массив запроса
-     * без копии; пустой список — общая константа.
-     * @param query Запрос: источник схемы ключа
-     * @returns Поля составного ключа
-     */
-    #getUniqueKeys(query: IQuery): readonly string[] {
-        const uniqueKeys = query.uniqueKeys;
-        if (!uniqueKeys || uniqueKeys.length === 0) {
-            return EMPTY_UNIQUE_KEYS;
+    /** Для таблиц вне схемы проверка выполняется при первом обращении. */
+    #tablePolicy(name: string): TablePolicy | undefined {
+        const policy = this.#tablePolicies.get(name);
+        if (policy !== undefined) {
+            return policy;
         }
-        const primaryKeyName = query.primaryKeyName;
-        if (typeof primaryKeyName !== 'string' || !uniqueKeys.includes(primaryKeyName)) {
-            return uniqueKeys;
+        if (!this.#isSafeTableName(name)) {
+            return undefined;
         }
-        return uniqueKeys.filter((key) => key !== primaryKeyName);
+        this.#tablePolicies.set(name, null);
+        return null;
+    }
+
+    /** Таблица задаёт одно имя файла и собственный ключ объекта кэша. */
+    #isSafeTableName(name: string): boolean {
+        return (
+            typeof name === 'string' &&
+            name.length > 0 &&
+            !name.includes('\0') &&
+            !/[\\/:]/u.test(name) &&
+            !Object.hasOwn(Object.prototype, name) &&
+            !this.#isForbiddenKey(name)
+        );
     }
 
     /**
      * Ключ строки в JSON-файле. Без uniqueKeys — значение первичного ключа
      * (формат прежних версий). С uniqueKeys — значения полей составного ключа
      * и первичного ключа через «:», например `telegram:42` для UsersData.
-     * @returns Ключ строки или null, если значения первичного ключа нет
+     * Для чтения неполный ключ требует поиска по фильтру. При записи сохраняется формат по id.
+     * @returns Ключ строки или null, если для операции не хватает полей
      */
-    #getStorageKey(query: IQuery, values: IQueryData | null): string | null {
-        if (!values) {
-            return null;
-        }
-        const idVal = values[query.primaryKeyName as string];
+    #getStorageKey(
+        query: IQuery,
+        values: IQueryData,
+        idVal: unknown,
+        requireComplete = false,
+    ): string | null {
         if (idVal === undefined || idVal === null || idVal === '') {
             return null;
         }
-        const uniqueKeys = this.#getUniqueKeys(query);
-        if (uniqueKeys.length === 0) {
-            return String(idVal);
-        }
-        const firstValue = values[uniqueKeys[0]!];
-        if (firstValue === undefined || firstValue === null) {
-            // Без значения составного поля ключ однозначно не построить —
-            // работаем по первичному ключу, как в прежних версиях.
-            return String(idVal);
-        }
-        let compositeKey = String(firstValue);
-        for (let i = 1; i < uniqueKeys.length; i++) {
-            const value = values[uniqueKeys[i]!];
-            if (value === undefined || value === null) {
-                return String(idVal);
+        let prefix: string | undefined;
+        const keys = query.uniqueKeys;
+        if (keys) {
+            for (let i = 0; i < keys.length; i++) {
+                const field = keys[i]!;
+                if (field === query.primaryKeyName) {
+                    continue;
+                }
+                const value = values[field];
+                if (value == null) {
+                    return requireComplete ? null : String(idVal);
+                }
+                prefix = prefix === undefined ? String(value) : prefix + ':' + String(value);
             }
-            compositeKey += `:${String(value)}`;
         }
-        return `${compositeKey}:${String(idVal)}`;
+        return prefix === undefined ? String(idVal) : prefix + ':' + String(idVal);
     }
 
     /**
@@ -372,29 +380,62 @@ export class FileAdapter extends Base<IFileDbInfo> {
      * сохраняются при обновлении без ручной миграции.
      * @returns Ключ строки или null, если запись не найдена
      */
-    #resolveRowKey(query: IQuery, values: IQueryData | null, data: TFileData): string | null {
-        const key = this.#getStorageKey(query, values);
+    #resolveRowKey(
+        query: IQuery,
+        values: IQueryData,
+        data: TFileData,
+        key: string | null,
+    ): string | null {
         if (key === null || this.#isForbiddenKey(key)) {
             return null;
         }
-        if (Object.hasOwn(data, key)) {
-            return key;
-        }
-        const uniqueKeys = this.#getUniqueKeys(query);
-        const legacyKey = String(values?.[query.primaryKeyName as string]);
-        if (!uniqueKeys.length || legacyKey === key || !Object.hasOwn(data, legacyKey)) {
+        return Object.hasOwn(data, key) ? key : this.#migrateLegacyRow(query, values, data, key);
+    }
+
+    #migrateLegacyRow(
+        query: IQuery,
+        values: IQueryData,
+        data: TFileData,
+        key: string,
+    ): string | null {
+        const uniqueKeys = query.uniqueKeys;
+        const legacyKey = String(values[query.primaryKeyName as string]);
+        if (!uniqueKeys?.length || legacyKey === key || !Object.hasOwn(data, legacyKey)) {
             return null;
         }
         const legacyRow = data[legacyKey];
-        if (!legacyRow || uniqueKeys.some((field) => legacyRow[field] !== values?.[field])) {
-            // Строка принадлежит другой записи (другой платформе) — это не наша запись.
+        if (!legacyRow) {
             return null;
+        }
+        for (const field of uniqueKeys) {
+            if (field !== query.primaryKeyName && legacyRow[field] !== values[field]) {
+                return null;
+            }
         }
         data[key] = legacyRow;
         delete data[legacyKey];
         this.#mediaIndexes.delete(data);
         this.#update(query.tableName);
         return key;
+    }
+
+    /** Для ссылок и значений с нестандартной сериализацией нужен цельный снимок. */
+    #requiresFullSnapshot(value: unknown): boolean {
+        return (
+            (value !== null && typeof value === 'object') ||
+            typeof value === 'function' ||
+            typeof value === 'bigint'
+        );
+    }
+
+    /** Новая копия с простыми полями изолирована до первого чтения вызывающим кодом. */
+    #trackCopiedRow(row: IQueryData): void {
+        for (const field in row) {
+            if (this.#requiresFullSnapshot(row[field])) {
+                this.#sharedRows.add(row);
+                return;
+            }
+        }
     }
 
     /** Копирует значения строки, которую вызывающий может изменить между чанками. */
@@ -406,12 +447,7 @@ export class FileAdapter extends Base<IFileDbInfo> {
         const descriptors = Object.getOwnPropertyDescriptors(row);
         for (const [field, descriptor] of Object.entries(descriptors)) {
             const value: unknown = descriptor.value;
-            if (
-                !Object.hasOwn(descriptor, 'value') ||
-                (value !== null && typeof value === 'object') ||
-                typeof value === 'function' ||
-                typeof value === 'bigint'
-            ) {
+            if (!Object.hasOwn(descriptor, 'value') || this.#requiresFullSnapshot(value)) {
                 return null;
             }
             if (descriptor.enumerable) {
@@ -421,20 +457,35 @@ export class FileAdapter extends Base<IFileDbInfo> {
         return copy;
     }
 
-    async #saveTable(tableName: string, data: TFileData): Promise<boolean> {
-        const context = this._appContext;
+    #storageDirectory(): string {
+        return (this.#directory ??= resolve(this._appContext.appConfig.json));
+    }
+
+    async #saveTable(
+        context: AppContext,
+        directory: string,
+        tableName: string,
+        data: TFileData,
+    ): Promise<boolean> {
         const fileName = `${tableName}.json`;
+        const save = (json: string): Promise<boolean> =>
+            saveJsonFile({ json: directory }, fileName, json, (message, meta) =>
+                context.logError(message, meta),
+            );
+        if (context.saveFileData !== defaultSaveFileData) {
+            return context.saveFileData(fileName, data);
+        }
         if (
-            context.saveFileData !== defaultSaveFileData ||
+            this.#directory !== directory ||
             !this.#hasOwnedRows(tableName, data) ||
             Array.isArray(data) ||
             Object.getOwnPropertyDescriptor(Object.prototype, 'toJSON')
         ) {
-            return context.saveFileData(fileName, data);
+            return save(JSON.stringify(data));
         }
         const keys = Object.keys(data);
         if (keys.length <= SAVE_CHUNK_ROWS) {
-            return context.saveFileData(fileName, data);
+            return save(JSON.stringify(data));
         }
 
         const exposure = this.#rowExposure.get(data);
@@ -445,7 +496,7 @@ export class FileAdapter extends Base<IFileDbInfo> {
             const row = data[key]!;
             const snapshot = this.#sharedRows.has(row) ? this.#snapshotSharedRow(row) : row;
             if (!snapshot) {
-                return context.saveFileData(fileName, data);
+                return save(JSON.stringify(data));
             }
             rows.push(snapshot);
         }
@@ -464,116 +515,80 @@ export class FileAdapter extends Base<IFileDbInfo> {
             if (end < keys.length) {
                 await yieldToLoop();
                 if (this.#sharedTables.has(data) || exposure !== this.#rowExposure.get(data)) {
-                    return context.saveFileData(fileName, data);
+                    return save(JSON.stringify(data));
                 }
             }
         }
         chunks.push('}');
-        return saveJsonFile(context.appConfig, fileName, chunks.join(''), (message, meta) => {
-            context.logError(message, meta);
-        });
+        return save(chunks.join(''));
     }
 
-    #queueSave(tableName: string): void {
-        if (this.#queuedSaves.has(tableName)) {
-            return;
+    /** На файл приходится одна активная запись и не более одной ожидающей. */
+    #queueSave(tableName: string): Promise<boolean> {
+        const directory = this.#storageDirectory();
+        const file = resolve(directory, tableName + '.json');
+        let writes = writesByContext.get(this._appContext);
+        if (!writes) {
+            writes = new Map();
+            writesByContext.set(this._appContext, writes);
         }
-        const save = async (): Promise<boolean> => {
-            this.#queuedSaves.delete(tableName);
-            const data = this.#getRows(this.getCachedFileData(tableName));
-            return data ? this.#saveTable(tableName, data) : false;
+        const previous = writes.get(file);
+        const data = this.#getRows(this.getCachedFileData(tableName));
+        if (!data) {
+            return previous?.done ?? Promise.resolve(false);
+        }
+        if (previous?.queued) {
+            previous.data = data;
+            return previous.done;
+        }
+        const context = this._appContext;
+        const run = (): Promise<boolean> => {
+            entry.queued = false;
+            return this.#saveTable(context, directory, tableName, entry.data);
         };
-        const previous = this.#inFlightSaves.get(tableName);
-        if (previous) {
-            this.#queuedSaves.add(tableName);
-        }
-        const write = (previous ? previous.then(save, save) : save())
+        const result = previous
+            ? previous.done.then(run)
+            : this.#saveTable(context, directory, tableName, data);
+        const done = result
             .catch((error: unknown) => {
-                this._appContext.logError('Произошла ошибка при записи таблицы FileAdapter.', {
+                context.logError('Произошла ошибка при записи таблицы FileAdapter.', {
                     tableName,
                     error,
                 });
                 return false;
             })
             .finally(() => {
-                if (this.#inFlightSaves.get(tableName) === write) {
-                    this.#inFlightSaves.delete(tableName);
+                if (writes.get(file) === entry) {
+                    writes.delete(file);
                 }
             });
-        this.#inFlightSaves.set(tableName, write);
+        const entry: PendingWrite = { data, queued: !!previous, done };
+        writes.set(file, entry);
+        return done;
     }
 
-    /**
-     * Сохраняет данные
-     * @param tableName Название таблицы
-     * @param force Флаг принудительного сохранения
-     * @private
-     */
-    #update(tableName: string, force: boolean = false): void {
-        // data не нужен, так как все данные редактируются в объекте по ссылке
-        const cb = (): void => {
-            this.#queueSave(tableName);
-            this.#setCachedFileData(tableName, 'timeOutId', null);
-            const forceTimeOutId = this.getCachedFileData(tableName).forceTimeOutId;
-            if (forceTimeOutId) {
-                clearTimeout(forceTimeOutId);
-                this.#setCachedFileData(tableName, 'forceTimeOutId', null);
-            }
-        };
-        if (force) {
-            const timeOutId = this.getCachedFileData(tableName).timeOutId;
-            if (timeOutId) {
-                clearTimeout(timeOutId);
-            }
-            cb();
+    /** Новые изменения попадают в текущее окно записи, не отодвигая её срок. */
+    #update(tableName: string): void {
+        const cache = this.#cacheForTable(tableName);
+        if (cache.timeOutId) {
             return;
         }
-        // Окно не переносится новыми записями: под непрерывной нагрузкой таблица уходит
-        // на диск каждые 500 мс. Перенос окна каждой записью откладывал бы сохранение
-        // до принудительного таймера — на 3 минуты.
-        if (!this.getCachedFileData(tableName).timeOutId) {
-            this.#setCachedFileData(
-                tableName,
-                'timeOutId',
-                setTimeout(cb, LAZY_DELAY_SAVE_TIME).unref(),
-            );
-        }
-        if (!this.getCachedFileData(tableName).forceTimeOutId) {
-            this.#setCachedFileData(
-                tableName,
-                'forceTimeOutId',
-                setTimeout(cb, FORCE_DELAY_SAVE_TIME).unref(),
-            );
-        }
+
+        cache.timeOutId = setTimeout(() => {
+            this.#clearTimers(this.getCachedFileData(tableName));
+            void this.#queueSave(tableName);
+        }, LAZY_DELAY_SAVE_TIME).unref();
     }
 
-    #clearTimeOutFileData(tableName: string): {
-        timeOutId?: ReturnType<typeof setTimeout> | null;
-        forceTimeOutId?: ReturnType<typeof setTimeout> | null;
-    } {
-        const timeOutId = this.getCachedFileData(tableName).timeOutId;
-        if (timeOutId) {
-            clearTimeout(timeOutId);
-            this.#setCachedFileData(tableName, 'timeOutId', null);
+    #clearTimers(cache: IDBFileInfo): void {
+        if (cache.timeOutId) {
+            clearTimeout(cache.timeOutId);
+            cache.timeOutId = null;
         }
-        const forceTimeOutId = this.getCachedFileData(tableName).forceTimeOutId;
-        if (forceTimeOutId) {
-            clearTimeout(forceTimeOutId);
-            this.#setCachedFileData(tableName, 'forceTimeOutId', null);
+        if (cache.forceTimeOutId) {
+            clearTimeout(cache.forceTimeOutId);
+            cache.forceTimeOutId = null;
         }
-        // exactOptionalPropertyTypes: поля возвращаемого объекта заполняем только
-        // теми таймерами, которые реально были установлены.
-        const result: {
-            timeOutId?: ReturnType<typeof setTimeout> | null;
-            forceTimeOutId?: ReturnType<typeof setTimeout> | null;
-        } = {};
-        if (timeOutId !== undefined) {
-            result.timeOutId = timeOutId;
-        }
-        if (forceTimeOutId !== undefined) {
-            result.forceTimeOutId = forceTimeOutId;
-        }
-        return result;
     }
 
     /**
@@ -582,12 +597,8 @@ export class FileAdapter extends Base<IFileDbInfo> {
      * @private
      */
     async #forceSave(tableName: string): Promise<void> {
-        this.#clearTimeOutFileData(tableName);
-        this.#queueSave(tableName);
-        const write = this.#inFlightSaves.get(tableName);
-        if (write) {
-            await write;
-        }
+        this.#clearTimers(this.getCachedFileData(tableName));
+        await this.#queueSave(tableName);
     }
 
     /**
@@ -599,11 +610,18 @@ export class FileAdapter extends Base<IFileDbInfo> {
      */
     #mergeRow(row: IQueryData, update: IQueryData | null | undefined): IQueryData {
         const result = { ...row };
-        for (const [field, value] of Object.entries(update ?? {})) {
+        if (!update) {
+            return result;
+        }
+        for (const field in update) {
             // Прототипные ключи не мержим: update.data может нести значения из
             // payload, а подмена прототипа строки в кэше читается всеми select-ами
             // (симметрично защите Mongo-адаптера в #isSafeMongoQuery).
-            if (value !== undefined && !this.#isForbiddenKey(field)) {
+            if (!Object.hasOwn(update, field) || this.#isForbiddenKey(field)) {
+                continue;
+            }
+            const value = update[field];
+            if (value !== undefined) {
                 result[field] = value;
             }
         }
@@ -693,9 +711,9 @@ export class FileAdapter extends Base<IFileDbInfo> {
      * TTL-индексе MongoDB: удаляются только документы с датой.
      * @param tableName Название таблицы
      * @param data Содержимое таблицы
+     * @param ttl Настройки удаления просроченных строк
      */
-    #pruneExpired(tableName: string, data: TFileData): void {
-        const ttl = this.#ttlTables.get(tableName);
+    #pruneExpired(tableName: string, data: TFileData, ttl: TablePolicy): void {
         if (!ttl || !Number.isFinite(ttl.seconds) || ttl.seconds < 0) {
             return;
         }
@@ -742,9 +760,13 @@ export class FileAdapter extends Base<IFileDbInfo> {
      *   безошибочна), иначе false (в update.data есть ключевое поле длиннее max правил модели)
      */
     public _update(updateData: IQuery): boolean {
+        const { tableName } = updateData;
+        if (this.#tablePolicy(tableName) === undefined) {
+            return false;
+        }
         const update = updateData.data;
         const select = updateData.query;
-        const data = this.#readTable(updateData.tableName);
+        const data = this.#readTable(tableName);
         if (select) {
             this.#applyRules(updateData, update);
             // Условие не валидируем: ключ ищется по исходному значению, как в
@@ -763,20 +785,18 @@ export class FileAdapter extends Base<IFileDbInfo> {
                     this._appContext?.logError(`Попытка использовать запрещённый ключ: ${idVal}`);
                     return false;
                 }
-                const rowKey = this.#resolveRowKey(updateData, select, data);
+                const key = this.#getStorageKey(updateData, select, idVal);
+                const rowKey = this.#resolveRowKey(updateData, select, data, key);
                 const row = rowKey === null ? undefined : data[rowKey];
                 if (rowKey !== null && row !== undefined) {
-                    // Одиночный ключ сохраняет прежнюю семантику: запись ищется
-                    // по нему без проверки типов/полей. Дополнительные поля
-                    // условия обязаны совпасть — как в `_select`.
-                    if (keysCount(select) > 1 && !this.#matches(row, select)) {
+                    if (!this.#matches(row, select, updateData.primaryKeyName)) {
                         return true;
                     }
                     const merged = this.#mergeRow(row, update);
                     data[rowKey] = merged;
-                    this.#sharedRows.add(merged);
+                    this.#trackCopiedRow(merged);
                     this.#mediaIndexes.delete(data);
-                    this.#update(updateData.tableName);
+                    this.#update(tableName);
                 }
                 return true;
             }
@@ -791,9 +811,14 @@ export class FileAdapter extends Base<IFileDbInfo> {
      *   ключевое поле длиннее max правил модели или запись с таким ключом уже есть)
      */
     public _insert(insertData: IQuery): boolean {
+        const { tableName } = insertData;
+        const policy = this.#tablePolicy(tableName);
+        if (policy === undefined) {
+            return false;
+        }
         const insert = insertData.data;
-        const data = this.#readTable(insertData.tableName);
-        this.#pruneExpired(insertData.tableName, data);
+        const data = this.#readTable(tableName);
+        this.#pruneExpired(tableName, data, policy);
         if (insert) {
             this.#applyRules(insertData, insert);
             // Ключ длиннее max не обрезается, а отклоняет вставку: обрезанный
@@ -805,32 +830,35 @@ export class FileAdapter extends Base<IFileDbInfo> {
                 );
                 return false;
             }
-            const idVal = insert[insertData.primaryKeyName as string] as string;
-            if (idVal) {
-                if (this.#isForbiddenKey(idVal)) {
+            const idVal = insert[insertData.primaryKeyName as string];
+            const storageKey = this.#getStorageKey(insertData, insert, idVal);
+            if (storageKey !== null) {
+                if (
+                    (typeof idVal === 'string' && this.#isForbiddenKey(idVal)) ||
+                    this.#isForbiddenKey(storageKey)
+                ) {
                     this._appContext?.logError(`Попытка использовать запрещённый ключ: ${idVal}`);
                     return false;
                 }
                 // Как SQL при занятом первичном ключе: add() не перезаписывает запись молча.
-                if (this.#resolveRowKey(insertData, insert, data) !== null) {
+                if (this.#resolveRowKey(insertData, insert, data, storageKey) !== null) {
                     this._appContext?.logWarn(
-                        `FileAdapter: запись с ключом "${idVal}" в таблице "${insertData.tableName}" уже есть — вставка отклонена. Для изменения записи используйте update().`,
+                        `FileAdapter: запись с ключом "${idVal}" в таблице "${tableName}" уже есть — вставка отклонена. Для изменения записи используйте update().`,
                     );
                     return false;
                 }
-                const storageKey = this.#getStorageKey(insertData, insert) ?? idVal;
-                if (fileMediaQueries.has(insertData) && MEDIA_TABLES.has(insertData.tableName)) {
+                if (fileMediaQueries.has(insertData) && MEDIA_TABLES.has(tableName)) {
                     data[storageKey] = { ...insert };
-                    this.#sharedRows.add(data[storageKey]);
+                    this.#trackCopiedRow(data[storageKey]);
                 } else {
                     data[storageKey] = insert;
                     this.#sharedRows.add(insert);
-                    if (MEDIA_TABLES.has(insertData.tableName)) {
+                    if (MEDIA_TABLES.has(tableName)) {
                         this.#exposeTable(data);
                     }
                 }
                 this.#mediaIndexes.delete(data);
-                this.#update(insertData.tableName);
+                this.#update(tableName);
                 return true;
             }
         }
@@ -848,8 +876,12 @@ export class FileAdapter extends Base<IFileDbInfo> {
      * @returns true, если условие содержит первичный ключ (запись удалена или отсутствовала), иначе false
      */
     public _remove(removeData: IQuery): boolean {
+        const { tableName } = removeData;
+        if (this.#tablePolicy(tableName) === undefined) {
+            return false;
+        }
         const remove = removeData.query;
-        const data = this.#readTable(removeData.tableName);
+        const data = this.#readTable(tableName);
         if (remove) {
             const idVal = remove[removeData.primaryKeyName as string] as string;
             if (idVal !== undefined) {
@@ -857,15 +889,16 @@ export class FileAdapter extends Base<IFileDbInfo> {
                     this._appContext?.logError(`Попытка использовать запрещённый ключ: ${idVal}`);
                     return false;
                 }
-                const rowKey = this.#resolveRowKey(removeData, remove, data);
+                const key = this.#getStorageKey(removeData, remove, idVal);
+                const rowKey = this.#resolveRowKey(removeData, remove, data, key);
                 const row = rowKey === null ? undefined : data[rowKey];
                 if (rowKey !== null && row !== undefined) {
-                    if (keysCount(remove) > 1 && !this.#matches(row, remove)) {
+                    if (!this.#matches(row, remove, removeData.primaryKeyName)) {
                         return true;
                     }
                     this.#mediaIndexes.delete(data);
                     delete data[rowKey];
-                    this.#update(removeData.tableName);
+                    this.#update(tableName);
                 }
                 return true;
             }
@@ -873,40 +906,36 @@ export class FileAdapter extends Base<IFileDbInfo> {
         return false;
     }
 
-    /**
-     * Получение данных по уникальному ключу
-     * @param selectData Информация о запросе: название таблицы и имя первичного ключа
-     * @param where Условие выборки — объект с полями, среди которых ищется первичный ключ
-     * @param isOne Определяет, нужно ли вернуть только 1 найденную запись (объект), либо массив с ней
-     * @param content Данные таблицы (ключ — первичный ключ записи), среди которых идёт поиск
-     * @private
-     */
+    /** undefined означает неполный ключ. В этом случае нужен поиск по фильтру. */
     #selectInPrimaryKey(
         selectData: IQuery,
         where: IQueryData,
-        isOne: boolean = false,
-        content: TFileData = {},
-    ): IModelRes {
-        const whereKey = where[selectData.primaryKeyName as string];
-        // Запись и удаление по зарезервированным ключам уже защищены #isForbiddenKey;
-        // чтение защищаем тоже: content['__proto__'] возвращает Object.prototype,
-        // и пользователь с таким platform-id ошибочно считался «найденным»,
-        // из-за чего его данные потом молча не сохранялись.
-        if (typeof whereKey === 'string' && this.#isForbiddenKey(whereKey)) {
-            this._appContext?.logError(`Попытка использовать запрещённый ключ: ${whereKey}`);
+        isOne: boolean,
+        content: TFileData,
+    ): IModelRes | undefined {
+        const id = where[selectData.primaryKeyName as string];
+        if (!id && id !== 0) {
+            return undefined;
+        }
+        if (typeof id !== 'string' && typeof id !== 'number') {
             return { status: false };
         }
-        const rowKey =
-            typeof whereKey === 'string' || typeof whereKey === 'number'
-                ? this.#resolveRowKey(selectData, where, content)
-                : null;
+        if (typeof id === 'string' && this.#isForbiddenKey(id)) {
+            this._appContext?.logError(`Попытка использовать запрещённый ключ: ${id}`);
+            return { status: false };
+        }
+        const key = this.#getStorageKey(selectData, where, id, true);
+        if (key === null) {
+            return undefined;
+        }
+        const rowKey = this.#resolveRowKey(selectData, where, content, key);
         const row = rowKey === null ? undefined : content[rowKey];
         if (!row) {
             return {
                 status: false,
             };
         }
-        if (keysCount(where) > 1 && !this.#matches(row, where)) {
+        if (!this.#matches(row, where, selectData.primaryKeyName)) {
             return { status: false };
         }
         return {
@@ -947,8 +976,8 @@ export class FileAdapter extends Base<IFileDbInfo> {
     /**
      * Выполняет SELECT-запрос.
      *
-     * Файловый адаптер поддерживает только точное совпадение значений. Условия с операторами
-     * (например, $gt, $in) не поддерживаются: значение-объект не совпадёт с полем, выборка будет пустой.
+     * Одиночный первичный ключ приводится к строке. Остальные фильтры требуют точного
+     * совпадения значений. Операторы (например, $gt, $in) не поддерживаются.
      *
      * @param selectData Дополнительная информация для запроса. Содержит информацию о таблице и структуре.
      * @param where Сам запрос
@@ -963,12 +992,18 @@ export class FileAdapter extends Base<IFileDbInfo> {
         isOne: boolean = false,
     ): IModelRes {
         const { tableName } = selectData;
+        const policy = this.#tablePolicy(tableName);
+        if (policy === undefined) {
+            return { status: false, error: 'Недопустимое имя таблицы' };
+        }
         const content = this.#readTable(tableName);
-        this.#pruneExpired(tableName, content);
+        this.#pruneExpired(tableName, content, policy);
         if (!where) {
             if (!isOne) {
-                this.#exposeTable(content);
-                return { status: true, data: content };
+                return this.#exposeSelection(content, tableName, {
+                    status: true,
+                    data: Object.values(content),
+                });
             }
             const firstKey = Object.keys(content)[0];
             const first = firstKey === undefined ? undefined : content[firstKey];
@@ -982,13 +1017,9 @@ export class FileAdapter extends Base<IFileDbInfo> {
                 return { status: false };
             }
         }
-        const whereKey = where[selectData.primaryKeyName as string];
-        if (whereKey && this.#getUniqueKeys(selectData).every((key) => where[key] != null)) {
-            return this.#exposeSelection(
-                content,
-                tableName,
-                this.#selectInPrimaryKey(selectData, where, isOne, content),
-            );
+        const byKey = this.#selectInPrimaryKey(selectData, where, isOne, content);
+        if (byKey) {
+            return this.#exposeSelection(content, tableName, byKey);
         }
         if (
             isOne &&
@@ -1016,18 +1047,25 @@ export class FileAdapter extends Base<IFileDbInfo> {
         return matches.length ? { status: true, data: matches } : { status: false };
     }
 
-    #matches(row: IQueryData, where: IQueryData): boolean {
+    /** При поиске по ключу JSON проверяем его тип только вместе с дополнительными полями. */
+    #matches(row: IQueryData, where: IQueryData, resolvedKey?: IQuery['primaryKeyName']): boolean {
+        const key = typeof resolvedKey === 'number' ? String(resolvedKey) : resolvedKey;
+        let hasOtherFields = false;
         for (const field in where) {
-            const value = where[field];
-            // undefined в фильтре — незаполненное условие; строка с отсутствующим
-            // полем ему не соответствует (иначе selectOne по пустому ключу читал бы
-            // первую строку таблицы). Легаси-строки ищутся без этого поля: Model
-            // не добавляет undefined в условие.
-            if (!Object.hasOwn(row, field) || row[field] !== value) {
+            if (field === key) {
+                continue;
+            }
+            if (!this.#matchesField(row, where, field)) {
                 return false;
             }
+            hasOtherFields = true;
         }
-        return true;
+        return key == null || !hasOtherFields || this.#matchesField(row, where, key);
+    }
+
+    /** Отсутствующее поле не совпадает даже с явным undefined в фильтре. */
+    #matchesField(row: IQueryData, where: IQueryData, field: string): boolean {
+        return Object.hasOwn(row, field) && row[field] === where[field];
     }
 
     #exposeSelection(content: TFileData, tableName: string, result: IModelRes): IModelRes {
@@ -1065,6 +1103,9 @@ export class FileAdapter extends Base<IFileDbInfo> {
      * @returns Данные таблицы из кэша либо прочитанные из JSON-файла (при повреждении файла — {})
      */
     public getFileData(tableName: string): TFileData {
+        if (this.#tablePolicy(tableName) === undefined) {
+            throw new TypeError('Недопустимое имя таблицы');
+        }
         const data = this.#loadTable(tableName);
         this.#exposeTable(data);
         return data;
@@ -1077,14 +1118,18 @@ export class FileAdapter extends Base<IFileDbInfo> {
     }
 
     #loadTable(tableName: string): TFileData {
-        const cache = this.getCachedFileData(tableName);
+        const cache = this.#cacheForTable(tableName);
         if (cache.isFileRead) {
             return this.#getRows(cache) as TFileData;
         }
-        const path = this._appContext?.appConfig.json;
-        const file = `${path}/${tableName}.json`;
-        // Так как именно модель управляет файлом, то не нужно постоянно обращаться к файлу, так как извне никто не может поменять содержимое. По крайней мере не должен!
-
+        const file = resolve(this.#storageDirectory(), tableName + '.json');
+        const pending = writesByContext.get(this._appContext)?.get(file);
+        if (pending) {
+            // Отдельная запись кэша не наследует таймеры и состояние закрытия предшественника.
+            cache.data = pending.data;
+            cache.isFileRead = true;
+            return pending.data;
+        }
         const fileInfo = getFileInfoSync(file).data;
         if (fileInfo?.isFile()) {
             // Файл менялся уже после старта этого адаптера — его пишет кто-то ещё:
@@ -1157,8 +1202,8 @@ export class FileAdapter extends Base<IFileDbInfo> {
                 }
             }
         } else {
-            this.#setCachedFileData(tableName, 'isFileRead', true);
-            return this.#getRows(this.getCachedFileData(tableName)) as TFileData;
+            cache.isFileRead = true;
+            return this.#getRows(cache) as TFileData;
         }
     }
 
@@ -1174,23 +1219,18 @@ export class FileAdapter extends Base<IFileDbInfo> {
      * Соединений у файловой БД нет; процесс приложения адаптер не завершает.
      */
     public async destroy(): Promise<void> {
-        const result = super.destroy();
-        if (isPromise(result)) {
-            await result.catch((e: Error) => {
-                this._appContext?.logError(`FileAdapter:destroy(): ${e.message}`, { error: e });
-            });
-        }
-        // databaseInfo адаптера не сбрасывается в Base.destroy(); при замене
-        // адаптера используется захваченный старый объект (this.databaseInfo),
-        // поэтому таблицы собираем из обоих хранилищ кэша. Запись
-        // форсируется для всех таблиц, а не только с живыми таймерами: иначе
-        // изменения между окнами дебаунса потерялись бы при завершении процесса.
+        // Сохраняем и таблицы без таймеров. При повторном init кэш уже принадлежит новой регистрации.
         const databaseInfo = this.databaseInfo;
         const tableNames = new Set<string>([
             ...Object.keys(this.#cachedFileData),
             ...(databaseInfo ? Object.keys(databaseInfo) : []),
         ]);
-        await Promise.all([...tableNames].map((tableName) => this.close(tableName)));
+        if (tableNames.size) {
+            await Promise.all([...tableNames].map((tableName) => this.close(tableName)));
+        }
+        if (this.databaseInfo === databaseInfo) {
+            this.#tablePolicies.clear();
+        }
     }
 
     /**
@@ -1205,16 +1245,21 @@ export class FileAdapter extends Base<IFileDbInfo> {
         // Повторный close (или close таблицы, никогда не читавшейся с диска):
         // кэш уже сброшен и данные потеряны — форсить запись здесь означало бы
         // перезапись файла пустым объектом. Просто дожидаемся in-flight записи.
+        const databaseInfo = this.databaseInfo;
         const cached = this.getCachedFileData(tableName);
         const hasData = Object.keys(this.#getRows(cached) ?? {}).length > 0;
         if (cached.isFileRead || hasData) {
             await this.#forceSave(tableName);
         } else {
-            const inFlight = this.#inFlightSaves.get(tableName);
+            const inFlight = writesByContext
+                .get(this._appContext)
+                ?.get(resolve(this.#storageDirectory(), tableName + '.json'))?.done;
             if (inFlight) {
                 await inFlight;
             }
         }
-        this.setCachedFileData(tableName, undefined);
+        if (this.databaseInfo === databaseInfo && !cached.timeOutId) {
+            this.setCachedFileData(tableName, undefined);
+        }
     }
 }

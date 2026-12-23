@@ -494,7 +494,7 @@ export class Nlu {
                 if (!entity || typeof entity !== 'object') {
                     return;
                 }
-                if (entity.type !== undefined && entity.type === type) {
+                if (entity.type !== undefined && entity.type === type && entity.value != null) {
                     data ??= [];
                     data.push(entity.value);
                 }

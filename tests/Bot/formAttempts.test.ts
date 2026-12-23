@@ -28,6 +28,30 @@ describe('Bot.addForm: предел попыток ввода', () => {
         }
     }
 
+    it('валидный ответ сбрасывает попытки при повторе того же поля', async () => {
+        const bot = makeBot();
+        bot.addForm('loop', {
+            maxAttempts: 2,
+            fields: [
+                {
+                    name: 'a',
+                    prompt: 'A?',
+                    validate: (v): boolean => v === 'ok',
+                    next: (): string => 'a',
+                },
+            ],
+            onComplete: jest.fn(),
+        });
+        const ctrl = makeCtx(bot);
+        ctrl.thisIntentName = '__form_loop_0';
+        for (const text of ['bad', 'ok', 'bad']) {
+            await answer(bot, ctrl, text);
+        }
+        expect(ctrl.thisIntentName).toBe('__form_loop_0');
+        await answer(bot, ctrl, 'bad');
+        expect(ctrl.thisIntentName).toBeNull();
+    });
+
     it('maxAttempts: граница N без off-by-one, исчерпание завершает форму', async () => {
         const bot = makeBot();
         let completed = false;

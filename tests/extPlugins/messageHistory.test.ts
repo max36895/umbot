@@ -223,6 +223,42 @@ describe('createMessageHistory: автоматическая запись turn',
         await removeTestDir(tempDir);
     });
 
+    it('bot.close сохраняет обе фоновые записи до отключения БД', async () => {
+        bot.use(new FileAdapter());
+        await bot.connect();
+        const db = bot.getAppContext().database.adapter!;
+        let release!: () => void;
+        const pending = new Promise<boolean>((resolve) => {
+            release = (): void => resolve(true);
+        });
+        const ensure = jest.spyOn(db, 'ensureSchema').mockReturnValueOnce(pending);
+        const history = createMessageHistory({ awaitWrites: false });
+        bot.use(history.plugin);
+        bot.addCommand('hello', ['привет'], (_, ctx) => {
+            ctx.text = 'ответ';
+        });
+        await bot.run(T_ALISA, getContent('привет'));
+        const closing = bot.close();
+        // Запись вопроса ещё ждёт схему, ответ стоит за ней в очереди разговора.
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        release();
+        await closing;
+        expect(ensure).toHaveBeenCalledTimes(1);
+
+        const reader = new Bot()
+            .setLogger({ error: jest.fn(), warn: jest.fn() })
+            .setAppConfig({ json: tempDir })
+            .use(new FileAdapter());
+        try {
+            await reader.connect();
+            const store = new DbMessageHistoryStore(reader.getAppContext());
+            const page = await store.list(SCOPE);
+            expect(page.messages.map((item) => item.text)).toEqual(['привет', 'ответ']);
+        } finally {
+            await reader.close();
+        }
+    });
+
     it('использует ключ истории для чтения в обработчике и для обеих записей', async () => {
         const conversationKey = jest.fn(() => 'workspace');
         const history = createMessageHistory({ conversationKey });
@@ -772,6 +808,38 @@ describe('createMessageHistory: автоматическая запись turn',
         expect(messages.map((item) => item.role)).toEqual(['user']);
     });
 
+    it('close снимает таймер чтения после завершения хода и игнорирует позднюю ошибку store', async () => {
+        let rejectRead!: (error: Error) => void;
+        const logError = jest.fn();
+        bot.setLogger({ error: logError });
+        const list = jest.fn(
+            (): Promise<never> =>
+                new Promise<never>((_, reject) => {
+                    rejectRead = reject;
+                }),
+        );
+        const history = createMessageHistory({
+            store: { append: jest.fn(), trim: jest.fn(), list },
+            storeTimeoutMs: 5000,
+        });
+        bot.use(history.plugin);
+        jest.useFakeTimers();
+        try {
+            const read = history.latest(SCOPE);
+            await Promise.resolve();
+            expect(list).toHaveBeenCalledTimes(1);
+            expect(jest.getTimerCount()).toBe(1);
+            await history.close();
+            expect(jest.getTimerCount()).toBe(0);
+            await expect(read).resolves.toEqual([]);
+            rejectRead(new Error('late'));
+            await Promise.resolve();
+            expect(logError).not.toHaveBeenCalled();
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
     it('зависший store не удерживает turn дольше storeTimeoutMs', async () => {
         const logError = jest.fn();
         bot.setLogger({ error: logError, warn: () => {}, log: () => {} });
@@ -954,6 +1022,76 @@ describe('DbMessageHistoryStore', () => {
         expect(ensure.mock.contexts[0]).toBe(adapter);
     });
 
+    it('не переносит в новую БД ни начатую запись, ни запись из очереди истории', async () => {
+        const store = new DbMessageHistoryStore(bot.getAppContext());
+        const history = createMessageHistory({ store });
+        bot.use(history.plugin);
+        const started = store.append(SCOPE, [message('old', 1)]);
+        const queued = history.append(SCOPE, { text: 'из очереди', role: 'user' });
+        const next = new FileAdapter();
+        const insert = jest.spyOn(next, 'insert');
+        bot.use(next);
+        await Promise.all([
+            expect(started).rejects.toThrow('БД'),
+            expect(queued).rejects.toThrow('БД'),
+        ]);
+        expect(insert).not.toHaveBeenCalled();
+        await history.append(SCOPE, { text: 'новая запись', role: 'user' });
+        expect((await history.latest(SCOPE)).map((item) => item.text)).toEqual(['новая запись']);
+    });
+
+    it('не переносит ответ в другую БД при смене адаптера в обработчике', async () => {
+        const next = new FileAdapter();
+        const insert = jest.spyOn(next, 'insert');
+        bot.use(new AlisaAdapter());
+        bot.setAppConfig({ isLocalStorage: true });
+        const history = createMessageHistory({ record: { incoming: false } });
+        bot.use(history.plugin);
+        bot.addCommand('hello', ['привет'], (_, ctx) => {
+            bot.use(next);
+            ctx.text = 'ответ';
+        });
+        await bot.run(T_ALISA, getContent('привет'));
+        await history.flush();
+        expect(insert).not.toHaveBeenCalled();
+        await bot.run(T_ALISA, getContent('привет', 2));
+        expect(insert).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['update', 'delete', 'clear', 'trim'] as const)(
+        'не продолжает %s после смены БД между чтением и записью',
+        async (operation) => {
+            const first = bot.getAppContext().database.adapter!;
+            const next = new FileAdapter();
+            const update = jest.spyOn(next, 'update');
+            const remove = jest.spyOn(next, 'remove');
+            const store = new DbMessageHistoryStore(bot.getAppContext());
+            jest.spyOn(first, 'select').mockImplementation(async () => {
+                bot.use(next);
+                return { status: true, data: [{ id: 'a', role: 'user', at: '1', text: 'текст' }] };
+            });
+            const operations = {
+                update: (): Promise<boolean> => store.update(SCOPE, 'a', { text: 'изменено' }),
+                delete: (): Promise<boolean> => store.delete(SCOPE, 'a'),
+                clear: (): Promise<void> => store.clear(SCOPE),
+                trim: (): Promise<void> => store.trim(SCOPE, { maxAgeMs: 1, maxMessages: 0 }),
+            };
+            await expect(operations[operation]()).rejects.toThrow('БД');
+            expect(update).not.toHaveBeenCalled();
+            expect(remove).not.toHaveBeenCalled();
+        },
+    );
+
+    it('готовит схему истории заново при повторной регистрации того же адаптера', async () => {
+        const adapter = bot.getAppContext().database.adapter!;
+        const store = new DbMessageHistoryStore(bot.getAppContext());
+        const ensure = jest.spyOn(adapter, 'ensureSchema');
+        await store.list(SCOPE);
+        bot.clearUse().use(adapter);
+        await store.list(SCOPE);
+        expect(ensure).toHaveBeenCalledTimes(2);
+    });
+
     it('отклоняет запрос истории без подключённой БД', async () => {
         const store = new DbMessageHistoryStore(new AppContext());
         await expect(store.list(SCOPE)).rejects.toBeInstanceOf(BotUnsupportedError);
@@ -980,7 +1118,8 @@ describe('DbMessageHistoryStore', () => {
         await store.append(first, [message('first', 1, 'Первый')]);
         await store.append(second, [message('second', 2, 'Второй')]);
 
-        expect(await store.update(first, 'first', {})).toBe(false);
+        expect(await store.update(first, 'first', {})).toBe(true);
+        expect(await store.update(first, 'missing', {})).toBe(false);
         expect(await store.update(first, 'first', { text: 'Обновлённый' })).toBe(true);
         expect((await store.list(first)).messages.map((item) => item.text)).toEqual([
             'Обновлённый',

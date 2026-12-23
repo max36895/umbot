@@ -188,7 +188,7 @@ describe('FileAdapter: защита от зарезервированных кл
             false,
         );
         expect(resAll.status).toBe(true);
-        expect(resAll.data).toEqual({});
+        expect(resAll.data).toEqual([]);
         expect(resAll.error).toBeUndefined();
     });
 

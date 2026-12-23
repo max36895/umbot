@@ -9,7 +9,27 @@ import type {
 } from '../interfaces/IBot';
 import type { IStepParam } from './CommandReg';
 import { validators } from '../../components/validate/validators';
-import { Text } from '../../utils';
+import { Text } from '../../utils/standard/Text';
+
+type PreparedOptions = readonly { text: string; lower: string }[];
+
+function optionIndexOf(
+    options: readonly string[],
+    prepared: PreparedOptions | undefined,
+    command: string,
+    original: string,
+): number {
+    for (let i = 0; i < options.length; i++) {
+        const value = options[i]!;
+        const cached = prepared?.[i];
+        // Пользователь может изменить список после регистрации формы.
+        const lower = cached?.text === value ? cached.lower : value.toLowerCase();
+        if (lower === command || lower === original) {
+            return i;
+        }
+    }
+    return -1;
+}
 
 /**
  * Зарегистрированная форма с подготовленными настройками (для шагов addForm).
@@ -126,8 +146,9 @@ export class FormWizard {
                     `поле "${field.name}" формы "${formName}"`,
                 );
             }
+            const options = field.options?.map((text) => ({ text, lower: text.toLowerCase() }));
             this.#hooks.addStep(`__form_${formName}_${index}`, (ctx: BotController) =>
-                this.#runFormStep(ctx, runtime, index),
+                this.#runFormStep(ctx, runtime, index, options),
             );
         });
         if (usedNext) {
@@ -347,16 +368,19 @@ export class FormWizard {
      * @param ctx Контроллер
      * @param runtime Форма
      * @param index Номер поля
+     * @param options Варианты, подготовленные при регистрации поля
      * @returns `false` — запрос уходит обычному конвейеру (выход по `escape`)
      */
     #runFormStep(
         ctx: BotController,
         runtime: IFormRuntime,
         index: number,
+        options: PreparedOptions | undefined,
     ): void | false | Promise<void | false> {
         const field = runtime.form.fields[index] as IAddFormField;
         const dataRec = ctx.userData as unknown as Record<string, unknown>;
-        const userText = (ctx.userCommand ?? '').trim().toLowerCase();
+        const command = ctx.userCommand ?? '';
+        const userText = command.trim().toLowerCase();
         if (runtime.cancelCommands.includes(userText)) {
             this.#finishForm(ctx, runtime.name);
             ctx.text = runtime.cancelText;
@@ -367,17 +391,24 @@ export class FormWizard {
                 return this.#goBack(ctx, runtime);
             }
         }
-        // Исходная реплика нужна для вариантов со знаками препинания: Алиса убирает их из command.
-        const originalText = (ctx.originalUserCommand ?? '').trim().toLowerCase();
-        const isAnswer = (variant: string): boolean => {
-            const lower = variant.toLowerCase();
-            return lower === userText || lower === originalText;
-        };
-        const isSkip = field.optional === true && isAnswer(runtime.skipText);
-        const optionIndex = field.options ? field.options.findIndex(isAnswer) : -1;
+        let optionIndex = -1;
+        if (field.optional || field.options) {
+            // Алиса может убрать пунктуацию из команды, оставив её в исходной реплике.
+            const raw = ctx.originalUserCommand ?? '';
+            const original =
+                raw === command || raw === userText ? userText : raw.trim().toLowerCase();
+            if (
+                field.optional &&
+                (runtime.skipText === userText || runtime.skipText === original)
+            ) {
+                return this.#nextFormField(ctx, runtime, index, null);
+            }
+            if (field.options) {
+                optionIndex = optionIndexOf(field.options, options, userText, original);
+            }
+        }
         if (
             runtime.form.escape &&
-            !isSkip &&
             optionIndex === -1 &&
             (ctx.eventType === 'callback' ||
                 this.#appContext.command.getExactMatchCommand(userText) !== undefined)
@@ -385,9 +416,6 @@ export class FormWizard {
             // Чужая кнопка или команда: выходим из формы, запрос обработают команды.
             this.#finishForm(ctx, runtime.name);
             return false;
-        }
-        if (isSkip) {
-            return this.#nextFormField(ctx, runtime, index, null);
         }
         return this.#readFormAnswer(ctx, runtime, field, optionIndex).then((result) => {
             if ('error' in result) {
@@ -561,11 +589,10 @@ export class FormWizard {
                 meta.history = [0];
             }
             meta.history.push(nextIndex);
-            // Новое поле — новая жизнь попыток: лимит считает подряд идущие
-            // неверные ответы на текущее поле, а не по всей форме.
-            meta[ATTEMPTS_KEY] = 0;
-            dataRec[`__formmeta_${name}`] = meta;
         }
+        // Верный ответ прерывает серию ошибок даже при возврате на то же поле.
+        meta[ATTEMPTS_KEY] = 0;
+        dataRec[`__formmeta_${name}`] = meta;
         ctx.thisIntentName = `__form_${name}_${nextIndex}`;
         this.#askFormField(ctx, form, nextField, context, null);
     }

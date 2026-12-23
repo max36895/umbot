@@ -88,7 +88,6 @@ describe('Bot: await destroy плагинов в close()', () => {
                         dbClosed = true;
                     },
                 } as never;
-                // Соединение установлено — только тогда AppContext.close() закрывает БД.
                 appContext.database.isSendConnect = true;
             },
             destroy: (): void => {},

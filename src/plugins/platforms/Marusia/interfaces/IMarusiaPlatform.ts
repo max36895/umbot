@@ -391,7 +391,7 @@ export interface IMarusiaItemsList {
 
 /**
  * Интерфейс для галереи изображений
- * От 1 до 7 изображений
+ * От 1 до 5 изображений
  *
  * @deprecated Маруся не формирует `ImageGallery`: галерея отправляется как `ItemsList`.
  */
@@ -403,7 +403,7 @@ export interface IMarusiaImageGallery {
 
     /**
      * Изображения
-     * От 1 до 7 элементов
+     * От 1 до 5 элементов
      */
     items?: IMarusiaImage[];
 }

@@ -1,11 +1,22 @@
 import { MyController } from './MyController';
-import { AppContext, WELCOME_INTENT_SLOTS } from '../../src';
+import { AppContext, EMetric, WELCOME_INTENT_SLOTS } from '../../src';
 
 const appContext = new AppContext();
 appContext.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
 
 describe('Controller', () => {
     const uController = new MyController(appContext);
+
+    it('метрика поиска содержит имя интента без слотов', () => {
+        const context = new AppContext();
+        const metric = jest.fn();
+        context.setLogger({ metric });
+        expect(new MyController(context).testIntent('помощь')).toBe('help');
+        expect(metric).toHaveBeenCalledWith(EMetric.GET_INTENT, expect.any(Number), {
+            intent: 'help',
+            status: true,
+        });
+    });
 
     it('MyController default intents', () => {
         expect(uController.testIntents()).toEqual(appContext.platformParams.intents);

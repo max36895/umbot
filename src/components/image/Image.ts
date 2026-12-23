@@ -155,9 +155,8 @@ export interface IImageType<TImageParams extends IImageParams = IImageParams> {
  * @param {string} [desc=''] - Описание изображения
  * @param {TButton | null} [button=null] - Кнопки для изображения
  * @param {boolean} [isToken=false] - Флаг, говорящий о том, что явно передается токен
- * @returns {IImageType | null} объект с заполненными полями; null — только когда image и title пусты.
- *   Некорректный image не отбраковывается: если это не URL и не файл, он остаётся в imageToken,
- *   и платформа получит путь как токен.
+ * @returns {IImageType | null} Описание изображения или null, если image и title пусты
+ *   либо распознан недоступный путь или некорректный URL. Для явного токена используйте isToken.
  *
  * @example
  * ```ts
@@ -191,6 +190,13 @@ export function getImage(
     if (!isToken && image && (Text.isUrl(image) || isFileSync(image))) {
         res.imageDir = image;
         res.imageToken = null;
+    } else if (
+        !isToken &&
+        image &&
+        /^(?:[./\\]|[a-z]:[\\/]|[a-z]+:\/\/)|\.(?:png|jpe?g|gif|webp|bmp|svg|avif)$/iu.test(image)
+    ) {
+        appContext?.logWarn('Изображение пропущено: файл не найден или URL некорректен.');
+        return null;
     }
     if (image || title) {
         res.title = title || '';

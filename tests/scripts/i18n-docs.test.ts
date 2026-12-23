@@ -187,6 +187,7 @@ describe('i18n-docs: export → import → build', () => {
         root = createTestDir('i18n');
         mkdirSync(join(root, 'docs'));
         mkdirSync(join(root, 'i18n', 'en'), { recursive: true });
+        writeFileSync(join(root, 'package.json'), JSON.stringify({ version: '3.2.0' }));
         writeFileSync(
             join(root, 'i18n', 'en', 'config.json'),
             JSON.stringify({
@@ -262,5 +263,44 @@ describe('i18n-docs: export → import → build', () => {
         );
 
         expect(run('prune')).toContain('Удалено устаревших переводов: 1');
+    });
+
+    it('берёт версию сайта из package.json и адрес en-страниц по языку', () => {
+        writeFileSync(join(root, 'package.json'), JSON.stringify({ version: '4.5.0' }));
+        writeFileSync(
+            join(root, 'i18n', 'en', 'config.json'),
+            JSON.stringify({
+                pages: ['docs/page.md', 'docs/other.md'],
+                notice: '> Machine-translated: [original]({url})',
+            }),
+        );
+        const otherLink = 'https://www.maxim-m.ru/docs/umbot/v-4.5/guides/docs/other';
+        writeFileSync(
+            join(root, 'docs', 'page.md'),
+            `# Заголовок\n\nСм. [другую](${otherLink}).\n`,
+        );
+        writeFileSync(join(root, 'docs', 'other.md'), '# Другая\n\nТекст.\n');
+
+        run('export');
+        const pending = JSON.parse(
+            readFileSync(join(root, 'i18n/en/pending.json'), 'utf8'),
+        ) as Record<string, { ru: string }>;
+        const hashOf = (ru: string): string =>
+            Object.keys(pending).find((hash) => pending[hash]!.ru === ru) as string;
+
+        run(
+            'import',
+            writeTranslation({
+                [hashOf('# Заголовок')]: '# Title',
+                [hashOf(`См. [другую](${otherLink}).`)]: `See [the other](${otherLink}).`,
+                [hashOf('# Другая')]: '# Other',
+                [hashOf('Текст.')]: 'Text.',
+            }),
+        );
+        run('build');
+
+        const built = readFileSync(join(root, 'i18n/en/build/docs/page.md'), 'utf8');
+        expect(built).toContain('https://www.maxim-m.ru/docs/umbot/v-4.5/guides/docs/page');
+        expect(built).toContain('](https://www.maxim-m.ru/docs/umbot/en/v-4.5/guides/docs/other)');
     });
 });

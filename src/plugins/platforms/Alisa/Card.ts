@@ -31,13 +31,15 @@ import {
  * @param appContext Контекст приложения — передаётся дальше в buttonProcessing,
  * чтобы предупреждения о невалидной кнопке не терялись (без него кнопка
  * отбрасывалась молча)
- * @returns Первая кнопка в карточечном формате IAlisaButtonCard
+ * @returns Первая кнопка карточки либо `null`, если список пуст или кнопка не прошла проверку.
+ * @example `const title = AlisaCard.alisaCardButton(buttons)?.text;`
  */
 export function alisaCardButton(
     buttons: IButtonType[],
     appContext?: AppContext<unknown, string>,
-): IAlisaButtonCard {
-    return buttonProcessing(buttons, true, appContext) as IAlisaButtonCard;
+): IAlisaButtonCard | null {
+    const button = buttonProcessing(buttons, true, appContext);
+    return Array.isArray(button) ? null : button;
 }
 
 /**
@@ -89,10 +91,13 @@ export async function getImageInDB(
 async function _getItem(cardInfo: ICardInfo, controller: BotController): Promise<IAlisaImage[]> {
     const items: IAlisaImage[] = [];
     const maxCount = cardInfo.usedGallery ? ALISA_MAX_GALLERY_IMAGES : ALISA_MAX_IMAGES;
+    if (cardInfo.images.length > maxCount) {
+        controller.appContext.logWarn(`Алиса: показаны первые ${maxCount} изображений карточки.`);
+    }
     const images = cardInfo.images.slice(0, maxCount);
     // Замыкание передаёт appContext в обработку кнопок: иначе warn о невалидной
     // кнопке (payload/URL сверх лимита) терялся, и кнопка исчезала молча.
-    const cardButton = (buttons: IButtonType[]): IAlisaButtonCard =>
+    const cardButton = (buttons: IButtonType[]): IAlisaButtonCard | null =>
         alisaCardButton(buttons, controller.appContext);
     for (const image of images) {
         const title = Text.resize(image.title || cardInfo.title || '', 128);
@@ -157,7 +162,7 @@ async function getBigImage(
     }
     // Замыкание передаёт appContext в обработку кнопок — warn о невалидной
     // кнопке не должен теряться (см. _getItem).
-    const cardButton = (buttons: IButtonType[]): IAlisaButtonCard =>
+    const cardButton = (buttons: IButtonType[]): IAlisaButtonCard | null =>
         alisaCardButton(buttons, controller.appContext);
     let button: IAlisaButtonCard | null = image.button?.getButtons(cardButton) || null;
     if (!button?.text) {

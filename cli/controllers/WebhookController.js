@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const path = require('node:path');
+const { parseEnvValue } = require('../../dist/utils/envValue.js');
 const { utils } = require(path.join(__dirname, '..', 'utils.js'));
 
 /** Таймаут запроса к API платформы при регистрации вебхука, мс. */
@@ -89,18 +90,9 @@ function parseEnv(content) {
         if (!trimmed || trimmed.startsWith('#') || eq === -1) {
             continue;
         }
-        let value = trimmed.slice(eq + 1).trim();
-        const comment = /(?:^|\s)#/.exec(value);
-        if (comment) {
-            const before = value.slice(0, comment.index);
-            const singleQuotes = (before.match(/'/g) || []).length;
-            const doubleQuotes = (before.match(/"/g) || []).length;
-            if (singleQuotes % 2 === 0 && doubleQuotes % 2 === 0) {
-                value = before.trim();
-            }
-        }
-        if (value) {
-            result[trimmed.slice(0, eq).trim()] = value.replace(/^["']|["']$/g, '');
+        const value = parseEnvValue(trimmed.slice(eq + 1));
+        if (value !== undefined && eq > 0) {
+            result[trimmed.slice(0, eq).trim()] = value;
         }
     }
     return result;

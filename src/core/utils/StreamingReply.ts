@@ -122,7 +122,7 @@ export interface IStreamingReplyOptions {
     updateIntervalMs?: number;
     /**
      * Показывать «печатает», пока первое сообщение не отправлено: работает, если
-     * у адаптера платформы есть capability `sendTyping` (Telegram, VK).
+     * у адаптера платформы есть capability `sendTyping` (Telegram, VK, MAX).
      * @defaultValue true
      */
     typing?: boolean;

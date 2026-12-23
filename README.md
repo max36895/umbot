@@ -56,10 +56,12 @@ The token controls your bot; treat it like a password. See the [official Telegra
 **Generate a TypeScript project.** With Node.js 24 or later (required by the generated project), open a terminal in the parent folder where you want to create the project.
 
 ```bash
-npx umbot create echo
+npx umbot create echo --minimal
 cd echo
 npm install
 ```
+
+The `--minimal` flag keeps the bot logic in a single `src/index.ts` without generating controller files.
 
 If `create --force` cannot write `.env`, the CLI restores the project files it replaced and removes the files it created.
 
@@ -95,7 +97,7 @@ bot.startPolling().catch(() => {
 ```
 
 `setAppConfig` reads `TELEGRAM_TOKEN` from `.env` into the bot configuration. The adapter uses that configuration. This example uses command callbacks;
-the generated controller files can stay in place. For larger bots, you can use controller classes instead.
+for larger bots, you can use controller classes instead.
 
 **Build and run** from the `echo` project root:
 
@@ -218,9 +220,10 @@ See the [CLI reference](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/cli/RE
 
 [Umbot Flow](https://flow.maxim-m.ru) lets you design a conversation on a canvas and export a JSON file.
 Open **Validate & Export**, download the file, and copy the CLI command shown in the dialog. Run it in the
-folder containing the downloaded file. For an export named `flow.json`, the command is:
+folder containing the downloaded file. For an export named `flow.json`, validate the scenario first, then generate the project:
 
 ```bash
+npx umbot validate flow.json
 npx umbot create from-flow flow.json --output ./my-bot
 ```
 

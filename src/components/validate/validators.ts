@@ -148,7 +148,7 @@ export const validators: IValidators = {
             if (o.min && n < o.min) {
                 return `Минимум ${o.min} символов`;
             }
-            if (o.max && n > o.max) {
+            if (o.max !== undefined && n > o.max) {
                 return `Максимум ${o.max} символов`;
             }
             return true;

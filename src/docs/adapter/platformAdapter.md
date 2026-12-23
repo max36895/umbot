@@ -1469,6 +1469,12 @@ main().catch((error) => {
 
 ## Готовые адаптеры
 
+При формировании карточки `AlisaCard.alisaCardButton(buttons)` возвращает первую кнопку или `null`. Аналогично работают `AlisaButton.buttonProcessing(buttons, true)` и `MarusiaButton.buttonProcessing(buttons, true)`. При отсутствии кнопки пропустите поле `button` в ответе.
+
+У `TelegramCard.getImageInDB` и `TelegramSound.getSoundInDB` последний параметр `sendCached` по умолчанию равен `true`. Для предзагрузки передайте `false`, чтобы вернуть известный `file_id` без повторной отправки.
+
+Для повторного использования загруженного аудио MAX вызовите `await MaxSound.getSoundInDB(controller, path)` из `umbot/plugins`. Метод возвращает токен вложения из кэша либо загружает файл и возвращает токен. При неудачной загрузке результат равен `null`.
+
 В таблице перечислены встроенные адаптеры и их ключевые особенности. На их примере можно сверить поведение
 своего адаптера.
 

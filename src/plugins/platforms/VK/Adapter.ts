@@ -340,16 +340,20 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
 
     /**
      * Извлекает идентификатор отправленного сообщения из ответа `messages.send`.
-     * VK возвращает `response` числом (id сообщения) либо массивом объектов
-     * `{peer_id, message_id}` — берём первый элемент.
+     * Для рассылки берёт ID первого получателя из `user_ids`. Принимает также
+     * исходный ответ VK в поле `response` или без обёртки.
      * @param result Ответ API VK из запроса отправки
      * @returns Идентификатор сообщения или `null`, если ответ его не содержит
      */
     getSentMessageId(result: unknown): string | number | null {
-        const response =
-            typeof result === 'object' && result !== null && 'response' in result
-                ? result.response
-                : result;
+        let response = result;
+        if (typeof result === 'object' && result !== null) {
+            if ('response' in result) {
+                response = result.response;
+            } else if ('user_ids' in result && Array.isArray(result.user_ids)) {
+                response = result.user_ids;
+            }
+        }
         if (Array.isArray(response)) {
             const first = response[0] as { message_id?: unknown } | undefined;
             return typeof first?.message_id === 'number' ? first.message_id : null;
@@ -767,7 +771,7 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
         // текста, чтобы битый апдейт не превращался в TypeError и 5xx.
         const rawText = typeof message.text === 'string' ? message.text : '';
         controller.userCommand = rawText.toLowerCase().trim();
-        controller.originalUserCommand = rawText.trim();
+        controller.originalUserCommand = rawText;
         controller.messageId = message.id;
         controller.payload = tryParse(message.payload || null);
         // Кнопка клавиатуры VK приходит обычным сообщением с payload. «Именная» кнопка

@@ -68,9 +68,14 @@ export async function withHttpCapture<T>(
 }
 
 /** Ответ простого captureOutgoing без пользовательского HTTP-сценария. */
-export function successfulTestResponse(): Promise<Response> {
+export function successfulTestResponse(input: Parameters<THttpClient>[0]): Promise<Response> {
+    const url = input instanceof Request ? input.url : String(input);
+    // VK подтверждает отправку числовым ID, а редактирование и обработку события — единицей.
+    const response = /\/method\/messages\.(?:send|edit|sendMessageEventAnswer)(?:[?#]|$)/u.test(url)
+        ? 1
+        : {};
     return Promise.resolve(
-        new Response(JSON.stringify({ ok: true, result: {}, response: {}, status: 0 }), {
+        new Response(JSON.stringify({ ok: true, result: {}, response, status: 0 }), {
             status: 200,
             headers: { 'content-type': 'application/json' },
         }),

@@ -68,6 +68,18 @@ describe('MongoAdapter: санитизация NoSQL-инъекций', () => {
             data: {},
         }) as unknown as IQuery;
 
+    it('не передаёт драйверу пустые условия записи и строки без ключа', async () => {
+        for (const query of [null, {}, { userId: undefined }]) {
+            const request = { ...queryOf({}), query, data: { name: 'new' } };
+            expect(await adapter._update(request)).toBe(false);
+            expect(await adapter._remove(request)).toBe(false);
+            expect(await adapter._insert({ ...request, data: query })).toBe(false);
+        }
+        expect((await adapter._select(queryOf({}), { 'user.$ne': 'x' }, true)).status).toBe(false);
+        expect(collectionCalls).toEqual([]);
+        expect(await adapter._insert({ ...queryOf({}), data: { userId: 0 } })).toBe(true);
+    });
+
     describe('запрещено (NoSQL-инъекция)', () => {
         it('_select отвергает $where в where до обращения к коллекции', async () => {
             const res = await adapter._select(

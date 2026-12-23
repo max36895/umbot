@@ -8,6 +8,7 @@ import { IButtonType, IEffect, ISound } from '../../../components';
 import * as SoundConstants from '../../../components/sound/constants';
 import { IAlisaRequest } from '../Alisa/interfaces/IAlisaPlatform';
 import { FileAdapter, fileMediaQueries } from '../../db/File/Adapter';
+import { MAX_USER_COMMAND_LENGTH } from '../../../core/Bot';
 
 export { encodePathSegment } from './path';
 export { resolveUploadFile } from './uploadFile';
@@ -479,7 +480,17 @@ export function defaultSoundProcessing(
                 sound.key !== undefined
             ) {
                 const sText: string = Text.getText(sound.sounds);
-                if (sText) {
+                if (
+                    sText &&
+                    !sText.startsWith('<') &&
+                    (looksLikeSoundFilePath(sText) || Text.isUrl(sText))
+                ) {
+                    res = res
+                        .split(sound.key)
+                        .join(' ')
+                        .replace(HORIZONTAL_SPACES_REGEXP, ' ')
+                        .trim();
+                } else if (sText) {
                     res = replaceSound(sound.key, sText, res);
                 }
             }
@@ -634,9 +645,9 @@ export function isNonEmptyStateObject(value: unknown): value is Record<string, u
 export function initUserCommand(request: IAlisaRequest, controller: BotController): void {
     // Поля request приходят от отправителя без подписи (Алиса, Маруся, SmartApp):
     // нестроковое значение не повод падать с TypeError на пути запроса.
-    const command = typeof request.command === 'string' ? request.command.trim() : '';
+    const command = typeof request.command === 'string' ? request.command.toLowerCase().trim() : '';
     const originalUtterance =
-        typeof request.original_utterance === 'string' ? request.original_utterance.trim() : '';
+        typeof request.original_utterance === 'string' ? request.original_utterance : '';
     if (request.type === 'SimpleUtterance') {
         controller.userCommand = command;
         controller.originalUserCommand = originalUtterance;
@@ -663,7 +674,14 @@ export function initUserCommand(request: IAlisaRequest, controller: BotControlle
         controller.payload = request.payload;
     }
     if (!controller.userCommand) {
-        controller.userCommand = controller.originalUserCommand;
+        // Потолок матчинга применяем до trim/toLowerCase: текст длиннее 7000
+        // матчинг всё равно не увидит (truncateUserCommand в Bot.run), а копии
+        // полного текста (trim + lower) платятся на каждый fallback-запрос.
+        const fallbackText = controller.originalUserCommand ?? '';
+        controller.userCommand =
+            fallbackText.length > MAX_USER_COMMAND_LENGTH
+                ? fallbackText.slice(0, MAX_USER_COMMAND_LENGTH).toLowerCase().trim()
+                : fallbackText.toLowerCase().trim();
     }
 }
 
@@ -925,6 +943,11 @@ export function setThisUserToNlu(
     }
 }
 
+function actionCommand(payload: Record<string, unknown>): string {
+    const command = payload.command ?? payload.action;
+    return typeof command === 'string' ? command.toLowerCase().trim() : '';
+}
+
 /**
  * Нормализует payload callback-кнопки в «имя действия» для матчинга команд.
  *
@@ -933,7 +956,7 @@ export function setThisUserToNlu(
  * с этим payload. Хелпер извлекает имя действия:
  * - `'buy'` → `'buy'`;
  * - `'{"command":"buy"}'` / `{ command: 'buy' }` → `'buy'`;
- * - прочий JSON/текст — возвращается как есть (матчинг по слоту).
+ * - прочий JSON/текст — приводится к нижнему регистру для сопоставления со слотом.
  *
  * Так кнопка с payload вызывает `bot.addAction('buy', ...)` / команду `buy`
  * без ручного разбора — как `bot.action()` в популярных фреймворках.
@@ -954,7 +977,7 @@ export function normalizeActionPayload(payload: unknown): string {
         return '';
     }
     if (typeof payload === 'string') {
-        const trimmed = payload.trim().toLowerCase();
+        const trimmed = payload.toLowerCase().trim();
         if (!trimmed) {
             return '';
         }
@@ -962,10 +985,7 @@ export function normalizeActionPayload(payload: unknown): string {
         if (trimmed[0] === '{' && trimmed[trimmed.length - 1] === '}') {
             try {
                 const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-                const command = parsed.command ?? parsed.action;
-                if (typeof command === 'string' && command.trim()) {
-                    return command.trim().toLowerCase();
-                }
+                return actionCommand(parsed) || trimmed;
             } catch {
                 // Битый JSON — используем строку как есть.
             }
@@ -973,10 +993,9 @@ export function normalizeActionPayload(payload: unknown): string {
         return trimmed;
     }
     if (typeof payload === 'object') {
-        const source = payload as Record<string, unknown>;
-        const command = source.command ?? source.action;
-        if (typeof command === 'string' && command.trim()) {
-            return command.trim().toLowerCase();
+        const command = actionCommand(payload as Record<string, unknown>);
+        if (command) {
+            return command;
         }
         try {
             return JSON.stringify(payload).toLowerCase();

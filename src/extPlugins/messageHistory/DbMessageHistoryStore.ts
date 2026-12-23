@@ -32,6 +32,8 @@ import type {
     THistoryRole,
 } from './types';
 
+type Registration = AppContext['database'];
+
 /**
  * Настройки DB store.
  * @group Дополнительные плагины
@@ -145,7 +147,7 @@ function rowToMessage(row: unknown): IHistoryMessage | null {
 
 /**
  * Нормализует ответ модели к массиву строк.
- * @param result Результат `Model.where`
+ * @param result Результат выборки адаптера
  * @returns Строки записей
  */
 function resultRows(result: IModelRes): unknown[] {
@@ -160,7 +162,8 @@ function resultRows(result: IModelRes): unknown[] {
 }
 
 /**
- * История сообщений поверх DB-адаптера.
+ * История сообщений поверх DB-адаптера. Если во время операции БД заменили,
+ * хранилище отклоняет продолжение операции в другой базе.
  *
  * @example
  * ```ts
@@ -173,7 +176,8 @@ function resultRows(result: IModelRes): unknown[] {
 export class DbMessageHistoryStore implements IMessageHistoryStore {
     readonly #appContext: AppContext;
     readonly #ensureSchema: boolean;
-    #ensured: { adapter: IDatabaseAdapter; promise: Promise<boolean> } | null = null;
+    readonly #registrations = new WeakMap<IHistoryScope, Registration>();
+    #ensured: { db: Registration; promise: Promise<boolean> } | null = null;
     #schemaWarned = false;
 
     /**
@@ -185,13 +189,21 @@ export class DbMessageHistoryStore implements IMessageHistoryStore {
         this.#ensureSchema = options.ensureSchema !== false;
     }
 
-    /**
-     * Возвращает подключённый адаптер.
-     * @returns DB-адаптер
-     * @throws BotUnsupportedError Без DB-адаптера
-     */
-    #adapter(): IDatabaseAdapter {
-        const adapter = this.#appContext.database.adapter;
+    /** @internal Фиксирует БД до постановки операции в очередь разговора. */
+    bindScope(scope: IHistoryScope): void {
+        this.#registrations.set(scope, this.#appContext.database);
+    }
+
+    #assertCurrent(db: Registration): void {
+        if (db !== this.#appContext.database) {
+            throw new BotUnsupportedError('БД сменилась во время операции с историей сообщений.');
+        }
+    }
+
+    /** Проверяем регистрацию перед каждой операцией драйвера, в том числе после await. */
+    #adapter(db: Registration): IDatabaseAdapter {
+        this.#assertCurrent(db);
+        const adapter = db.adapter;
         if (!adapter) {
             throw new BotUnsupportedError(
                 'DbMessageHistoryStore требует подключённый DB-адаптер (FileAdapter/MongoAdapter или свой).',
@@ -201,19 +213,22 @@ export class DbMessageHistoryStore implements IMessageHistoryStore {
     }
 
     /**
-     * Готовит таблицу истории один раз на адаптер.
+     * Готовит таблицу истории один раз на регистрацию адаптера.
      *
      * Параллельные вызовы ждут один и тот же промис; его отказ уже превращён в
      * `false`, поэтому ожидающие не получают unhandled rejection.
+     * @param scope Область истории
+     * @returns Регистрация БД, в которой началась операция
      */
-    async #ensure(): Promise<void> {
-        const adapter = this.#adapter();
+    async #ensure(scope: IHistoryScope): Promise<Registration> {
+        const db = this.#registrations.get(scope) ?? this.#appContext.database;
+        const adapter = this.#adapter(db);
         if (!this.#ensureSchema || !adapter.ensureSchema) {
-            return;
+            return db;
         }
-        if (this.#ensured?.adapter === adapter) {
+        if (this.#ensured?.db === db) {
             await this.#ensured.promise;
-            return;
+            return db;
         }
         const ensure = adapter.ensureSchema;
         const promise = (async (): Promise<boolean> => {
@@ -228,7 +243,7 @@ export class DbMessageHistoryStore implements IMessageHistoryStore {
                 return false;
             }
         })();
-        this.#ensured = { adapter, promise };
+        this.#ensured = { db, promise };
         const ok = await promise;
         if (!ok && !this.#schemaWarned) {
             this.#schemaWarned = true;
@@ -237,6 +252,7 @@ export class DbMessageHistoryStore implements IMessageHistoryStore {
                     'проверьте права БД или создайте таблицу миграцией (опция ensureSchema: false).',
             );
         }
+        return db;
     }
 
     /**
@@ -281,11 +297,11 @@ export class DbMessageHistoryStore implements IMessageHistoryStore {
         if (messages.length === 0) {
             return;
         }
-        await this.#ensure();
+        const db = await this.#ensure(scope);
         for (const message of messages) {
             const model = new MessageHistoryModel(this.#appContext);
-            model.state = this.#toState(scope, message);
-            if (!(await model.add())) {
+            model.queryData.data = this.#toState(scope, message);
+            if (!(await this.#adapter(db).insert(model.queryData))) {
                 throw new Error(
                     `DbMessageHistoryStore: не удалось сохранить сообщение ${message.id}`,
                 );
@@ -295,31 +311,23 @@ export class DbMessageHistoryStore implements IMessageHistoryStore {
 
     /** @inheritdoc */
     async list(scope: IHistoryScope, options?: IHistoryListOptions): Promise<IHistoryPage> {
-        await this.#ensure();
-        const model = new MessageHistoryModel(this.#appContext);
-        const result = await model.where({
-            platform: scope.platform,
-            conversationId: this.#conversationId(scope),
-        });
-        const messages = resultRows(result)
-            .map(rowToMessage)
-            .filter((message): message is IHistoryMessage => message !== null);
-        return paginateHistory(sortHistoryMessages(messages), options);
+        const db = await this.#ensure(scope);
+        const result = await this.#select(db, scope);
+        return paginateHistory(this.#messages(result), options);
     }
 
-    /** @inheritdoc */
-    async trim(scope: IHistoryScope, policy: IHistoryTrimPolicy): Promise<void> {
-        await this.#ensure();
-        const model = new MessageHistoryModel(this.#appContext);
-        const result = await model.where({
-            platform: scope.platform,
-            conversationId: this.#conversationId(scope),
-        });
-        const messages = sortHistoryMessages(
+    #messages(result: IModelRes): IHistoryMessage[] {
+        return sortHistoryMessages(
             resultRows(result)
                 .map(rowToMessage)
                 .filter((message): message is IHistoryMessage => message !== null),
         );
+    }
+
+    /** @inheritdoc */
+    async trim(scope: IHistoryScope, policy: IHistoryTrimPolicy): Promise<void> {
+        const db = await this.#ensure(scope);
+        const messages = this.#messages(await this.#select(db, scope));
         const cutoff =
             policy.maxAgeMs > 0 ? Date.now() - policy.maxAgeMs : Number.NEGATIVE_INFINITY;
         const alive = messages.filter((message) => message.at >= cutoff);
@@ -328,12 +336,13 @@ export class DbMessageHistoryStore implements IMessageHistoryStore {
             .filter((message) => message.at < cutoff)
             .concat(alive.slice(0, excess));
         for (const message of remove) {
-            await this.#removeRow(scope, message.id);
+            await this.#removeRow(db, scope, message.id);
         }
     }
 
     /** @inheritdoc */
     async update(scope: IHistoryScope, id: string, patch: IHistoryPatch): Promise<boolean> {
+        const db = await this.#ensure(scope);
         const data: IQueryData = {};
         if (patch.text !== undefined) {
             data.text = patch.text;
@@ -341,12 +350,9 @@ export class DbMessageHistoryStore implements IMessageHistoryStore {
         if (patch.meta !== undefined) {
             data.payload = writeMeta(patch.meta);
         }
-        if (Object.keys(data).length === 0) {
-            return false;
-        }
-        await this.#ensure();
-        if (!(await this.#rowExists(scope, id))) {
-            return false;
+        const existing = await this.#select(db, scope, id);
+        if (!existing.status || Object.keys(data).length === 0) {
+            return existing.status;
         }
         const model = new MessageHistoryModel(this.#appContext);
         model.queryData.query = {
@@ -355,47 +361,50 @@ export class DbMessageHistoryStore implements IMessageHistoryStore {
             conversationId: this.#conversationId(scope),
         };
         model.queryData.data = data;
-        return this.#adapter().update(model.queryData);
+        return this.#adapter(db).update(model.queryData);
     }
 
     /** @inheritdoc */
     async delete(scope: IHistoryScope, id: string): Promise<boolean> {
-        await this.#ensure();
-        if (!(await this.#rowExists(scope, id))) {
+        const db = await this.#ensure(scope);
+        const existing = await this.#select(db, scope, id);
+        if (!existing.status) {
             return false;
         }
-        return this.#removeRow(scope, id);
+        return this.#removeRow(db, scope, id);
     }
 
     /**
-     * Проверяет, что запись существует в области истории.
-     * Нужна, потому что адаптеры БД возвращают `update/remove === true` и при
-     * отсутствии совпавшей строки; контракт store требует `false`.
+     * Читает разговор или одну запись. Перед update/remove проверяем существование,
+     * поскольку адаптер может вернуть true даже при отсутствии совпавшей строки.
+     * @param db Регистрация БД в начале операции
      * @param scope Область истории
-     * @param id Идентификатор записи
-     * @returns true, если строка найдена
+     * @param id Идентификатор записи для точечного поиска
+     * @returns Результат чтения из исходной БД
      */
-    async #rowExists(scope: IHistoryScope, id: string): Promise<boolean> {
+    async #select(db: Registration, scope: IHistoryScope, id?: string): Promise<IModelRes> {
         const model = new MessageHistoryModel(this.#appContext);
-        const res = await model.where(
-            {
-                id,
-                platform: scope.platform,
-                conversationId: this.#conversationId(scope),
-            },
-            true,
-        );
-        return res.status === true;
+        const where: IQueryData = {
+            platform: scope.platform,
+            conversationId: this.#conversationId(scope),
+        };
+        if (id !== undefined) {
+            where.id = id;
+        }
+        const result = await this.#adapter(db).select(model.queryData, where, id !== undefined);
+        this.#assertCurrent(db);
+        return result;
     }
 
     /**
      * Удаляет строку с проверкой области: чужой tenant не заденет запись
      * даже при совпавшем id.
+     * @param db Регистрация БД в начале операции
      * @param scope Область истории
      * @param id Идентификатор записи
      * @returns Результат удаления
      */
-    #removeRow(scope: IHistoryScope, id: string): Promise<boolean> {
+    #removeRow(db: Registration, scope: IHistoryScope, id: string): Promise<boolean> {
         const model = new MessageHistoryModel(this.#appContext);
         model.queryData.query = {
             id,
@@ -403,23 +412,19 @@ export class DbMessageHistoryStore implements IMessageHistoryStore {
             conversationId: this.#conversationId(scope),
         };
         model.queryData.data = null;
-        return this.#adapter().remove(model.queryData);
+        return this.#adapter(db).remove(model.queryData);
     }
 
     /** @inheritdoc */
     async clear(scope: IHistoryScope): Promise<void> {
-        await this.#ensure();
-        const model = new MessageHistoryModel(this.#appContext);
-        const result = await model.where({
-            platform: scope.platform,
-            conversationId: this.#conversationId(scope),
-        });
+        const db = await this.#ensure(scope);
+        const result = await this.#select(db, scope);
         for (const row of resultRows(result)) {
             const message = rowToMessage(row);
             if (!message) {
                 continue;
             }
-            await this.#removeRow(scope, message.id);
+            await this.#removeRow(db, scope, message.id);
         }
     }
 }

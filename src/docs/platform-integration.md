@@ -1106,13 +1106,15 @@ payload): всё, чего нет в нормализованном дескри
 `controller.api`; на голосовых платформах (Алиса, Маруся, SmartApp) он `null`: их ответ
 формируется телом вебхука, медиа отправляются через `controller.card` / `controller.sound`.
 
-| Метод            | Telegram                                      | VK                        | MAX             | Viber         |
-| ---------------- | --------------------------------------------- | ------------------------- | --------------- | ------------- |
-| `sendPhoto`      | полный                                        | через штатный upload-flow | `/uploads`      | `null` + warn |
-| `sendDocument`   | полный                                        | да                        | `/uploads`      | `null` + warn |
-| `sendAudio`      | полный                                        | нет (null)                | `/uploads`      | `null` + warn |
-| `sendVideo`      | полный                                        | нет (null)                | `/uploads`      | `null` + warn |
-| `answerCallback` | да (`showAlert` поддерживает только Telegram) | `show_snackbar`           | `POST /answers` | `null` + warn |
+| Метод            | Telegram                                      | VK                        | MAX                                           | Viber         |
+| ---------------- | --------------------------------------------- | ------------------------- | --------------------------------------------- | ------------- |
+| `sendPhoto`      | полный                                        | через штатный upload-flow | URL напрямую, локальный файл через `/uploads` | `null` + warn |
+| `sendDocument`   | полный                                        | да                        | `/uploads`                                    | `null` + warn |
+| `sendAudio`      | полный                                        | нет (null)                | `/uploads`                                    | `null` + warn |
+| `sendVideo`      | полный                                        | нет (null)                | `/uploads`                                    | `null` + warn |
+| `answerCallback` | да (`showAlert` поддерживает только Telegram) | `show_snackbar`           | `POST /answers`                               | `null` + warn |
+
+Для VK методы `VkRequest.messagesSend` и `sendMessageEvent`, а также соответствующие вызовы фасада возвращают объект или `null`. При одиночной отправке `response` содержит числовой id, при подтверждении события — `1`. При рассылке через `user_ids` результаты по адресатам доступны в поле `user_ids`. Низкоуровневый `VkRequest.call()` извлекает само значение `response`, включая `0`, `false`, пустую строку и `null`. В `call<T>()` параметр `T` описывает извлечённое значение, например `vk.call<{ id: number }[]>('users.get')`. Без указания типа результат имеет тип `unknown` и требует проверки.
 
 Viber возвращает `can() === false` для всех методов: его Bot API принимает медиа только по
 публичному URL с обязательным `size` — используйте `controller.card` / `ViberRequest` напрямую.
@@ -1216,10 +1218,13 @@ bot.addCommand('инструкция', ['инструкция'], async (_, contr
 - **Голосовые платформы файлов не отправляют** — `sendDocument` бросает `BotUnsupportedError`, а не
   молча пропускает отправку. Так же ведёт себя фасад сторонней платформы, если не реализует
   `sendOutgoingDocument`.
+- При сокращении подписи Telegram снимается `parse_mode`, для HTML также удаляются теги.
 - Непустой `caption` у Telegram обрезается до 1024 символов, у Viber — до 7000; у VK и MAX подпись
   идёт текстом сообщения и ограничена их обычными лимитами.
 
 ### Звук и озвучка
+
+В ответе API Яндекса о квоте на загрузку файлов поле `IYandexCheckOutPlace.used` содержит число использованных байтов.
 
 Звук у платформ устроен по-разному, но код приложения остаётся общим: `controller.tts` — текст для
 синтеза речи, `controller.sound` — собственные звуковые вставки. Голосовые платформы (Алиса,
@@ -1361,6 +1366,8 @@ await bot.deleteMessage(ref);
   не смогла (сеть, отказ API). Молчаливого успеха нет.
 - Telegram сохраняет тему и цитирование в текстовых ответах, фото, альбомах, аудио, голосе,
   документах (`sendDocument`), медиа через `controller.api` и в `sendTyping`.
+- Для рассылки VK через `user_ids` метод `VkAdapter.getSentMessageId(result)` берёт
+  `message_id` первого получателя. Если у него нет ID, метод вернёт `null`.
 - Редактирование VK ограничено окном 24 часа и только своими сообщениями; MAX идентификатор
   сообщения — строка `mid` (в `controller.messageId` он и возвращается).
 - Viber `send_message` возвращает `message_token`; адаптер отдаёт его через `getSentMessageId`,

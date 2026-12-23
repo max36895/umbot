@@ -11,20 +11,25 @@ export function localDate(now: Date = new Date()): string {
     return `${now.getFullYear()}-${month}-${day}`;
 }
 
-const MONTH_PREFIXES = [
-    'янв',
-    'фев',
-    'мар',
-    'апр',
-    'ма',
-    'июн',
-    'июл',
-    'авг',
-    'сен',
-    'окт',
-    'ноя',
-    'дек',
-];
+const MONTHS = new Map<string, number>();
+[
+    'янв январь января январе',
+    'фев февр февраль февраля феврале',
+    'мар март марта марте',
+    'апр апрель апреля апреле',
+    'май мая мае',
+    'июн июнь июня июне',
+    'июл июль июля июле',
+    'авг август августа августе',
+    'сен сент сентябрь сентября сентябре',
+    'окт октябрь октября октябре',
+    'ноя нояб ноябрь ноября ноябре',
+    'дек декабрь декабря декабре',
+].forEach((forms, index) => {
+    for (const word of forms.split(' ')) {
+        MONTHS.set(word, index + 1);
+    }
+});
 
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const DAY = /^\d{1,2}$/;
@@ -79,9 +84,7 @@ function monthOf(part: string): number | null {
         const month = Number(part);
         return month >= 1 && month <= 12 ? month : null;
     }
-    // «ма» — май/мая: март отбирается раньше по «мар»
-    const index = MONTH_PREFIXES.findIndex((prefix) => part.startsWith(prefix));
-    return index === -1 ? null : index + 1;
+    return MONTHS.get(part) ?? null;
 }
 
 /** День, месяц и необязательный год: «27 декабря», «27.12», «27.12.2026». */

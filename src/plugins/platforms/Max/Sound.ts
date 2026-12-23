@@ -20,9 +20,13 @@ import { T_MAX_APP } from './constants';
  * Получение токена, необходимого для воспроизведения звуков в MAX
  * @param controller Контроллер приложения
  * @param path Путь до аудиофайла
- * @returns Токен/URL загруженного аудио либо `null` при ошибке загрузки/сохранения
+ * @returns Токен аудиовложения MAX либо `null`, если загрузка не удалась.
+ * @example `const token = await MaxSound.getSoundInDB(controller, './bell.mp3');`
  */
-async function getSoundInDB(controller: BotController, path: string): Promise<string | null> {
+export async function getSoundInDB(
+    controller: BotController,
+    path: string,
+): Promise<string | null> {
     return getSoundToken(path, T_MAX_APP, controller, async (model) => {
         const token = await uploadAudio(controller, path);
         if (token) {

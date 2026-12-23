@@ -13,7 +13,10 @@ export class Redactor {
     }
 
     text(value: string): string {
-        return this.#mask(value).slice(0, 2048).replace(CONTROL_CHARS, escapeControl);
+        return this.#mask(value)
+            .slice(0, 2048)
+            .replace(CONTROL_CHARS, escapeControl)
+            .slice(0, 2048);
     }
 
     identifier(

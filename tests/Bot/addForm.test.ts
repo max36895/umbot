@@ -511,6 +511,25 @@ describe('Bot.startForm и расширенные поля формы', () => {
         expect(completed).toEqual({ time: 'Утро, рано' });
     });
 
+    it('options: учитывает замену кнопки и сохраняет первое подходящее написание', async () => {
+        const bot = makeBot();
+        const options = ['Другой', 'Да'];
+        const done = jest.fn();
+        bot.addForm('choice', {
+            fields: [{ name: 'answer', prompt: 'Ответ?', options }],
+            onComplete: (_ctx, values) => {
+                done(values);
+            },
+        });
+        options[0] = 'ДА!';
+        const ctx = new BaseBotController(bot.getAppContext());
+        bot.startForm(ctx, 'choice');
+        ctx.userCommand = '  ДА ';
+        ctx.originalUserCommand = 'Да!';
+        await bot.getAppContext().command.steps.get('__form_choice_0')!.cb(ctx);
+        expect(done).toHaveBeenCalledWith({ answer: 'ДА!' });
+    });
+
     it('optional: кнопка «Пропустить», пропущенного поля нет в ответах', async () => {
         const bot = makeBot();
         let completed: unknown = null;

@@ -146,6 +146,25 @@ describe('createLlmConnector', () => {
         expect(users).toEqual([{ role: 'user', content: 'спроси' }]);
     });
 
+    it('заменяет усечённый текст текущего входящего полным вопросом', async () => {
+        const requests: ILlmMessage[][] = [];
+        const { bot, tempDir, error } = setup(
+            {
+                complete: async ({ messages }) => {
+                    requests.push([...messages]);
+                    return { text: 'ответ' };
+                },
+            },
+            {},
+            { historyOptions: { maxTextChars: 5 } },
+        );
+        await bot.run(T_ALISA, getContent('спроси'));
+        await bot.close();
+        await removeTestDir(tempDir);
+        expect(error()).toBeUndefined();
+        expect(requests[0]).toEqual([{ role: 'user', content: 'спроси' }]);
+    });
+
     it('явный input, отличный от текста запроса, добавляется в контекст', async () => {
         const requests: ILlmMessage[][] = [];
         const provider: ILlmProvider = {
@@ -314,6 +333,20 @@ describe('createLlmConnector', () => {
         expect(signal?.aborted).toBe(true);
     });
 
+    it('не повторяет запрос раньше срока Retry-After при превышении лимита ожидания', async () => {
+        const complete = jest
+            .fn()
+            .mockRejectedValue(
+                new BotPlatformError('limit', { kind: 'rate_limit', retryAfterMs: 120 }),
+            );
+        const { bot, tempDir, error } = setup({ complete });
+        await bot.run(T_ALISA, getContent());
+        await bot.close();
+        await removeTestDir(tempDir);
+        expect(complete).toHaveBeenCalledTimes(1);
+        expect(error()).toBeInstanceOf(LlmError);
+    });
+
     it('повторяет retryable-ошибку провайдера', async () => {
         let calls = 0;
         const provider: ILlmProvider = {
@@ -436,59 +469,65 @@ describe('createLlmConnector', () => {
         expect((error() as LlmError).kind).toBe('invalid_response');
     });
 
-    it('возвращает ошибку инструмента модели в режиме result', async () => {
-        const tool: ILlmTool = {
-            name: 'fail',
-            execute: () => {
-                throw new Error('нет данных');
-            },
-        };
-        let call = 0;
-        const toolContents: string[] = [];
-        const provider: ILlmProvider = {
-            complete: async (request) => {
-                call += 1;
-                if (call === 1) {
-                    return { text: '', toolCalls: [{ id: '1', name: 'fail', arguments: {} }] };
-                }
-                const toolMessage = request.messages.find((message) => message.role === 'tool');
-                toolContents.push(String(toolMessage?.content));
-                return { text: 'Готово' };
-            },
-        };
-        const { bot, tempDir, error } = setup(provider, { tools: [tool] });
-        const response = (await bot.run(T_ALISA, getContent())) as IAlisaWebhookResponse;
-        await bot.close();
-        await removeTestDir(tempDir);
+    it.each([new Error('нет данных'), new LlmError('нет данных', { kind: 'provider' })])(
+        'возвращает ошибку инструмента модели в режиме result (%#)',
+        async (failure) => {
+            const tool: ILlmTool = {
+                name: 'fail',
+                execute: () => {
+                    throw failure;
+                },
+            };
+            let call = 0;
+            const toolContents: string[] = [];
+            const provider: ILlmProvider = {
+                complete: async (request) => {
+                    call += 1;
+                    if (call === 1) {
+                        return { text: '', toolCalls: [{ id: '1', name: 'fail', arguments: {} }] };
+                    }
+                    const toolMessage = request.messages.find((message) => message.role === 'tool');
+                    toolContents.push(String(toolMessage?.content));
+                    return { text: 'Готово' };
+                },
+            };
+            const { bot, tempDir, error } = setup(provider, { tools: [tool] });
+            const response = (await bot.run(T_ALISA, getContent())) as IAlisaWebhookResponse;
+            await bot.close();
+            await removeTestDir(tempDir);
 
-        expect(error()).toBeUndefined();
-        expect(call).toBe(2);
-        expect(toolContents).toHaveLength(1);
-        expect(toolContents[0]).toContain('нет данных');
-        expect(response.response?.text).toBe('Готово');
-    });
+            expect(error()).toBeUndefined();
+            expect(call).toBe(2);
+            expect(toolContents).toHaveLength(1);
+            expect(toolContents[0]).toContain('нет данных');
+            expect(response.response?.text).toBe('Готово');
+        },
+    );
 
-    it('прерывает reply при toolError=throw', async () => {
-        const tool: ILlmTool = {
-            name: 'fail',
-            execute: () => {
-                throw new Error('нет данных');
-            },
-        };
-        const provider: ILlmProvider = {
-            complete: async () => ({
-                text: '',
-                toolCalls: [{ id: '1', name: 'fail', arguments: {} }],
-            }),
-        };
-        const { bot, tempDir, error } = setup(provider, { tools: [tool], toolError: 'throw' });
-        await bot.run(T_ALISA, getContent());
-        await bot.close();
-        await removeTestDir(tempDir);
+    it.each([new Error('нет данных'), new LlmError('нет данных', { kind: 'provider' })])(
+        'прерывает reply при toolError=throw (%#)',
+        async (failure) => {
+            const tool: ILlmTool = {
+                name: 'fail',
+                execute: () => {
+                    throw failure;
+                },
+            };
+            const provider: ILlmProvider = {
+                complete: async () => ({
+                    text: '',
+                    toolCalls: [{ id: '1', name: 'fail', arguments: {} }],
+                }),
+            };
+            const { bot, tempDir, error } = setup(provider, { tools: [tool], toolError: 'throw' });
+            await bot.run(T_ALISA, getContent());
+            await bot.close();
+            await removeTestDir(tempDir);
 
-        expect(error()).toBeInstanceOf(LlmError);
-        expect((error() as LlmError).kind).toBe('tool');
-    });
+            expect(error()).toBeInstanceOf(LlmError);
+            expect((error() as LlmError).kind).toBe('tool');
+        },
+    );
 
     it('ограничивает число tool-вызовов', async () => {
         const tool: ILlmTool = { name: 'loop', execute: async () => 'ok' };

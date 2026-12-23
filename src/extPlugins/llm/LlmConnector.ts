@@ -465,7 +465,9 @@ function resolveOptions(options: ILlmConnectorOptions): IResolvedLlmOptions {
     const retry = options.retry ?? {};
     const budget = resolveBudget(options.budget);
     const numberOr = (value: number | undefined, fallback: number, min: number): number =>
-        typeof value === 'number' && value >= min ? Math.floor(value) : fallback;
+        typeof value === 'number' && Number.isFinite(value) && value >= min
+            ? Math.floor(value)
+            : fallback;
     return {
         provider: options.provider,
         history: options.history ?? null,
@@ -920,12 +922,8 @@ class LlmConnector implements ILlmConnector {
         current: string,
         history: IMessageHistory | null,
     ): void {
-        // Признак точнее сравнения текста: false — текущего входящего в
-        // истории нет (запись выключена/не удалась), поэтому повторный
-        // одинаковый текст тоже добавляется. true — входящее уже в истории;
-        // ввод добавляется, если последнее сообщение контекста не совпало с текущим
-        // (явный input, усечённая запись истории или свой store без признака).
-        if (history?.hasCurrentIncoming?.(controller) === false) {
+        const recorded = history?.hasCurrentIncoming?.(controller);
+        if (recorded === false) {
             messages.push({ role: 'user', content: current });
             return;
         }
@@ -933,9 +931,22 @@ class LlmConnector implements ILlmConnector {
         // него идёт ответ ассистента, повторный ввод «да» — новый ход, и без
         // добавления модель отвечает на старый диалог.
         const lastMessage = messages[messages.length - 1];
-        if (lastMessage?.role !== 'user' || lastMessage.content !== current) {
-            messages.push({ role: 'user', content: current });
+        if (lastMessage?.role === 'user') {
+            if (lastMessage.content === current) {
+                return;
+            }
+            // maxTextChars ограничивает хранилище. В контексте восстанавливаем
+            // текущий вопрос, сохраняя отдельный явный input приложения.
+            if (
+                recorded &&
+                current.startsWith(lastMessage.content) &&
+                current === (controller.originalUserCommand ?? controller.userCommand ?? '').trim()
+            ) {
+                messages[messages.length - 1] = { role: 'user', content: current };
+                return;
+            }
         }
+        messages.push({ role: 'user', content: current });
     }
 
     /**
@@ -1052,7 +1063,13 @@ class LlmConnector implements ILlmConnector {
                 return await this.#raceProvider(this.#options.provider.complete(request), deadline);
             } catch (error) {
                 const info = retryInfo(error);
-                if (!info.retryable || attempt >= this.#options.retryAttempts) {
+                if (
+                    !info.retryable ||
+                    attempt >= this.#options.retryAttempts ||
+                    (info.retryAfterMs !== null &&
+                        (!Number.isFinite(info.retryAfterMs) ||
+                            info.retryAfterMs > this.#options.retryMaxDelayMs))
+                ) {
                     throw toLlmError(error, info);
                 }
                 const delay = Math.min(
@@ -1193,9 +1210,7 @@ class LlmConnector implements ILlmConnector {
                     );
                     output = this.#serializeToolResult(result);
                 } catch (error) {
-                    if (error instanceof LlmError) {
-                        throw error;
-                    }
+                    this.#throwIfAborted(deadline);
                     if (this.#options.toolError === 'throw') {
                         throw new LlmError(`Инструмент "${call.name}" завершился ошибкой.`, {
                             kind: 'tool',

@@ -11,6 +11,7 @@ import { generateFromFlow } from './../../cli/flowGenerator';
 describe('generated utils.ts: isEqual', () => {
     let isEqual: (a: unknown, b: unknown) => boolean;
     let dir: string;
+    let readPath: (data: object, key: string) => unknown;
 
     beforeAll(() => {
         dir = fs.mkdtempSync(path.join(os.tmpdir(), 'umbot-isequal-'));
@@ -23,11 +24,25 @@ describe('generated utils.ts: isEqual', () => {
         }).outputText;
         const jsPath = path.join(dir, 'utils.js');
         fs.writeFileSync(jsPath, js);
-        isEqual = (require(jsPath) as { isEqual: typeof isEqual }).isEqual;
+        ({ isEqual, readPath } = require(jsPath) as {
+            isEqual: typeof isEqual;
+            readPath: typeof readPath;
+        });
     });
 
     afterAll(() => {
         fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    it('читает свои вложенные поля, сохраняя приоритет плоского ключа', () => {
+        const data = { data: { temp: 25, rows: [{ n: 0 }] } };
+        expect(readPath(data, 'data.temp')).toBe(25);
+        expect(readPath({ ...data, 'data.temp': null }, 'data.temp')).toBeNull();
+        expect(readPath(data, 'data.rows.0.n')).toBe(0);
+        expect(readPath(data, 'data.toString')).toBeUndefined();
+        expect(readPath(data, 'toString')).toBeUndefined();
+        expect(readPath({ toString: 'имя' }, 'toString')).toBe('имя');
+        expect(readPath({ data: { constructor: 'x' } }, 'data.constructor')).toBeUndefined();
     });
 
     it('ввод-строка равна числу с тем же значением', () => {

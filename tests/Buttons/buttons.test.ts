@@ -97,6 +97,14 @@ describe('Buttons test', () => {
         ];
         expect(defaultButtons.getButtons(AlisaButton.buttonProcessing)).toEqual(alisaButtons);
     });
+    it('отсутствие кнопки карточки представлено null у обеих голосовых платформ', () => {
+        expect(AlisaCard.alisaCardButton([])).toBeNull();
+        expect(MarusiaButton.buttonProcessing([], true)).toBeNull();
+        const invalid = new Buttons(appContext);
+        invalid.addBtn('Тест', null, { data: 'x'.repeat(4097) });
+        expect(invalid.getButtons(AlisaCard.alisaCardButton)).toBeNull();
+    });
+
     it('Get buttons Alisa card', () => {
         expect(defaultButtons.getButtons(AlisaCard.alisaCardButton)).toEqual({
             text: '1',
@@ -708,6 +716,10 @@ describe('Buttons test', () => {
         expect(buttons.buttons).toEqual([]);
 
         buttons.remove();
+        expect(buttons.isRemove).toBe(true);
+        expect(buttons.buttons).toEqual([]);
+
+        buttons.addBtn('  ').addBtn('').addBtn(null);
         expect(buttons.isRemove).toBe(true);
         expect(buttons.buttons).toEqual([]);
 

@@ -49,6 +49,60 @@ it('UsersData хранит общие ссылки как значения и з
     });
 });
 
+it('UsersData читает геттер и вызывает toJSON один раз даже при наличии bigint', () => {
+    const model = new UsersData(new AppContext());
+    const read = jest.fn(() => 'значение');
+    const toJSON = jest.fn(() => ({ value: 42n }));
+    model.data = {
+        get field(): string {
+            return read();
+        },
+        nested: { toJSON },
+    };
+    model.validate();
+    expect(JSON.parse(String(model.data))).toEqual({ field: 'значение', nested: { value: '42n' } });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(toJSON).toHaveBeenCalledTimes(1);
+});
+
+it('при публичной загрузке meta можно изменять и дополнять циклическими ссылками', () => {
+    const model = new UsersData(new AppContext());
+    model.init({ meta: '{"value":1}' });
+    const meta = model.meta as Record<string, unknown>;
+    meta.value = 42n;
+    meta.self = meta;
+    model.validate();
+    expect(model.meta).toBe('{"value":"42n","self":"[Circular]"}');
+});
+
+it('объекты из драйвера и замена meta после загрузки сохраняют обработку bigint', () => {
+    const model = new UsersData(new AppContext());
+    model.initForTurn({ meta: { id: 42n } });
+    model.validate();
+    expect(model.meta).toBe('{"id":"42n"}');
+    model.initForTurn({ meta: '[1,2]' });
+    model.meta = { id: 43n };
+    model.validate();
+    expect(model.meta).toBe('{"id":"43n"}');
+});
+
+it('для унаследованного toJSON в массиве meta использует безопасную сериализацию', () => {
+    const model = new UsersData(new AppContext());
+    model.initForTurn({ meta: '{"items":[1]}' });
+    const descriptor = Object.getOwnPropertyDescriptor(Array.prototype, 'toJSON');
+    try {
+        Object.defineProperty(Array.prototype, 'toJSON', { configurable: true, value: () => 42n });
+        model.validate();
+    } finally {
+        if (descriptor) {
+            Object.defineProperty(Array.prototype, 'toJSON', descriptor);
+        } else {
+            Reflect.deleteProperty(Array.prototype, 'toJSON');
+        }
+    }
+    expect(model.meta).toBe('{"items":"42n"}');
+});
+
 class SecretController extends BotController {
     action(): void {
         if (this.userCommand === 'запомни') {
@@ -100,6 +154,21 @@ describe('UsersData: ключ записи — userId + platform', () => {
     afterEach(async () => {
         await bot.close();
         await removeTestDir(dir);
+    });
+
+    it('при обновлении через Bot сохраняет результат разбора JSON в meta и изменения data', async () => {
+        const adapter = bot.getAppContext().database.adapter as FileAdapter;
+        const table = adapter.getFileData('UsersData');
+        table['telegram:42'] = {
+            userId: '42',
+            platform: 'telegram',
+            meta: '{ "a":1,"a":2,"n":1e309 }',
+            data: '{}',
+        };
+        await bot.run('telegram', tgUpdate('запомни'));
+        const row = table['telegram:42']!;
+        expect(row.meta).toBe('{"a":2,"n":null}');
+        expect(JSON.parse(String(row.data))).toMatchObject({ secret: 'секрет telegram' });
     });
 
     it('пользователь VK 42 не видит данные пользователя Telegram 42', async () => {
@@ -185,6 +254,13 @@ describe('FileAdapter: составной ключ (IQuery.uniqueKeys)', () => {
         expect(res.status).toBe(false);
     });
 
+    it('не приводит объект к строке при поиске по первичному ключу', () => {
+        const toString = jest.fn(() => '42');
+        const where = { userId: { toString }, platform: 'telegram' };
+        expect(adapter._select(query(where), where, true).status).toBe(false);
+        expect(toString).not.toHaveBeenCalled();
+    });
+
     it('без поля составного ключа в условии запись ищется перебором', () => {
         adapter._insert({ ...query({}), data: { userId: '42', platform: 'vk', data: 'vk' } });
         const res = adapter._select(query({}), { userId: '42' }, true);
@@ -215,6 +291,21 @@ describe('FileAdapter: составной ключ (IQuery.uniqueKeys)', () => {
         await adapter.destroy();
         const saved = JSON.parse(readFileSync(join(dir, 'UsersData.json'), 'utf8'));
         expect(saved['telegram:42'].data).toBe('tg');
+    });
+
+    it('обновляет только собственные поля и сохраняет значения при пустом обновлении', () => {
+        const key = { userId: '42', platform: 'telegram' };
+        const row = { ...key, data: 'old' };
+        adapter._insert({ ...query(key), data: row });
+        const update = Object.assign(
+            Object.create({ platform: 'other' }) as Record<string, unknown>,
+            {
+                data: 'new',
+            },
+        );
+        expect(adapter._update({ ...query(key), data: update })).toBe(true);
+        expect(adapter._update(query(key))).toBe(true);
+        expect(adapter._select(query(key), key, true).data).toEqual({ ...key, data: 'new' });
     });
 
     it('без uniqueKeys ключ остаётся значением первичного ключа', () => {

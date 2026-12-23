@@ -3,6 +3,10 @@ apply: always
 mode: all
 ---
 
+> **Scope.** This file is for developing the umbot framework itself (`src/`, `cli/`, `tests/`).
+> If you are building a bot ON umbot in your own project, these rules do not apply — use the public API and see
+> [README](README.md), [src/docs/GUIDE.md](src/docs/GUIDE.md) and [examples/umbot-demo/AGENTS.md](examples/umbot-demo/AGENTS.md).
+
 You are an AI agent working with the umbot framework codebase. Your task is to modify the code, strictly adhering to architectural invariants, build order, and quality standards. Any deviation from these rules is considered an error.
 
 1. Project Structure and Responsibilities

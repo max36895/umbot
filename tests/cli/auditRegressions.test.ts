@@ -165,32 +165,34 @@ describe('CLI: from-flow исправления', () => {
         expect(loadEnvFile(path.join(out, '.env')).data?.TELEGRAM_TOKEN).toBe('123:ABC');
     });
 
-    it('пароль Mongo с «#», пробелами и кавычкой читается из .env без искажения', () => {
-        const pass = "p@ss #1 'q'";
-        const file = writeFlow(dir, 'mongo-quote', {
-            name: 'mongo-quote',
-            nodes: [],
-            edges: [],
-            database: {
-                type: 'mongo',
-                config: { host: 'localhost', database: 'bot', user: 'dbuser', pass },
-            },
-        });
-        const out = path.join(dir, 'mongo-quote-out');
-        const log = jest.spyOn(console, 'log').mockImplementation(() => {});
-        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
-        try {
-            generateFromFlow(file, out);
-        } finally {
-            log.mockRestore();
-            warn.mockRestore();
-        }
-        const envPath = path.join(out, '.env');
-        const loaded = loadEnvFile(envPath).data as Record<string, string> | undefined;
-        expect(loaded?.DB_PASSWORD).toBe(pass);
-        const raw = fs.readFileSync(envPath, 'utf8');
-        expect(raw).toContain('DB_PASSWORD="p@ss #1 \'q\'"');
-    });
+    it.each(["p@ss #1 'q'", "p\"ass #1 'q'"])(
+        'пароль Mongo с кавычками читается без искажения',
+        (pass) => {
+            const file = writeFlow(dir, 'mongo-quote', {
+                name: 'mongo-quote',
+                nodes: [],
+                edges: [],
+                database: {
+                    type: 'mongo',
+                    config: { host: 'localhost', database: 'bot', user: 'dbuser', pass },
+                },
+            });
+            const out = path.join(dir, 'mongo-quote-out');
+            const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+            const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+            try {
+                generateFromFlow(file, out);
+            } finally {
+                log.mockRestore();
+                warn.mockRestore();
+            }
+            const envPath = path.join(out, '.env');
+            const loaded = loadEnvFile(envPath).data as Record<string, string> | undefined;
+            expect(loaded?.DB_PASSWORD).toBe(pass);
+            const raw = fs.readFileSync(envPath, 'utf8');
+            expect(raw).toContain('DB_PASSWORD=');
+        },
+    );
 
     it('platforms: [] согласует README и .env с fullPlatforms', () => {
         const file = writeFlow(dir, 'all-platforms', {

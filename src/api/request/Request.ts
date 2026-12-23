@@ -240,7 +240,7 @@ export class Request {
      * ```
      */
     public async send<T>(url: string | null = null): Promise<IRequestSend<T>> {
-        if (url) {
+        if (url !== null) {
             this.url = url;
         }
 
@@ -595,8 +595,12 @@ export class Request {
      */
     async #readSuccessResponse(response: Response): Promise<unknown> {
         if (this.isConvertJson) {
-            // 204/205 не несут тела: иначе JSON.parse('') роняет успешный ответ.
-            if (response.status === 204 || response.status === 205) {
+            // Ответы на HEAD и статусы 204/205 не содержат JSON.
+            if (
+                this.customRequest?.toUpperCase() === 'HEAD' ||
+                response.status === 204 ||
+                response.status === 205
+            ) {
                 return null;
             }
             // Потоковый Response читается с байтовым пределом; duck-typed клиент

@@ -16,8 +16,17 @@ import {
     Request,
     TEventType,
 } from 'umbot';
-import { BasePlatformAdapter, pUtils } from 'umbot/plugins';
+import { BasePlatformAdapter, pUtils, VkRequest } from 'umbot/plugins';
 import type { IMaxAttachment, TOutgoingDocument } from 'umbot/plugins';
+
+export async function callVk(vk: VkRequest): Promise<void> {
+    const number: number | null = await vk.call<number>('messages.send');
+    const flag: boolean | null = await vk.call<boolean>('messages.edit');
+    const users: { id: number }[] | null = await vk.call<{ id: number }[]>('users.get');
+    // @ts-expect-error Без объявления типа результат метода нужно сначала сузить.
+    (await vk.call('test'))?.response;
+    void [number, flag, users];
+}
 
 interface IMyQuery {
     type?: string;

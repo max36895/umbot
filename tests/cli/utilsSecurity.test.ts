@@ -18,12 +18,12 @@ const itWin32 = process.platform === 'win32' ? it : it.skip;
 const TMP_DIR = path.join(__dirname, '__utils_security_tmp__');
 
 beforeEach(() => {
-    fs.rmSync(TMP_DIR, { recursive: true, force: true });
+    fs.rmSync(TMP_DIR, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
     fs.mkdirSync(TMP_DIR, { recursive: true });
 });
 
 afterEach(() => {
-    fs.rmSync(TMP_DIR, { recursive: true, force: true });
+    fs.rmSync(TMP_DIR, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
 });
 
 describe('isEnvIgnored: правила git, а не список подстрок', () => {
@@ -126,6 +126,16 @@ describe('безопасная запись: symlink/junction', () => {
 });
 
 describe('mergeEnvFile: заполнение без потери формата', () => {
+    it('заполняет пустые export без дублей', () => {
+        const envPath = path.join(TMP_DIR, '.env');
+        fs.writeFileSync(envPath, 'export A=\nexport B=\n');
+        utils.mergeEnvFile(envPath, [
+            { envName: 'A', value: 'one' },
+            { envName: 'B', value: 'two' },
+        ]);
+        expect(fs.readFileSync(envPath, 'utf8')).toBe('export A=one\nexport B=two\n');
+    });
+
     it('сохраняет непустой export и заполняет только фактически пустые переменные', () => {
         const envPath = path.join(TMP_DIR, '.env');
         fs.writeFileSync(envPath, 'export A=existing\nB= # описание\nC=""\n');
@@ -223,7 +233,9 @@ describe('mergeEnvFile: заполнение без потери формата'
 describe('formatEnvValue: безопасная запись значений .env', () => {
     it('заключает в кавычки пробелы, « #» и внешние кавычки', () => {
         expect(utils.formatEnvValue('plain')).toBe('plain');
-        expect(utils.formatEnvValue('pass#word')).toBe('pass#word');
+        expect(parseEnv('A=' + utils.formatEnvValue('pass#word')).A).toBe('pass#word');
+        expect(parseEnv('A=' + utils.formatEnvValue('`secret`')).A).toBe('`secret`');
+        expect(() => utils.formatEnvValue('a\' b" #`')).toThrow(/без потерь/);
         expect(utils.formatEnvValue('p@ss #1')).toBe('"p@ss #1"');
         expect(utils.formatEnvValue("'quoted'")).toBe('"\'quoted\'"');
         expect(utils.formatEnvValue('a"b #c')).toBe("'a\"b #c'");

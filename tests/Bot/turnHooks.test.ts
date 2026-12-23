@@ -322,6 +322,69 @@ describe('хуки вокруг turn', () => {
         },
     );
 
+    it.each(['insert', 'update', 'повторная регистрация', 'сериализация'])(
+        'не записывает состояние запроса через новую регистрацию БД (%s)',
+        async (stage) => {
+            bot.setAppConfig({ isLocalStorage: false });
+            const first = new FileAdapter();
+            const next = stage === 'повторная регистрация' ? first : new FileAdapter();
+            bot.use(first);
+            await bot.connect();
+            jest.spyOn(first, 'select').mockResolvedValue(
+                stage === 'insert'
+                    ? { status: false }
+                    : { status: true, data: { data: '{"source":"first"}' } },
+            );
+            const save = jest.spyOn(next, 'save');
+            const update = jest.spyOn(next, 'update');
+            const afterSave = jest.fn();
+            bot.onTurn({ afterSave });
+            const replace = (): void => {
+                if (first === next) {
+                    bot.clearUse();
+                }
+                bot.use(next);
+            };
+            bot.addCommand('hello', ['привет'], (_, ctx) => {
+                ctx.text = 'Ответ';
+                if (stage === 'сериализация') {
+                    ctx.userData.field = { toJSON: replace };
+                } else {
+                    replace();
+                }
+            });
+            await bot.run(T_ALISA, getContent('привет'));
+            expect(save).not.toHaveBeenCalled();
+            expect(update).not.toHaveBeenCalled();
+            expect(afterSave).toHaveBeenCalledWith(
+                expect.objectContaining({ outcome: 'error', error: expect.any(Error) }),
+            );
+        },
+    );
+
+    it('не передаёт запоздавший результат чтения новому адаптеру', async () => {
+        bot.setAppConfig({ isLocalStorage: false });
+        const first = new FileAdapter();
+        const next = new FileAdapter();
+        bot.use(first);
+        await bot.connect();
+        jest.spyOn(first, 'select').mockImplementation(async () => {
+            bot.use(next);
+            return { status: true, data: { data: '{"source":"first"}' } };
+        });
+        const decode = jest.spyOn(next, 'getValue');
+        const update = jest.spyOn(next, 'update');
+        const seen = jest.fn();
+        bot.addCommand('hello', ['привет'], (_, ctx) => {
+            seen(ctx.userData.source);
+            ctx.text = 'Ответ';
+        });
+        await bot.run(T_ALISA, getContent('привет'));
+        expect(decode).not.toHaveBeenCalled();
+        expect(seen).toHaveBeenCalledWith(undefined);
+        expect(update).not.toHaveBeenCalled();
+    });
+
     it('ошибка сохранения вызывает afterSave с outcome=error', async () => {
         // Сохранение идёт в БД: FileAdapter, isLocalStorage выключен.
         bot.setAppConfig({ json: tempDir, isLocalStorage: false });

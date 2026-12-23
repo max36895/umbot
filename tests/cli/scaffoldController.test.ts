@@ -108,6 +108,11 @@ function runNodeTest(dir: string, testFile: string): string {
 
 describe('umbot add: разбор имени', () => {
     it.each([
+        [
+            'my-chat-adapter',
+            ['Adapter'],
+            { Name: 'MyChat', platformName: 'my_chat', ENV_NAME: 'MY_CHAT' },
+        ],
         ['discord', ['Adapter'], { Name: 'Discord', name: 'discord', platformName: 'discord' }],
         [
             'DiscordAdapter',

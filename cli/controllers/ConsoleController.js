@@ -225,6 +225,12 @@ async function main(
                 }
                 create.flags = getFlags(argv);
                 create.params = param.params ?? param;
+                if (
+                    create.params.mode !== undefined &&
+                    !['prod', 'dev', 'dev-online', 'build'].includes(create.params.mode)
+                ) {
+                    throw new Error('Некорректный mode: ожидается prod, dev, dev-online или build');
+                }
                 let type = CreateController.T_DEFAULT;
                 if (param.params && param.params.type) {
                     if (typeof param.params.type !== 'string') {

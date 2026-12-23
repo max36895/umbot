@@ -85,6 +85,9 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
      */
     #mongoModule: TMongoModule | null = null;
 
+    // Соединение принадлежит экземпляру дольше, чем его регистрация в контексте.
+    readonly #connection: IMongoDbInfo = { mongoClient: null, mongoConnect: null };
+
     /** Общий промис идущего connect(): дедуп конкурентных вызовов. */
     #connectInFlight: Promise<boolean> | null = null;
 
@@ -155,6 +158,7 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
             }
         }
         super.init(appContext);
+        this.databaseInfo = this.#connection;
     }
 
     /**
@@ -295,20 +299,18 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
             return false;
         }
         try {
+            const registration = this._appContext.database;
             const mongo = await this._loadMongo();
             const options = this._buildConnectOptions(mongo);
             await this._closePreviousClient();
             const { client, connect } = await this._attemptConnect(mongo, options);
-            const databaseInfo = this.databaseInfo;
-            if (databaseInfo) {
-                databaseInfo.mongoClient = client;
-                databaseInfo.mongoConnect = connect;
-            } else {
-                this.databaseInfo = {
-                    mongoClient: client,
-                    mongoConnect: connect,
-                };
+            if (this._appContext.database !== registration) {
+                await client.close();
+                return false;
             }
+            this.#connection.mongoClient = client;
+            this.#connection.mongoConnect = connect;
+            this.databaseInfo = this.#connection;
             return true;
         } catch (err) {
             this._saveLog('При подключении в базе данных произошла ошибка:', err as Error);
@@ -410,6 +412,10 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
                 this.#logRejectedQuery(`ключ "${key}" (прототип)`);
                 return false;
             }
+            if (key.includes('.$')) {
+                this.#logRejectedQuery(`оператор внутри пути "${key}"`);
+                return false;
+            }
             if (key.startsWith('$')) {
                 if (mode === 'data') {
                     this.#logRejectedQuery(`ключ "${key}" в данных записи`);
@@ -477,6 +483,9 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
         if (this.databaseInfo) {
             update = this.validate(updateData, update);
             select = this.validate(updateData, select);
+            if (!this.#hasWriteFilter(select)) {
+                return false;
+            }
             const oversized = this.#findOversizedKeyField(updateData, update);
             if (oversized) {
                 this._appContext.logWarn(
@@ -556,14 +565,14 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
                     return false;
                 }
                 const keyFilter = this.#insertKeyFilter(insertData, insert);
+                if (!keyFilter) {
+                    return false;
+                }
                 try {
                     const collection = client
                         .db(this._appContext.appConfig.db?.database)
                         .collection(insertData.tableName);
-                    if (
-                        keyFilter &&
-                        (await collection.findOne(keyFilter, { projection: { _id: 1 } }))
-                    ) {
+                    if (await collection.findOne(keyFilter, { projection: { _id: 1 } })) {
                         return false;
                     }
                     await collection.insertOne(insert as OptionalId<Document>);
@@ -596,6 +605,9 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
         if (!data || !query.primaryKeyName) {
             return null;
         }
+        if (!Object.hasOwn(data, query.primaryKeyName)) {
+            return null;
+        }
         const id = data[query.primaryKeyName];
         if (id === undefined || id === null || id === '') {
             return null;
@@ -608,6 +620,13 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
             }
         }
         return filter as Filter<Document>;
+    }
+
+    /** Пустой фильтр заставляет updateOne/deleteOne выбрать произвольный документ. */
+    #hasWriteFilter(filter: IQueryData): boolean {
+        return (
+            !Array.isArray(filter) && Object.keys(filter).some((key) => filter[key] !== undefined)
+        );
     }
 
     /**
@@ -632,6 +651,9 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
         let remove = removeData.query;
         if (this.databaseInfo) {
             remove = this.validate(removeData, remove);
+            if (!this.#hasWriteFilter(remove)) {
+                return false;
+            }
             // Запрещённые операторы в фильтре ($where и т.п.) — отвергаем до драйвера
             if (!this.#isSafeMongoQuery(remove, 'where')) {
                 return false;
@@ -800,7 +822,7 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
                     } else if (type === 'bool') {
                         // Нестроковые/строковые формы Boolean: иначе `+"false"` давал NaN.
                         const normalized =
-                            typeof value === 'string' ? value.trim().toLowerCase() : value;
+                            typeof value === 'string' ? value.toLowerCase().trim() : value;
                         if (
                             normalized === true ||
                             normalized === 1 ||
@@ -946,6 +968,7 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
         if (!client) {
             return false;
         }
+        const registration = this._appContext.database;
         const db = client.db(this._appContext.appConfig.db?.database);
         let ok = true;
         // Только переданные таблицы: частичный вызов не должен лишать TTL
@@ -958,6 +981,9 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
             }
         }
         for (const table of tables) {
+            if (this._appContext.database !== registration) {
+                return false;
+            }
             const keyFields = [...new Set([table.primaryKeyName, ...table.uniqueKeys])].filter(
                 Boolean,
             );
@@ -985,6 +1011,9 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
                 }
             }
             for (const fields of table.indexes) {
+                if (this._appContext.database !== registration) {
+                    return false;
+                }
                 // Уникальный индекс по тем же полям уже покрывает поиск.
                 if (
                     uniqueReady &&
@@ -1010,32 +1039,43 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
                 }
             }
             if (table.ttl) {
-                const { field, seconds } = table.ttl;
-                // TTL-индекс Mongo сам удаляет устаревшие строки; имя отдельное,
-                // чтобы не столкнуться с обычным индексом по тому же полю.
-                const name = `umbot_${table.tableName}_ttl_${field}`;
-                if (!Number.isFinite(seconds) || seconds < 0) {
-                    ok = false;
-                    this._appContext.logWarn(
-                        `MongoAdapter: TTL для "${table.tableName}" не создан — секунды должны быть неотрицательным числом.`,
-                    );
-                    continue;
+                if (this._appContext.database !== registration) {
+                    return false;
                 }
-                try {
-                    await db
-                        .collection(table.tableName)
-                        .createIndex({ [field]: 1 }, { name, expireAfterSeconds: seconds });
-                } catch (err) {
+                if (!(await this.#ensureTtlIndex(db, table.tableName, table.ttl))) {
                     ok = false;
-                    this._appContext.logWarn(
-                        `MongoAdapter: не удалось создать TTL-индекс "${name}" для "${table.tableName}" — ` +
-                            'устаревшие записи не будут удаляться автоматически. Проверьте права ' +
-                            `пользователя БД (createIndex). Текст ошибки: ${(err as Error).message}`,
-                    );
                 }
             }
         }
         return ok;
+    }
+
+    async #ensureTtlIndex(
+        db: Db,
+        table: string,
+        ttl: NonNullable<IDbTableSchema['ttl']>,
+    ): Promise<boolean> {
+        const { field, seconds } = ttl;
+        const name = `umbot_${table}_ttl_${field}`;
+        if (!Number.isFinite(seconds) || seconds < 0) {
+            this._appContext.logWarn(
+                `MongoAdapter: TTL для "${table}" не создан — секунды должны быть неотрицательным числом.`,
+            );
+            return false;
+        }
+        try {
+            await db
+                .collection(table)
+                .createIndex({ [field]: 1 }, { name, expireAfterSeconds: seconds });
+            return true;
+        } catch (err) {
+            this._appContext.logWarn(
+                `MongoAdapter: не удалось создать TTL-индекс "${name}" для "${table}" — ` +
+                    'устаревшие записи не будут удаляться автоматически. Проверьте права ' +
+                    `пользователя БД (createIndex). Текст ошибки: ${(err as Error).message}`,
+            );
+            return false;
+        }
     }
 
     /**
@@ -1052,13 +1092,18 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
      * @param tableName - Имя таблицы
      */
     public async close(tableName: string): Promise<void> {
+        // connect() можно вызвать напрямую, без Bot.connect().
+        const dbInfo = this.databaseInfo ?? this.#connection;
+        if (this.#connectInFlight) {
+            await this.#connectInFlight;
+        }
         await super.close(tableName);
-        const dbInfo = this.databaseInfo;
-        if (dbInfo?.mongoClient) {
+        const client = dbInfo.mongoClient;
+        if (client) {
+            dbInfo.mongoConnect = null;
+            dbInfo.mongoClient = null;
             try {
-                await dbInfo.mongoClient.close();
-                dbInfo.mongoConnect = null;
-                dbInfo.mongoClient = null;
+                await client.close();
             } catch (err) {
                 this._appContext.logError((err as Error).message, {
                     error: err,

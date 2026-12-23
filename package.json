@@ -134,6 +134,7 @@
         "test:coverage": "jest --coverage",
         "doc": "typedoc --excludePrivate --excludeExternals",
         "doc:fix": "node scripts/fix-doc.js",
+        "docs:verify": "node scripts/verify-docs.js && node --expose-gc ./node_modules/jest/bin/jest.js tests/Docs",
         "prettier": "prettier --write .",
         "lint": "eslint . --ext .ts,.js",
         "lint:fix": "eslint . --ext .ts,.js --fix",

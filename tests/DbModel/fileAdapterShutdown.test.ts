@@ -77,6 +77,26 @@ describe('FileAdapter: сохранность данных при close/destroy'
         expect(readTable(dir)).toEqual(rows);
     });
 
+    it('сохраняет вложенные значения обновлённой строки на момент начала записи', async () => {
+        const rows = Object.fromEntries(
+            Array.from({ length: 501 }, (_, i) => [String(i + 1), { revision: 0 }]),
+        );
+        writeFileSync(join(dir, 'UsersData.json'), JSON.stringify(rows));
+        const nested = { revision: 1 };
+        const query = {
+            tableName: 'UsersData',
+            primaryKeyName: 'id',
+            query: { id: '501' },
+            data: { nested },
+            rules: [],
+        };
+        expect(adapter._update(query)).toBe(true);
+        const closed = adapter.close('UsersData');
+        nested.revision++;
+        await closed;
+        expect(readTable(dir)['501']).toEqual({ revision: 0, nested: { revision: 1 } });
+    });
+
     it('передаёт исходную таблицу переопределённому saveFileData', async () => {
         const rows = Object.fromEntries(
             Array.from({ length: 501 }, (_, i) => [String(i + 1), { revision: i }]),

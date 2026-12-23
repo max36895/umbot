@@ -180,6 +180,8 @@ async function sendReport(controller: BotController): Promise<boolean> {
 
 ## Telegram
 
+Если подпись превышает лимит, umbot отправляет её без `parse_mode` и удаляет HTML-теги в режиме HTML. Это исключает отказ из-за оборванного тега. При HTTP 429 учитывается также заголовок `Retry-After`.
+
 Telegram — самая широкая поверхность сверки: у Bot API десятки методов, и umbot использует
 большую их часть. Транспорт простой: `POST https://api.telegram.org/bot<token>/<method>` с
 JSON-телом. Токен стоит в пути URL, поэтому его нельзя логировать целиком. Обычные методы

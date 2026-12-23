@@ -230,6 +230,13 @@ describe('FileAdapter: TTL из описания таблицы', () => {
         expect(found.status).toBe(false);
     });
 
+    it('отклоняет всю схему с недопустимым именем, сохраняя прежний TTL', () => {
+        const { ttl: _ttl, ...withoutTtl } = table;
+        expect(adapter.ensureSchema([withoutTtl, { ...table, tableName: '../other' }])).toBe(false);
+        expect(adapter._insert(query({ id: 'expired', expiresAt: 1 }))).toBe(true);
+        expect(adapter._select(query(null), { id: 'expired' }, true).status).toBe(false);
+    });
+
     it('оставляет строку с будущим сроком', async () => {
         adapter._insert(query({ id: 'new', expiresAt: new Date(Date.now() + 60_000) }));
 

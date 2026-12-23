@@ -2,8 +2,8 @@
  * Регрессионные тесты финальных исправлений: история сообщений, LLM-бюджет по оценке
  * входа и предзагрузка медиа для MAX.
  */
-import { AppContext, BaseBotController, Bot } from '../../src';
-import { T_MAX_APP, T_TELEGRAM } from '../../src/plugins';
+import { AppContext, BaseBotController, Bot, ImageTokens, SoundTokens } from '../../src';
+import { MaxRequest, TelegramRequest, T_MAX_APP, T_TELEGRAM } from '../../src/plugins';
 import { Preload } from '../../src/Preload';
 import { createLlmConnector, createMessageHistory } from '../../src/extPlugins';
 import type {
@@ -130,6 +130,46 @@ describe('Preload: ключ токена MAX — max_app', () => {
             return this._getPlatforms(platforms);
         }
     }
+
+    it('кэш Telegram исключает повторную отправку, MAX получает токен аудио', async () => {
+        const context = new AppContext();
+        context.setLogger(logger);
+        context.appConfig.tokens.telegram = { token: 'test' };
+        context.appConfig.tokens.max_app = { token: 'test' };
+        const preload = new Preload(context);
+        const photo = jest.spyOn(TelegramRequest.prototype, 'sendPhoto').mockResolvedValue(null);
+        const audio = jest.spyOn(TelegramRequest.prototype, 'sendAudio').mockResolvedValue(null);
+        jest.spyOn(ImageTokens.prototype, 'whereOne').mockImplementation(async function (
+            this: ImageTokens,
+        ) {
+            this.imageToken = 'img';
+            return true;
+        });
+        jest.spyOn(SoundTokens.prototype, 'whereOne').mockImplementation(async function (
+            this: SoundTokens,
+        ) {
+            this.soundToken = 'snd';
+            return this.platform === T_TELEGRAM;
+        });
+        jest.spyOn(MaxRequest.prototype, 'upload').mockResolvedValue({
+            token: 'max',
+            url: 'https://example.org',
+        });
+        try {
+            const opts = { telegramUseId: 1 };
+            expect(await Promise.all(preload.loadImages(['pic'], [T_TELEGRAM], opts))).toEqual([
+                'img',
+            ]);
+            expect(await Promise.all(preload.loadSounds(['sound'], [T_TELEGRAM], opts))).toEqual([
+                'snd',
+            ]);
+            expect(photo).not.toHaveBeenCalled();
+            expect(audio).not.toHaveBeenCalled();
+            expect(await Promise.all(preload.loadSounds(['sound'], [T_MAX_APP]))).toEqual(['max']);
+        } finally {
+            jest.restoreAllMocks();
+        }
+    });
 
     it('находит max_app по tokens.max_app и не ищет tokens.max', () => {
         const context = new AppContext();

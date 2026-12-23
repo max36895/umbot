@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const packageJson = require('../package.json');
 const utils = require(__dirname + '/utils.js').utils;
+const { parseEnvValue } = require('../dist/utils/envValue.js');
 const { KNOWN_ENV_NAMES, PLATFORM_TOKEN_ENV_NAMES } = require('./envTemplate.js');
 
 /** Версия umbot, частью которого является этот CLI. */
@@ -128,6 +129,7 @@ const BUTTON_ACTION_PREFIX = '[go:';
  */
 const START_SLOT = '/start';
 
+const NODE_TYPES = new Set(['command', 'step', 'action', 'condition', 'response', 'end']);
 /** Поля узла, которые генератор обходит как массивы. */
 const ARRAY_NODE_FIELDS = ['actions', 'conditions', 'buttons', 'slots'];
 
@@ -463,36 +465,14 @@ function getMongoCredentialEntries(dbConfig) {
         ['DB_USER', dbConfig.user],
         ['DB_PASSWORD', dbConfig.pass],
     ]) {
-        if (typeof raw !== 'string' || raw.trim().replace(/[\r\n]+/g, '') === '') {
+        if (typeof raw !== 'string' || !raw.trim()) {
             continue;
         }
-        const original = raw;
-        // Переводы строк вычищаем, иначе значение из flow.json допишет в .env
-        // произвольные переменные. «=» внутри значения безопасен: парсер .env
-        // режет по первому «=».
-        const value = raw
-            .trim()
-            .replace(/[\r\n\0]/g, '')
-            // eslint-disable-next-line no-control-regex -- управляющие символы вычищаются намеренно (защита .env)
-            .replace(/[\u0000-\u001f\u007f]/g, '')
-            .replace(/"/g, '');
-        // Кавычка внутри значения .env валидна (парсер снимает только окружающие
-        // кавычки), но здесь она вырезается намеренно: значение переезжает и в
-        // аргументы деплоя (yc), где кавычка ломает командную строку. Искажённый
-        // пароль — источник трудно диагностируемого «Authentication failed»,
-        // поэтому молчать нельзя: предупреждаем, что в .env попало не то, что
-        // было в flow.json.
-        if (value !== original.trim()) {
-            console.warn(
-                `  ВНИМАНИЕ: значение ${envName} изменено при санитизации ` +
-                    '(вырезаны кавычки/управляющие символы) — оно отличается от flow.json. ' +
-                    'Проверьте .env: если пароль БД содержал кавычки, подключение упадёт с ' +
-                    '«Authentication failed». Измените пароль в БД либо введите значение в .env вручную.',
-            );
+        // Заменять символы в пароле нельзя: лучше остановить генерацию до записи.
+        if (/\p{Cc}/u.test(raw)) {
+            throw new Error(envName + ': управляющие символы в .env недопустимы');
         }
-        if (value) {
-            entries.push({ envName, value: utils.formatEnvValue(value) });
-        }
+        entries.push({ envName, value: utils.formatEnvValue(raw) });
     }
     return entries;
 }
@@ -562,10 +542,15 @@ function textExpr(text, options = {}) {
                     ? `\${encodeURIComponent(String(${getSystemVarExpr(name)}))}`
                     : `\${${getSystemVarExpr(name)}}`;
             }
-            // Переменная ещё не задана — пустая строка, а не «undefined» в тексте
+            if (!isSafeUserDataKey(name)) throw new Error('Недопустимый путь подстановки');
+            const access =
+                (name.includes('.') && !name.startsWith('env.')) ||
+                Object.hasOwn(Object.prototype, name)
+                    ? `readPath(ctrl.userData, '${name}')`
+                    : userDataAccess(name);
             return options.encodeVars
-                ? `\${encodeURIComponent(String(${userDataAccess(name)} ?? ''))}`
-                : `\${${userDataAccess(name)} ?? ''}`;
+                ? `\${encodeURIComponent(String(${access} ?? ''))}`
+                : `\${${access} ?? ''}`;
         });
         return '`' + converted + '`';
     }
@@ -1076,7 +1061,7 @@ function generateActionFunc(block, varNames, indent) {
                 body = body !== undefined && body !== null && String(body) !== '' ? body : null;
 
                 lines.push(`${indent}try {`);
-                if (method !== 'GET' && body) {
+                if (method !== 'GET' && method !== 'HEAD' && body) {
                     // Свои заголовки не отменяют Content-Type, но JSON-заголовок
                     // добавляется только к JSON-телу: для form-urlencoded/текста
                     // fetch сам выставит text/plain, иначе API получит неверный тип.
@@ -1285,9 +1270,9 @@ function generateConditionFunc(
         if (cond.responseTrue.text)
             lines.push(`${indent}    setText(ctrl, ${textExpr(cond.responseTrue.text)});`);
         if (cond.responseTrue.buttons) {
-            for (const btn of cond.responseTrue.buttons) {
-                lines.push(`${indent}    ${addBtnExpr(btn.title, getButtonActionName(doc, btn))};`);
-            }
+            lines.push(
+                ...generateButtonCode(cond.responseTrue.buttons, indent + '    ', false, doc),
+            );
         }
     }
     lines.push(`${indent}} else {`);
@@ -1308,9 +1293,9 @@ function generateConditionFunc(
         if (cond.responseFalse.text)
             lines.push(`${indent}    setText(ctrl, ${textExpr(cond.responseFalse.text)});`);
         if (cond.responseFalse.buttons) {
-            for (const btn of cond.responseFalse.buttons) {
-                lines.push(`${indent}    ${addBtnExpr(btn.title, getButtonActionName(doc, btn))};`);
-            }
+            lines.push(
+                ...generateButtonCode(cond.responseFalse.buttons, indent + '    ', false, doc),
+            );
         }
     }
     lines.push(`${indent}}`);
@@ -1738,7 +1723,7 @@ const NON_EQUALITY_OPERATORS = new Set([
 
 /**
  * Есть ли в документе условие, которое генерируется через isEqual
- * (eq, neq и неизвестный оператор; условие без переменной не генерируется).
+ * (eq, neq или оператор по умолчанию, если переменная задана).
  * @param {Object} doc — FlowDocument
  * @returns {boolean} true, если нужен импорт isEqual
  */
@@ -1903,7 +1888,8 @@ function generateIndexTs(doc, useCloud = false) {
     if (usesEqualityCondition(doc)) utilsImports.push('isEqual');
     if (needsHttp) utilsImports.push('fetchWithTimeout');
     if (usesHttpEnv(doc)) utilsImports.push('env');
-    lines.push(`import { ${utilsImports.join(', ')} } from './utils';`);
+    const utilsImportIndex = lines.length;
+    lines.push('');
 
     // Обработка платформ. Не-массив отсекает валидатор; защита повтором — на
     // случай вызова генератора в обход validateFlowSchema.
@@ -2470,6 +2456,9 @@ function generateIndexTs(doc, useCloud = false) {
         lines.push(`    };`);
         lines.push(`};`);
     }
+    if (lines.some((line) => line.includes('readPath(ctrl.userData, ')))
+        utilsImports.push('readPath');
+    lines[utilsImportIndex] = `import { ${utilsImports.join(', ')} } from './utils';`;
     return lines.join('\n');
 }
 
@@ -2797,6 +2786,18 @@ export function env(name: string): string {
         : '';
     return `import { BotController${options.needsEnv ? ', loadEnvFile' : ''} } from 'umbot';
 ${envHelper}
+/** Плоские ключи имеют приоритет над полями JSON. */
+export function readPath(data: object, key: string): unknown {
+    if (Object.hasOwn(data, key)) return (data as Record<string, unknown>)[key];
+    let value: unknown = data;
+    for (const field of key.split('.')) {
+        if (field === '__proto__' || field === 'prototype' || field === 'constructor' ||
+            !value || typeof value !== 'object' || !Object.hasOwn(value, field)) return undefined;
+        value = (value as Record<string, unknown>)[field];
+    }
+    return value;
+}
+
 /**
  * Установить текст ответа. Если текст уже задан — добавляет через \\n.
  */
@@ -3231,23 +3232,8 @@ const sanitizeEnvValue = (value) => {
     // вырезаются. На POSIX аргументы передаются без shell и кавычки/% — часть значения.
     return process.platform === 'win32' ? clean.replace(/"/g, '').replace(/%/g, '') : clean;
 };
-// Значение разбирается так же, как его читает фреймворк (loadEnvFile в umbot):
-// инлайн-комментарий — только « #» (решётка после пробела и вне кавычек),
-// внешние кавычки снимаются. Иначе строка TELEGRAM_TOKEN=abc # prod локально
-// давала токен abc, а в облако уходила как «abc # prod».
-const parseEnvValue = (rawValue) => {
-    let value = rawValue.trim();
-    const comment = value.match(/(?:^|\\s)#/);
-    if (comment && comment.index !== undefined) {
-        const before = value.substring(0, comment.index);
-        const singleQuotes = (before.match(/'/g) || []).length;
-        const doubleQuotes = (before.match(/"/g) || []).length;
-        if (singleQuotes % 2 === 0 && doubleQuotes % 2 === 0) {
-            value = before.trim();
-        }
-    }
-    return value.replace(/^["']|["']$/g, '');
-};
+// Автономный скрипт использует тот же разбор значения, что и loadEnvFile.
+${parseEnvValue.toString()}
 // Имена, которые получает версия функции. Список собран генератором: токены
 // платформ, секреты http_request и известные переменные umbot. Передавать весь
 // .env нельзя — в версии функции значения хранятся открытым текстом.
@@ -3428,6 +3414,9 @@ function validateCardFields(card, where, errors) {
             errors.push(`Поле \`${where}.${field}\` должно быть строкой`);
         }
     }
+    if (typeof card.type === 'string' && !['list', 'gallery', 'single'].includes(card.type)) {
+        errors.push(where + '.type: ожидается single, list или gallery');
+    }
     if (card.images === undefined || card.images === null) {
         return;
     }
@@ -3480,6 +3469,13 @@ function validateActionFields(action, where, errors) {
         if (value !== undefined && value !== null && typeof value !== 'string') {
             errors.push(`${where}.${field}: должно быть строкой`);
         }
+    }
+    if (
+        action.type === 'set_variable' &&
+        action.value !== undefined &&
+        !['string', 'number', 'boolean'].includes(typeof action.value)
+    ) {
+        errors.push(where + '.value: ожидается строка, число или логическое значение');
     }
     if (action.type === 'http_request' && (typeof action.url !== 'string' || !action.url.trim())) {
         // Без URL генератор молча пропускал действие, и команда оставалась пустой.
@@ -3571,6 +3567,51 @@ function validateContentFields(value, where, errors) {
     validateCardFields(value.card, `${where}.card`, errors);
 }
 
+/** Проверяет подстановки до записи проекта и показывает путь до ошибочного поля. */
+function checkUnsafeVarRefs(value, field, errors) {
+    if (typeof value === 'string') {
+        for (const match of value.matchAll(/\{\{([\w.]+)\}\}/g)) {
+            if (!isSafeUserDataKey(match[1])) {
+                errors.push(
+                    `${sanitizeLogValue(field)}: подстановка {{${match[1]}}} использует зарезервированное свойство прототипа`,
+                );
+            }
+        }
+    } else if (Array.isArray(value)) {
+        value.forEach((item, i) => checkUnsafeVarRefs(item, `${field}[${i}]`, errors));
+    } else if (value && typeof value === 'object') {
+        for (const [key, item] of Object.entries(value)) {
+            checkUnsafeVarRefs(item, `${field}.${key}`, errors);
+        }
+    }
+}
+
+function validateCondition(cond, where, errors) {
+    for (const field of ['variable', 'value']) {
+        const value = cond[field];
+        if (
+            value !== undefined &&
+            value !== null &&
+            typeof value !== 'string' &&
+            typeof value !== 'number' &&
+            typeof value !== 'boolean'
+        ) {
+            errors.push(
+                `${where}.${field}: должно быть строкой или числом либо логическим значением`,
+            );
+        }
+    }
+    if (cond.operator !== undefined && typeof cond.operator !== 'string') {
+        errors.push(`Поле \`${where}.operator\` должно быть строкой`);
+    } else if (cond.operator !== undefined && !CONDITION_OPERATORS.has(cond.operator)) {
+        errors.push(
+            `${where}.operator: неизвестный оператор "${sanitizeLogValue(cond.operator)}" (допустимы: ${[...CONDITION_OPERATORS].join(', ')})`,
+        );
+    }
+    validateContentFields(cond.responseTrue, `${where}.responseTrue`, errors);
+    validateContentFields(cond.responseFalse, `${where}.responseFalse`, errors);
+}
+
 /**
  * Валидирует разобранный flow.json перед генерацией проекта.
  * @param {object} doc Разобранный flow.json
@@ -3584,7 +3625,9 @@ function validateFlowDocument(doc) {
     if (!Array.isArray(doc.nodes)) {
         errors.push('Отсутствует обязательное поле `nodes` (должно быть массивом)');
     }
-    if (!doc.name || typeof doc.name !== 'string') {
+    if (doc.isLocalStorage !== undefined && typeof doc.isLocalStorage !== 'boolean')
+        errors.push('isLocalStorage должно быть логическим');
+    if (typeof doc.name !== 'string' || !doc.name.trim()) {
         errors.push('Отсутствует или некорректно поле `name` (строка-имя бота)');
     }
 
@@ -3678,6 +3721,14 @@ function validateFlowDocument(doc) {
     }
 
     if (Array.isArray(doc.nodes)) {
+        // При явных командах настройки остаются литералами в setPlatformParams.
+        if (doc.welcome && !findRoleCommand(doc, 'welcome')) {
+            checkUnsafeVarRefs(doc.welcome.text, 'welcome.text', errors);
+            checkUnsafeVarRefs(doc.welcome.buttons, 'welcome.buttons', errors);
+        }
+        if (doc.helpText && !findRoleCommand(doc, 'help')) {
+            checkUnsafeVarRefs(doc.helpText.text, 'helpText.text', errors);
+        }
         const ids = new Set();
         doc.nodes.forEach((n, idx) => {
             if (!n || typeof n !== 'object' || Array.isArray(n)) {
@@ -3694,6 +3745,19 @@ function validateFlowDocument(doc) {
             if (hasId) ids.add(n.id);
             if (!n.type) {
                 errors.push(`nodes[${idx}]: отсутствует \`type\``);
+            } else if (!NODE_TYPES.has(n.type)) {
+                errors.push(
+                    `nodes[${idx}].type: неизвестный тип узла "${sanitizeLogValue(n.type)}"`,
+                );
+            }
+            if (
+                (n.type === 'command' || n.type === 'step') &&
+                (typeof n.name !== 'string' || !n.name.trim())
+            ) {
+                errors.push(`nodes[${idx}].name: требуется непустое имя команды или шага`);
+            }
+            if (n.saveAs !== undefined && !['lowercase', 'original'].includes(n.saveAs)) {
+                errors.push(`nodes[${idx}].saveAs: ожидается original или lowercase`);
             }
             // Генератор обходит эти поля как массивы: объект вместо массива проходил
             // валидацию, но ронял генерацию с «is not iterable».
@@ -3722,36 +3786,16 @@ function validateFlowDocument(doc) {
             validateContentFields(n.prompt, `nodes[${idx}].prompt`, errors);
             validateButtonList(n.buttons, `nodes[${idx}].buttons`, errors);
             validateCardFields(n.card, `nodes[${idx}].card`, errors);
+            if (n.type === 'condition') validateCondition(n, 'nodes[' + idx + ']', errors);
             if (Array.isArray(n.conditions)) {
                 n.conditions.forEach((cond, condIdx) => {
-                    if (!cond || typeof cond !== 'object' || Array.isArray(cond)) {
-                        return;
-                    }
-                    const where = `nodes[${idx}].conditions[${condIdx}]`;
-                    for (const field of ['variable', 'value']) {
-                        const value = cond[field];
-                        if (
-                            value !== undefined &&
-                            value !== null &&
-                            typeof value !== 'string' &&
-                            typeof value !== 'number' &&
-                            typeof value !== 'boolean'
-                        ) {
-                            errors.push(`${where}.${field}: должно быть строкой или числом`);
-                        }
-                    }
-                    if (cond.operator !== undefined && typeof cond.operator !== 'string') {
-                        errors.push(`Поле \`${where}.operator\` должно быть строкой`);
-                    } else if (
-                        cond.operator !== undefined &&
-                        !CONDITION_OPERATORS.has(cond.operator)
-                    ) {
-                        errors.push(
-                            `${where}.operator: неизвестный оператор "${sanitizeLogValue(cond.operator)}" (допустимы: ${[...CONDITION_OPERATORS].join(', ')})`,
+                    if (cond && typeof cond === 'object' && !Array.isArray(cond)) {
+                        validateCondition(
+                            cond,
+                            'nodes[' + idx + '].conditions[' + condIdx + ']',
+                            errors,
                         );
                     }
-                    validateContentFields(cond.responseTrue, `${where}.responseTrue`, errors);
-                    validateContentFields(cond.responseFalse, `${where}.responseFalse`, errors);
                 });
             }
             if (n.saveTo !== undefined && n.saveTo !== null && typeof n.saveTo !== 'string') {
@@ -3805,30 +3849,7 @@ function validateFlowDocument(doc) {
                     );
                 }
             }
-            // Подстановки {{var}} во всех строках узла: имя с прототипным ключом
-            // ([[__proto__]] и т.п.) читало бы унаследованное свойство Object.prototype
-            const checkUnsafeVarRefs = (value, path) => {
-                if (typeof value === 'string') {
-                    for (const match of value.matchAll(/\{\{([\w.]+)\}\}/g)) {
-                        if (!isSafeUserDataKey(match[1])) {
-                            errors.push(
-                                `nodes[${idx}]: ${sanitizeLogValue(path)}: подстановка {{${match[1]}}} использует зарезервированное свойство прототипа`,
-                            );
-                        }
-                    }
-                    return;
-                }
-                if (Array.isArray(value)) {
-                    value.forEach((item, i) => checkUnsafeVarRefs(item, `${path}[${i}]`));
-                    return;
-                }
-                if (value && typeof value === 'object') {
-                    for (const [key, item] of Object.entries(value)) {
-                        checkUnsafeVarRefs(item, `${path}.${key}`);
-                    }
-                }
-            };
-            checkUnsafeVarRefs(n, 'nodes');
+            checkUnsafeVarRefs(n, `nodes[${idx}]`, errors);
         });
 
         // Навигация в flow.json осуществляется через edges, а не через поле next —

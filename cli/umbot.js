@@ -38,7 +38,7 @@ if (argv[2]) {
                     try {
                         const jsonParam = JSON.parse(utils.read(targetArg).replace(/^\uFEFF/, ''));
                         // Проверяем name сразу при парсинге — с понятным сообщением.
-                        if (!jsonParam.name) {
+                        if (typeof jsonParam.name !== 'string' || !jsonParam.name.trim()) {
                             console.error(
                                 `В файле "${targetArg}" отсутствует поле "name" (имя проекта). Проект не создан. / The file "${targetArg}" has no "name" field (project name). The project was not created.`,
                             );

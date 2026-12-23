@@ -300,7 +300,10 @@ export class BotTest extends Bot {
                 query = 'Привет';
             } else {
                 query = await stdin();
-                if (query === 'exit') {
+                if (
+                    query === 'exit' ||
+                    (!query && (process.stdin.readableEnded || process.stdin.destroyed))
+                ) {
                     break;
                 }
             }
@@ -447,7 +450,7 @@ export class BotTest extends Bot {
      * Загрузка вложений по URL идёт отдельным транспортом: чтобы `getAttachments(...).download()`
      * не ходил в сеть, задайте `bot.getAppContext().attachmentHttpClient`.
      * Для зависимых от API сценариев передайте `httpClient` с тестовыми ответами.
-     * Без него используется универсальный успешный ответ без идентификаторов.
+     * По умолчанию возвращается успешный ответ. Для одиночной отправки VK используется тестовый ID 1.
      * URL и заголовки сохраняются без маскирования: используйте тестовые токены.
      *
      * @example

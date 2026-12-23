@@ -1,5 +1,5 @@
 /**
- * Построение клавиатуры VK: label до 40 символов, payload до 255 байт, цвета и группировка в ряды.
+ * Построение клавиатуры VK: label до 40 символов, payload до 255 символов, цвета и группировка в ряды.
  */
 import { IButtonType } from '../../../components/button/Button';
 import { Buttons } from '../../../components/button/Buttons';

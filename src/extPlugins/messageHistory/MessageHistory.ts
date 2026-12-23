@@ -162,6 +162,7 @@ class MessageHistory implements IMessageHistory {
     readonly #chains = new Map<string, Map<string, Promise<void>>>();
     #appContext: AppContext | null = null;
     #store: IMessageHistoryStore | null = null;
+    readonly #cancelTimedReads = new Set<() => void>();
     #pending = 0;
     #lastAt = 0;
     #closed = false;
@@ -256,7 +257,7 @@ class MessageHistory implements IMessageHistory {
         if (!platform || !conversationKey) {
             return null;
         }
-        return {
+        const scope: IHistoryScope = {
             platform,
             conversationKey,
             ...(controller.userId !== null && controller.userId !== undefined
@@ -269,6 +270,10 @@ class MessageHistory implements IMessageHistory {
                 ? { threadId: controller.threadId }
                 : {}),
         };
+        if (this.#store instanceof DbMessageHistoryStore) {
+            this.#store.bindScope(scope);
+        }
+        return scope;
     }
 
     /**
@@ -311,6 +316,16 @@ class MessageHistory implements IMessageHistory {
             throw new BotUnsupportedError(
                 'Область истории должна содержать platform и conversationKey.',
             );
+        }
+        if (this.#store instanceof DbMessageHistoryStore) {
+            // Один и тот же адрес приложения можно использовать после смены БД.
+            const scope = {
+                ...target,
+                platform: target.platform,
+                conversationKey: target.conversationKey,
+            };
+            this.#store.bindScope(scope);
+            return scope;
         }
         return target;
     }
@@ -818,7 +833,11 @@ class MessageHistory implements IMessageHistory {
      * @param fallback Значение при ошибке/таймауте
      * @returns Результат операции или `fallback`
      */
-    async #readStore<T>(label: string, operation: () => T | Promise<T>, fallback: T): Promise<T> {
+    async #readStore<T>(
+        label: 'list' | 'update' | 'delete',
+        operation: () => T | Promise<T>,
+        fallback: T,
+    ): Promise<T> {
         let pending: Promise<T>;
         try {
             const result = operation();
@@ -836,34 +855,33 @@ class MessageHistory implements IMessageHistory {
         }
         return new Promise<T>((resolve) => {
             let settled = false;
-            const timer = setTimeout(() => {
+            const finish = (value: T): void => {
                 if (settled) {
                     return;
                 }
                 settled = true;
+                clearTimeout(timer);
+                if (cancel) {
+                    this.#cancelTimedReads.delete(cancel);
+                }
+                resolve(value);
+            };
+            // Дедлайн LLM может завершить ход раньше чтения истории. При закрытии
+            // снимаем таймеры чтения, не прерывая запись или удаление данных.
+            const cancel = label === 'list' ? (): void => finish(fallback) : null;
+            const timer = setTimeout(() => {
+                finish(fallback);
                 this.#logFailure(`${label}: store не ответил за ${timeout} мс`, undefined);
-                resolve(fallback);
             }, timeout);
-            // Без unref(): таймаут — причина ожидания ответа store в скрипте.
-            pending.then(
-                (value) => {
-                    if (settled) {
-                        return;
-                    }
-                    settled = true;
-                    clearTimeout(timer);
-                    resolve(value);
-                },
-                (error: unknown) => {
-                    if (settled) {
-                        return;
-                    }
-                    settled = true;
-                    clearTimeout(timer);
+            if (cancel) {
+                this.#cancelTimedReads.add(cancel);
+            }
+            pending.then(finish, (error: unknown) => {
+                if (!settled) {
+                    finish(fallback);
                     this.#logFailure(`${label}: ошибка store`, error);
-                    resolve(fallback);
-                },
-            );
+                }
+            });
         });
     }
 
@@ -1085,6 +1103,9 @@ class MessageHistory implements IMessageHistory {
         }
         await this.#drain();
         this.#closed = true;
+        for (const cancel of this.#cancelTimedReads) {
+            cancel();
+        }
         this.#trimCounters.clear();
         this.#trimScopes.length = 0;
         this.#trimCursor = 0;

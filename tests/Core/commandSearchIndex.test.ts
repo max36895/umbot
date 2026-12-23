@@ -199,6 +199,13 @@ describe('foldCode / foldString', () => {
         expect(foldString('AbЯЁё_1')).toBe('abяёё_1');
     });
 
+    it('сохраняет границы диапазонов и коды за пределами таблицы', () => {
+        expect(foldString('@AZ[ЀЏАЯаёKÅ😀')).toBe('@az[ѐџаяаёkÅ😀');
+        expect(foldString('ᲀᲁᲂᲃᲄᲅᲆ')).toBe('вдосттъ');
+        expect(foldCode(0)).toBe(0);
+        expect(foldCode(0xffff)).toBe(0xffff);
+    });
+
     it('учитывает символы, совпадающие с базовыми буквами при флаге iu', () => {
         // Знак Кельвина и длинная s: /k/iu и /s/iu совпадают с ними.
         expect(String.fromCharCode(foldCode(0x212a))).toBe('k');

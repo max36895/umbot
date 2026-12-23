@@ -298,6 +298,17 @@ describe('Preload.removeImages', () => {
 
         try {
             const preload = new Preload(context);
+            (global.fetch as jest.Mock).mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({ response: null }),
+            });
+            expect(await Promise.all(preload.removeImages(['./a.png'], ['marusia']))).toEqual([
+                false,
+            ]);
+            expect(
+                await new ImageTokens(context).whereOne({ path: './a.png', platform: 'marusia' }),
+            ).toBe(true);
+            (global.fetch as jest.Mock).mockClear();
             const results = await Promise.all(preload.removeImages(['./a.png'], ['marusia']));
 
             expect(results).toEqual([true]);

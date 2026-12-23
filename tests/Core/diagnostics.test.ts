@@ -62,6 +62,67 @@ function setup(
 }
 
 describe('диагностика конвейера', () => {
+    it('изолирует ошибки логгера без диагностики', async () => {
+        const { bot } = setup(false);
+        const fail = (): never => {
+            throw new Error('logger');
+        };
+        bot.setLogger({ log: fail, error: fail, warn: fail, metric: fail });
+        const app = bot.getAppContext();
+        app.log('test');
+        app.logWarn('test');
+        app.logError('test');
+        await bot.run('telegram', update());
+        await bot.close();
+    });
+
+    it('ограничивает длину после экранирования управляющих символов', () => {
+        expect(new Redactor((s) => s).text('\u0001'.repeat(3000)).length).toBeLessThanOrEqual(2048);
+    });
+
+    it('явный пустой ввод не переиспользует сохранённый запрос, auto выбирает адаптер', async () => {
+        const { bot } = setup(false);
+        bot.setContent(update());
+        await expect(bot.run('telegram', '')).rejects.toThrow(/пустое содержимое/);
+        await expect(bot.run('auto', update())).resolves.toBeDefined();
+        await bot.close();
+    });
+
+    it('пропускает служебные поля прототипа при сборке данных действия', () => {
+        const { bot } = setup(false);
+        const data = bot.defineAction('a').payload(JSON.parse('{"__proto__":{"bad":true},"x":1}'));
+        expect(Object.getPrototypeOf(data)).toBe(Object.prototype);
+        expect(data).toEqual({ action: 'a', x: 1 });
+    });
+
+    it('сообщает об исключении getUpdates до повторной попытки', async () => {
+        const { bot, errors } = setup();
+        const adapter = bot.getAppContext().platforms.telegram as TelegramAdapter;
+        jest.spyOn(adapter, 'getUpdates').mockRejectedValue(new Error('offline'));
+        const pending = bot.startPolling();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        await bot.stopPolling();
+        await pending;
+        expect(errors.map((e) => e.event.name)).toContain('polling.error');
+        await bot.close();
+    });
+
+    it('доставляет ошибку из подписчика один раз, пресекая рекурсию', async () => {
+        const { bot, events, errors } = setup();
+        bot.onDiagnostic(({ trace }) => trace.reportError('action', new Error('test')));
+        await bot.run('telegram', update());
+        expect(events.map((e) => e.name)).toEqual(['request.end', 'action.error']);
+        expect(errors).toHaveLength(1);
+        await bot.close();
+    });
+
+    it('ошибка в режиме не выключает строгую проверку', () => {
+        const { bot } = setup(false);
+        bot.setAppMode('strict_prod');
+        expect(() => Reflect.apply(bot.setAppMode, bot, ['strict_prodd'])).toThrow(TypeError);
+        expect(bot.getAppContext().command.strictMode).toBe(true);
+    });
+
     it('выключена по умолчанию, подписка не включает сервис', async () => {
         const bot = new Bot().use(new TelegramAdapter());
         bot.setLogger({ log: jest.fn(), warn: jest.fn(), error: jest.fn() });

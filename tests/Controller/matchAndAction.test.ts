@@ -131,6 +131,11 @@ describe('normalizeActionPayload: payload кнопки → имя действи
     it('объект payload с полем command извлекает имя действия', () => {
         const { normalizeActionPayload } = require('../../src/plugins/platforms/Base/utils');
         expect(normalizeActionPayload({ command: 'buy' })).toBe('buy');
+        expect(normalizeActionPayload('  КУПИТЬ  ')).toBe('купить');
+        expect(normalizeActionPayload(' {"action":"  ВЫБРАТЬ  "} ')).toBe('выбрать');
+        expect(normalizeActionPayload({ command: '  ВЫБРАТЬ  ' })).toBe('выбрать');
+        expect(normalizeActionPayload({ command: ' ' })).toBe('{"command":" "}');
+        expect(normalizeActionPayload(' {"command":" "} ')).toBe('{"command":" "}');
     });
 
     it('JSON без command остаётся как есть (матчинг по слоту)', () => {

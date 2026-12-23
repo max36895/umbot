@@ -7,7 +7,6 @@ import {
     IBroadcastOptions,
     IBroadcastResult,
     IButtonAction,
-    IDatabaseAdapter,
     IMenu,
     IMenuOptions,
     IMessageDestination,
@@ -76,7 +75,7 @@ import {
     WELCOME_INTENT_NAME,
     WELCOME_INTENT_SLOTS,
 } from './constants';
-import { UsersData, DB_TABLES_SCHEMA } from '../models';
+import { UsersData } from '../models/UsersData';
 import { ILogger } from './interfaces/ILogger';
 import { Text } from '../utils/standard/Text';
 import { isPromise } from '../utils/isPromise';
@@ -124,12 +123,7 @@ export type TBotControllerClass<
  * без обрезки текст любой длины попадает в `.test()` регулярных выражений.
  * Бизнес-логика видит полный текст в `originalUserCommand`.
  */
-const MAX_USER_COMMAND_LENGTH = 7000;
-
-/** Минимальная пауза перед повторным подключением к недоступной БД, мс. */
-const DB_RETRY_MIN_DELAY = 5000;
-/** Максимальная пауза перед повторным подключением к недоступной БД, мс. */
-const DB_RETRY_MAX_DELAY = 60000;
+export const MAX_USER_COMMAND_LENGTH = 7000;
 
 /**
  * Страховка принудительного выхода после graceful shutdown, мс: если event loop
@@ -220,6 +214,11 @@ function resolveConcurrencyLimit(
     return fallback;
 }
 
+/** Повторная регистрация даже того же адаптера создаёт другое подключение. */
+class TurnUsersData extends UsersData {
+    readonly database = this._appContext.database;
+}
+
 /**
  * Storage-состояние запроса (см. `Bot.#initRequestState`).
  */
@@ -262,11 +261,6 @@ function truncateUserCommand(botController: BotController): void {
     if (command && command.length > MAX_USER_COMMAND_LENGTH) {
         botController.userCommand = command.slice(0, MAX_USER_COMMAND_LENGTH);
     }
-}
-
-interface IAppConnectStatus {
-    isConnecting: boolean;
-    status?: Promise<boolean> | boolean;
 }
 
 /**
@@ -410,21 +404,6 @@ export class Bot<
      * Тип платформы по умолчанию
      */
     #defaultAppType: TAppType | 'auto' = 'auto';
-    // Чтобы не повторять подключение к базе.
-    readonly #appConnectStatus: IAppConnectStatus = {
-        isConnecting: false,
-    };
-
-    /**
-     * Момент (мс), до которого после неудачного подключения к БД новая попытка
-     * не делается, и текущая пауза между попытками.
-     *
-     * Попытка подключения к недоступной базе занимает секунды (у MongoAdapter ~6 с),
-     * а у платформ жёсткий лимит на ответ (у Алисы 3 с). Поэтому во время паузы
-     * запросы обрабатываются сразу без БД, а не ждут очередного таймаута.
-     */
-    #dbRetryAt = 0;
-    #dbRetryDelay = 0;
 
     #_formWizard?: FormWizard;
     /**
@@ -1481,6 +1460,7 @@ export class Bot<
      * запущенные промисы дожидается {@link Bot.close}. Ошибка `destroy()` логируется,
      * но не прерывает очистку остальных плагинов.
      *
+     * Подключение снятого адаптера не активирует его повторно. Закрытия БД дожидается `bot.close()`.
      * > Это **глобальная операция**: все адаптеры, middleware и хуки `onTurn` станут недоступны.
      * > Команды и шаги при этом **не удаляются** — для их очистки используйте `clearCommands()` / `clearSteps()`.
      *
@@ -1492,6 +1472,13 @@ export class Bot<
      * ```
      */
     public clearUse(): this {
+        this.#appContext.databaseLifecycle.detach();
+        this.#clearPlugins();
+        return this;
+    }
+
+    /** При штатной остановке плагины завершают фоновые записи до отключения БД. */
+    #clearPlugins(): void {
         this.#appContext.platforms = {};
         this.#globalMiddlewares = [];
         this.#platformMiddlewares = {};
@@ -1503,7 +1490,6 @@ export class Bot<
         for (const plugin of plugins) {
             this.#startPluginDestroy(plugin);
         }
-        return this;
     }
 
     /**
@@ -1573,6 +1559,9 @@ export class Bot<
      * ```
      */
     public setAppMode(appMode: TAppMode): this {
+        if (appMode !== 'dev' && appMode !== 'prod' && appMode !== 'strict_prod') {
+            throw new TypeError('Bot.setAppMode(): ожидается dev, prod или strict_prod.');
+        }
         this.#appContext.appMode = appMode;
         this.#appContext.command.strictMode = appMode === 'strict_prod';
         return this;
@@ -2127,90 +2116,6 @@ export class Bot<
         }
     }
 
-    async #getDbAdapter(dbAdapter: IDatabaseAdapter): Promise<IDatabaseAdapter | undefined> {
-        if (this.#appContext.database.isSendConnect) {
-            return dbAdapter;
-        }
-        if (this.#appConnectStatus.isConnecting) {
-            // Ошибку подключения логирует запрос, который его начал; здесь reject
-            // означает только «базы нет», а не 500 для параллельного запроса.
-            const connected = await Promise.resolve(this.#appConnectStatus.status).catch(
-                () => false,
-            );
-            return connected ? dbAdapter : undefined;
-        }
-        if (Date.now() < this.#dbRetryAt) {
-            return undefined;
-        }
-        this.#appConnectStatus.isConnecting = true;
-        let connected = false;
-        try {
-            // Параллельные запросы ждут этот же промис: к базе они пойдут только
-            // после подключения И подготовки схемы (иначе SQL-адаптер получил бы
-            // запрос к ещё не созданной таблице).
-            const attempt = this.#connectAndPrepare(dbAdapter);
-            this.#appConnectStatus.status = attempt;
-            connected = await attempt;
-        } catch (e) {
-            this.#appContext.logError(
-                `Bot:#getDbAdapter(): Ошибка при подключении к базе данных: ${(e as Error).message}`,
-                { error: e },
-            );
-        } finally {
-            this.#appConnectStatus.isConnecting = false;
-        }
-        this.#appContext.database.isSendConnect = connected;
-        if (connected) {
-            this.#dbRetryAt = 0;
-            this.#dbRetryDelay = 0;
-            return dbAdapter;
-        }
-        // Пауза растёт от 5 с до 60 с, пока база недоступна.
-        this.#dbRetryDelay = Math.min(
-            this.#dbRetryDelay ? this.#dbRetryDelay * 2 : DB_RETRY_MIN_DELAY,
-            DB_RETRY_MAX_DELAY,
-        );
-        this.#dbRetryAt = Date.now() + this.#dbRetryDelay;
-        this.#appContext.logError(
-            `Bot:#getDbAdapter(): Не удалось подключиться к базе данных. Запросы обрабатываются без БД ` +
-                `(userData не загружается и не сохраняется), следующая попытка подключения — через ` +
-                `${this.#dbRetryDelay / 1000} с.`,
-        );
-        return undefined;
-    }
-
-    /**
-     * Подключается к базе и после успешного подключения готовит схему
-     * (`ensureSchema`: таблицы, индексы). Сбой подготовки схемы не отменяет
-     * подключение — ошибка пишется в лог.
-     * @param dbAdapter DB-адаптер
-     * @returns true, если подключение установлено
-     */
-    async #connectAndPrepare(dbAdapter: IDatabaseAdapter): Promise<boolean> {
-        const connectResult = dbAdapter.connect();
-        const connected = isPromise(connectResult) ? await connectResult : connectResult;
-        if (connected && dbAdapter.ensureSchema) {
-            try {
-                const appTables = this.#appContext.appConfig.dbTables;
-                const prepared = dbAdapter.ensureSchema(
-                    appTables.length ? [...DB_TABLES_SCHEMA, ...appTables] : DB_TABLES_SCHEMA,
-                );
-                if (!(isPromise(prepared) ? await prepared : prepared)) {
-                    this.#appContext.logError(
-                        'Bot:#getDbAdapter(): DB-адаптер не смог подготовить схему (ensureSchema вернул false). ' +
-                            'Проверьте права пользователя БД на создание таблиц и индексов.',
-                    );
-                }
-            } catch (e) {
-                this.#appContext.logError(
-                    `Bot:#getDbAdapter(): Ошибка при подготовке схемы базы данных: ${(e as Error).message}`,
-                    { error: e },
-                );
-            }
-        }
-        return connected;
-    }
-
     /* eslint-disable require-atomic-updates*/
     /**
      * Загружает userData из БД. Без DB-адаптера отвечает синхронно: промис
@@ -2224,7 +2129,7 @@ export class Bot<
      */
     #initUserData(
         botController: BotController<TUserData, TPlatformState>,
-        userData?: UsersData,
+        userData?: TurnUsersData,
         localStateData?: unknown,
         storageKey?: string | null,
     ): true | Promise<boolean | null> {
@@ -2255,7 +2160,7 @@ export class Bot<
      */
     async #loadUserData(
         botController: BotController<TUserData, TPlatformState>,
-        userData: UsersData,
+        userData: TurnUsersData,
         storageKey: string | number | null,
     ): Promise<boolean | null> {
         if (storageKey === null || storageKey === '') {
@@ -2267,9 +2172,16 @@ export class Bot<
             platform: userData.platform,
         };
         // where(), а не whereOne(): только так «не найдено» отличается от ошибки БД.
-        const res = await userData.where(query, true);
+        const db = userData.database;
+        const res = db === this.#appContext.database ? await userData.where(query, true) : null;
+        if (db !== this.#appContext.database) {
+            this.#appContext.logWarn(
+                'БД сменилась при чтении userData. Состояние запроса не будет сохранено.',
+            );
+            return null;
+        }
         if (res?.status) {
-            userData.init(this.#appContext.database.adapter?.getValue(res) ?? null);
+            userData.initForTurn(db.adapter?.getValue(res) ?? null);
             const loaded = userData.data as unknown;
             // Повреждённая запись (битый JSON или NULL в колонке data) не должна
             // ронять каждый следующий запрос TypeError на userData.oldIntentName.
@@ -2378,7 +2290,7 @@ export class Bot<
     #initRequestState(
         botController: BotController<TUserData, TPlatformState>,
         platformClass: IPlatformAdapter,
-        userData: UsersData | undefined,
+        userData: TurnUsersData | undefined,
         appType: TAppType,
         sessionKey: string | null,
         storageKey: string | null,
@@ -2571,9 +2483,12 @@ export class Bot<
                 ? null
                 : new TurnHookRun(registry, botController, appType, sessionKey, performance.now());
         try {
-            const userData = this.#appContext.database.adapter
-                ? await this.#prepareUserModel(platformClass)
-                : undefined;
+            const db = this.#appContext.database;
+            const userData =
+                db.adapter &&
+                (db.isSendConnect || (await this.#appContext.databaseLifecycle.connect()))
+                    ? this.#createUserModel(db, platformClass)
+                    : undefined;
             const storageKey = userData ? userData.escapeString(sessionKey ?? '') : null;
             const stateRes = this.#initRequestState(
                 botController,
@@ -2749,7 +2664,7 @@ export class Bot<
     #persistTurn(
         botController: BotController<TUserData, TPlatformState>,
         appType: TAppType,
-        userData: UsersData | undefined,
+        userData: TurnUsersData | undefined,
         state: IRequestState,
         storageKey: string | null,
         hookRun: TurnHookRun | null,
@@ -2827,18 +2742,20 @@ export class Bot<
         }
     }
 
-    /** Готовит модель только для подключённого DB-адаптера. */
-    async #prepareUserModel(platform: IPlatformAdapter): Promise<UsersData | undefined> {
-        const adapter = await this.#getDbAdapter(this.#appContext.database.adapter!);
-        if (!adapter) {
+    #createUserModel(
+        db: AppContext['database'],
+        platform: IPlatformAdapter,
+    ): TurnUsersData | undefined {
+        // Между завершением connect() и продолжением запроса адаптер могли заменить.
+        if (db !== this.#appContext.database) {
             return undefined;
         }
-        const model = new UsersData(this.#appContext);
+        const model = new TurnUsersData(this.#appContext);
         model.platform = platform.platformName;
         return model;
     }
 
-    /** Подготавливает контроллер к middleware, сохраняя синхронный путь без подписок. */
+    /** Запускает middleware платформы и общие обработчики. */
     #prepareMiddleware(
         controller: BotController<TUserData, TPlatformState>,
         platform: IPlatformAdapter,
@@ -3000,7 +2917,7 @@ export class Bot<
      */
     #saveUserData(
         botController: BotController<TUserData, TPlatformState>,
-        userData: UsersData,
+        userData: TurnUsersData,
         state: IRequestState,
         storageKey: string | null,
         hookRun: TurnHookRun | null,
@@ -3053,7 +2970,7 @@ export class Bot<
      */
     async #storeUserData(
         botController: BotController<TUserData, TPlatformState>,
-        userData: UsersData,
+        userData: TurnUsersData,
         isNewUser: boolean,
         storageKey: string | null,
         hookRun: TurnHookRun | null,
@@ -3065,11 +2982,17 @@ export class Bot<
         let error: unknown;
         let declined = false;
         try {
-            const saved = isNewUser ? await userData.save(true) : await userData.update();
+            const saved =
+                userData.database === this.#appContext.database &&
+                (isNewUser ? await userData.save(true) : await userData.update());
             if (saved !== false) {
                 return;
             }
-            error = new Error('Адаптер БД вернул false при записи userData');
+            error = new Error(
+                userData.database === this.#appContext.database
+                    ? 'Адаптер БД вернул false при записи userData'
+                    : 'БД сменилась во время запроса. Запись userData отменена.',
+            );
             declined = true;
         } catch (cause) {
             error = cause;
@@ -3391,6 +3314,7 @@ export class Bot<
      * Для функции обязательно должен быть выставлен флаг `isPlugin = true`
      * (иначе она будет принята за middleware) — проще использовать хелпер `createPlugin()`.
      * Для объекта (класса) должен быть реализован метод `init(appContext: AppContext, bot: Bot)`.
+     * При замене БД запросы, начавшие работу с прежней базой, не записывают userData в новую.
      *
      * @param plugin — Объект плагина, совместимый с `TPlugin`.
      * @returns Текущий экземпляр `Bot`.
@@ -3420,9 +3344,12 @@ export class Bot<
      * Метод поддерживает цепочку вызовов.
      */
     use(arg1: TAppType | MiddlewareFn | TPlugin, arg2?: MiddlewareFn): this {
+        const db = this.#appContext.database;
+        const info = db.databaseInfo;
         if (typeof arg1 === 'function') {
             if ((arg1 as IPluginFn).isPlugin) {
                 const fn = (arg1 as IPluginFn)(this.#appContext, this);
+                this.#appContext.databaseLifecycle.register(db, info);
                 if (fn) {
                     this.#plugins.push(fn);
                 }
@@ -3432,8 +3359,14 @@ export class Bot<
             return this;
         }
         if (typeof arg1 !== 'string') {
+            if (db.adapter === arg1) {
+                return this;
+            }
             arg1.init(this.#appContext, this);
-            this.#plugins.push(arg1);
+            this.#appContext.databaseLifecycle.register(db, info);
+            if (arg1 !== this.#appContext.database.adapter) {
+                this.#plugins.push(arg1);
+            }
         } else if (arg2) {
             this.#platformMiddlewares[arg1] ??= [];
             this.#platformMiddlewares[arg1].push(arg2);
@@ -3517,7 +3450,7 @@ export class Bot<
     }
 
     /**
-     * Контроллер, созданный для последнего запроса. Внутренний API для тестов ядра.
+     * Контроллер, установленный через _setBotController для теста. Обычный run() его не сохраняет.
      *
      * В прикладном коде не используйте: контроллер доступен в `action()` и middleware.
      * Метод помечен `@internal` и не входит в публичные декларации пакета.
@@ -3673,7 +3606,7 @@ export class Bot<
         // Приоритет у переданного содержимого: setContent() задан один раз (для
         // тестов), и значение _content, переживая запросы, не должно подменять
         // собой реальные вебхуки всех последующих запросов.
-        const correctContent = this.#parseContent(content || this._content);
+        const correctContent = this.#parseContent(content);
         if (!correctContent) {
             const msg = `${appType ? `Для платформы "${appType}"` : 'Пришел не корректный запрос в котором'} передано пустое содержимое, дальнейшая обработка невозможна.`;
             this.#appContext.logError(msg);
@@ -3689,7 +3622,8 @@ export class Bot<
         } else if (this.#$botController) {
             this.#dbWebhooks.delete(botController);
         }
-        botController.appType = appType || this.#getAppType(correctContent);
+        botController.appType =
+            appType && appType !== T_AUTO ? appType : this.#getAppType(correctContent);
         const platformClass = botController.appType
             ? this.#appContext.platforms[botController.appType]
             : null;
@@ -4021,7 +3955,8 @@ export class Bot<
         return Math.max(0, Math.min(configured, remaining / 2));
     }
 
-    #parseContent(content: TBotContent): TBotContent {
+    #parseContent(input: TBotContent): TBotContent {
+        const content = input ?? this._content;
         let parsed: TBotContent = content;
         if (content && typeof content === 'string') {
             try {
@@ -4378,13 +4313,6 @@ export class Bot<
             } catch (error) {
                 this.#appContext.logError('Ошибка при graceful shutdown:', { error });
             }
-            try {
-                this.#appContext.command.clearCommands();
-                this.#appContext.command.clearSteps();
-                Text.clearCache();
-            } catch (error) {
-                this.#appContext.logError('Ошибка при graceful shutdown (cleanup):', { error });
-            }
             this.#appContext.log('Graceful shutdown завершён.');
         } finally {
             this.#signalShutdownActive = false;
@@ -4402,7 +4330,7 @@ export class Bot<
      * а первый запрос не подключается повторно.
      *
      * @returns `true`, если подключение установлено (или уже было); `false`, если DB-адаптер
-     *   не подключён или база недоступна (причина — в логе)
+     *   не подключён, база недоступна или адаптер снят до завершения подключения.
      *
      * @example
      * ```ts
@@ -4414,9 +4342,8 @@ export class Bot<
      * await bot.close(); // закрывает и подключение к БД
      * ```
      */
-    public async connect(): Promise<boolean> {
-        const dbAdapter = this.#appContext.database.adapter;
-        return dbAdapter ? (await this.#getDbAdapter(dbAdapter)) !== undefined : false;
+    public connect(): Promise<boolean> {
+        return this.#appContext.databaseLifecycle.connect();
     }
 
     /**
@@ -4438,7 +4365,7 @@ export class Bot<
      *    зависимостей;
      * 5. дожидается выполнения `destroy()` всех плагинов (транспорты закрывают
      *    соединения, сохраняют позицию). Ошибка `destroy()` логируется,
-     *    но не отменяет завершение остальных;
+     *    но не отменяет завершение остальных. БД доступна до конца очистки плагинов;
      * 6. очищаются memory-сессии и закрывается БД (`destroy()` DB-адаптера).
      *
      * Асинхронный `destroy()` плагина, который никогда не завершится, удержит и `close()`:
@@ -4492,12 +4419,28 @@ export class Bot<
             this.#appContext.logError('Bot:close(): очередь не завершила drain.', { error });
         }
         await this.#operations.drain();
+        if (this.#signalShutdownActive) {
+            try {
+                this.#appContext.command.clearCommands();
+                this.#appContext.command.clearSteps();
+                Text.clearCache();
+            } catch (error) {
+                const diagnostics = this.#appContext.diagnostics;
+                diagnostics?.error(
+                    diagnostics.create(null, 'shutdown'),
+                    'shutdown',
+                    error,
+                    undefined,
+                    true,
+                );
+                this.#appContext.logError('Ошибка при graceful shutdown (cleanup):', { error });
+            }
+        }
         await this.#appContext.ensureDiagnosticsIfCreatedFlush();
-        // Провайдеры координации освобождаются до clearUse и закрытия БД:
+        // Провайдеры координации освобождаются до плагинов и закрытия БД:
         // внешняя реализация может пользоваться тем же DB-адаптером.
         await this.#destroyCoordination();
-        // Также необходимо почистить все подключенные плагины.
-        this.clearUse();
+        this.#clearPlugins();
         // Дожидаемся запущенных destroy: transport может закрывать сокеты и
         // сохранять позицию — процесс не должен завершиться раньше. Ошибки
         // уже залогированы при запуске (см. #startPluginDestroy), здесь важно

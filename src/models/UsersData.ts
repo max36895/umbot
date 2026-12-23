@@ -137,6 +137,8 @@ export class UsersData extends Model<IUserDataModelState> {
      */
     public static readonly TABLE_NAME = 'UsersData';
 
+    #turnMeta: Record<string, unknown> | undefined;
+
     /**
      * Создает экземпляр модели пользовательских данных.
      * Предоставляет унифицированный интерфейс для хранения данных пользователя.
@@ -354,7 +356,15 @@ export class UsersData extends Model<IUserDataModelState> {
     public validate(): void {
         const meta = this.meta;
         const data = this.data;
-        this.meta = meta && typeof meta !== 'string' ? this.#stringifyState(meta) : meta;
+        if (meta && typeof meta !== 'string') {
+            // Только закрытая модель запроса хранит результат JSON.parse без доступа из приложения.
+            const plain =
+                meta === this.#turnMeta &&
+                !('toJSON' in Object.prototype) &&
+                !('toJSON' in Array.prototype);
+            this.meta = plain ? JSON.stringify(meta) : this.#stringifyState(meta);
+            this.#turnMeta = undefined;
+        }
         this.data = data && typeof data !== 'string' ? this.#stringifyState(data) : data;
         super.validate();
     }
@@ -384,12 +394,26 @@ export class UsersData extends Model<IUserDataModelState> {
      * ```
      */
     public init(data: IDbResult[] | IDbResult | null): void {
+        this.#init(data, false);
+    }
+
+    /** @internal В запросе Bot наружу передаётся только data. Сохранённое meta остаётся в модели. */
+    initForTurn(data: IDbResult | null): void {
+        this.#init(data, true);
+    }
+
+    #init(data: IDbResult[] | IDbResult | null, forTurn: boolean): void {
         super.init(data);
+        this.#turnMeta = undefined;
         if (typeof this.meta === 'string') {
             const rawMeta = this.meta;
             if (rawMeta.startsWith('{') || rawMeta.startsWith('[')) {
                 try {
-                    this.meta = JSON.parse(rawMeta);
+                    const parsed = JSON.parse(rawMeta) as Record<string, unknown>;
+                    this.meta = parsed;
+                    if (forTurn) {
+                        this.#turnMeta = parsed;
+                    }
                 } catch {
                     this._appContext?.logError(
                         `UserData:init() Ошибка при парсинге meta. Возможно данные повреждены.`,

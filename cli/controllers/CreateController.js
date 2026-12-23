@@ -119,10 +119,11 @@ class CreateController {
     /**
      * Инициализирует параметры приложения
      * @param defaultParams
+     * @param {string} [header] Заголовок с датой и временем
      * @returns {string}
      * @private
      */
-    _initParams(defaultParams) {
+    _initParams(defaultParams, header = this._getHeaderContent()) {
         let params;
         if (isPlainObject(this.params?.params)) {
             params = { ...defaultParams, ...this.params.params };
@@ -130,7 +131,7 @@ class CreateController {
             params = defaultParams;
         }
 
-        let content = this._getHeaderContent();
+        let content = header;
         content += "import { IAppParam } from 'umbot';\n\n";
         content += 'export default function(): IAppParam {\n';
         content += '\treturn ';
@@ -147,10 +148,11 @@ class CreateController {
     /**
      * Инициализирует конфигурации приложения
      * @param defaultConfig
+     * @param {string} [header] Заголовок с датой и временем
      * @returns {string}
      * @private
      */
-    _initConfig(defaultConfig) {
+    _initConfig(defaultConfig, header = this._getHeaderContent()) {
         let config;
         if (isPlainObject(this.params?.config)) {
             config = { ...defaultConfig, ...this.params.config };
@@ -168,7 +170,7 @@ class CreateController {
         // .env читается всегда: туда пишут токены пользователь и `npx umbot webhook` (секрет вебхука).
         // Без файла (Docker, serverless) фреймворк берёт переменные из окружения процесса.
         config.env = './.env';
-        let content = this._getHeaderContent();
+        let content = header;
         content += "import { IAppConfig } from 'umbot';\n\n";
         content += 'export default function (): IAppConfig {\n';
         content += '\treturn ';
@@ -294,7 +296,7 @@ class CreateController {
 
     /**
      * Генерирует файл из шаблона
-     * @param {string} templateContent Содержимое шаблона
+     * @param {string|function(string): string} templateContent Шаблон или сборщик файла, получающий готовый заголовок
      * @param {string} fileName Имя файла для создания
      * @param {string} [root] Корень проекта, если файл добавляется отдельной командой
      * @returns {string} Путь к созданному файлу
@@ -340,7 +342,11 @@ class CreateController {
             port,
         ];
         fileName = this._replace(find, replace, fileName);
-        const content = this._replace(find, replace, templateContent);
+        // Данные конфигурации добавляются после раскрытия шаблона.
+        const content =
+            typeof templateContent === 'function'
+                ? templateContent(this._replace(find, replace, this._getHeaderContent()))
+                : this._replace(find, replace, templateContent);
         this.#recordBackup(fileName);
         utils.writeProjectFile(root, fileName, content);
         this.#writtenFiles.add(path.resolve(fileName));
@@ -357,7 +363,7 @@ class CreateController {
         let configContent;
         if (utils.isFile(`${dirPath}/config/defaultConfig.js`)) {
             const config = require(`${dirPath}/config/defaultConfig`);
-            configContent = this._initConfig(config.config);
+            configContent = (header) => this._initConfig(config.config, header);
         } else {
             configContent = '';
         }
@@ -376,7 +382,7 @@ class CreateController {
         let paramsContent;
         if (utils.isFile(`${dirPath}/config/${type}Params.js`)) {
             const param = require(`${dirPath}/config/${type}Params`);
-            paramsContent = this._initParams(param.params);
+            paramsContent = (header) => this._initParams(param.params, header);
         } else {
             paramsContent = '';
         }

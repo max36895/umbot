@@ -9,6 +9,64 @@ describe('Navigation tests', () => {
         elements = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
     });
 
+    it('точное совпадение приоритетнее похожего и числовой ключ безопасен', () => {
+        expect(new Navigation<string>().selectedElement(['привет', 'привт'], 'привт')).toBe(
+            'привт',
+        );
+        const row = { title: 'Капучино', id: 1 };
+        expect(navigation.selectedElement([row], 'Капучино', ['id', 'title'])).toBe(row);
+        expect(navigation.selectedElement([row], 'Капучино', ['id'])).toBeNull();
+    });
+
+    it('после совпадения без учёта регистра проверяет точное написание и номер', () => {
+        const nav = new Navigation<string>();
+        expect(nav.selectedElement(['ДА', 'нет', 'да'], 'да')).toBe('да');
+        expect(nav.selectedElement(['ДА', 'Да'], 'да')).toBe('ДА');
+        expect(nav.selectedElement(['ВАРИАНТ 2', 'другой'], 'вариант 2')).toBe('другой');
+    });
+
+    it('выбирает самый похожий ответ даже после первого совпадения выше 90%', () => {
+        const nav = new Navigation<string>();
+        expect(nav.selectedElement(['abcdefghijXY', 'abcdefghijZ'], 'abcdefghij')).toBe(
+            'abcdefghijZ',
+        );
+    });
+
+    it('включает порог 75%, сохраняет первого при равенстве и пропускает слабых кандидатов', () => {
+        const nav = new Navigation<string>();
+        expect(nav.selectedElement(['очень длинная строка', 'zzzzz', 'abxd', 'axcd'], 'abcd')).toBe(
+            'abxd',
+        );
+        expect(nav.selectedElement(['abyd', 'abcdx', 'abc'], 'abcd')).toBe('abcdx');
+        expect(nav.selectedElement(['zabc', 'xyz'], 'abcx')).toBe('zabc');
+        expect(nav.selectedElement(['абв', 'абг'], 'абд')).toBeNull();
+    });
+
+    it('не применяет границу LCS к оценке по окнам длинных строк', () => {
+        const nav = new Navigation<string>();
+        const query = 'а'.repeat(1200);
+        const first = 'а'.repeat(100) + 'б' + 'а'.repeat(1099);
+        expect(nav.selectedElement([first, query.toUpperCase()], query)).toBe(first);
+        expect(nav.selectedElement([first, query], query)).toBe(query);
+    });
+
+    it.each([0, -1, NaN, 2.5, Infinity])('размер %p не ломает пагинацию', (size) => {
+        const nav = new Navigation<number>(size);
+        nav.elements = [1, 2, 3, 4, 5, 6];
+        nav.thisPage = 99;
+        expect(nav.getPageElements()).toEqual([6]);
+        expect(nav.thisPage).toBe(1);
+    });
+
+    it('ищет только на текущей странице и допускает пустую запись среди объектов', () => {
+        const nav = new Navigation<string | null | { title: string }>(2);
+        const row = { title: 'дальше' };
+        const items = ['один', 'два', null, row];
+        expect(nav.selectedElement(items, 'дальше', 'title', 1)).toBe(row);
+        expect(nav.selectedElement(items, 'один', 'title', 1)).toBeNull();
+        expect(nav.selectedElement(['привет', 'мир'], 'привет', null, 0)).toBe('привет');
+    });
+
     it('Get max page in navigation', () => {
         expect(navigation.maxVisibleElements).toEqual(5);
         expect(navigation.thisPage).toEqual(0);

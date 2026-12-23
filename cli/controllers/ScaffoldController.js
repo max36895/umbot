@@ -131,6 +131,9 @@ function parseName(rawName, suffixes) {
     for (const suffix of suffixes) {
         if (Name.length > suffix.length && Name.endsWith(suffix)) {
             Name = Name.slice(0, -suffix.length);
+            if (parts.at(-1).toLowerCase() === suffix.toLowerCase()) parts.pop();
+            else if (parts.at(-1).endsWith(suffix))
+                parts[parts.length - 1] = parts.at(-1).slice(0, -suffix.length);
             break;
         }
     }

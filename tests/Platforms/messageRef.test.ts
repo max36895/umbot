@@ -410,6 +410,15 @@ describe('bot.editMessage(): Telegram', () => {
 });
 
 describe('bot.deleteMessage(): Telegram', () => {
+    it('без адреса Telegram отклоняет удаление до HTTP', async () => {
+        const { bot, calls } = makeBot(json({ ok: true, result: true }));
+        bot.use(new TelegramAdapter('1:t'));
+        await expect(bot.deleteMessage({ platform: T_TELEGRAM, messageId: 42 })).rejects.toThrow(
+            /chatId/,
+        );
+        expect(calls).toHaveLength(0);
+    });
+
     it('удаляет сообщение по ссылке', async () => {
         const { bot, calls } = makeBot(json({ ok: true, result: true }));
         bot.use(new TelegramAdapter('1:t'));

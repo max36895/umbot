@@ -14,6 +14,8 @@ import {
     AlisaAdapter,
     FileAdapter,
     IAlisaWebhookResponse,
+    MaxAdapter,
+    T_MAX_APP,
     voicePlatforms,
     TelegramAdapter,
     TelegramRequest,
@@ -329,6 +331,69 @@ describe('Bot', () => {
             expect(seenUserCommand.length).toBe(7000);
             expect(seenOriginal.length).toBe(20000);
             jest.resetAllMocks();
+        });
+
+        it('обрезает fallback-текст до 7000 до trim/toLowerCase (полный текст весь не lowerится)', async () => {
+            const bot = new TestBot();
+            bot.initBotController(TestBotController);
+            bot.setLogger({ error: () => {}, warn: () => {} });
+            bot.use(new AlisaAdapter());
+
+            const longText = 'А'.repeat(16000);
+            let seenUserCommand = '';
+            let seenOriginal = '';
+            bot.use((controller: TestBotController, next) => {
+                seenUserCommand = controller.userCommand ?? '';
+                seenOriginal = controller.originalUserCommand ?? '';
+                return next();
+            });
+
+            // command пуст — срабатывает fallback-ветка initUserCommand (Base/utils),
+            // а не основная (fromPayload || command || buttonText).
+            await bot.run(
+                T_ALISA,
+                JSON.stringify({
+                    meta: {
+                        locale: 'ru-RU',
+                        timezone: 'UTC',
+                        client_id: 'local',
+                        interfaces: { screen: true },
+                    },
+                    session: { message_id: 1, session_id: 's1', user_id: 'u1', new: false },
+                    request: { command: '', original_utterance: longText, type: 'SimpleUtterance' },
+                    state: { session: {} },
+                    version: '1.0',
+                }),
+            );
+            expect(seenOriginal).toBe(longText); // полный текст бизнес-логике не тронут
+            expect(seenUserCommand).toBe('а'.repeat(7000)); // окно 7000, lower, trim — и ничего сверх
+        });
+
+        it('Max: обрезает длинный текст сообщения до 7000 до trim/toLowerCase', async () => {
+            const bot = new TestBot();
+            bot.initBotController(TestBotController);
+            bot.setLogger({ error: () => {}, warn: () => {} });
+            bot.use(new MaxAdapter()); // fallback-ветка текста: Max setMessageData
+
+            const longText = 'А'.repeat(16000);
+            let seenUserCommand = '';
+            bot.use((controller: TestBotController, next) => {
+                seenUserCommand = controller.userCommand ?? '';
+                return next();
+            });
+
+            const maxUpdate = {
+                update_type: 'message_created',
+                timestamp: 1,
+                message: {
+                    body: { text: longText },
+                    sender: { user_id: 1 },
+                    recipient: { chat_id: 2, chat_type: 'private' },
+                    message_id: 1,
+                },
+            };
+            await bot.run(T_MAX_APP, maxUpdate);
+            expect(seenUserCommand).toBe('а'.repeat(7000));
         });
 
         it('added user command', async () => {

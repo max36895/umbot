@@ -8,9 +8,11 @@
 2. Установите зависимости: `npm install`
 3. Запустите тесты: `npm run test` (Jest через ts-jest запускается против исходников `src/` — отдельная сборка не нужна; `npm run build` требуется для `examples/` и CLI-тестов)
 4. Проверьте типы тестов и стиль: `npm run typecheck:tests`, `npm run lint`, `npm run prettier`
+5. Проверьте документацию: `npm run docs:verify` — сверяет версии Node и версии в ссылках на гайды с `package.json`, блоки кода README.md/README.ru.md, запускает пример из README; отдельный Jest-сьют проверяет типы TS-блоков README/getting-started и проект из `create --minimal` (нужен собранный `dist`, то есть `npm run build`)
 
 > Полные правила для контрибьюторов (архитектурные инварианты, порядок проверки, антипаттерны) —
-> в [AGENTS.md](AGENTS.md). Стандарт качества кода — в [.agents/quality-standards.md](.agents/quality-standards.md):
+> в [AGENTS.md](AGENTS.md). Он описывает разработку самого фреймворка; у проекта-бота на umbot правила
+> свои — см. [examples/umbot-demo/AGENTS.md](examples/umbot-demo/AGENTS.md). Стандарт качества кода — в [.agents/quality-standards.md](.agents/quality-standards.md):
 > читаемость, выбор лучшего решения из вариантов, отсутствие костылей, масштабируемость и
 > производительность, надёжность и безопасность; каждая правка проходит ревью `umbot-code-review`.
 > Специализированные инструкции по задачам (новая платформа, middleware, тесты, релиз) — в `.agents/skills/`.

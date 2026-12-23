@@ -26,8 +26,35 @@ const crypto = require('node:crypto');
 const ROOT = process.env.UMBOT_I18N_ROOT ?? path.resolve(__dirname, '..');
 const FENCE_RE = /^\s*(```|~~~)/;
 const CYRILLIC_RE = /[А-Яа-яЁё]/;
-/** Версия сайта: должна совпадать с релизной веткой, иначе ссылки между страницами не переписываются. */
-const GUIDES_URL = 'https://www.maxim-m.ru/docs/umbot/v-3.2/guides/';
+/** Базовый адрес сайта документации; версия и язык подставляются при сборке. */
+const SITE_BASE_URL = 'https://www.maxim-m.ru/docs/umbot/';
+
+/**
+ * Версия сайта (major.minor) из package.json — один источник для ссылок между страницами
+ * и плашек перевода: новый релиз не требует правок скрипта.
+ * @returns {string} Например, '3.2'
+ */
+function getSiteVersion() {
+    const packageJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    const parts = String(packageJson.version).split('.');
+    return `${parts[0]}.${parts[1]}`;
+}
+
+/** Версия сайта из package.json. */
+const SITE_VERSION = getSiteVersion();
+
+/**
+ * Адрес страниц языка на сайте.
+ * @param {string} lang Код языка; для ru — без префикса языка
+ * @returns {string} Например, 'https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/'
+ */
+function langGuidesUrl(lang) {
+    const prefix = lang === 'ru' ? '' : `${lang}/`;
+    return `${SITE_BASE_URL}${prefix}v-${SITE_VERSION}/guides/`;
+}
+
+/** Адрес русских страниц: источник ссылок и плашек перевода. */
+const GUIDES_URL = langGuidesUrl('ru');
 /** Начало разделителя блока в pending.md и файлах переводов. */
 const BLOCK_MARK = '<!-- block ';
 
@@ -519,7 +546,7 @@ function translatePage(page, translations, lang) {
 function build(paths, lang, files, outDir) {
     const translations = readJson(paths.translations, {});
     const config = readJson(paths.config, {});
-    const siteUrl = config.siteUrl ?? GUIDES_URL;
+    const siteUrl = config.siteUrl ?? langGuidesUrl(lang);
     const pages = getPages(paths, files);
     const translated = new Map(
         pages.map((page) => [page, translatePage(page, translations, lang)]),

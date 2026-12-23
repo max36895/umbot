@@ -43,15 +43,33 @@ describe('MaxRequest', () => {
         expect(global.fetch).toHaveBeenCalledWith(
             'https://platform-api2.max.ru/test_method',
             expect.objectContaining({
-                // JSON-тело обязано уходить с Content-Type: раньше кастомный заголовок
-                // Authorization полностью затирал его в Request._getOptions().
-                headers: {
-                    Authorization: 'test-max-token',
-                    'Content-Type': 'application/json',
-                },
-                body: '{}',
+                headers: { Authorization: 'test-max-token' },
             }),
         );
+    });
+
+    it('первый и последующие call без тела используют GET', async () => {
+        for (let i = 0; i < 2; i++) {
+            (global.fetch as jest.Mock).mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({ id: 1 }),
+            });
+            await max.call('me');
+            const options = (global.fetch as jest.Mock).mock.calls[i][1] as RequestInit;
+            expect(options.method ?? 'GET').toBe('GET');
+            expect(options.body).toBeUndefined();
+        }
+    });
+
+    it('сохраняет ошибку второго этапа загрузки', async () => {
+        (global.fetch as jest.Mock)
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({ url: 'https://upload.example.com/1' }),
+            })
+            .mockResolvedValueOnce(new Response('error', { status: 500 }));
+        expect(await max.upload('test.jpg', 'image')).toBeNull();
+        expect(max.getPlatformError()?.platform).toBe('max_app');
     });
 
     // === Загрузка файла ===

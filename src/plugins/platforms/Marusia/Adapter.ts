@@ -67,13 +67,13 @@ function resizeMarusiaTts(tts: string | null): string {
         const plain = tts.slice(cursor, match.index);
         const remaining = MARUSIA_TTS_MAX_LENGTH - visibleLength;
         if (plain.length > remaining) {
-            return result + plain.slice(0, remaining);
+            return result + Text.resize(plain, remaining, false);
         }
         result += plain + match[0];
         visibleLength += plain.length;
         cursor = match.index + match[0].length;
     }
-    return result + tts.slice(cursor, cursor + MARUSIA_TTS_MAX_LENGTH - visibleLength);
+    return result + Text.resize(tts.slice(cursor), MARUSIA_TTS_MAX_LENGTH - visibleLength, false);
 }
 
 /**
@@ -349,6 +349,7 @@ export class MarusiaAdapter extends BasePlatform<string | IMarusiaWebhookRequest
     setQueryData(query: IMarusiaWebhookRequest, controller: BotController): boolean {
         if (this.appContext) {
             if (query) {
+                controller.requestObject = query;
                 if (query.account_linking_complete_event && !query.session && !query.request) {
                     // Событие привязки аккаунта — универсальное 'auth' (как у Алисы),
                     // чтобы bot.addEvent('auth') работал единообразно на голосовых.
@@ -386,7 +387,6 @@ export class MarusiaAdapter extends BasePlatform<string | IMarusiaWebhookRequest
                     return true;
                 }
 
-                controller.requestObject = query;
                 this.#initUserCommand(query.request, controller);
                 if (query.state !== undefined) {
                     this.#setState(controller, query.state);
@@ -679,9 +679,12 @@ export class MarusiaAdapter extends BasePlatform<string | IMarusiaWebhookRequest
                 original_utterance: query,
                 type: 'SimpleUtterance',
             },
-            state: {
-                session: state,
-            },
+            state:
+                state &&
+                typeof state === 'object' &&
+                ('session' in state || 'user' in state || 'application' in state)
+                    ? state
+                    : { session: state },
             version: '1.0',
         };
     }

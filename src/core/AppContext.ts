@@ -47,6 +47,7 @@
  * });
  * ```
  */
+import { DatabaseLifecycle } from './utils/DatabaseLifecycle';
 import { IDatabaseAdapter, IDatabaseInfo, IPlatform } from './interfaces/IBot';
 import { ILogger } from './interfaces/ILogger';
 import {
@@ -282,6 +283,9 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      * Заполняется плагинами в `init()`; см. {@link TAppPlugin}.
      */
     plugins: TAppPlugin = {};
+    /** @internal Координация подключения и закрытия адаптеров этого контекста. */
+    readonly databaseLifecycle = new DatabaseLifecycle(this);
+
     /**
      * Подключение к БД: активный адаптер, данные подключения и флаг успешного
      * `connect()`. Пустой объект — база не подключена.
@@ -576,9 +580,7 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      */
     public async close(): Promise<void> {
         await this.#saveErrorData();
-        if (this.database.adapter && this.database.isSendConnect) {
-            await this.database.adapter.destroy();
-        }
+        await this.databaseLifecycle.close();
     }
 
     /**
@@ -964,7 +966,11 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      */
     public log(...args: unknown[]): void {
         if (this.#logger?.log) {
-            this.#logger.log(...args);
+            try {
+                this.#logger.log(...args);
+            } catch {
+                this.#diagnosticLoggerFailure();
+            }
         } else if (this.#isJsonLogs()) {
             // console.log печатает аргументы через пробел; в JSON-режиме склеиваем
             // их той же пробельной схемой, сериализуя не-строки одной строкой.
@@ -1014,10 +1020,7 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
         if (this.#logger?.error) {
             try {
                 this.#logger.error(maskedText, maskedMeta);
-            } catch (error) {
-                if (!this.diagnostics) {
-                    throw error;
-                }
+            } catch {
                 this.#diagnosticLoggerFailure();
             }
         } else if (this.#isJsonLogs()) {
@@ -1092,10 +1095,7 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
     #writeMetric(name: string, value: unknown, labels: Record<string, unknown>): void {
         try {
             this.#logger?.metric?.(name, value, labels);
-        } catch (error) {
-            if (!this.diagnostics) {
-                throw error;
-            }
+        } catch {
             this.#diagnosticLoggerFailure();
         }
     }
@@ -1229,10 +1229,7 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
         if (this.#logger?.warn) {
             try {
                 this.#logger.warn(maskedText, maskedMeta);
-            } catch (error) {
-                if (!this.diagnostics) {
-                    throw error;
-                }
+            } catch {
                 this.#diagnosticLoggerFailure();
             }
         } else if (this.#isJsonLogs()) {

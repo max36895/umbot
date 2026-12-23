@@ -5,7 +5,12 @@ import { Text } from '../../../utils/standard/Text';
 import type { TEventType } from '../../../core/events';
 import { BasePlatform, EMPTY_QUERY_ERROR } from '../Base/Base';
 import { buttonProcessing, SMART_APP_DEFAULT_ACTION_ID } from './Button';
-import { encodePathSegment, normalizeActionPayload, verifyPlainSecret } from '../Base/utils';
+import {
+    encodePathSegment,
+    normalizeActionPayload,
+    tryParse,
+    verifyPlainSecret,
+} from '../Base/utils';
 import { soundProcessing } from './Sound';
 import { cardProcessing } from './Card';
 import { T_SMART_APP, DEVICE, ANNOTATIONS, SMART_APP_STORAGE_URL } from './constants';
@@ -135,7 +140,7 @@ export class SmartAppAdapter extends BasePlatform<string | ISberSmartAppWebhookR
         if (typeof expected !== 'string' || expected === '') {
             return true;
         }
-        const body = (parsedQuery ?? query) as ISberSmartAppWebhookRequest;
+        const body = (parsedQuery ?? tryParse(query)) as ISberSmartAppWebhookRequest;
         return (
             typeof body === 'object' &&
             body !== null &&

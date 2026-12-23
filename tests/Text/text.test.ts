@@ -75,6 +75,8 @@ describe('Text', () => {
 
     it('Is say true', () => {
         expect(Text.isSayTrue('конечно да')).toBe(true);
+        expect(Text.isSayTrue('мне да')).toBe(true);
+        expect(Text.isSayTrue('не да')).toBe(false);
         expect(Text.isSayTrue('наверное да')).toBe(true);
         expect(Text.isSayTrue('согласен')).toBe(true);
         expect(Text.isSayTrue('согласна')).toBe(true);
@@ -182,6 +184,30 @@ describe('Text', () => {
         expect(Text.getEnding(21, ['яблоко', 'яблока', 'яблок'])).toEqual('яблоко');
         expect(Text.getEnding(22, ['яблоко', 'яблока', 'яблок'])).toEqual('яблока');
         expect(Text.getEnding(29, ['яблоко', 'яблока', 'яблок'])).toEqual('яблок');
+    });
+
+    it('подставляет специальные последовательности replaceAll буквально', () => {
+        expect(Text.textReplace('#name#', '$& $$', 'Привет, #name#!')).toBe('Привет, $& $$!');
+    });
+
+    it('сравнивает с порогом и при нулевом сходстве, и при полном совпадении', () => {
+        expect(Text.textSimilarity('abc', ['xyz'], 0)).toEqual({
+            status: true,
+            index: 0,
+            percent: 0,
+            text: 'xyz',
+        });
+        expect(Text.textSimilarity('abc', 'abc', 101).status).toBe(false);
+    });
+
+    it('сохраняет приоритет точного совпадения и первого из равных вариантов', () => {
+        const exact = 'а'.repeat(1200);
+        const near = 'а'.repeat(50) + 'б' + 'а'.repeat(1149);
+        expect(Text.textSimilarity(exact, [near, exact.toUpperCase()]).index).toBe(1);
+        expect(Text.textSimilarity('Кот', ['Рот', 'Тот']).text).toBe('Рот');
+        expect(Text.textSimilarity('abc', 'xyz').index).toBeNull();
+        expect(Text.textSimilarity('abc', 'xyz', 0).text).toBe('xyz');
+        expect(Text.textSimilarity('abc', [], 0).status).toBe(false);
     });
 
     it('textSimilarity', () => {

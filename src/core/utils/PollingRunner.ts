@@ -176,18 +176,18 @@ export class PollingRunner {
         while (!signal.aborted) {
             const startedAt = Date.now();
             let updates: unknown[] | null;
+            const diagnostics = this.#appContext.diagnostics;
+            const host = diagnostics?.create(adapter.platformName, 'polling');
             try {
-                const diagnostics = this.#appContext.diagnostics;
                 updates =
                     (await (diagnostics
-                        ? diagnostics.run(diagnostics.create(adapter.platformName, 'polling'), () =>
-                              adapter.getUpdates?.(signal),
-                          )
+                        ? diagnostics.run(host, () => adapter.getUpdates?.(signal))
                         : adapter.getUpdates?.(signal))) ?? null;
             } catch (error) {
                 if (signal.aborted) {
                     return 'aborted';
                 }
+                diagnostics?.error(host, 'polling', error, undefined, true);
                 failures++;
                 const delay = Math.min(
                     POLLING_RETRY_MIN_DELAY * 2 ** (failures - 1),

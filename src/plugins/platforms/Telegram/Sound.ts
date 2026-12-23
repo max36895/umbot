@@ -29,11 +29,13 @@ function markSoundSendFailed(controller: BotController): void {
  * Получение токена, необходимого для воспроизведения звуков в Telegram
  * @param controller Контроллер приложения
  * @param path Путь до аудиофайла
+ * @param sendCached Отправлять аудио при попадании в кэш. Для предзагрузки укажите `false`.
  * @returns file_id отправленного аудио либо `null` при ошибке отправки/сохранения
  */
 export async function getSoundInDB(
     controller: BotController,
     path: string,
+    sendCached = true,
 ): Promise<string | null> {
     let isCbCalled = false;
     const result = await getSoundToken(path, T_TELEGRAM, controller, async (model) => {
@@ -62,7 +64,7 @@ export async function getSoundInDB(
         return null;
     });
 
-    if (!isCbCalled && result) {
+    if (sendCached && !isCbCalled && result) {
         if (controller.platformOptions.isProactive !== true) {
             consumeUploadRate(controller, T_TELEGRAM, 1);
         }

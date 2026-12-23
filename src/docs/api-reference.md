@@ -280,8 +280,9 @@ app.listen(3000);
 дожидается уже полученных обновлений.
 
 `close()` завершает приём, дожидается принятых запросов, асинхронных `responseCb` и
-`destroy()` плагинов, затем закрывает БД. После `close()` экземпляр `Bot` не перезапускают:
-создайте новый.
+`destroy()` плагинов, затем закрывает БД. После `close()` создайте новый экземпляр `Bot`.
+Явный вызов `clearUse()` отключает БД сразу. При [замене адаптера](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter#контракт-адаптера)
+бот не переносит `userData` выполняющегося запроса в новую БД.
 
 #### Проверка выбранной команды: `beforeCommand`
 
@@ -409,6 +410,8 @@ async function announce(bot: Bot, userIds: number[]): Promise<void> {
 [Интеграции с платформами](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration#ответы-без-входящего-запроса).
 
 #### Адресация сообщений: `sendTo`, `replyTo`, `editMessage`, `deleteMessage`
+
+Сохраняйте в `IMessageRef` адрес (`chatId` или `userId`). Без него `editMessage` и `deleteMessage` отклоняют запрос с `BotBadRequestError`.
 
 `send` адресует только пользователя. Когда нужен полный адрес — чат, группа, тема — и работа
 с уже доставленным сообщением, используйте связку `IMessageDestination` → `IMessageRef`.
@@ -1804,7 +1807,7 @@ bot.addCommand('product', ['товар'], (_, ctx) => {
 
 | Метод         | Параметры                                                                                       | Возвращаемое значение | Описание                                                                                                                                                                                              |
 | ------------- | ----------------------------------------------------------------------------------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| addBtn        | title: string \| null, url?: string \| null, payload?: TButtonPayload, options?: IButtonOptions | this                  | Добавление кнопки                                                                                                                                                                                     |
+| addBtn        | title: string \| null, url?: string \| null, payload?: TButtonPayload, options?: IButtonOptions | this                  | Добавление кнопки. Пустые и пробельные заголовки игнорируются и сохраняют флаг `remove()`                                                                                                             |
 | addLink       | title: string \| null, url?: string, payload?: TButtonPayload, options?: IButtonOptions         | this                  | Добавление кнопки-ссылки                                                                                                                                                                              |
 | row           | -                                                                                               | this                  | Завершает ряд: следующие кнопки пойдут в новую строку (Telegram, VK, MAX, Viber). Кнопки до первого вызова — первый ряд; без вызова каждая кнопка — отдельной строкой                                 |
 | getButtons    | buttonProcessing: TButtonProcessing                                                             | T \| null             | Получение массива кнопок, адаптированного под платформу                                                                                                                                               |
@@ -2038,6 +2041,8 @@ function parseContact(text: string): string | null {
 
 ### Navigation
 
+Размер страницы задаётся положительным безопасным целым числом. Для других значений используется 5. Поиск по странице учитывает строковые и числовые поля и предпочитает точное совпадение похожему.
+
 Компонент для постраничной навигации по спискам. Длинный список не помещается в одно
 сообщение и упирается в лимит платформы; `Navigation` режет его на страницы и считает
 подписи кнопок. Это пагинация одного списка, а не переходы между экранами меню — для меню
@@ -2049,8 +2054,8 @@ function parseContact(text: string): string | null {
 ```ts
 import { Navigation } from 'umbot';
 
-const nav = new Navigation(5); // 5 элементов на странице
-const elements = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+const nav = new Navigation<{ title: string }>(3);
+const elements = ['Pixel', 'Galaxy', 'iPhone', 'Xperia', 'Nokia'].map((title) => ({ title }));
 
 // Получение элементов текущей страницы
 const page = nav.getPageElements(elements);
@@ -2059,10 +2064,13 @@ const page = nav.getPageElements(elements);
 nav.getPageElements(elements, 'дальше'); // следующая страница
 nav.getPageElements(elements, 'назад'); // предыдущая страница
 
-// Поиск элемента: 'iPhone' должен быть на ТЕКУЩЕЙ странице (окно первых
-// maxVisibleElements элементов) — поиск по схожести идёт только внутри неё
-const item = nav.selectedElement(elements, 'iPhone', ['title']);
+// Поиск идёт только на текущей странице. На первой странице есть iPhone.
+const item = nav.selectedElement(elements, 'iPhon', ['title']); // { title: 'iPhone' }
 ```
+
+Если номер элемента не задан, точное написание имеет приоритет даже в конце страницы.
+Из вариантов со сходством от 75% выбирается лучший, при равенстве — первый. Если ни один
+вариант не набрал 75%, метод возвращает `null`.
 
 Полноценная пагинация в обработчике: восстановить страницу из `userData`, получить элементы,
 сохранить новую страницу и нарисовать кнопки.
@@ -2152,8 +2160,9 @@ initButton(
 
 `getImage()` создаёт описание изображения для карточки. Если `image` содержит URL
 или путь к существующему файлу, функция заполняет `imageDir`. Для уже загруженного
-изображения передайте токен и `isToken: true`. Если и изображение, и заголовок пусты,
-функция возвращает `null`.
+изображения передайте токен и `isToken: true`. Функция возвращает `null`, если изображение
+и заголовок пусты, а также при распознанном недоступном пути или некорректном URL.
+Для относительного пути используйте префикс `./`, чтобы отличить его от токена.
 
 ```text
 getImage(
@@ -2580,6 +2589,9 @@ class MyTable extends Model<IMyState> {
 явный `connect()`. Что применится при изменении схемы, а что требует миграции, — в рецепте
 [«Обновление схемы базы данных»](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/recipes#рецепт-25-обновление-схемы-базы-данных).
 
+Если сменить адаптер или вызвать `clearUse()` во время подключения, `bot.connect()` старой
+регистрации вернёт `false`. Метод `bot.close()` дожидается закрытия заменённых адаптеров.
+
 ## Дополнительные классы
 
 Эти классы нужны не каждому приложению, но без них не обойтись, когда требуется
@@ -2734,6 +2746,8 @@ await Promise.all(preload.loadImages(['./img.jpg'], [T_TELEGRAM], { telegramUseI
 > запроса взять его неоткуда; без него Алиса пропускается и при загрузке, и при удалении); `telegramUseId` —
 > пользователь, которому Telegram отправит файл, чтобы получить его `file_id`.
 
+`loadSounds` поддерживает аудио MAX. В Telegram отправка файла получателю `telegramUseId` нужна только при отсутствии токена в кэше. `removeImages` и `removeSounds` возвращают по промису на операцию. Значение `false` означает отказ API или ошибку удаления из кэша. При отказе API токен остаётся в базе. Отсутствие записи считается успехом.
+
 #### Как работает кэш
 
 1. При вызове `loadImages()` фреймворк проверяет, есть ли уже токен для этого файла в БД (`ImageTokens` модель).
@@ -2759,6 +2773,8 @@ await Promise.all(preload.loadImages(['./img.jpg'], [T_TELEGRAM], { telegramUseI
 успех по `!== null`.
 
 ### ILogger
+
+Синхронное исключение в методе логгера изолировано от обработки запроса. Для метрики `EMetric.GET_INTENT` метка `intent` содержит имя интента.
 
 Интерфейс кастомного логгера. Все методы опциональны: реализуйте только те, которые нужны.
 Свой логгер подключают, чтобы отправлять записи во внешнюю систему (Loki, Sentry, облачный
@@ -2835,19 +2851,19 @@ interface IPluginFn {
 
 Утилита для работы со строками.
 
-| Метод                 | Параметры                                                                                                                                             | Возвращаемое значение | Описание                                                          |
-| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- | ----------------------------------------------------------------- |
-| `Text.resize`         | `text: string \| null`, `size?: number`, `isEllipsis?: boolean`                                                                                       | `string`              | Обрезка строки по длине                                           |
-| `Text.getText`        | `str?: string \| string[]`                                                                                                                            | `string`              | Выбор случайного элемента из массива                              |
-| `Text.isSayText`      | `find: string \| RegExp \| (string \| RegExp)[]`, `text: string`, `isPattern?: boolean`, `useDirectRegExp?: boolean`, `customReg?: RegExpConstructor` | `boolean`             | Проверка совпадения слота с текстом                               |
-| `Text.isUrl`          | `link: string`                                                                                                                                        | `boolean`             | Проверка HTTP/HTTPS-ссылки; схема сравнивается без учёта регистра |
-| `Text.isSayTrue`      | `text: string`                                                                                                                                        | `boolean`             | Ответ пользователя «да»                                           |
-| `Text.isSayFalse`     | `text: string`                                                                                                                                        | `boolean`             | Ответ пользователя «нет»                                          |
-| `Text.getMatchRegExp` | `slot: string \| RegExp`, `useDirectRegExp?: boolean`, `customReg?: RegExpConstructor`                                                                | `RegExp \| null`      | Компилирует слот с кэшем — для `ctx.match` и собственных проверок |
-| `Text.clearCache`     | —                                                                                                                                                     | `void`                | Очищает кэш строковых шаблонов регулярных выражений               |
-| `Text.textReplace`    | `key: string`, `value: string \| string[]`, `text: string`                                                                                            | `string`              | Замена ключа на значение (или случайный элемент массива)          |
-| `Text.getEnding`      | `num: number`, `titles: readonly string[]`, `index?: number \| null`                                                                                  | `string \| null`      | Окончание слова по числу                                          |
-| `Text.textSimilarity` | `origText: string`, `compareText: string \| string[]`, `threshold?: number`                                                                           | `ITextSimilarity`     | Сравнение текстов и процент схожести                              |
+| Метод                 | Параметры                                                                                                                                             | Возвращаемое значение | Описание                                                                   |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- | -------------------------------------------------------------------------- |
+| `Text.resize`         | `text: string \| null`, `size?: number`, `isEllipsis?: boolean`                                                                                       | `string`              | Обрезка строки по длине                                                    |
+| `Text.getText`        | `str?: string \| string[]`                                                                                                                            | `string`              | Выбор случайного элемента из массива                                       |
+| `Text.isSayText`      | `find: string \| RegExp \| (string \| RegExp)[]`, `text: string`, `isPattern?: boolean`, `useDirectRegExp?: boolean`, `customReg?: RegExpConstructor` | `boolean`             | Проверка совпадения слота с текстом                                        |
+| `Text.isUrl`          | `link: string`                                                                                                                                        | `boolean`             | Проверка HTTP/HTTPS-ссылки; схема сравнивается без учёта регистра          |
+| `Text.isSayTrue`      | `text: string`                                                                                                                                        | `boolean`             | Ответ пользователя «да»                                                    |
+| `Text.isSayFalse`     | `text: string`                                                                                                                                        | `boolean`             | Ответ пользователя «нет»                                                   |
+| `Text.getMatchRegExp` | `slot: string \| RegExp`, `useDirectRegExp?: boolean`, `customReg?: RegExpConstructor`                                                                | `RegExp \| null`      | Компилирует слот с кэшем — для `ctx.match` и собственных проверок          |
+| `Text.clearCache`     | —                                                                                                                                                     | `void`                | Очищает кэш строковых шаблонов регулярных выражений                        |
+| `Text.textReplace`    | `key: string`, `value: string \| string[]`, `text: string`                                                                                            | `string`              | Замена ключа на значение (или случайный элемент массива)                   |
+| `Text.getEnding`      | `num: number`, `titles: readonly string[]`, `index?: number \| null`                                                                                  | `string \| null`      | Окончание слова по числу                                                   |
+| `Text.textSimilarity` | `origText: string`, `compareText: string \| string[]`, `threshold?: number`                                                                           | `ITextSimilarity`     | Сначала точное совпадение без учёта регистра, затем самое похожее значение |
 
 ## Диагностика
 

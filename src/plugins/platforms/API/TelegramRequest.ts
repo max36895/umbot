@@ -9,10 +9,7 @@ import { Request } from '../../../api/request/Request';
 import { AppContext } from '../../../core/AppContext';
 import { Text } from '../../../utils/standard/Text';
 import { isFile, stripTags } from '../../../utils/standard/util';
-import {
-    extractRetryAfterSeconds,
-    platformErrorFromRequest,
-} from '../../../api/request/PlatformError';
+import { platformErrorFromRequest } from '../../../api/request/PlatformError';
 import type { BotPlatformError } from '../../../core/utils/errors';
 import { T_TELEGRAM } from '../Telegram/constants';
 import { getApiErrorLogMeta, getErrorMsg, getErrorToken } from './constants';
@@ -317,14 +314,16 @@ export class TelegramRequest {
         // send() сбрасывает тело запроса — сохраняем его для повтора.
         const { post, attach, attachName } = this.#request;
         const data = await this.#request.send<ITelegramResult>(url);
-        const retryAfter =
-            data.httpStatus === 429 ? extractRetryAfterSeconds(data.errorBody) : null;
-        if (retryAfter === null || retryAfter > TELEGRAM_MAX_RETRY_AFTER) {
+        const retryAfterMs =
+            !data.status && data.httpStatus === 429
+                ? platformErrorFromRequest(data).retryAfterMs
+                : null;
+        if (retryAfterMs === null || retryAfterMs > TELEGRAM_MAX_RETRY_AFTER * 1000) {
             return data;
         }
         // Без unref(): повтор ждут, и в скрипте без сервера (cron) процесс иначе
         // завершился бы, не отправив сообщение. Пауза — не больше TELEGRAM_MAX_RETRY_AFTER.
-        await new Promise<void>((resolve) => setTimeout(resolve, retryAfter * 1000));
+        await new Promise<void>((resolve) => setTimeout(resolve, retryAfterMs));
         this.#request.post = post;
         this.#request.attach = attach;
         this.#request.attachName = attachName;
@@ -375,7 +374,15 @@ export class TelegramRequest {
                 if (data.status && data.data) {
                     if (!data.data.ok) {
                         this.#error = data;
-                        this.#lastFailure = data;
+                        this.#lastFailure = {
+                            status: false,
+                            data: data.data,
+                            err: data.data.description ?? 'Telegram API: ok=false',
+                            ...(data.data.error_code !== undefined
+                                ? { httpStatus: data.data.error_code }
+                                : {}),
+                            errorBody: JSON.stringify(data.data),
+                        };
                         this.#log('call() Запрос к платформе завершился с ошибкой.');
                         return null;
                     }
@@ -388,6 +395,10 @@ export class TelegramRequest {
         } else {
             this.#log(getErrorToken(T_TELEGRAM, 'call'));
         }
+        // Без отправки Request.send не сбросит подготовленные поля.
+        this.#request.post = null;
+        this.#request.attach = null;
+        this.#request.attachName = 'file';
         return null;
     }
 
@@ -656,6 +667,16 @@ export class TelegramRequest {
         return this.call('answerCallbackQuery');
     }
 
+    /** Оборванная разметка делает недействительной всю отправку файла. */
+    #caption(params: ITelegramParams): ITelegramParams {
+        if (!params.caption || params.caption.length <= TELEGRAM_CAPTION_MAX_LENGTH) {
+            return params;
+        }
+        const { caption, parse_mode, ...rest } = params;
+        const text = parse_mode?.toLowerCase() === 'html' ? stripTags(caption) : caption;
+        return { ...rest, caption: Text.resize(text, TELEGRAM_CAPTION_MAX_LENGTH) };
+    }
+
     /**
      * Отправляет фотографию
      * @param userId ID чата или пользователя
@@ -683,21 +704,11 @@ export class TelegramRequest {
         if (!(await this.#initPostFile('photo', file))) {
             return null;
         }
-        if (desc) {
-            (this.#request.post as Record<string, unknown>).caption = Text.resize(
-                desc,
-                TELEGRAM_CAPTION_MAX_LENGTH,
-            );
-        }
-        if (params) {
-            this.#request.post = { ...params, ...this.#request.post };
-            const caption = (this.#request.post as ITelegramParams).caption;
-            if (typeof caption === 'string') {
-                (this.#request.post as ITelegramParams).caption = Text.resize(
-                    caption,
-                    TELEGRAM_CAPTION_MAX_LENGTH,
-                );
-            }
+        if (desc || params) {
+            this.#request.post = {
+                ...this.#caption(desc ? { ...params, caption: desc } : (params ?? {})),
+                ...this.#request.post,
+            };
         }
         return this.call('sendPhoto', userId);
     }
@@ -731,6 +742,7 @@ export class TelegramRequest {
         params: ITelegramParams | null = null,
     ): Promise<ITelegramResult | null> {
         if (typeof file !== 'string') {
+            const fields = params ? this.#caption(params) : null;
             const body = new FormData();
             body.append('document', file);
             // Multipart-ветка обязана нести тот же адрес ответа (тема/цитирование),
@@ -745,16 +757,11 @@ export class TelegramRequest {
                 'reply_markup',
             ] as const;
             for (const field of transportFields) {
-                const value = params?.[field];
+                const value = fields?.[field];
                 if (value === undefined) {
                     continue;
                 }
-                body.append(
-                    field,
-                    field === 'caption'
-                        ? Text.resize(String(value), TELEGRAM_CAPTION_MAX_LENGTH)
-                        : String(value),
-                );
+                body.append(field, String(value));
             }
             this.#request.post = body;
             return this.call('sendDocument', userId);
@@ -764,10 +771,7 @@ export class TelegramRequest {
         }
         if (params) {
             this.#request.post = {
-                ...params,
-                ...(params.caption
-                    ? { caption: Text.resize(params.caption, TELEGRAM_CAPTION_MAX_LENGTH) }
-                    : {}),
+                ...this.#caption(params),
                 ...this.#request.post,
             };
         }
@@ -799,10 +803,7 @@ export class TelegramRequest {
         }
         if (params) {
             this.#request.post = {
-                ...params,
-                ...(params.caption
-                    ? { caption: Text.resize(params.caption, TELEGRAM_CAPTION_MAX_LENGTH) }
-                    : {}),
+                ...this.#caption(params),
                 ...this.#request.post,
             };
         }
@@ -836,10 +837,7 @@ export class TelegramRequest {
         }
         if (params) {
             this.#request.post = {
-                ...params,
-                ...(params.caption
-                    ? { caption: Text.resize(params.caption, TELEGRAM_CAPTION_MAX_LENGTH) }
-                    : {}),
+                ...this.#caption(params),
                 ...this.#request.post,
             };
         }
@@ -871,10 +869,7 @@ export class TelegramRequest {
         }
         if (params) {
             this.#request.post = {
-                ...params,
-                ...(params.caption
-                    ? { caption: Text.resize(params.caption, TELEGRAM_CAPTION_MAX_LENGTH) }
-                    : {}),
+                ...this.#caption(params),
                 ...this.#request.post,
             };
         }

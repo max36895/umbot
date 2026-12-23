@@ -322,7 +322,7 @@ export interface ILlmConnectorOptions {
     readonly retry?: ILlmRetryOptions;
     /** Показывать «печатает», пока модель отвечает; по умолчанию `true`. */
     readonly typing?: boolean;
-    /** Интервал обновления «печатает», мс; по умолчанию 4000. */
+    /** Интервал обновления «печатает» в мс. При значении меньше 1000 используется 4000. */
     readonly typingIntervalMs?: number;
     /**
      * Записывать tool-сообщения в историю; по умолчанию `false`.

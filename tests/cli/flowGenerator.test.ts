@@ -36,6 +36,106 @@ function writeJsonAndGenerate(
 }
 
 describe('flowGenerator', () => {
+    it.each([
+        ['welcome.text', { welcome: { text: '{{data.constructor.name}}' } }],
+        ['welcome.buttons[0].title', { welcome: { buttons: [{ title: '{{__proto__}}' }] } }],
+        ['helpText.text', { helpText: { text: '{{x.prototype}}' } }],
+    ] as const)('отклоняет запрещённую подстановку в %s до генерации', (field, settings) => {
+        const file = path.join(JSON_DIR, 'settings.json');
+        fs.writeFileSync(
+            file,
+            JSON.stringify({
+                name: 'test',
+                nodes: [{ id: 'c', type: 'command', name: 'go', slots: ['go'] }],
+                ...settings,
+            }),
+        );
+        const out = path.join(TEST_DIR, 'out');
+        expect(validateFlowSchema(file).join('\n')).toContain(field);
+        expect(() => generateFromFlow(file, out)).toThrow('свойство прототипа');
+        expect(fs.existsSync(out)).toBe(false);
+    });
+
+    it('сохраняет литералы при явных командах приветствия и помощи', () => {
+        const code = writeJsonAndGenerate('roles', {
+            name: 'roles',
+            welcome: { text: '{{data.constructor}}' },
+            helpText: { text: '{{data.prototype}}' },
+            nodes: ['welcome', 'help'].map((name) => ({
+                id: name,
+                name,
+                type: 'command',
+                slots: [],
+                response: { text: 'OK' },
+            })),
+        });
+        expect(code).toContain("welcome_text: '{{data.constructor}}'");
+        expect(code).toContain("help_text: '{{data.prototype}}'");
+    });
+
+    it('не подставляет унаследованный метод объекта вместо переменной', () => {
+        const code = writeJsonAndGenerate('own', {
+            name: 'own',
+            welcome: { text: '{{toString}}' },
+            nodes: [{ id: 'c', name: 'go', type: 'command', slots: ['go'] }],
+        });
+        expect(code).toContain("readPath(ctrl.userData, 'toString')");
+    });
+
+    it.each([
+        { type: 'responce' },
+        { type: 'command' },
+        { type: 'step', name: '  ' },
+        { type: 'condition', operator: 'like' },
+        { type: 'step', name: 'age', saveAs: 'bad' },
+        { type: 'response', card: { type: 'other' } },
+        { type: 'action', actions: [{ type: 'set_variable', field: 'x', value: { a: 1 } }] },
+    ])('не генерирует неоднозначный узел %j', (node) => {
+        const file = path.join(JSON_DIR, 'invalid.json');
+        fs.writeFileSync(
+            file,
+            JSON.stringify({ name: 'invalid', nodes: [{ id: 'one', ...node }] }),
+        );
+        expect(validateFlowSchema(file).length).toBeGreaterThan(0);
+        const out = path.join(TEST_DIR, 'invalid-out');
+        expect(() => generateFromFlow(file, out)).toThrow();
+        expect(fs.existsSync(out)).toBe(false);
+    });
+
+    it('сохраняет ссылки в обеих ветвях и не передаёт тело HEAD', () => {
+        const link = { buttons: [{ type: 'link', title: 'Сайт', url: 'https://example.com' }] };
+        const code = writeJsonAndGenerate('links', {
+            name: 'links',
+            nodes: [
+                {
+                    type: 'command',
+                    id: '1',
+                    name: 'go',
+                    slots: ['go'],
+                    actions: [
+                        {
+                            type: 'http_request',
+                            method: 'HEAD',
+                            url: 'https://example.com',
+                            body: { a: 1 },
+                        },
+                    ],
+                    conditions: [
+                        {
+                            operator: 'eq',
+                            variable: 'x',
+                            value: 1,
+                            responseTrue: link,
+                            responseFalse: link,
+                        },
+                    ],
+                },
+            ],
+        });
+        expect(code.match(/ctrl\.buttons\.addLink\(/g)).toHaveLength(2);
+        expect(code).toContain("method: 'HEAD'");
+        expect(code).not.toContain('body: JSON.stringify');
+    });
     it.each([undefined, { type: 'file', config: {} }])(
         'предупреждает о FileAdapter в облаке без остановки генерации (%j)',
         (database) => {
@@ -505,9 +605,10 @@ describe('flowGenerator', () => {
                 isLocalStorage: true,
             });
             expect(code).toContain('async (cmd: string, ctrl: BotController)');
-            expect(code).toContain("import { setText, fetchWithTimeout } from './utils'");
+            expect(code).toContain("import { setText, fetchWithTimeout, readPath } from './utils'");
             expect(code).toContain("await fetchWithTimeout('https://api.weather.com')");
             expect(code).toContain('ctrl.userData.data = data');
+            expect(code).toContain("readPath(ctrl.userData, 'data.temp')");
         });
 
         it('generates safe JSON body with variables', () => {
@@ -759,7 +860,7 @@ describe('flowGenerator', () => {
             const code = generateHttp('secret_ref_only', {
                 headers: { 'X-Session-Token': '{{user.jwt}}' },
             });
-            expect(code).toContain("${ctrl.userData['user.jwt'] ?? ''}");
+            expect(code).toContain("${readPath(ctrl.userData, 'user.jwt') ?? ''}");
             expect(warnSpy.mock.calls.some((c) => String(c[0]).includes('открытым текстом'))).toBe(
                 false,
             );

@@ -1740,7 +1740,7 @@ export abstract class BotController<
             if (matched) {
                 if (this.appContext.usedMetric) {
                     this.appContext.logMetric(EMetric.GET_INTENT, performance.now() - start, {
-                        intent,
+                        intent: intent.name,
                         status: true,
                     });
                 }

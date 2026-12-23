@@ -25,6 +25,22 @@ afterEach(() => {
 
 describe('CreateController', () => {
     describe('init()', () => {
+        it('сохраняет маркеры шаблона в пользовательском JSON', async () => {
+            const ctrl = new CreateController();
+            const text = '{{name}} {{port}} {{date}} {{packageName}} {{}}';
+            const dir = path.join(TEST_DIR, 'markers');
+            ctrl.params = { path: dir, params: { welcome_text: text }, config: { name: text } };
+            await ctrl.init('markers', CreateController.T_DEFAULT);
+            for (const suffix of ['Params', 'Config']) {
+                expect(
+                    fs.readFileSync(
+                        path.join(dir, 'src', 'config', 'markers' + suffix + '.ts'),
+                        'utf8',
+                    ),
+                ).toContain(text);
+            }
+        });
+
         it('создаёт структуру папок с именем проекта', async () => {
             const ctrl = new CreateController();
             ctrl.params = { path: path.join(TEST_DIR, 'full') };

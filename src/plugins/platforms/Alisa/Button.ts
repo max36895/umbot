@@ -84,28 +84,23 @@ function _getButton(
  * @param buttons Кнопки, которые необходимо отобразить
  * @param isCard флаг принадлежности кнопок к карточке
  * @param appContext Контекст приложения, нужен для логирования ошибки
- * @returns Для карточки — первая кнопка (IAlisaButtonCard), для обычного ответа — массив кнопок IAlisaButton
+ * @returns Для карточки — первая кнопка (IAlisaButtonCard) или null, для обычного ответа — массив кнопок IAlisaButton
  */
 export function buttonProcessing(
     buttons: IButtonType[],
     isCard: boolean = false,
     appContext?: AppContext<unknown, string>,
 ): IAlisaButton[] | IAlisaButtonCard | null {
-    const objects: IAlisaButton[] = [];
     if (isCard) {
-        if (buttons.length) {
-            const firstButton = buttons[0];
-            if (firstButton) {
-                return _getButton(firstButton, isCard, appContext);
-            }
-        }
-    } else {
-        getCorrectButtons(buttons, 10, appContext).forEach((button) => {
-            const object: IAlisaButton | null = _getButton(button, isCard, appContext);
-            if (object) {
-                objects.push(object);
-            }
-        });
+        const first = buttons[0];
+        return first ? _getButton(first, true, appContext) : null;
     }
+    const objects: IAlisaButton[] = [];
+    getCorrectButtons(buttons, 10, appContext).forEach((button) => {
+        const object = _getButton(button, false, appContext);
+        if (object) {
+            objects.push(object);
+        }
+    });
     return objects;
 }

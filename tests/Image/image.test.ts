@@ -6,6 +6,14 @@ import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 const appContext = new AppContext();
 appContext.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
 describe('image', () => {
+    it('отбрасывает недоступный путь и битый URL, сохраняет явный токен', () => {
+        expect(getImage(appContext, './absent.png', 'title')).toBeNull();
+        expect(getImage(appContext, 'https://', 'title')).toBeNull();
+        expect(getImage(appContext, './absent.png', 'title', '', null, true)?.imageToken).toBe(
+            './absent.png',
+        );
+    });
+
     it('Image init', () => {
         expect(getImage(appContext, '', '')).toBe(null);
 

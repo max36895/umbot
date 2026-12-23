@@ -15,6 +15,18 @@ function makeContext(httpClient: jest.Mock): { context: AppContext; metric: jest
 }
 
 describe('Request: успешные ответы без тела', () => {
+    it('HEAD не читает JSON, пустой URL не повторяет предыдущий вызов', async () => {
+        const client = jest.fn().mockResolvedValue(new Response(null));
+        const req = new Request(makeContext(client).context);
+        req.customRequest = 'HEAD';
+        await expect(req.send('https://example.com')).resolves.toEqual({
+            status: true,
+            data: null,
+        });
+        expect((await req.send('')).status).toBe(false);
+        expect(client).toHaveBeenCalledTimes(1);
+    });
+
     it('204 и 205 возвращают null без ошибки JSON', async () => {
         const httpClient = jest.fn().mockResolvedValue(
             new Response(null, {

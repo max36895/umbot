@@ -19,6 +19,18 @@ const SIMPLE_ESCAPES = 'dDwWsSbBnrtfv0';
 /** Минимальная длина подстроки, которой стоит фильтровать. */
 const MIN_LITERAL_LENGTH = 3;
 
+// Нулевое значение означает, что код не меняется. Старший заменяемый символ — знак Кельвина.
+const FOLD = new Uint16Array(0x212a + 1);
+for (let code = 0x41; code <= 0x5a; code++) {
+    FOLD[code] = code + 32;
+}
+for (let code = 0x400; code <= 0x42f; code++) {
+    FOLD[code] = code + (code < 0x410 ? 80 : 32);
+}
+FOLD[0x212a] = 0x6b;
+FOLD[0x17f] = 0x73;
+FOLD.set([0x432, 0x434, 0x43e, 0x441, 0x442, 0x442, 0x44a], 0x1c80);
+
 /**
  * Свёртка кода символа к «нижнему регистру» для префильтра.
  *
@@ -30,36 +42,7 @@ const MIN_LITERAL_LENGTH = 3;
  * @returns Свёрнутый код
  */
 export function foldCode(code: number): number {
-    if (code < 128) {
-        return code >= 65 && code <= 90 ? code + 32 : code;
-    }
-    if (code >= 0x410 && code <= 0x42f) {
-        return code + 32;
-    }
-    if (code >= 0x400 && code <= 0x40f) {
-        return code + 80;
-    }
-    switch (code) {
-        case 0x212a:
-            return 0x6b;
-        case 0x17f:
-            return 0x73;
-        case 0x1c80:
-            return 0x432;
-        case 0x1c81:
-            return 0x434;
-        case 0x1c82:
-            return 0x43e;
-        case 0x1c83:
-            return 0x441;
-        case 0x1c84:
-        case 0x1c85:
-            return 0x442;
-        case 0x1c86:
-            return 0x44a;
-        default:
-            return code;
-    }
+    return FOLD[code] || code;
 }
 
 /**

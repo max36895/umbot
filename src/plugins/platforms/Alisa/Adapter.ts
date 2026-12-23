@@ -9,6 +9,7 @@ import { BasePlatform, EMPTY_QUERY_ERROR } from '../Base/Base';
 import {
     initUserCommand,
     hasAnyNluKey,
+    tryParse,
     verifyPlainSecret,
     isNonEmptyStateObject,
 } from '../Base/utils';
@@ -63,13 +64,13 @@ function resizeAlisaTts(tts: string | null): string {
         const plain = tts.slice(cursor, match.index);
         const remaining = ALISA_TTS_MAX_LENGTH - visibleLength;
         if (plain.length > remaining) {
-            return result + plain.slice(0, remaining);
+            return result + Text.resize(plain, remaining, false);
         }
         result += plain + match[0];
         visibleLength += plain.length;
         cursor = match.index + match[0].length;
     }
-    return result + tts.slice(cursor, cursor + ALISA_TTS_MAX_LENGTH - visibleLength);
+    return result + Text.resize(tts.slice(cursor), ALISA_TTS_MAX_LENGTH - visibleLength, false);
 }
 
 interface IState {
@@ -216,7 +217,7 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
         if (typeof expected !== 'string' || expected === '') {
             return true;
         }
-        const body = (parsedQuery ?? query) as IAlisaWebhookRequest;
+        const body = (parsedQuery ?? tryParse(query)) as IAlisaWebhookRequest;
         if (typeof body !== 'object' || body === null) {
             return false;
         }
@@ -343,6 +344,7 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
     setQueryData(query: IAlisaWebhookRequest, controller: BotController): boolean {
         if (this.appContext) {
             if (query) {
+                controller.requestObject = query;
                 if (query.account_linking_complete_event && !query.session && !query.request) {
                     controller.eventType = 'auth';
                     controller.userEvents = {
@@ -358,7 +360,6 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
                     return false;
                 }
 
-                controller.requestObject = query;
                 this.#initUserCommand(query.request, controller);
                 this.#setUserId(controller, query.session);
                 // Пустой nlu не записываем (см. hasAnyNluKey в Base/utils).
@@ -662,9 +663,12 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
                 original_utterance: query,
                 type: 'SimpleUtterance',
             },
-            state: {
-                session: state,
-            },
+            state:
+                state &&
+                typeof state === 'object' &&
+                ('session' in state || 'user' in state || 'application' in state)
+                    ? state
+                    : { session: state },
             version: '1.0',
         };
     }

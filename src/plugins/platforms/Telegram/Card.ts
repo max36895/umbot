@@ -186,6 +186,7 @@ async function sendCardMessage(
  * @param path Путь до картинки
  * @param caption Заголовок для картинки
  * @param params Дополнительные параметры sendPhoto (клавиатура/адрес)
+ * @param sendCached Отправлять фото при попадании в кэш. Для предзагрузки укажите `false`.
  * @returns file_id отправленного фото либо `null` при ошибке отправки/сохранения
  */
 export async function getImageInDB(
@@ -193,6 +194,7 @@ export async function getImageInDB(
     path: string,
     caption: string,
     params?: ITelegramParams | null,
+    sendCached = true,
 ): Promise<string | null> {
     let isCbCalled = false;
     const result = await getImageToken(path, T_TELEGRAM, controller, async (model: ImageTokens) => {
@@ -215,7 +217,7 @@ export async function getImageInDB(
         return null;
     });
 
-    if (!isCbCalled && result) {
+    if (sendCached && !isCbCalled && result) {
         await sendPhotoChecked(controller, result, caption || undefined, params);
     }
 

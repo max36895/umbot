@@ -4,7 +4,12 @@
  */
 import { BotController } from '../../src';
 import { BotTest } from '../../src/core/BotTest';
-import { T_TELEGRAM, TelegramAdapter } from '../../src/plugins';
+import {
+    createMessageHistory,
+    IHistoryScope,
+    MemoryMessageHistoryStore,
+} from '../../src/extPlugins';
+import { T_TELEGRAM, TelegramAdapter, T_VK, VkAdapter } from '../../src/plugins';
 
 /** Адаптер, у которого падает формирование ответа — проверка восстановления клиента. */
 class FailingTelegramAdapter extends TelegramAdapter {
@@ -22,6 +27,33 @@ function makeBot(onCommand: (ctx: BotController) => void): BotTest {
 }
 
 describe('BotTest.simulate: captureOutgoing', () => {
+    it('без своего HTTP-клиента сохраняет в истории VK обе стороны диалога', async () => {
+        const bot = new BotTest(T_VK);
+        bot.use(new VkAdapter('test-token', { vk_load_user_info: false }));
+        const history = createMessageHistory({ store: new MemoryMessageHistoryStore() });
+        bot.use(history.plugin);
+        let scope: IHistoryScope | undefined;
+        bot.use((ctx) => {
+            scope = history.scope(ctx);
+            ctx.text = 'Ответ';
+        });
+        try {
+            const result = await bot.simulate('привет', {
+                userId: '42',
+                count: 1,
+                captureOutgoing: true,
+            });
+            expect(result.outgoing[0]?.url).toContain('/method/messages.send');
+            expect(scope).toBeDefined();
+            expect((await history.latest(scope!, 10)).map((item) => item.text)).toEqual([
+                'привет',
+                'Ответ',
+            ]);
+        } finally {
+            await bot.close();
+        }
+    });
+
     it('сохраняет порядок параллельных вызовов при асинхронном чтении Request', async () => {
         const bot = makeBot(async (ctx) => {
             await Promise.all([

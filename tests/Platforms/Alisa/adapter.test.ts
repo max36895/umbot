@@ -67,6 +67,25 @@ describe('AlisaAdapter', () => {
         jest.restoreAllMocks();
     });
 
+    it('сохраняет уровни состояния и исходный текст, нормализует команду', () => {
+        const state = { session: { count: 5 }, user: { name: 'Иван' } };
+        expect(adapter.getQueryExample('Тест', '42', 1, state).state).toEqual(state);
+        const query = makeWebhookRequest();
+        query.request!.command = 'FAQ';
+        query.request!.original_utterance = ' FAQ ';
+        adapter.setQueryData(query, controller);
+        expect(controller.originalUserCommand).toBe(' FAQ ');
+        expect(controller.userCommand).toBe('faq');
+    });
+
+    it('сохраняет целые символы на границе длины TTS', async () => {
+        adapter.setQueryData(makeWebhookRequest(), controller);
+        controller.text = 'Ответ';
+        controller.tts = 'x'.repeat(1023) + '😀';
+        const result = (await adapter.getContent(controller)) as IAlisaWebhookResponse;
+        expect(result.response?.tts).toMatch(/^x{1023}$/u);
+    });
+
     describe('isPlatformOnQuery', () => {
         it('определяет запрос Алисы по client_id с yandex.searchplugin', () => {
             const query = makeWebhookRequest();

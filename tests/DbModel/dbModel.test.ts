@@ -48,6 +48,13 @@ const soundData: TFileData = {
     },
 };
 
+it('модель принимает массив строк и сохраняет нулевой идентификатор без адаптера', () => {
+    const model = new UsersData(new AppContext());
+    model.init([{ userId: 'first' }, { userId: 'second' }]);
+    expect(model.state.userId).toBe('first');
+    expect(model.escapeString(0)).toBe('0');
+});
+
 describe('Db file connect', () => {
     let data: Record<string, Record<string, unknown>>;
     const userData = new UsersData(appContext);

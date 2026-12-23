@@ -185,7 +185,6 @@ export class MaxRequest {
         this.isAttachContent = false;
         this.token = null;
         this.#error = null;
-        this.#request.post = {};
         this.#appContext = appContext;
         if (appContext.appConfig.tokens[T_MAX_APP]?.token) {
             this.initToken(appContext.appConfig.tokens[T_MAX_APP].token);
@@ -424,6 +423,8 @@ export class MaxRequest {
                 );
                 return null;
             }
+            this.#lastFailure = data;
+            this.#error = data;
             this.#log(data.err);
         } else {
             this.#log(getErrorToken(T_MAX_APP, 'upload'));

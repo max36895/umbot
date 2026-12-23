@@ -197,6 +197,17 @@ describe('Nlu test', () => {
         expect(found(nlu.getDateTime())).toEqual([{ year: 2020 }]);
     });
 
+    it('не включает null в сущности и сохраняет число 0', () => {
+        const instance = new Nlu();
+        instance.setNlu({
+            entities: [
+                { type: Nlu.T_NUMBER, value: null },
+                { type: Nlu.T_NUMBER, value: 0 },
+            ],
+        } as unknown as typeof nluContent);
+        expect(found(instance.getNumber())).toEqual([0]);
+    });
+
     it('Get number', () => {
         expect(nlu.getNumber().status).toBe(true);
         expect(found(nlu.getNumber())).toEqual([512]);

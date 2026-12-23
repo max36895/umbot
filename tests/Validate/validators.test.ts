@@ -12,6 +12,14 @@ const fakeCtx = {
 } as unknown as BotController;
 
 describe('validators: text', () => {
+    it('нулевой максимум, ложные месяцы и отрицание перед согласием', () => {
+        expect(validators.text({ max: 0 }).validate('a')).not.toBe(true);
+        for (const word of ['мама', 'макет', 'январьх', 'марсианин']) {
+            expect(validators.date().validate('27 ' + word)).not.toBe(true);
+        }
+        expect(validators.yesNo().parse('не да', fakeCtx)).toEqual({ value: false });
+    });
+
     it('пустой текст и границы длины', () => {
         const { validate, parse } = validators.text({ min: 2, max: 5 });
         expect(validate('   ')).toBe('Напишите, пожалуйста, текстом');

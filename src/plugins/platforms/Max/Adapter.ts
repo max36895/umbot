@@ -1,6 +1,7 @@
 import { Request } from '../../../api/request/Request';
 import { BotController } from '../../../controller/BotController';
 import { AppContext } from '../../../core/AppContext';
+import { MAX_USER_COMMAND_LENGTH } from '../../../core/Bot';
 import type { IControllerApi } from '../../../controller';
 import type { TEventType } from '../../../core/events';
 import type { IMessageRef, IPlatformOperationOutcome } from '../../../core/interfaces/IBot';
@@ -470,8 +471,13 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
         // text приходит от отправителя: нестроковое значение считаем отсутствием
         // текста, чтобы битый апдейт не превращался в TypeError и 5xx.
         const raw = typeof body?.text === 'string' ? body.text : '';
-        controller.userCommand = raw.toLowerCase().trim();
-        controller.originalUserCommand = raw.trim();
+        // Потолок матчинга применяем до trim/toLowerCase: полный lower текста выше
+        // 7000 матчинг не увидит (truncateUserCommand в Bot.run), копии платятся зря.
+        controller.userCommand =
+            raw.length > MAX_USER_COMMAND_LENGTH
+                ? raw.slice(0, MAX_USER_COMMAND_LENGTH).toLowerCase().trim()
+                : raw.toLowerCase().trim();
+        controller.originalUserCommand = raw;
         controller.messageId = this.#getMessageId(body);
         controller.payload =
             (body?.attachments as unknown as Record<string, unknown> | undefined) ?? null;
@@ -665,14 +671,14 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
      * @returns Заготовка запроса в формате webhook MAX
      */
     getQueryExample(query: string, userId: string, count: number): Record<string, unknown> {
+        const id = queryExampleUserId(userId, this.platformName, (m) =>
+            this.appContext?.logWarn(m),
+        );
         return {
             update_type: 'message_created',
             message: {
-                sender: {
-                    user_id: queryExampleUserId(userId, this.platformName, (m) =>
-                        this.appContext?.logWarn(m),
-                    ),
-                },
+                sender: { user_id: id },
+                recipient: { chat_id: id, chat_type: 'dialog' },
                 body: {
                     text: query,
                     seq: count,

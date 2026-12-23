@@ -111,11 +111,12 @@ interface IRegexCacheBucket {
 // с буквой/цифрой, но может заканчиваться пунктуацией — «Да!», «Нет, спасибо».
 const CONFIRM_WORD_BOUNDARY = '(?<![a-zа-яё0-9_])';
 const CONFIRM_NOT_BOUNDARY = '(?![a-zа-яё0-9_])';
+const POSITIVE_START = `(?<!${CONFIRM_WORD_BOUNDARY}не\\s)${CONFIRM_WORD_BOUNDARY}`;
 const CONFIRM_PATTERNS = new RegExp(
-    `${CONFIRM_WORD_BOUNDARY}(?:да|конечно)${CONFIRM_NOT_BOUNDARY}` +
+    `${POSITIVE_START}(?:да|конечно)${CONFIRM_NOT_BOUNDARY}` +
         // «конечно не дам»/«конечно нет» — отказ, а не согласие.
         `(?!\\s+не(?:т)?${CONFIRM_NOT_BOUNDARY})` +
-        `|(?<!не\\s)${CONFIRM_WORD_BOUNDARY}(?:соглас|подтвер)`,
+        `|${POSITIVE_START}(?:соглас|подтвер)`,
     'iu',
 );
 const REJECT_PATTERNS = new RegExp(
@@ -673,7 +674,8 @@ export class Text {
      * ```
      */
     public static textReplace(key: string, value: string | string[], text: string): string {
-        return text.replaceAll(key, Text.getText(value));
+        const replacement = Text.getText(value);
+        return text.replaceAll(key, () => replacement);
     }
 
     /**
@@ -713,7 +715,7 @@ export class Text {
     }
 
     /**
-     * Проверяет схожесть текстов и возвращает результат сравнения
+     * Сначала ищет точное совпадение без учёта регистра, затем самое похожее значение.
      *
      * @param {string} origText - Оригинальный текст для сравнения
      * @param {TPattern} compareText - Текст или массив текстов для сравнения
@@ -746,46 +748,43 @@ export class Text {
         compareText: TPattern,
         threshold: number = 80,
     ): ITextSimilarity {
-        const texts: string[] = Array.isArray(compareText) ? compareText : [compareText];
-        const normalizedOrigText = origText.toLowerCase();
-
-        let maxSimilarity: ITextSimilarity = {
-            percent: 0,
-            index: null,
-            status: false,
-            text: null,
-        };
-
-        // Сначала проверяем точные совпадения
-        const exactMatch = texts.findIndex((t) => t.toLowerCase() === normalizedOrigText);
-
-        if (exactMatch !== -1) {
-            // exactOptionalPropertyTypes: текст гарантированно найден findIndex,
-            // но поле заполняем только реальным значением.
-            const exactText = texts[exactMatch];
-            if (exactText !== undefined) {
-                return {
-                    index: exactMatch,
-                    status: true,
-                    percent: 100,
-                    text: exactText,
-                };
-            }
+        const original = origText.toLowerCase();
+        if (typeof compareText === 'string') {
+            const percent = similarText(original, compareText.toLowerCase());
+            const found = percent > 0 || threshold <= 0;
+            return {
+                percent,
+                status: found && percent >= threshold,
+                index: found ? 0 : null,
+                text: found ? compareText : null,
+            };
         }
 
-        // Если точного совпадения нет — ищем наиболее похожий текст
-        texts.forEach((currentText, index) => {
-            const similarity = similarText(normalizedOrigText, currentText.toLowerCase());
-            if (similarity > maxSimilarity.percent) {
-                maxSimilarity = {
-                    percent: similarity,
-                    index: index,
-                    status: similarity >= threshold,
-                    text: currentText,
-                };
+        // Точное совпадение важнее даже 100% по выборке окон длинных строк.
+        const normalized: string[] = [];
+        for (let i = 0; i < compareText.length; i++) {
+            const text = compareText[i]!;
+            const lower = text.toLowerCase();
+            if (lower === original) {
+                return { index: i, status: threshold <= 100, percent: 100, text };
             }
-        });
+            normalized.push(lower);
+        }
 
-        return maxSimilarity;
+        let percent = 0;
+        let index: number | null = null;
+        for (let i = 0; i < normalized.length; i++) {
+            const score = similarText(original, normalized[i]!);
+            if (score > percent || (threshold <= 0 && index === null)) {
+                percent = score;
+                index = i;
+            }
+        }
+        return {
+            percent,
+            index,
+            status: index !== null && percent >= threshold,
+            text: index === null ? null : compareText[index]!,
+        };
     }
 }

@@ -119,6 +119,8 @@ export class Diagnostics {
     #closed = false;
     #fallbackWarnAt = Number.NEGATIVE_INFINITY;
     #dispatching = false;
+    #reports: Array<() => void> | undefined;
+    #drainingReports = false;
     #warnedSalt = false;
 
     constructor(app: DiagnosticApp, mask: (text: string) => string, writeMetric: MetricWriter) {
@@ -354,8 +356,22 @@ export class Diagnostics {
                 }
                 return { diagnostics: logData };
             },
-            reportError: (stage: TDiagnosticStage, error: unknown): void =>
-                this.error(host, stage, error),
+            reportError: (stage: TDiagnosticStage, error: unknown): void => {
+                if (!this.#dispatching) {
+                    this.error(host, stage, error);
+                    return;
+                }
+                // Подписчики получают исходное событие целиком. Вложенный отчёт
+                // доставляем следом, не допуская цепочки ошибок самого подписчика.
+                if (
+                    this.#drainingReports ||
+                    (this.#reports?.length ?? 0) >= (this.config.maxInFlightHooks ?? 100)
+                ) {
+                    this.#fallback();
+                    return;
+                }
+                (this.#reports ??= []).push(() => this.error(host, stage, error));
+            },
         };
         if (host.parent) {
             data.parentOperationId = this.#id(host.parent);
@@ -667,6 +683,18 @@ export class Diagnostics {
             this.#fallback();
         } finally {
             this.#dispatching = false;
+            if (this.#reports) {
+                const reports = this.#reports;
+                this.#reports = undefined;
+                this.#drainingReports = true;
+                try {
+                    for (const report of reports) {
+                        report();
+                    }
+                } finally {
+                    this.#drainingReports = false;
+                }
+            }
         }
     }
 

@@ -329,8 +329,8 @@ export interface IVkUsersIds {
  *
  * @example
  * ```ts
- * const sendMessage: IVKSendMessage = {
- *   response: 123456789,
+ * const sendMessage: IVKSendMessage = { response: 123456789 };
+ * const broadcast: IVKSendMessage = {
  *   user_ids: [
  *     {
  *       peer_id: 123456789,
