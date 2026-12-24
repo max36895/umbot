@@ -336,12 +336,24 @@ select/update/remove. Так устроена `UsersData`: `userId` уникал
 поддерживает это без изменений. Адаптер, который ищет запись только по `primaryKeyName`
 (например, по ключу объекта, как `FileAdapter`), обязан учитывать и поля `uniqueKeys` —
 иначе записи разных пользователей сольются. `FileAdapter` хранит такие строки под ключом
-`<platform>:<userId>` и сам переносит строки прежнего формата (ключ — `userId`) при
-первом обращении.
+`<platform>:<userId>` и переносит строки прежнего формата (ключ — `userId`) при
+обращении по полному составному ключу.
 
-При поиске, обновлении и удалении только по первичному ключу `FileAdapter` использует
-строковый ключ JSON. Например, `0` и `'0'` адресуют одну запись. Если в условии есть
-другие поля, значения всех полей, включая первичный ключ, должны совпасть и по типу.
+Для `update` и `remove` передавайте первичный ключ и все поля из `uniqueKeys` в `query`.
+Если в запросе отсутствуют поля `uniqueKeys`, `FileAdapter` берёт поля составного ключа
+из `ensureSchema` для вставки, выборки, обновления и удаления. Явные поля `uniqueKeys`
+в запросе имеют приоритет.
+С неполным ключом `FileAdapter` разрешает запись только для строки, которая хранится под
+своим первичным ключом. Например, `{ userId: '42' }` может изменить старую строку под ключом
+`42`. Если такой строки нет, `update` и `remove` возвращают `false`. `select` по неполному
+ключу по-прежнему ищет совпадения перебором.
+Для ID с `:` адаптер сверяет ID внутри строки, если он там есть. Это позволяет отличить
+составной ключ на диске от обычного ID с двоеточием. Строка старого формата может содержать
+ID только в ключе JSON.
+
+При обращении к строке по первичному ключу JSON значения `0` и `'0'` адресуют одну запись.
+Если в фильтре есть другие поля, значения всех переданных полей, включая первичный ключ,
+должны совпасть и по типу.
 
 ### Условия поиска (IQueryData)
 
@@ -402,10 +414,9 @@ const failed: IModelRes = {
 ```
 
 `status: true` возвращайте только когда данные реально есть. Для `selectOne()` (одна запись)
-отсутствие результата — это `{ status: false }` без `error`. Оба встроенных адаптера
-(`FileAdapter`, `MongoAdapter`) соблюдают это правило, а `Model.save()` решает insert-vs-update
-по `selectOne().status`: ложный `status: true` на пустой выборке сломает сохранение (update
-вместо insert).
+отсутствие результата — это `{ status: false }` без `error`. Базовый `save()` обновляет
+найденную запись или пробует вставку при пустой выборке. Если `selectOne()` вернул `error`,
+`save()` возвращает `false` без вставки или обновления.
 
 Если `data` найденной записи пользователя не удаётся прочитать как объект, бот обрабатывает запрос с пустым `userData` и пропускает запись в БД. Исправьте повреждённую запись в хранилище.
 Возвращайте `false` при отказе записи. В этом случае хук `afterSave` получает `outcome: 'error'`.
@@ -422,6 +433,16 @@ const failed: IModelRes = {
 `userData`, но они не сохраняются. Без `error` сбой выглядит как «пользователь новый», и
 ядро попытается записать для него новую запись поверх существующих данных.
 
+`FileAdapter` считает отсутствующий файл пустой таблицей. Если файл недоступен или его
+JSON не является объектом с записями, выборка возвращает `error`, а вставка, обновление
+и удаление возвращают `false`. Адаптер оставляет исходный файл без изменений и повторяет
+чтение при следующей операции с таблицей. Остальные таблицы продолжают работать.
+
+Строка FileAdapter должна сериализоваться в JSON-объект. Если у переданной строки есть
+`toJSON()`, адаптер проверяет его результат до изменения таблицы. При отложенной записи
+проверяется и снимок таблицы. Некорректный снимок отклоняется с ошибкой в логах, исходный
+файл сохраняется. Переопределённый `AppContext.saveFileData` отвечает за формат своей записи.
+
 ## Как сохранять изменения
 
 Запись устроена сложнее чтения: модель присылает полный набор полей, а обновлять нужно только
@@ -434,8 +455,8 @@ import type { IQuery, IQueryData } from 'umbot';
 import { BaseDbAdapter } from 'umbot/plugins';
 
 abstract class MyDbAdapter extends BaseDbAdapter {
-    /** Вставляет строку из `request.data`; false — ключ уже занят или запись отклонена. */
-    protected abstract insertRow(request: IQuery): Promise<boolean>;
+    /** Вставляет строку и отличает занятый ключ от остальных ошибок. */
+    protected abstract insertRow(request: IQuery): Promise<'inserted' | 'conflict' | 'failed'>;
 
     /** Обновляет только переданные поля строк таблицы, совпавших с filter. */
     protected abstract updateRows(
@@ -448,12 +469,13 @@ abstract class MyDbAdapter extends BaseDbAdapter {
     protected abstract deleteRows(table: string, filter: IQueryData): Promise<void>;
 
     async _insert(request: IQuery): Promise<boolean> {
-        if (!request.data) return false;
+        if (!request.data) return this.insertFailed(request);
         try {
             // false при занятом ключе: вставка не должна перезаписывать чужую запись.
-            return await this.insertRow(request);
+            const result = await this.insertRow(request);
+            return result === 'failed' ? this.insertFailed(request) : result === 'inserted';
         } catch {
-            return false;
+            return this.insertFailed(request);
         }
     }
 
@@ -501,8 +523,13 @@ abstract class MyDbAdapter extends BaseDbAdapter {
 
 Разберём правила, без которых адаптеры начинают терять данные.
 
-- **`_insert` с занятым ключом возвращает `false`.** Повтор уже записанной строки после
-  сбоя сети может дать ложный `false` — это допустимо и описывается в README адаптера.
+- **Занятый ключ возвращает `false` из `_insert`.** При таком ответе базовый `save()`
+  перечитывает строку и повторяет операцию как обновление, если строка найдена.
+  Этот сценарий поддерживает и адаптеры, написанные для 3.1.8.
+  При сбое вставки или неверных данных в наследнике `BaseDbAdapter` возвращайте
+  `this.insertFailed(request)` с тем же `IQuery`, который получил `_insert`.
+  Для `insert()` результатом будет `false`, а `save()` завершится без повторной выборки.
+  Повтор уже записанной строки после сбоя сети может дать ложный `false`.
   Недопустим `UPSERT`, который молча заменяет чужую запись. `MongoAdapter` создаёт по ключу
   уникальный индекс (если в базе ещё нет дублей) и дополнительно проверяет ключ перед вставкой.
 - **`_update` мержит переданные поля поверх сохранённой строки.** Поля со значением
@@ -605,12 +632,12 @@ export class DemoDbAdapter extends BaseDbAdapter {
         return first ? { status: true, data: first } : { status: false };
     }
 
-    _insert({ tableName, primaryKeyName, uniqueKeys, data }: IQuery): boolean {
-        if (!data) return false;
+    _insert(request: IQuery): boolean {
+        const { tableName, primaryKeyName, uniqueKeys, data } = request;
+        if (!data) return this.insertFailed(request);
         const key = rowKey(primaryKeyName, uniqueKeys, data);
-        if (key === null) return false;
+        if (key === null) return this.insertFailed(request);
         const table = this.#getTable(tableName);
-        // Занятый ключ — false: вставка не перезаписывает чужую запись.
         if (table.has(key)) return false;
         table.set(key, { ...data });
         return true;

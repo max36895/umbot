@@ -93,16 +93,15 @@ export class {{Name}}DbAdapter extends DbAdapterBase {
      */
     _insert(insertData: IQuery): boolean {
         if (!insertData.data) {
-            return false;
+            return this.insertFailed(insertData);
         }
         const key = this.#getRowKey(insertData, insertData.data);
         if (key === null) {
-            return false;
+            return this.insertFailed(insertData);
         }
         const table = this.#getTable(insertData.tableName);
         if (table.has(key)) {
-            // Запись уже есть: молчаливая перезапись затрёт чужие данные — отклоняем.
-            // Для изменения записи вызывайте update() (модели так и делают через save()).
+            // Подтверждённый конфликт позволяет save() обработать конкурентную вставку.
             this._appContext?.logWarn(
                 `{{Name}}DbAdapter: запись с ключом "${key}" в таблице "${insertData.tableName}" уже есть — вставка отклонена.`,
             );

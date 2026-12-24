@@ -1,6 +1,8 @@
 /**
  * Изменение и удаление строки применяют полный фильтр по её области.
  */
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { AppContext, IQuery } from '../../src';
 import { FileAdapter } from '../../src/plugins';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
@@ -40,6 +42,34 @@ describe('FileAdapter: полный фильтр update/remove', () => {
         expect(adapter._select(request, null).data).toEqual([{ id: 0 }]);
         expect(adapter._remove(request)).toBe(true);
     });
+
+    it.each([{ uniqueKeys: [] }, { uniqueKeys: ['platform'] }])(
+        'сохраняет доступ к строке с двоеточием в ключе JSON (uniqueKeys=$uniqueKeys)',
+        async ({ uniqueKeys }) => {
+            adapter.ensureSchema([
+                {
+                    tableName: 'MessageHistory',
+                    primaryKeyName: 'id',
+                    uniqueKeys,
+                    fields: {},
+                    indexes: [],
+                },
+            ]);
+            writeFileSync(
+                join(dir, 'MessageHistory.json'),
+                JSON.stringify({ 'stock:7': { qty: 1 } }),
+            );
+            const request = query({ id: 'stock:7' });
+
+            expect(await adapter.update({ ...request, data: { qty: 2 } })).toBe(true);
+            expect(await adapter.select(request, request.query, true)).toEqual({
+                status: true,
+                data: { qty: 2 },
+            });
+            expect(await adapter.remove(request)).toBe(true);
+            expect(await adapter.select(request, request.query, true)).toEqual({ status: false });
+        },
+    );
 
     it('сопоставляет числовое имя поля с ключом JSON и учитывает остальные условия', () => {
         const request = { ...query({ 0: 7 }), primaryKeyName: 0 };

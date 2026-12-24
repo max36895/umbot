@@ -7,7 +7,8 @@ import { isFile, stripTags, Text } from '../../../utils';
 import { IButtonType, IEffect, ISound } from '../../../components';
 import * as SoundConstants from '../../../components/sound/constants';
 import { IAlisaRequest } from '../Alisa/interfaces/IAlisaPlatform';
-import { FileAdapter, fileMediaQueries } from '../../db/File/Adapter';
+import { FileAdapter } from '../../db/File/Adapter';
+import { ownedDbQueries } from '../../../models/db/QueryData';
 import { MAX_USER_COMMAND_LENGTH } from '../../../core/Bot';
 
 export { encodePathSegment } from './path';
@@ -46,7 +47,7 @@ export async function cacheMediaToken(
     }
     const query = model.queryData;
     if (adapter.constructor === FileAdapter) {
-        fileMediaQueries.add(query);
+        ownedDbQueries.add(query);
     }
     try {
         if (!(await model.save(true))) {
@@ -61,7 +62,7 @@ export async function cacheMediaToken(
             { platform: model.platform, path: model.path, error },
         );
     } finally {
-        fileMediaQueries.delete(query);
+        ownedDbQueries.delete(query);
     }
 }
 
@@ -72,7 +73,7 @@ function findMediaToken(
 ): Promise<boolean> {
     const where = { platform: model.platform, path: model.path };
     if (controller.appContext.database.adapter?.constructor === FileAdapter) {
-        fileMediaQueries.add(where);
+        ownedDbQueries.add(where);
     }
     return model.whereOne(where);
 }

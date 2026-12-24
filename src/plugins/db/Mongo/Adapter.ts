@@ -551,22 +551,22 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
                 this._appContext.logWarn(
                     `MongoAdapter: значение ключевого поля "${oversized}" превышает max правил модели — вставка отклонена.`,
                 );
-                return false;
+                return this.insertFailed(insertData);
             }
             // $-ключи и ключи прототипа — защита от NoSQL-инъекции в драйвер
             if (!this.#isSafeMongoQuery(insert, 'data')) {
-                return false;
+                return this.insertFailed(insertData);
             }
             this.#applyTtlField(insertData.tableName, insert);
             if (insertData.primaryKeyName) {
                 const client = this.databaseInfo.mongoConnect;
                 if (!client) {
                     this._saveLog('Не удалось выполнить запрос.');
-                    return false;
+                    return this.insertFailed(insertData);
                 }
                 const keyFilter = this.#insertKeyFilter(insertData, insert);
                 if (!keyFilter) {
-                    return false;
+                    return this.insertFailed(insertData);
                 }
                 try {
                     const collection = client
@@ -586,11 +586,11 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
                         err instanceof Error ? err.message : String(err),
                         err instanceof Error ? err : undefined,
                     );
-                    return false;
+                    return this.insertFailed(insertData);
                 }
             }
         }
-        return false;
+        return this.insertFailed(insertData);
     }
 
     /**

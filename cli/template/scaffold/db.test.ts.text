@@ -86,6 +86,19 @@ test('{{Name}}DbAdapter: вставка с занятым ключом откл�
     assert.deepEqual(res.data, row);
 });
 
+test('{{Name}}DbAdapter: конкурентное сохранение обновляет запись после конфликта', async () => {
+    const db = new {{Name}}DbAdapter();
+    const key = { userId: '1', platform: 'telegram' };
+    const results = await Promise.all([
+        db.save(usersQuery(key, { meta: '{"step":1}' }), true),
+        db.save(usersQuery(key, { data: '{"value":2}' }), true),
+    ]);
+    assert.deepEqual(results, [true, true]);
+
+    const res = await db.select(usersQuery(null), key, true);
+    assert.deepEqual(res.data, { ...key, data: '{"value":2}', meta: '{"step":1}' });
+});
+
 test('{{Name}}DbAdapter: отсутствие записи — не ошибка', async () => {
     const db = new {{Name}}DbAdapter();
     const key = { userId: 'missing', platform: 'telegram' };

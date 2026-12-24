@@ -268,6 +268,106 @@ describe('FileAdapter: составной ключ (IQuery.uniqueKeys)', () => {
         expect((res.data as Record<string, unknown>).platform).toBe('vk');
     });
 
+    it('отклоняет update/remove по неполному составному ключу', async () => {
+        const telegram = { userId: '42', platform: 'telegram', data: 'tg' };
+        const vk = { userId: '42', platform: 'vk', data: 'vk' };
+        expect(await adapter.insert({ ...query({}), data: telegram })).toBe(true);
+        expect(await adapter.insert({ ...query({}), data: vk })).toBe(true);
+
+        const incomplete = query({ userId: '42' });
+        expect(await adapter.update({ ...incomplete, data: { platform: 'vk', data: 'new' } })).toBe(
+            false,
+        );
+        expect(await adapter.remove(incomplete)).toBe(false);
+
+        await adapter.close('UsersData');
+        expect(JSON.parse(readFileSync(join(dir, 'UsersData.json'), 'utf8'))).toEqual({
+            'telegram:42': telegram,
+            'vk:42': vk,
+        });
+    });
+
+    it('составной ключ из файла нельзя передать вместо первичного ключа', () => {
+        const row = { userId: '42', platform: 'vk', data: 'old' };
+        expect(adapter._insert({ ...query({}), data: row })).toBe(true);
+
+        const incomplete = query({ userId: 'vk:42' });
+        expect(adapter._update({ ...incomplete, data: { data: 'new' } })).toBe(false);
+        expect(adapter._remove(incomplete)).toBe(false);
+        expect(adapter.getFileData('UsersData')).toEqual({ 'vk:42': row });
+    });
+
+    it('отклоняет внутренний ключ при запросе без uniqueKeys', async () => {
+        const row = { userId: '42', platform: 'vk', data: 'old' };
+        expect(await adapter.insert({ ...query({}), data: row })).toBe(true);
+        const { uniqueKeys: _uniqueKeys, ...byStorageKey } = query({ userId: 'vk:42' });
+
+        expect(await adapter.update({ ...byStorageKey, data: { data: 'new' } })).toBe(false);
+        expect(await adapter.remove(byStorageKey)).toBe(false);
+        expect(await adapter.select(byStorageKey, byStorageKey.query, true)).toEqual({
+            status: false,
+        });
+        expect(adapter.getFileData('UsersData')).toEqual({ 'vk:42': row });
+    });
+
+    it('использует составной ключ из схемы при запросе без uniqueKeys', async () => {
+        const row = { userId: '42', platform: 'vk', data: 'old' };
+        expect(
+            adapter.ensureSchema([
+                {
+                    tableName: 'UsersData',
+                    primaryKeyName: 'userId',
+                    uniqueKeys: ['platform'],
+                    fields: {},
+                    indexes: [],
+                },
+            ]),
+        ).toBe(true);
+        const { uniqueKeys: _uniqueKeys, ...withoutMetadata } = query({ userId: '42' });
+
+        expect(await adapter.remove(withoutMetadata)).toBe(false);
+        const fullKey = { ...withoutMetadata, query: { userId: '42', platform: 'vk' } };
+        expect(await adapter.insert({ ...fullKey, data: row })).toBe(true);
+        expect(await adapter.update({ ...fullKey, data: { data: 'new' } })).toBe(true);
+        expect(await adapter.select(fullKey, fullKey.query, true)).toEqual({
+            status: true,
+            data: { ...row, data: 'new' },
+        });
+        const telegram = { userId: '42', platform: 'telegram', data: 'tg' };
+        expect(await adapter.insert({ ...withoutMetadata, data: telegram })).toBe(true);
+        expect(await adapter.remove(fullKey)).toBe(true);
+        expect(adapter.getFileData('UsersData')).toEqual({ 'telegram:42': telegram });
+    });
+
+    it('несовпадение дополнительного фильтра не переносит запись старого формата', async () => {
+        const row = { userId: '42', platform: 'vk', data: 'old' };
+        writeFileSync(join(dir, 'UsersData.json'), JSON.stringify({ '42': row }));
+        const noMatch = query({ userId: '42', platform: 'vk', data: 'other' });
+
+        expect(await adapter.update({ ...noMatch, data: { data: 'new' } })).toBe(true);
+        expect(await adapter.remove(noMatch)).toBe(true);
+        expect(adapter.getFileData('UsersData')).toEqual({ '42': row });
+    });
+
+    it.each([
+        ['42', { userId: 42, data: 'legacy' }],
+        ['legacy:42', { userId: 'legacy:42', data: 'legacy' }],
+        ['43', { data: 'legacy' }],
+    ])('сохраняет update/remove старой записи по ID %s при наличии составной', (id, legacy) => {
+        const vk = { userId: id, platform: 'vk', data: 'vk' };
+        const file = join(dir, 'UsersData.json');
+        writeFileSync(file, JSON.stringify({ [id]: legacy, [`vk:${id}`]: vk }));
+
+        const byId = query({ userId: id });
+        expect(adapter._update({ ...byId, data: { data: 'new' } })).toBe(true);
+        expect(adapter.getFileData('UsersData')).toEqual({
+            [id]: { ...legacy, data: 'new' },
+            [`vk:${id}`]: vk,
+        });
+        expect(adapter._remove(byId)).toBe(true);
+        expect(adapter.getFileData('UsersData')).toEqual({ [`vk:${id}`]: vk });
+    });
+
     it('удаление находит запись по составному ключу', () => {
         adapter._insert({ ...query({}), data: { userId: '42', platform: 'vk', data: 'vk' } });
         expect(adapter._remove(query({ userId: '42', platform: 'vk' }))).toBe(true);
@@ -332,6 +432,10 @@ describe('FileAdapter: составной ключ (IQuery.uniqueKeys)', () => {
             ...composite,
             data: { userId: '42', platform: 'telegram', tenant: 'acme', data: 'multi' },
         });
+        const partial = { ...composite, query: { userId: '42', platform: 'telegram' } };
+        expect(adapter._update({ ...partial, data: { data: 'new' } })).toBe(false);
+        expect(adapter._remove(partial)).toBe(false);
+
         const found = adapter._select(
             composite,
             { userId: '42', platform: 'telegram', tenant: 'acme' },

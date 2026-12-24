@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Bot, type IQuery } from '../../src';
-import { FileAdapter, MongoAdapter } from '../../src/plugins';
+import { Bot, type IModelRes, type IQuery, type IQueryData } from '../../src';
+import { BaseDbAdapter, FileAdapter, MongoAdapter } from '../../src/plugins';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
 function barrier(): { wait: Promise<void>; release: () => void } {
@@ -20,6 +20,34 @@ const query = (id: string): IQuery => ({
     rules: [],
 });
 
+class LegacyDbAdapter extends BaseDbAdapter {
+    #row: IQueryData | null = null;
+
+    isConnected(): boolean {
+        return true;
+    }
+
+    _select(): IModelRes {
+        return this.#row ? { status: true, data: this.#row } : { status: false };
+    }
+
+    _insert(): boolean {
+        // Запись появляется между выборкой и вставкой, как при конкурентном запросе.
+        this.#row = { id: 'one', oldValue: 1 };
+        return false;
+    }
+
+    _update(request: IQuery): boolean {
+        this.#row = { ...this.#row, ...request.data };
+        return true;
+    }
+
+    _remove(): boolean {
+        this.#row = null;
+        return true;
+    }
+}
+
 describe('Жизненный цикл БД', () => {
     let bot: Bot;
     let dir: string;
@@ -32,6 +60,21 @@ describe('Жизненный цикл БД', () => {
         await bot.close();
         await removeTestDir(dir);
     });
+
+    it.each([true, false])(
+        'адаптер контракта 3.1.8 обновляет занятую запись после отказа вставки (isNew=%s)',
+        async (isNew) => {
+            const db = new LegacyDbAdapter();
+            bot.use(db);
+            const request = { ...query('one'), data: { newValue: 2 } };
+
+            expect(await db.save(request, isNew)).toBe(true);
+            expect(await db.selectOne(request, request.query)).toEqual({
+                status: true,
+                data: { id: 'one', oldValue: 1, newValue: 2 },
+            });
+        },
+    );
 
     it('старый destroy не сбрасывает TTL при повторном использовании экземпляра', async () => {
         const db = new FileAdapter();
@@ -245,13 +288,20 @@ describe('Жизненный цикл БД', () => {
             const db = new FileAdapter();
             bot.use(db);
             const update = jest.spyOn(db, 'update');
-            const insert = jest.spyOn(db, 'insert').mockImplementation(async () => {
+            const realInsert = db.insert.bind(db);
+            if (stage === 'проверка дубликата') {
+                expect(db._insert(query('one'))).toBe(true);
+            }
+            const insert = jest.spyOn(db, 'insert').mockImplementation(async (request) => {
+                if (stage === 'проверка дубликата') {
+                    return realInsert(request);
+                }
                 if (stage === 'insert') {
                     bot.clearUse().use(db);
                 }
                 return false;
             });
-            jest.spyOn(db, 'selectOne').mockImplementation(async () => {
+            const select = jest.spyOn(db, 'selectOne').mockImplementation(async () => {
                 if (stage !== 'insert') {
                     bot.clearUse().use(db);
                 }
@@ -261,6 +311,7 @@ describe('Жизненный цикл БД', () => {
             expect(await saving).toBe(false);
             expect(update).not.toHaveBeenCalled();
             expect(insert).toHaveBeenCalledTimes(stage === 'select' ? 0 : 1);
+            expect(select).toHaveBeenCalledTimes(stage === 'insert' ? 0 : 1);
         },
     );
 

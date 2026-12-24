@@ -8,6 +8,9 @@
  */
 import { IModelRules } from '../interface/IModel';
 
+/** Запросы фреймворка, строки которых можно хранить без внешних ссылок. @internal */
+export const ownedDbQueries = new WeakSet<object>();
+
 /**
  * Интерфейс для хранения данных запроса к базе данных.
  * Позволяет задавать произвольные поля и их значения

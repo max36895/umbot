@@ -44,6 +44,9 @@ my-bot/
 раскомментировали; тест `scaffoldController` проверяет их наличие, а примеры адресации
 также компилирует после раскомментирования.
 
+`template/scaffold/db.ts.text` использует `insertFailed()` при неверном ключе вставки.
+Сгенерированный тест проверяет, что `save()` обрабатывает конкурентную вставку.
+
 Тесты: каталог `tests/cli/` (Jest) — `flowGenerator`, `flowGeneratorUserScenario`, `flowUtilsIsEqual`,
 `createController`, `consoleController`, `deploySanitize`, `webhookController`, `doctorController`, `scaffoldController`. При изменении генератора или шаблонов добавляй проверку
 именно того кода/файла, который получит пользователь.
