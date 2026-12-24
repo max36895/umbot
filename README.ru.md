@@ -150,13 +150,14 @@ Telegram, VK и MAX поддерживают и вебхуки, и long polling.
 
 Расширения подключаются через `bot.use()`.
 
-| Пакет                                                                    | Назначение                                                                                 |
-| :----------------------------------------------------------------------- | :----------------------------------------------------------------------------------------- |
-| [umbot-knex-adapter](https://github.com/max36895/umbot-knex-adapter)     | Реляционные БД через Knex.js: PostgreSQL, MySQL/MariaDB, SQLite, MSSQL                     |
-| [umbot-ydb-adapter](https://github.com/max36895/umbot-ydb-adapter)       | YDB (Yandex Database): хранилище для навыков и ботов, в том числе в Yandex Cloud Functions |
-| [umbot-redis-adapter](https://github.com/max36895/umbot-redis-adapter)   | Redis: общее состояние пользователей и токены медиа для нескольких экземпляров бота        |
-| [umbot-wechat-adapter](https://github.com/max36895/umbot-wechat-adapter) | WeChat Official Account (Weixin)                                                           |
-| [umbot-slack-adapter](https://github.com/max36895/umbot-slack-adapter)   | Адаптер платформы Slack                                                                    |
+| Пакет                                                                      | Назначение                                                                                 |
+| :------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------- |
+| [umbot-knex-adapter](https://github.com/max36895/umbot-knex-adapter)       | Реляционные БД через Knex.js: PostgreSQL, MySQL/MariaDB, SQLite, MSSQL                     |
+| [umbot-ydb-adapter](https://github.com/max36895/umbot-ydb-adapter)         | YDB (Yandex Database): хранилище для навыков и ботов, в том числе в Yandex Cloud Functions |
+| [umbot-redis-adapter](https://github.com/max36895/umbot-redis-adapter)     | Redis: общее состояние пользователей и токены медиа для нескольких экземпляров бота        |
+| [umbot-wechat-adapter](https://github.com/max36895/umbot-wechat-adapter)   | WeChat Official Account (Weixin)                                                           |
+| [umbot-slack-adapter](https://github.com/max36895/umbot-slack-adapter)     | Адаптер платформы Slack                                                                    |
+| [umbot-discord-adapter](https://github.com/max36895/umbot-discord-adapter) | Discord: Gateway и Interactions, кнопки, карточки-embed, файлы                             |
 
 Перед установкой проверьте наличие пакета в npm и его совместимость с umbot. Примеры установки и пакеты координации
 для нескольких экземпляров бота собраны в [реестре расширений](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/ecosystem).

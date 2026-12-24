@@ -149,13 +149,14 @@ for supported events, configuration, and limitations.
 
 Extensions connect through `bot.use()`.
 
-| Package                                                                  | Purpose                                                                        |
-| :----------------------------------------------------------------------- | :----------------------------------------------------------------------------- |
-| [umbot-knex-adapter](https://github.com/max36895/umbot-knex-adapter)     | Relational databases through Knex.js: PostgreSQL, MySQL/MariaDB, SQLite, MSSQL |
-| [umbot-ydb-adapter](https://github.com/max36895/umbot-ydb-adapter)       | Yandex Database storage for skills and bots, including Yandex Cloud Functions  |
-| [umbot-redis-adapter](https://github.com/max36895/umbot-redis-adapter)   | Redis: shared user state and media tokens for multi-instance bots              |
-| [umbot-wechat-adapter](https://github.com/max36895/umbot-wechat-adapter) | WeChat Official Account (Weixin)                                               |
-| [umbot-slack-adapter](https://github.com/max36895/umbot-slack-adapter)   | Slack adapter                                                                  |
+| Package                                                                    | Purpose                                                                        |
+| :------------------------------------------------------------------------- | :----------------------------------------------------------------------------- |
+| [umbot-knex-adapter](https://github.com/max36895/umbot-knex-adapter)       | Relational databases through Knex.js: PostgreSQL, MySQL/MariaDB, SQLite, MSSQL |
+| [umbot-ydb-adapter](https://github.com/max36895/umbot-ydb-adapter)         | Yandex Database storage for skills and bots, including Yandex Cloud Functions  |
+| [umbot-redis-adapter](https://github.com/max36895/umbot-redis-adapter)     | Redis: shared user state and media tokens for multi-instance bots              |
+| [umbot-wechat-adapter](https://github.com/max36895/umbot-wechat-adapter)   | WeChat Official Account (Weixin)                                               |
+| [umbot-slack-adapter](https://github.com/max36895/umbot-slack-adapter)     | Slack adapter                                                                  |
+| [umbot-discord-adapter](https://github.com/max36895/umbot-discord-adapter) | Discord: Gateway and Interactions, buttons, embeds, files                      |
 
 Check npm availability and umbot compatibility before installing. Installation examples and coordination packages
 for multiple bot instances are listed in the [extension registry](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/ecosystem).

@@ -44,21 +44,25 @@
 
 В таблице приведены версии из репозиториев расширений. Наличие версии в таблице не гарантирует её публикацию в npm. Перед установкой проверьте `npm view <пакет> version peerDependencies`.
 
-| Пакет                                                                    | Назначение                                                                    | Версия  | umbot    | Conformance kit  | Проверено  |
-| ------------------------------------------------------------------------ | ----------------------------------------------------------------------------- | ------- | -------- | ---------------- | ---------- |
-| [umbot-knex-adapter](https://github.com/max36895/umbot-knex-adapter)     | Реляционные БД через Knex.js: PostgreSQL, MySQL/MariaDB, SQLite, MSSQL        | `1.1.0` | `^3.1.4` | не применим (БД) | 26.11.2026 |
-| [umbot-ydb-adapter](https://github.com/max36895/umbot-ydb-adapter)       | YDB (Yandex Database): хранилище для навыков и ботов в Yandex Cloud Functions | `1.0.1` | `^3.1.4` | не применим (БД) | 26.11.2026 |
-| [umbot-redis-adapter](https://github.com/max36895/umbot-redis-adapter)   | Redis: общее состояние, токены медиа и TTL для нескольких экземпляров         | `1.0.0` | `^3.2.0` | не применим (БД) | 11.12.2026 |
-| [umbot-wechat-adapter](https://github.com/max36895/umbot-wechat-adapter) | WeChat Official Account (Weixin)                                              | `1.1.0` | `^3.1.0` | не заявлен       | 26.11.2026 |
-| [umbot-slack-adapter](https://github.com/max36895/umbot-slack-adapter)   | Slack — адаптер платформы (отдельный пакет)                                   | `0.3.0` | `^3.2.0` | не заявлено      | 26.11.2026 |
+| Пакет                                                                      | Назначение                                                                    | Версия  | umbot    | Conformance kit  | Проверено  |
+| -------------------------------------------------------------------------- | ----------------------------------------------------------------------------- | ------- | -------- | ---------------- | ---------- |
+| [umbot-knex-adapter](https://github.com/max36895/umbot-knex-adapter)       | Реляционные БД через Knex.js: PostgreSQL, MySQL/MariaDB, SQLite, MSSQL        | `1.2.0` | `^3.2.0` | не применим (БД) | 24.12.2026 |
+| [umbot-ydb-adapter](https://github.com/max36895/umbot-ydb-adapter)         | YDB (Yandex Database): хранилище для навыков и ботов в Yandex Cloud Functions | `1.1.0` | `^3.2.0` | не применим (БД) | 24.12.2026 |
+| [umbot-redis-adapter](https://github.com/max36895/umbot-redis-adapter)     | Redis: общее состояние, токены медиа и TTL для нескольких экземпляров         | `1.0.0` | `^3.2.0` | не применим (БД) | 24.12.2026 |
+| [umbot-wechat-adapter](https://github.com/max36895/umbot-wechat-adapter)   | WeChat Official Account (Weixin)                                              | `1.3.0` | `^3.2.0` | да               | 24.12.2026 |
+| [umbot-slack-adapter](https://github.com/max36895/umbot-slack-adapter)     | Slack — адаптер платформы (отдельный пакет)                                   | `0.3.0` | `^3.2.0` | да               | 24.12.2026 |
+| [umbot-discord-adapter](https://github.com/max36895/umbot-discord-adapter) | Discord: Gateway, Interactions, кнопки, карточки-embed, файлы                 | `1.0.0` | `^3.2.0` | да               | 24.12.2026 |
 
-Диапазон `umbot` указан по `package.json` каждого расширения. Пакеты
-`umbot-slack-adapter` (`0.3.0`) и `umbot-redis-adapter` (`1.0.0`), а также пакеты координации
+Диапазон `umbot` указан по `package.json` каждого расширения. Платформенные адаптеры
+`umbot-slack-adapter` (`0.3.0`), `umbot-wechat-adapter` (`1.3.0`) и `umbot-discord-adapter` (`1.0.0`),
+адаптер Redis `umbot-redis-adapter` (`1.0.0`), а также пакеты координации
 [`umbot-redis-coordination`](https://github.com/max36895/umbot-redis-coordination) — реализации `IDeliveryDedup`
 и `ITurnQueue` на Redis и [`umbot-db-coordination`](https://github.com/max36895/umbot-db-coordination) — те же
 контракты на PostgreSQL, MySQL/MariaDB и SQLite через Knex — лежат в отдельных репозиториях.
-При проверке 22.12.2026 публичный реестр npm вернул HTTP 404 для `latest` у всех четырёх пакетов.
-Перед установкой по имени проверьте, появилась ли публикация.
+При проверке 24.12.2026 в npm опубликованы более старые версии `umbot-knex-adapter` (`1.1.0`),
+`umbot-ydb-adapter` (`1.0.1`) и `umbot-wechat-adapter` (`1.1.0`); `umbot-redis-adapter`, `umbot-slack-adapter`,
+`umbot-discord-adapter` и пакеты координации реестр вернул с HTTP 404. Перед установкой по имени проверьте,
+появилась ли публикация.
 
 «Не заявлен» в колонке conformance означает, что пакет не публиковал отчёт `runAdapterConformance`; для новых
 платформенных пакетов прогон обязателен (см. ниже). Conformance для координации — `runCoordinationConformance`

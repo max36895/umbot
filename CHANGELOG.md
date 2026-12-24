@@ -1641,6 +1641,11 @@
   `.agents/platform-contracts.md` и `AGENTS.md` §9 описывают 30 рядов × 7 MAX, 6 колонок ×
   24 ряда Viber, сетку `rich_media` 6×7 и внутренний порог 3,9 с; старые «30/6 кнопок» убраны.
 
+- **Реестр экосистемы актуализирован.** В `ecosystem.md` версии и диапазоны `umbot` внешних
+  адаптеров приведены к их `package.json`, добавлен `umbot-discord-adapter`, статус conformance
+  отмечен у платформенных пакетов, уточнена проверка публикаций в npm; в README и README.ru
+  добавлен `umbot-discord-adapter`.
+
 - **Английские переводы.** Изменённые статьи переведены и включены в `i18n/en/translations.json`;
   все страницы — 100% (проверка `node scripts/i18n-docs.js status`).
 
