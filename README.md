@@ -48,12 +48,10 @@ prints the reply set by the handler. To see the same flow in Telegram, continue 
 
 ### 2. Run your bot in Telegram
 
-**Create a bot and get its token.** Open [@BotFather](https://t.me/BotFather) in Telegram, press **Start**, and send
-`/newbot`. Follow the prompts: choose a display name, then an available username ending in `bot`, such as
-`my_umbot_echo_bot`. BotFather sends you a token and a link to your new bot. Keep both for the next steps.
-The token controls your bot; treat it like a password. See the [official Telegram tutorial](https://core.telegram.org/bots/tutorial#obtain-your-bot-token).
+Create a test bot with [@BotFather](https://t.me/BotFather) using `/newbot`. Keep the token and the bot link from the reply.
+See the [Telegram tutorial](https://core.telegram.org/bots/tutorial#obtain-your-bot-token) for the full setup.
 
-**Generate a TypeScript project.** With Node.js 24 or later (required by the generated project), open a terminal in the parent folder where you want to create the project.
+With Node.js 24 or later, generate a minimal TypeScript project and install its dependencies.
 
 ```bash
 npx umbot create echo --minimal
@@ -61,20 +59,15 @@ cd echo
 npm install
 ```
 
-The `--minimal` flag keeps the bot logic in a single `src/index.ts` without generating controller files.
-
-If `create --force` cannot write `.env`, the CLI restores the project files it replaced and removes the files it created.
-
-**Save the token.** Open the generated `.env` file in the `echo` project root, next to `package.json`.
-Find `TELEGRAM_TOKEN` and paste the token from BotFather after `=`:
+Set `TELEGRAM_TOKEN` in the generated `.env` in the `echo` project root.
 
 ```dotenv
 TELEGRAM_TOKEN=paste_your_token_here
 ```
 
-Keep `.env` out of version control; the generated `.gitignore` already excludes it.
+The generated `.gitignore` excludes `.env` to keep the token out of version control.
 
-**Add your handlers.** Replace the generated `src/index.ts` with:
+Replace the contents of `src/index.ts` with the bot code below.
 
 ```ts
 import { Bot } from 'umbot';
@@ -82,12 +75,12 @@ import { TelegramAdapter } from 'umbot/plugins';
 
 const bot = new Bot().setAppConfig({ env: './.env' }).use(new TelegramAdapter());
 
-bot.addCommand('hello', ['/start', 'hello'], (_, ctx) => {
+bot.addCommand('hello', [/^\/start(?:\s|$)/, /^hello$/], (_, ctx) => {
     ctx.text = 'Hello! Send me a message and I will repeat it.';
 });
 
 bot.addCommand('*', [], (_, ctx) => {
-    ctx.text = `You said: ${ctx.userCommand}`;
+    ctx.text = `You said: ${ctx.originalUserCommand ?? ''}`;
 });
 
 bot.startPolling().catch(() => {
@@ -96,29 +89,19 @@ bot.startPolling().catch(() => {
 });
 ```
 
-`setAppConfig` reads `TELEGRAM_TOKEN` from `.env` into the bot configuration. The adapter uses that configuration. This example uses command callbacks;
-for larger bots, you can use controller classes instead.
-
-**Build and run** from the `echo` project root:
+Build and run from the `echo` project root.
 
 ```bash
 npm run build
 npm start
 ```
 
-Keep the terminal running. Open your bot using the link from BotFather, then press **Start** or send `/start`.
-It should reply `Hello! Send me a message and I will repeat it.` Send `hello` to get the greeting again,
-or another message to see it echoed. Press **Ctrl+C** in the terminal to stop the bot.
+Open your bot and send `/start` or `hello`. It replies `Hello! Send me a message and I will repeat it.`
+Send `Mixed Case` to get `You said: Mixed Case`. Stop the bot with **Ctrl+C**.
 
-Long polling runs on your computer without HTTPS or a tunnel. Use a new bot for this example: an existing webhook
-or another polling process using the same token prevents polling. If you are reusing a bot, see
-[local platform testing](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/getting-started).
-If it does not reply, check that the token is saved in the project-root `.env`, that you ran `npm start` from that
-folder, and that the terminal reports no polling errors. `npx umbot doctor` can check your token and webhook setup.
-
-To add umbot to an existing project, run `npm install umbot`. See the
-[getting started guide](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/getting-started)
-for controller-based applications and webhook setup.
+Long polling needs no public URL. Use a test bot with no active webhook or other polling process.
+See the [getting started guide](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/getting-started)
+for webhook setup and diagnostics.
 
 ## Why umbot?
 
@@ -149,12 +132,12 @@ Adding an adapter connects another platform; platform-specific features can stil
 
 Telegram, VK, and MAX support both webhooks and long polling. The other built-in adapters use webhooks.
 For webhook applications, use `bot.start()` instead of `bot.startPolling()`.
-Register only the adapters you use. Each webhook secret verifies deliveries for its own platform, including on a shared URL.
+Webhook verification depends on the platform. Yandex Alice and Sber Salute (SmartApp) send unsigned webhooks.
 See [webhook setup](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/configuration) before exposing private data or privileged actions.
 You can test conversation logic offline with `BotTest`.
 
-**The shared API covers common conversation features.** Sending media and answering callbacks go through
-`controller.api`; message editing uses `bot.editMessage()`. Polls, payments, and other platform-specific
+Use `controller.api` to send media and answer callbacks on supported platforms.
+`bot.editMessage()` supports Telegram, VK, and MAX. Polls, payments, and other platform-specific
 operations go through platform API clients such as `TelegramRequest`, `VkRequest`,
 `MaxRequest`, and `ViberRequest` from `umbot/plugins`. Each client also provides a generic `call(method)` method.
 Some voice-platform directives require extending the relevant adapter.
@@ -164,8 +147,7 @@ for supported events, configuration, and limitations.
 
 ## Ecosystem
 
-Additional npm packages connect through `bot.use()`. Install database drivers and additional platform dependencies
-only when you need them.
+Extensions connect through `bot.use()`.
 
 | Package                                                                  | Purpose                                                                        |
 | :----------------------------------------------------------------------- | :----------------------------------------------------------------------------- |
@@ -175,31 +157,8 @@ only when you need them.
 | [umbot-wechat-adapter](https://github.com/max36895/umbot-wechat-adapter) | WeChat Official Account (Weixin)                                               |
 | [umbot-slack-adapter](https://github.com/max36895/umbot-slack-adapter)   | Slack adapter                                                                  |
 
-The full registry — versions, umbot compatibility, conformance status and the process for adding a package — is in the
-[ecosystem and plugin registry](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/ecosystem).
-The Slack and Redis adapters and the coordination packages live in separate repositories and are published to
-npm separately from `umbot`; check npm before installing. Coordination between replicas is provided by
-[umbot-redis-coordination](https://github.com/max36895/umbot-redis-coordination) (Redis) and
-[umbot-db-coordination](https://github.com/max36895/umbot-db-coordination) (PostgreSQL/MySQL/MariaDB/SQLite via
-Knex).
-
-```bash
-npm install umbot umbot-knex-adapter knex pg
-```
-
-```ts
-import { Bot } from 'umbot';
-import { TelegramAdapter } from 'umbot/plugins';
-import { KnexAdapter } from 'umbot-knex-adapter';
-
-const bot = new Bot()
-    .use(new TelegramAdapter(process.env.TELEGRAM_TOKEN))
-    .use(new KnexAdapter({ host: 'localhost', database: 'bot_db', options: { client: 'pg' } }));
-```
-
-To build your own extension, see the
-[platform adapter contract](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/adapter/platformAdapter)
-and [database adapter contract](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/adapter/external-db-adapter-spec).
+Check npm availability and umbot compatibility before installing. Installation examples and coordination packages
+for multiple bot instances are listed in the [extension registry](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/ecosystem).
 
 ## Developer tools
 
@@ -212,6 +171,8 @@ npx umbot add middleware myMiddleware
 ```
 
 Generated platform adapters compile and include a test; implementing the actual platform API is left to you.
+See the [platform adapter contract](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/adapter/platformAdapter)
+and [database adapter contract](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/adapter/external-db-adapter-spec).
 Projects created by the CLI require Node.js 24 (`engines`); the framework itself supports Node.js 20.20.2 or later.
 The CLI also provides `doctor` for token and webhook diagnostics and `webhook` for Telegram and MAX setup.
 See the [CLI reference](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/cli/README).
