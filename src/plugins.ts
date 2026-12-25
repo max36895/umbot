@@ -1,21 +1,21 @@
 /**
- * Модуль с адаптерами для работы с различными платформами. За счёт подключения адаптеров появляется возможность создавать голосовые навыки или чат-боты, работающие для нужной платформы.
- * Включает адаптеры для подключения голосовых платформ (Алиса, Маруся, Сбер SmartApp) и мессенджеров (Telegram, Viber, VK, MAX), а также для работы с базами данных.
+ * `umbot/plugins`: адаптеры платформ и баз данных, готовые плагины и API-клиенты.
+ * Один раз подключённый адаптер превращает общую бизнес-логику в голосовой навык
+ * или чат-бота для нужной платформы.
  *
- * ## 📦 Что входит в модуль
+ * ## Что входит в модуль
  * - **Адаптеры платформ**: Алиса, Маруся, Сбер SmartApp, Telegram, Viber, VK, MAX.
  * - **Адаптеры баз данных**: MongoDB, файловая БД (для разработки).
  * - **Готовые наборы**: {@link voicePlatforms}, {@link botPlatforms}, {@link fullPlatforms} — подключают сразу все нужные платформы одной строкой.
  *
- * ## 🚀 Рекомендации
- *  - Не рекомендуется регистрировать адаптеры по отдельности для каждой платформы. Лучше использовать готовые методы:
- *    - {@link voicePlatforms} — для подключения только голосовых платформ.
- *    - {@link botPlatforms} — для подключения платформ для чат-ботов.
- *    - {@link fullPlatforms} — для подключения всех доступных платформ.
- *    Подключать платформы по отдельности стоит только в том случае, если вы явно хотите ограничить количество поддерживаемых платформ.
+ * ## Рекомендации
+ *  - Подключайте только те платформы, которые обслуживаете: лишний адаптер принимает запросы на том же URL
+ *    и расширяет поверхность вебхука. Наборы {@link voicePlatforms}, {@link botPlatforms} и
+ *    {@link fullPlatforms} удобны, когда нужен весь класс платформ сразу.
  *  - Для добавления своей платформы отнаследуйтесь от {@link BasePlatformAdapter} и настройте адаптер согласно документации.
- *  - Используйте файловую базу данных только во время тестирования или для очень маленьких приложений (например, личное приложение
- *    или приложение для команды до 100 человек).
+ *  - Используйте файловую базу данных только во время тестирования или для небольших приложений:
+ *    она рассчитана на один процесс и хранит таблицу целиком в памяти. Практические пределы —
+ *    предупреждение после 270 МБ, ошибка после 360 МБ (см. `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter`).
  *  - Для добавления своей реализации работы с базой данных отнаследуйтесь от {@link BaseDbAdapter} и настройте адаптер согласно документации.
  *
  * @example
@@ -39,18 +39,24 @@ export {
     AlisaCard,
     AlisaConstants,
     AlisaSound,
+    asNumber,
+    asString,
     BaseDbAdapter,
     BasePlatformAdapter,
     botPlatforms,
     clearVkUserCache,
+    createI18n,
+    downloadAttachmentFile,
     EMPTY_CONTEXT_ERROR,
     EMPTY_QUERY_ERROR,
     escapeHtml,
     escapeMarkdownV2,
     FileAdapter,
     fullPlatforms,
+    getAttachments,
     getErrorMsg,
     getErrorToken,
+    makeAttachment,
     makeMaxApi,
     makePlatformApi,
     makeTelegramApi,
@@ -68,6 +74,8 @@ export {
     MaxRequest,
     MaxSound,
     MongoAdapter,
+    outboundRetry,
+    sendDocument,
     prepareTelegramMessageText,
     pUtils,
     SmartAppAdapter,
@@ -110,7 +118,12 @@ export {
 } from './plugins/index';
 export type {
     IAdapterOptions,
+    IAttachment,
+    IAttachmentDownloadOptions,
     IAlisaBigImage,
+    II18nOptions,
+    II18nPlugin,
+    II18nPluralForms,
     IAlisaButton,
     IAlisaButtonCard,
     IAlisaEntities,
@@ -166,6 +179,7 @@ export type {
     IMaxUploadFile,
     IMaxVideo,
     IMongoDbInfo,
+    IOutboundRetryOptions,
     ISberRating,
     ISberRatingStatusCode,
     ISberSmartAppAnnotations,
@@ -198,6 +212,7 @@ export type {
     ITelegramChat,
     ITelegramContent,
     ITelegramDocument,
+    ITelegramEphemeralMessageParameters,
     ITelegramFrom,
     ITelegramInlineKeyboard,
     ITelegramKeyboard,
@@ -265,6 +280,8 @@ export type {
     IYandexSoundsCheckOutPlaceRequest,
     TApiFacade,
     TApiMethod,
+    TAttachmentKind,
+    TOutgoingDocument,
     TButtonPayload,
     TContent,
     TFileData,
@@ -277,6 +294,8 @@ export type {
     TSberSmartAppTextColor,
     TSberSmartAppType,
     TSberSmartAppTypeface,
+    TI18nCatalog,
+    TI18nEntry,
     TTelegramChatId,
     TTelegramQuestionType,
     TVkDocType,

@@ -1,18 +1,30 @@
-/**
- * Модуль контроллера - основной компонент для обработки бизнес-логики вашего приложения
- */
+import { TRACE_HOST } from '../core/utils/diagnostics/context';
+import type { TraceHost } from '../core/utils/diagnostics/Diagnostics';
+import type { IRequestDiagnostics } from '../core/utils/diagnostics/types';
 import { Buttons, Card, Sound, Nlu, INluThisUser } from '../components';
 import { Text } from '../utils/standard/Text';
-import { AppContext, IAppIntent, ICommandParam, TAppType, EMetric } from '../core';
-import { FALLBACK_COMMAND, HELP_INTENT_NAME, WELCOME_INTENT_NAME } from '../core/constants';
+import type { IAppIntent, ICommandParam, IStepParam, TAppType } from '../core';
+import { AppContext } from '../core/AppContext';
+import { EMetric } from '../core/interfaces/IAppContext';
+import {
+    FALLBACK_COMMAND,
+    HELP_INTENT_NAME,
+    HELP_INTENT_SLOTS,
+    WELCOME_INTENT_NAME,
+    WELCOME_INTENT_SLOTS,
+} from '../core/constants';
 import { isPromise } from '../utils/isPromise';
 import {
     IGroupData,
+    IGroupMember,
+    type IGroupPrefixIndex,
     getGroupRegExpCompiled,
     IEventParam,
     ISearchPlan,
 } from '../core/utils/CommandReg';
 import type { TEventType } from '../core/events';
+import type { IAckEarly, IMessageRef } from '../core/interfaces/IBot';
+import type { TOutgoingDocument } from '../core/interfaces/IOutgoingDocument';
 import { __$usedRe2, type TPatternRegExp } from '../utils/standard/RegExp';
 
 /*
@@ -23,6 +35,91 @@ import { __$usedRe2, type TPatternRegExp } from '../utils/standard/RegExp';
 const DEFAULT_FALLBACK_COMMAND = FALLBACK_COMMAND;
 const DEFAULT_HELP_INTENT_NAME = HELP_INTENT_NAME;
 const DEFAULT_WELCOME_INTENT_NAME = WELCOME_INTENT_NAME;
+
+/** Снимок стандартных слотов: изменение экспортируемых массивов не должно ломать быстрый путь. */
+const DEFAULT_WELCOME_SLOTS = [...WELCOME_INTENT_SLOTS];
+const DEFAULT_HELP_SLOTS = [...HELP_INTENT_SLOTS];
+
+/**
+ * Минимальная длина текста для быстрого пути: короче самого короткого
+ * стандартного слота совпадение невозможно, и проверка длины уже отсекает текст.
+ */
+const DEFAULT_INTENT_FAST_PATH_MIN_LENGTH = Math.min(
+    ...DEFAULT_WELCOME_SLOTS.map((slot) => slot.length),
+    ...DEFAULT_HELP_SLOTS.map((slot) => slot.length),
+);
+
+/**
+ * Собирает regex для проверки наличия любой из строковых подстрок за один проход.
+ * Флаги не заданы: как и `Text.isSayText` для строк, поиск регистрозависимый.
+ * @param slots Строковые слоты интента
+ * @returns Regex проверки подстрок
+ */
+function compileSlotSubstrings(slots: readonly string[]): RegExp | null {
+    if (slots.length === 0) {
+        return null;
+    }
+    return new RegExp(slots.map((slot) => slot.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'));
+}
+
+const DEFAULT_WELCOME_SLOTS_RE = compileSlotSubstrings(DEFAULT_WELCOME_SLOTS);
+const DEFAULT_HELP_SLOTS_RE = compileSlotSubstrings(DEFAULT_HELP_SLOTS);
+
+/**
+ * Совпадает ли массив слотов со стандартными литеральными слотами интента.
+ * @param slots Слоты проверяемого интента
+ * @param defaultSlots Стандартные слоты
+ * @returns true, если слоты совпадают поэлементно
+ */
+function matchesDefaultSlots(
+    slots: readonly (string | RegExp)[],
+    defaultSlots: readonly string[],
+): boolean {
+    if (slots.length !== defaultSlots.length) {
+        return false;
+    }
+    for (let i = 0; i < defaultSlots.length; i++) {
+        if (slots[i] !== defaultSlots[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * Возвращает однопроходную regex-проверку для стандартного интента, если
+ * его слоты совпадают со стандартными; для остальных интентов — `null`.
+ * @param intent Проверяемый интент
+ * @returns Regex или `null` для обычного `Text.isSayText`
+ */
+function getDefaultIntentPattern(intent: IAppIntent): RegExp | null {
+    if (intent.is_pattern || !Array.isArray(intent.slots)) {
+        return null;
+    }
+    if (
+        intent.name === DEFAULT_WELCOME_INTENT_NAME &&
+        DEFAULT_WELCOME_SLOTS_RE !== null &&
+        matchesDefaultSlots(intent.slots, DEFAULT_WELCOME_SLOTS)
+    ) {
+        return DEFAULT_WELCOME_SLOTS_RE;
+    }
+    if (
+        intent.name === DEFAULT_HELP_INTENT_NAME &&
+        DEFAULT_HELP_SLOTS_RE !== null &&
+        matchesDefaultSlots(intent.slots, DEFAULT_HELP_SLOTS)
+    ) {
+        return DEFAULT_HELP_SLOTS_RE;
+    }
+    return null;
+}
+
+/** Найденное в группе совпадение до применения приоритета регистрации. */
+interface IGroupMatchCandidate {
+    readonly commandName: string;
+    readonly command: ICommandParam;
+    readonly position: number;
+    readonly directRegExp: boolean;
+}
 
 /**
  * Тип статуса операции
@@ -113,7 +210,8 @@ export interface IUserEvent {
  *
  * Дополнительные поля могут быть добавлены через:
  * 1. Расширение интерфейса (extends)
- * 2. Индексную сигнатуру [key: string]: unknown. Не рекомендуется к использованию, так как в таком случае, теряются преимущества ts
+ * 2. Индексную сигнатуру [key: string]: unknown. Не рекомендуется: известные поля
+ *    перестают проверяться типами, а IDE теряет автодополнение.
  *
  * @example
  * ```ts
@@ -164,8 +262,12 @@ export interface IUserData {
 
     /**
      * Дополнительные пользовательские данные.
-     * Может содержать любые поля, специфичные для приложения
-     * Важно! Если вы хотите, чтобы поле было удалено, то необходимо в значение передавать null.
+     * Может содержать любые поля, специфичные для приложения.
+     *
+     * Особенность платформ с локальным state (Алиса, Маруся): отсутствие поля
+     * платформа игнорирует, поэтому удаление поля выполняется значением `null`
+     * (`this.userData.field = null`). На остальных хранилищах `null` остаётся
+     * обычным значением — для удаления используйте `delete`/`undefined`.
      */
     [key: string]: unknown;
 }
@@ -195,11 +297,34 @@ export interface IPlatformData {
  */
 export interface IPlatformOptions {
     /**
-     * Текст ошибки
+     * Сообщение об ошибке текущего запроса. Адаптер пишет сюда причину, если
+     * не смог разобрать запрос: `Bot.run()` логирует её и отвечает платформе 400.
+     * Голосовые адаптеры также пишут сюда превышение времени ответа — оно только
+     * логируется, ответ уже сформирован.
      */
     error?: string;
     /**
-     * Время начала обработки запроса
+     * Текст ошибки бизнес-логики текущего запроса (`action()`, команда, обработчик
+     * события). Ядро заполняет поле при исключении; адаптеры могут показать его
+     * пользователю вместо обычного ответа (VK — snackbar на callback-кнопке).
+     * В лог ошибка пишется контроллером; ядро поле не логирует.
+     */
+    handlerError?: string;
+    /**
+     * Ответ на текущий запрос должен быть виден только его автору
+     * (Slack-style ephemeral). Флаг — контракт для адаптеров, которые умеют
+     * скрывать сообщение: они читают его в `getContent` и формируют скрытый
+     * ответ. Адаптер без capability `sendEphemeral` флаг не умеет: ядро
+     * предупреждает, а ответ уйдёт публично — деградация видимости не
+     * выполняется молча. Проактивная отправка скрытого сообщения —
+     * `Bot.ephemeral()`.
+     */
+    ephemeral?: boolean;
+    /**
+     * Время начала обработки запроса в шкале `Date.now()`.
+     *
+     * @remarks Ставится адаптером в `updateTimeStart`. Прошедшее время читайте
+     * через `getProcessingTime`.
      */
     timeStart?: number;
     /**
@@ -211,6 +336,34 @@ export interface IPlatformOptions {
     sendInInit?: string | object | null;
 
     /**
+     * Служебное событие передаётся только обработчикам `addEvent`.
+     *
+     * Адаптер выставляет флаг в `setQueryData` для событий, которые не должны
+     * запускать шаги, команды и fallback (`message_edited`, реакции, отписка).
+     * Если обработчиков события нет, `bot.run()` отвечает `'ok'` до middleware
+     * и очереди; если есть — `controller.run()` останавливается после них.
+     *
+     * От `skipAutoReply` отличается: тот подавляет только отправку ответа,
+     * не отменяя конвейер команд.
+     */
+    eventHandlersOnly?: boolean;
+
+    /**
+     * Разрешение на раннее HTTP-подтверждение: адаптер разрешает ядру ответить
+     * платформе до завершения обработки конкретного запроса. Заполняется адаптером
+     * в `setQueryData` для протоколов с жёстким дедлайном и долгих handler'ов:
+     * подтверждение уходит сразу или к
+     * дедлайну, а turn продолжается и отвечает native-способом.
+     *
+     * Отличие от `sendInInit`: тот пропускает обработку целиком, `ackEarly` —
+     * только подтверждает приём. Если ответ пользователю требуется в теле вебхука,
+     * адаптер не заполняет поле:
+     * ранний ack без разрешения адаптера запрещён. Дедлайн задаёт
+     * `getAckDeadline()` адаптера и `webhookAckTimeout` конфигурации.
+     */
+    ackEarly?: IAckEarly;
+
+    /**
      * Нейтральные технические данные обработчика запроса.
      *
      * Адаптеры используют собственный ключ верхнего уровня, поэтому общий
@@ -219,15 +372,20 @@ export interface IPlatformOptions {
     requestData?: Record<string, Record<string, unknown>>;
 
     /**
-     * Поле куда должны сохраниться пользовательские данные
+     * Имя поля ответа платформы, в которое адаптер кладёт состояние диалога:
+     * `user_state_update` / `application_state` / `session_state` у Алисы и Маруси.
+     * Адаптер получает `stateData` вторым аргументом `getContent`.
      */
     stateName?: string;
     /**
-     * Флаг, говорящий о том, что в приложении может использоваться локальное хранилище платформы
+     * Служебный флаг адаптера Алисы: `true`, если пользователь авторизован через
+     * account linking (в запросе есть `session.user.user_id`), иначе `false`.
+     * Ядро поле не читает.
      */
     isState?: boolean;
     /**
-     * Флаг, говорящий о том, что приложение использует локальное хранилище платформы
+     * Заполняет ядро перед обработкой: `true`, если локальное хранилище платформы
+     * участвует в этом запросе и сохраняет `userData`. Только для чтения.
      */
     usedLocalStorage?: boolean;
     /**
@@ -245,6 +403,40 @@ export interface IPlatformOptions {
     callbackQueryId?: string;
 
     /**
+     * ID отправленного платформой сообщения, извлечённый адаптером
+     * (`getSentMessageId`) из ответа API последней отправки. Из него ядро
+     * собирает {@link IMessageRef} для `bot.sendTo()`; значение перезаписывается
+     * каждой отправкой. `bot.send()`/`bot.sendTo()` на контроллере текущего
+     * запроса возвращают прежнее значение: ответ turn'а захватывает свой id,
+     * а не id проактивного сообщения.
+     */
+    sentMessageId?: string | number;
+
+    /**
+     * Адрес доставленного сообщения, уточнённый адаптером при отправке
+     * (`getSentMessageRef`): например, фактический DM-канал после `sendTo({userId})`.
+     * `checkSendResult` заполняет поле при проактивной отправке, `bot.sendTo()`
+     * сливает его с адресом назначения. Временное поле запроса.
+     */
+    sentMessageRef?: Partial<IMessageRef>;
+
+    /** Пространство ID входящего сообщения; без значения — platform. */
+    messageIdScope?: 'platform' | 'conversation';
+
+    /**
+     * ID сообщения, на которое нужно ответить (`bot.replyTo`): адаптеры платформ
+     * с поддержкой reply (Telegram `reply_parameters`)
+     * используют его при отправке ответа.
+     */
+    replyToMessageId?: string | number;
+
+    /**
+     * Пространство ID сообщения, на которое отвечает ответ (`bot.replyTo`):
+     * `conversation` — ID внутри переписки, `platform` (или не задано) — глобальный.
+     */
+    replyToMessageIdScope?: 'platform' | 'conversation';
+
+    /**
      * Явно заданный текст всплывающего уведомления для callback-запроса.
      * Если поле не задано, адаптер только подтверждает callback без показа текста.
      */
@@ -259,9 +451,19 @@ export interface IPlatformOptions {
      */
     apiVersion?: string | number;
     /**
-     * ID чата для платформ, поддерживающих групповые чаты (например, Max, Telegram)
+     * Адресат проактивной отправки в чат (`send()`/`sendTo()`): в этот чат уйдёт
+     * сообщение вместо `userId`-адресата. Заполняется ядром из адреса `sendTo()`
+     * и вручную — для отправки в чат, отличный от чата текущего запроса; адрес
+     * текущего запроса адаптеры пишут в `controller.chatId`.
      */
-    chatId?: number;
+    chatId?: number | string;
+    /**
+     * Тред проактивной отправки (`sendTo`): в отличие от `controller.threadId`
+     * (адрес текущего запроса), задаёт тему явно. `BasePlatform.send()` сохраняет
+     * это значение, а тему входящего запроса без него сбрасывает — `bot.send()`
+     * адресует личный диалог и не должен отвечать в чужую тему.
+     */
+    threadId?: string | number;
     /**
      * IP-адрес клиента, с которого пришёл webhook-запрос.
      * Заполняется фреймворком автоматически в `webhookHandle` (из сокета
@@ -280,6 +482,12 @@ export interface IPlatformOptions {
      * когда запрос отправки вернул ошибку; `BasePlatform.send()` тогда возвращает `false`.
      */
     sendFailed?: boolean;
+    /** @internal Адаптеру нечего отправлять: отличается от отказа API. */
+    emptyResponse?: boolean;
+    /** @internal Симуляция BotTest: отсутствие автоотправки не считается намеренным молчанием. */
+    simulated?: boolean;
+    /** @internal Хотя бы один ответ успешно отправлен. */
+    responseSent?: boolean;
 }
 
 /**
@@ -312,19 +520,36 @@ export type TApiMethod =
  */
 export interface IControllerApi {
     /**
+     * Отправляет документ пользователю текущего запроса. Это метод фасада:
+     * хелпер `sendDocument(ctx, file)` из `umbot/plugins` вызывает его, если
+     * адаптер реализовал отправку.
+     * @param file Источник, имя и подпись файла
+     * @returns `true` при успешной отправке, `false` при отказе
+     * @example
+     * ```ts
+     * await ctx.api?.sendOutgoingDocument?.({ path: './report.pdf' });
+     * ```
+     */
+    sendOutgoingDocument?(file: TOutgoingDocument): Promise<boolean>;
+    /**
      * Отправляет фотографию пользователю текущего запроса.
+     * @returns Ответ API платформы или `null` — отправка отклонена, у запроса
+     *   нет адреса чата либо способ отправки не поддержан (причина в логе).
      */
     sendPhoto(image: string, params?: IApiMediaParams): Promise<Record<string, unknown> | null>;
     /**
      * Отправляет документ/файл пользователю текущего запроса.
+     * @returns Ответ API платформы или `null` — см. `sendPhoto`.
      */
     sendDocument(file: string, params?: IApiMediaParams): Promise<Record<string, unknown> | null>;
     /**
      * Отправляет аудио пользователю текущего запроса.
+     * @returns Ответ API платформы или `null` — см. `sendPhoto`.
      */
     sendAudio(file: string, params?: IApiMediaParams): Promise<Record<string, unknown> | null>;
     /**
      * Отправляет видео пользователю текущего запроса.
+     * @returns Ответ API платформы или `null` — см. `sendPhoto`.
      */
     sendVideo(file: string, params?: IApiMediaParams): Promise<Record<string, unknown> | null>;
     /**
@@ -346,24 +571,17 @@ export interface IControllerApi {
 }
 
 /**
- * Контроллер приложения – главный класс для реализации единой бизнес-логики вашего приложения. Именно в этом классе обрабатывается вся логика вашего приложения, которая потом передается в саму платформу, будь то голосовой навык для Алисы, либо чат-бот для VK.
+ * Контроллер приложения: единая бизнес-логика для всех платформ.
  *
- * Этот класс связывает входящие запросы от пользователя с вашей бизнес‑логикой.
- * Вы наследуетесь от `BotController`, переопределяете метод {@link action} и получаете доступ ко всем инструментам:
- * кнопкам, карточкам, состоянию диалога, пользовательским данным, NLU и многому другому.
- *
- * Адаптеры платформ (например, `AlisaAdapter`) автоматически наполняют контроллер данными,
- * вызывают метод {@link run} (он вызывает ваш `action()`), а затем формируют ответ на основе заполненных вами полей (`text`, `buttons`, `card` и т.д.).
- *
- * **Ключевая особенность:** вся логика вашего голосового навыка или бота описывается в одном месте – в методе `action()`.
- * Фреймворк сам позаботится о маршрутизации: команды, интенты, шаги диалога – всё придёт в `action` с соответствующим флагом.
+ * Наследник переопределяет {@link action} и получает доступ к кнопкам,
+ * карточкам, состоянию диалога, `userData`, NLU и ответу. Адаптеры платформ
+ * (например, `AlisaAdapter`) сами заполняют контроллер данными запроса,
+ * поэтому бизнес-логика не зависит от API конкретной платформы.
  *
  * @remarks
- * Основные возможности:
- * - Обработка пользовательских команд и интентов
- * - Управление состоянием диалога
- * - Работа с UI компонентами (кнопки, карточки)
- * - Управление пользовательскими данными
+ * Команды, шаги и события маршрутизирует ядро: в `action` приходят `intentName`,
+ * `isCommand` и `isStep`. UI, `userData` и состояние диалога доступны через поля
+ * контроллера.
  *
  * @example
  * ```ts
@@ -459,9 +677,11 @@ export abstract class BotController<
     public text: string = '';
 
     /**
-     * Текст, который пользователь может услышать.
-     * Для голосовых платформ, озвучка будет произведена силами самой платформы, для не голосовых платформ, поведение зависит непосредственно от реализации адаптера.
-     * Так для некоторых стандартных адаптеров, в случае заполнения поля и указания токена yandex SpeechKit, будет отправлен запрос на преобразование текста в аудиофайл, после чего аудиофайл будет отправлен пользователю.
+     * Текст для озвучивания.
+     *
+     * На голосовых платформах его произносит сама платформа. На чат-платформах
+     * поведение зависит от адаптера: при наличии `speech_kit_token` некоторые
+     * синтезируют аудио и отправляют файл.
      *
      * @example
      * ```ts
@@ -496,17 +716,15 @@ export abstract class BotController<
     public userToken: string | null = null;
 
     /**
-     * Дополнительная информация о пользователе.
+     * Метаданные запроса от платформы: Алиса и Маруся кладут сюда `meta`
+     * (timezone, locale, interfaces), SmartApp — `payload.meta`.
      *
      * @example
      * ```ts
-     * this.userMeta = {
-     *   timezone: 'Europe/Moscow',
-     *   locale: 'ru-RU'
-     * };
+     * const tz = (this.userMeta as { timezone?: string } | null)?.timezone;
      * ```
      */
-    public userMeta: unknown | null = null;
+    public userMeta: unknown = null;
 
     /**
      * ID сообщения.
@@ -520,6 +738,88 @@ export abstract class BotController<
      * ```
      */
     public messageId: number | string | null = null;
+
+    /**
+     * ID чата или группы, в котором пришло сообщение.
+     *
+     * Заполняется адаптером из запроса платформы: Telegram `chat.id`, VK `peer_id`,
+     * MAX `chat_id`, Viber `chat.id`. В личном диалоге совпадает с `userId`
+     * (Telegram, VK) или остаётся `null` (MAX, Viber) — ключ разговорной сессии
+     * фреймворк строит из пары «пользователь + чат»: один и тот же человек в разных
+     * группах получает независимые шаги, формы и состояние `userData`.
+     *
+     * Для проактивной отправки в конкретный чат используйте {@link Bot.sendTo}.
+     *
+     * @example
+     * ```ts
+     * // Ответ только для групповых чатов
+     * if (this.chatId !== null && this.chatId !== this.userId) {
+     *   this.text = 'Команды работают в личном диалоге с ботом';
+     * }
+     * ```
+     */
+    public chatId: string | number | null = null;
+
+    /**
+     * ID треда (ветки обсуждения) внутри чата.
+     *
+     * Заполняется только там, где платформа поддерживает треды: Telegram forum
+     * topics (`message_thread_id` в чате с `is_forum`). В остальных чатах — `null`.
+     * Входит в ключ разговорной сессии: темы одного форума живут независимо.
+     *
+     * @example
+     * ```ts
+     * if (this.threadId !== null) {
+     *   this.text = 'Отвечаю в теме обсуждения';
+     * }
+     * ```
+     */
+    public threadId: string | number | null = null;
+
+    /**
+     * Ссылка на сообщение, вызвавшее текущий запрос: платформа, чат и
+     * `messageId`. Готовый адрес для {@link Bot.editMessage} и
+     * {@link Bot.deleteMessage} — типичный сценарий: перерисовать сообщение
+     * с кнопками после нажатия callback-кнопки.
+     *
+     * `null`, если запрос не привязан к сообщению (голосовые платформы,
+     * события без сообщения).
+     *
+     * @example
+     * ```ts
+     * bot.addEvent('callback', async (ctx) => {
+     *   if (ctx.messageRef) {
+     *     await bot.editMessage(ctx.messageRef, { text: `Вы нажали: ${String(ctx.payload)}` });
+     *   }
+     * });
+     * ```
+     */
+    public get messageRef(): IMessageRef | null {
+        // Без платформы адрес неполон: ref доступен только внутри обработки запроса.
+        if (this.appType === null || this.messageId == null) {
+            return null;
+        }
+        if (this.appContext.platforms[this.appType]?.isVoice) {
+            return null;
+        }
+        const ref: IMessageRef = {
+            platform: this.appType,
+            messageId: this.messageId,
+        };
+        if (this.platformOptions.messageIdScope !== undefined) {
+            ref.messageIdScope = this.platformOptions.messageIdScope;
+        }
+        if (this.chatId != null) {
+            ref.chatId = this.chatId;
+        }
+        if (this.threadId != null) {
+            ref.threadId = this.threadId;
+        }
+        if (this.userId != null) {
+            ref.userId = this.userId;
+        }
+        return ref;
+    }
 
     /**
      * Запрос пользователя в нижнем регистре.
@@ -543,15 +843,15 @@ export abstract class BotController<
     public originalUserCommand: string | null = null;
 
     /**
-     * Дополнительные параметры запроса.
-     * Может содержать любые дополнительные данные, полученные от платформы.
+     * Payload нажатой кнопки или команды: объект из `callback.data`/`payload`
+     * (Telegram, VK, MAX) либо строка платформы. Для кнопок `defineAction`
+     * здесь лежит `{ action, ...data }`.
      *
      * @example
      * ```ts
-     * this.payload = {
-     *   source: 'mobile',
-     *   version: '1.0'
-     * };
+     * bot.addAction('buy', (_, ctx) => {
+     *   const id = typeof ctx.payload === 'object' ? ctx.payload?.id : null;
+     * });
      * ```
      */
     public payload: Record<string, unknown> | string | null | undefined = null;
@@ -590,6 +890,18 @@ export abstract class BotController<
      * ```
      */
     public get match(): RegExpExecArray | null {
+        if (this.#matchSlots !== null) {
+            const slots = this.#matchSlots;
+            const userCommand = this.#matchUserCommand;
+            const isPattern = this.#matchIsPattern;
+            const directRegExp = this.#matchDirectRegExp;
+            // «Рецепт» расходуется первым же чтением: повторные обращения
+            // получают готовое значение без повторного разбора слотов.
+            this.#matchSlots = null;
+            this.#matchReg = null;
+            this.#matchValue = this.#resolveSlotMatch(slots, userCommand, isPattern, directRegExp);
+            return this.#matchValue;
+        }
         const reg = this.#matchReg;
         if (reg === null) {
             return this.#matchValue;
@@ -610,11 +922,68 @@ export abstract class BotController<
     }
 
     /**
+     * Ищет совпадение среди слотов сработавшей команды. Для обычной команды
+     * используется порядок проверки `Text.isSayText`: первый подходящий слот;
+     * строковый литерал групп не даёт (null). Для pattern-команды выбирается
+     * совпадение с минимальным `index` (как у склейки альтернатив), при равном
+     * `index` — более ранний слот.
+     * @param slots Слоты команды
+     * @param userCommand Текст запроса
+     * @param isPattern Строковые слоты — регулярные выражения
+     * @param directRegExp Использовать RegExp напрямую без кэша
+     * @returns Результат совпадения или null
+     */
+    #resolveSlotMatch(
+        slots: TPatternRegExp[],
+        userCommand: string,
+        isPattern: boolean,
+        directRegExp: boolean,
+    ): RegExpExecArray | null {
+        if (!userCommand) {
+            return null;
+        }
+        let best: RegExpExecArray | null = null;
+        for (const slot of slots) {
+            if (!slot) {
+                continue;
+            }
+            if (typeof slot === 'string' && !isPattern) {
+                if (
+                    userCommand.length >= slot.length &&
+                    (userCommand === slot || userCommand.includes(slot))
+                ) {
+                    return null;
+                }
+                continue;
+            }
+            const reg = Text.getMatchRegExp(slot, directRegExp, this.#getCustomRegExp);
+            if (!reg) {
+                continue;
+            }
+            if (reg.lastIndex !== 0) {
+                reg.lastIndex = 0;
+            }
+            const match = reg.exec(userCommand);
+            if (!match) {
+                continue;
+            }
+            if (!isPattern) {
+                return match;
+            }
+            if (!best || match.index < best.index) {
+                best = match;
+            }
+        }
+        return best;
+    }
+
+    /**
      * Прямая запись match — сохраняет значение без ленивого вычисления.
      * @internal используется тестами и расширенными сценариями
      */
     public set match(value: RegExpExecArray | null) {
         this.#matchReg = null;
+        this.#matchSlots = null;
         this.#matchUserCommand = '';
         this.#matchValue = value;
     }
@@ -625,6 +994,18 @@ export abstract class BotController<
      * null — рецепта нет (match уже вычислен или строковая команда).
      */
     #matchReg: RegExp | null = null;
+
+    /**
+     * Ленивый «рецепт» для смешанных слотов и grouped-команд без общего RegExp:
+     * какие слоты разобрать при первом чтении `match`.
+     */
+    #matchSlots: TPatternRegExp[] | null = null;
+
+    /** Нужно ли трактовать строковые слоты `#matchSlots` как паттерны. */
+    #matchIsPattern: boolean = false;
+
+    /** Разрешено ли прямое использование RegExp-слотов при разборе `#matchSlots`. */
+    #matchDirectRegExp: boolean = false;
 
     /**
      * Текст запроса для ленивого прогона регулярки ({@link match}).
@@ -643,13 +1024,14 @@ export abstract class BotController<
      */
     #scheduleMatch(reg: RegExp, userCommand: string): void {
         this.#matchReg = reg;
+        this.#matchSlots = null;
         this.#matchUserCommand = userCommand;
     }
 
     /**
      * Пользовательские данные, которые были сохранены.
      *
-     * ⚠️ Мутируйте отдельные поля (`this.userData.name = ...`), а не
+     * Мутируйте отдельные поля (`this.userData.name = ...`), а не
      * переприсваивайте объект целиком (`this.userData = {...}`) — фреймворк
      * хранит ссылку на исходный объект, и переприсваивание разрывает её.
      *
@@ -665,12 +1047,14 @@ export abstract class BotController<
     public userData: TUserData = {} as TUserData;
 
     /**
-     * Флаг необходимости авторизации.
-     * Определяет, требуется ли авторизация пользователя или нет.
+     * Требуется авторизация пользователя.
+     * На Алисе `true` без `userToken` добавляет в ответ директиву
+     * `start_account_linking`; на платформах без account linking поле
+     * ни на что не влияет.
      *
      * @example
      * ```ts
-     * this.isAuth = true; // требуется авторизация
+     * this.isAuth = true; // попросить пользователя авторизоваться
      * ```
      */
     public isAuth: boolean = false;
@@ -691,12 +1075,11 @@ export abstract class BotController<
     public userEvents: IUserEvent | null = null;
 
     /**
-     * Пользовательское локальное хранилище.
-     * Используется для временного хранения данных, специфичных для текущего диалога.
-     * Работает только при включённой опции `isLocalStorage: true` в конфигурации.
-     * bot.setAppConfig({
-     *    isLocalStorage: true,
-     * });
+     * Состояние диалога, присланное платформой (её локальное хранилище).
+     * Используется для временного хранения данных, специфичных для текущего
+     * диалога. Поле заполняет адаптер; `isLocalStorage: true` решает, где живёт
+     * `userData` (в хранилище платформы или в БД), а не доступен ли `state`:
+     * без флага платформа всё равно получает его обратно в ответе.
      *
      * **Правила синхронизации с базой данных (если подключена):**
      * - Если заполнены и `userData`, и `state`: `userData` сохраняется в БД,
@@ -728,11 +1111,15 @@ export abstract class BotController<
     public state: TPlatformState | null = null;
 
     /**
-     * Определяет, запущено ли приложение с колонки или с устройства с экраном.
+     * `true`, если у устройства пользователя есть экран.
+     * Заполняют Алиса и Маруся (по `meta.interfaces.screen`) и SmartApp
+     * (capability `screen.available`); на остальных платформах остаётся `false`.
      *
      * @example
      * ```ts
-     * this.isScreen = true; // экран доступен
+     * if (this.isScreen) {
+     *   this.card.addImage('cover.jpg', 'Обложка', 'Описание');
+     * }
      * ```
      */
     public isScreen: boolean = false;
@@ -749,10 +1136,10 @@ export abstract class BotController<
     public isEnd: boolean = false;
 
     /**
-     * Флаг, указывающий, что ответ уже отправлен через API и не требуется автоматическая отправка. Как правило, данный флаг стоит использовать для платформ, которые не ждут ответ в виде возвращаемого содержимого, а ожидают что к самой платформе будет отправлен запрос. Например, чат-бот для Telegram, для отображения результата пользователю, отправляется запрос к платформе с нужным содержимым.
+     * Не отправлять автоматический ответ: приложение уже ответило через API.
      *
-     * @remarks
-     * Если указано true, значит все необходимые запросы уже отправлены в логике приложения, и дополнительно пользователю ничего отправлять не нужно.
+     * Нужно чат-платформам, где ответ уходит запросом к API (например, Telegram),
+     * а не телом webhook. При `true` ядро не отправляет `text` и кнопки повторно.
      *
      * @example
      * ```ts
@@ -763,17 +1150,17 @@ export abstract class BotController<
 
     /**
      * Полученный запрос от платформы.
-     * Содержит оригинальный объект запроса.
+     * Содержит оригинальный объект запроса в формате платформы; форма зависит
+     * от события даже у одной платформы, поэтому тип — `unknown`: проверьте
+     * структуру и приведите к своему интерфейсу перед чтением полей.
      *
      * @example
      * ```ts
-     * this.requestObject = {
-     *   command: 'start',
-     *   payload: { source: 'mobile' }
-     * };
+     * const request = this.requestObject as { command?: string } | null;
+     * const command = request?.command;
      * ```
      */
-    public requestObject: Record<string, unknown> | string | unknown | null = null;
+    public requestObject: unknown = null;
 
     /**
      * Название текущего интента.
@@ -787,12 +1174,13 @@ export abstract class BotController<
     public thisIntentName: string | null = null;
 
     /**
-     * Эмоция для голосового ответа.
-     * Используется для платформ, которые поддерживают данное поведение.
+     * Эмоция голосового ответа.
+     * Использует SmartApp: идентификатор эмоции Сбера (`'radost'`, `'pechal'`, …);
+     * на остальных платформах поле не читается.
      *
      * @example
      * ```ts
-     * this.emotion = 'good';
+     * this.emotion = 'radost';
      * ```
      */
     public emotion: string | null = null;
@@ -815,9 +1203,10 @@ export abstract class BotController<
     public appeal: 'official' | 'no_official' | null = null;
 
     /**
-     * Флаг отправки запроса на оценку.
-     * Определяет, нужно ли запросить оценку у пользователя.
-     * Используется для платформ, которые поддерживают данное поведение.
+     * Запросить у пользователя оценку ответа.
+     * `true` заменяет обычный ответ платформы (`getContent`) на
+     * `getRatingContext`; использует SmartApp, остальные платформы флаг
+     * не читают.
      *
      * @example
      * ```ts
@@ -827,20 +1216,20 @@ export abstract class BotController<
     public isSendRating: boolean = false;
 
     /**
-     * Название предыдущего интента/команды, полученное из `userData.oldIntentName`
-     * (а при включённом локальном хранилище и пустом `userData` — из
-     * `state.oldIntentName`).
+     * Название предыдущего интента/команды. При загрузке берётся из
+     * `userData.oldIntentName`, а если там значения нет — из
+     * `state.oldIntentName` (Алиса и Маруся).
      * Используется для отслеживания контекста диалога.
      *
      * @remarks
-     * **КАК ЭТО РАБОТАЕТ:**
+     * **Как это работает:**
      * 1. В конце обработки каждого запроса `this.thisIntentName` сохраняется:
-     *    при включённом `isLocalStorage` и пустом `userData` — в `state.oldIntentName`,
+     *    если `state` заполнен и `userData` пуст — в `state.oldIntentName`,
      *    иначе — в `userData.oldIntentName`
      * 2. При следующем запросе это значение копируется в `this.oldIntentName`
      * 3. Используется для определения, с какого шага продолжить диалог
      *
-     * **ТИПИЧНОЕ ИСПОЛЬЗОВАНИЕ:**
+     * **Где пригодится:**
      * - Возврат к предыдущему шагу
      * - Многошаговые формы ("вернуться назад")
      * - Диалоги с контекстом
@@ -912,7 +1301,7 @@ export abstract class BotController<
     #getCustomRegExp: RegExpConstructor | undefined;
 
     /**
-     * Создает новый экземпляр контроллера.
+     * Создаёт новый экземпляр контроллера.
      * UI-компоненты (кнопки, карточки, звуки, NLU) инициализируются лениво —
      * при первом обращении через соответствующие геттеры.
      *
@@ -925,16 +1314,14 @@ export abstract class BotController<
     }
 
     /**
-     * Компонент для отображения различных кнопок пользователю.
-     * Позволяет создавать интерактивные элементы управления в приложении.
+     * Кнопки ответа: текст, ссылка или действие.
      *
      * @remarks
-     * ## 🎯 ТИПИЧНОЕ ИСПОЛЬЗОВАНИЕ:
+     * ## 🎯 Где пригодится
      * - Навигация по меню
      * - Быстрые ответы (Да/Нет)
      * - Выбор из вариантов
-     * - Быстрое действие/команда
-     *
+     * - Запуск команды или действия по кнопке
      *
      * @see Buttons
      * @example
@@ -952,20 +1339,19 @@ export abstract class BotController<
     }
 
     /**
-     * Флаг возвращающий информацию о том, были ли инициализированы кнопки или нет
-     * @returns {boolean} true если кнопки были инициализированы
+     * Флаг: были ли инициализированы кнопки.
+     * @returns {boolean} true, если кнопки уже созданы
      */
     isButtonsInit(): boolean {
         return !!this.#buttons;
     }
 
     /**
-     * Компонент для отображения карточек пользователю.
-     * Позволяет создавать визуальные элементы с изображениями и текстом.
-     * Также при указании нескольких изображений, они автоматически преобразуются в карточку.
+     * Карточки с изображениями и текстом; несколько изображений автоматически
+     * собираются в карточку.
      *
      * @remarks
-     * ## 🎯 КОГДА ИСПОЛЬЗОВАТЬ:
+     * ## 🎯 Когда использовать
      * - Каталог товаров/услуг
      * - Галерея изображений
      * - Карточки статей/новостей
@@ -974,7 +1360,7 @@ export abstract class BotController<
      * @see Card
      * @example
      * ```ts
-     * // КАТАЛОГ ТОВАРОВ (интернет-магазин):
+     * // Каталог товаров
      * this.text = 'Популярные товары:';
      * this.card
      *   .addImage(
@@ -991,14 +1377,14 @@ export abstract class BotController<
      *   )
      *   .addButton('Купить');
      *
-     * // ГАЛЕРЕЯ ФОТОГРАФИЙ:
+     * // Галерея фотографий:
      * this.text = 'Наши работы:';
      * this.card
      *   .addImage('photo1.jpg', 'Свадьба', 'Иван и Мария')
      *   .addImage('photo2.jpg', 'Выпускной', 'Школа №123')
      *   .addImage('photo3.jpg', 'Корпоратив', 'Компания "Рога и копыта"');
      *
-     * // КАРТОЧКИ НОВОСТЕЙ:
+     * // Карточки новостей:
      * this.card
      *   .addImage(
      *     'news1.jpg',
@@ -1019,16 +1405,15 @@ export abstract class BotController<
     }
 
     /**
-     * Флаг возвращающий информацию о том, были ли инициализированы карточки или нет
-     * @returns {boolean} true если карточки были инициализированы
+     * Флаг: были ли инициализированы карточки.
+     * @returns {boolean} true, если карточки уже созданы
      */
     isCardInit(): boolean {
         return !!this.#card;
     }
 
     /**
-     * Компонент для работы со звуками.
-     * Позволяет добавлять звуковые эффекты и музыку. Используется вместе с tts.
+     * Звуки ответа: эффекты и музыка; используются вместе с `tts`.
      *
      * @see Sound
      */
@@ -1040,16 +1425,15 @@ export abstract class BotController<
     }
 
     /**
-     * Флаг возвращающий информацию о том, были ли инициализированы звуки или нет
-     * @returns {boolean} true если звуки были инициализированы
+     * Флаг: были ли инициализированы звуки.
+     * @returns {boolean} true, если звуки уже созданы
      */
     isSoundInit(): boolean {
         return !!this.#sound;
     }
 
     /**
-     * Обработанный NLU (Natural Language Understanding).
-     * Содержит результаты обработки естественного языка, как правило, данные заполняются самой платформой.
+     * Результаты NLU текущего запроса. Обычно их заполняет платформа.
      *
      * @see Nlu
      */
@@ -1087,6 +1471,48 @@ export abstract class BotController<
      */
     #api: IControllerApi | null | undefined;
 
+    /** Контекст текущего запроса; освобождается ядром после выполнения. */
+    #diagnosticHost: TraceHost | undefined;
+
+    /** @internal Доступен только по внутреннему символу ядра. */
+    get [TRACE_HOST](): TraceHost | undefined {
+        return this.#diagnosticHost;
+    }
+
+    /** @internal Контекст не переиспользуется между запросами. */
+    set [TRACE_HOST](host: TraceHost | undefined) {
+        this.#diagnosticHost = host;
+    }
+
+    /**
+     * Безопасный снимок текущей операции: позволяет обработчику записать событие
+     * в общий отчёт диагностики. `null`, если диагностика выключена.
+     * @returns Снимок контекста или `null`
+     * @example
+     * ```ts
+     * ctx.diagnostics?.reportError('action', error);
+     * ```
+     */
+    get diagnostics(): IRequestDiagnostics | null {
+        const diagnostics = this.appContext?.diagnostics;
+        const host = diagnostics?.sync(this);
+        return diagnostics && host ? diagnostics.snapshot(host) : null;
+    }
+
+    /**
+     * Идентификатор причинной цепочки, создаваемый при первом обращении.
+     * @returns Идентификатор или `null`, если диагностика выключена
+     * @example
+     * ```ts
+     * const id = ctx.traceId;
+     * ```
+     */
+    get traceId(): string | null {
+        const diagnostics = this.appContext?.diagnostics;
+        const host = diagnostics?.sync(this);
+        return diagnostics && host ? diagnostics.traceId(host) : null;
+    }
+
     /**
      * Фабрика API-фасада: устанавливается ядром при запуске, чтобы контроллер
      * не зависел от модулей платформ (архитектурное правило core/controller
@@ -1098,9 +1524,10 @@ export abstract class BotController<
      * API активной платформы: отправка медиа и ответов на callback-кнопки
      * без ручного конструирования платформенных Request-классов.
      *
-     * Доступно на чат-платформах (Telegram, VK, MAX, Viber с оговорками);
-     * на голосовых (Алиса, Маруся, SmartApp) — `null`: их ответ формируется
-     * телом webhook, используйте `card`/`sound`.
+     * Доступно там, где адаптер реализовал `createApi`: Telegram, VK, MAX и
+     * Viber (Viber принимает только документы по URL, `can()` для остальных
+     * методов отвечает `false`). У Алисы, Маруси и SmartApp фасада нет: их ответ
+     * формируется телом webhook, используйте `card`/`sound`.
      *
      * @example
      * ```ts
@@ -1113,6 +1540,9 @@ export abstract class BotController<
     get api(): IControllerApi | null {
         if (this.#api === undefined) {
             this.#api = this.#apiFactory ? this.#apiFactory(this) : null;
+            if (this.#api && this.appContext.diagnostics) {
+                this.#api = this.appContext.diagnostics.wrapApi(this, this.#api);
+            }
         }
         return this.#api;
     }
@@ -1195,11 +1625,13 @@ export abstract class BotController<
     }
 
     /**
-     * Полностью сбрасывает состояние контроллера, включая текст ответа, пользовательские данные, состояние диалога и внутренние флаги.
+     * Сбрасывает состояние текущего запроса: текст ответа, пользовательские
+     * данные, состояние диалога и внутренние флаги. `appType` и `appContext`
+     * сохраняются.
      *
      * @example
      * ```ts
-     * // Вызывается фреймворком автоматически перед следующим запросом;
+     * // Вызывается ядром автоматически после обработки запроса;
      * // вручную — чтобы переиспользовать контроллер в тестах:
      * controller.clearStoreData();
      * console.log(controller.text); // ''
@@ -1212,6 +1644,9 @@ export abstract class BotController<
         if (this.#card) {
             this.card.clear();
         }
+        // Звуки принадлежат ответу этого turn'а: лениво созданный экземпляр
+        // сбрасывается целиком, чтобы не протекать в следующий запрос.
+        this.#sound = undefined;
         if (this.isNluInit()) {
             // Второй аргумент обязателен: без него в Nlu остаётся кэш разобранных
             // сущностей предыдущего запроса и getFio()/getGeo() вернут чужие данные.
@@ -1224,6 +1659,8 @@ export abstract class BotController<
         this.text = '';
         this.tts = null;
         this.userId = null;
+        this.chatId = null;
+        this.threadId = null;
         this.userToken = null;
         this.userMeta = null;
         this.messageId = null;
@@ -1232,8 +1669,8 @@ export abstract class BotController<
         this.payload = null;
         this.eventType = 'message';
         this.match = null;
-        // API-фасад умирает вместе с запросом: следующий запрос может прийти
-        // от другой платформы, и фабрика пересоберёт его под её адаптер.
+        // API-фасад умирает вместе с запросом; фабрику заменяет Bot при каждом
+        // запросе (для платформы без createApi — на null-фабрику).
         this.#api = undefined;
         this.userData = {} as TUserData;
         this.isAuth = false;
@@ -1283,24 +1720,31 @@ export abstract class BotController<
         }
         const start = this.#getStartMetric();
         const intents: IAppIntent[] = this._intents();
+        const fastCheck = text.length >= DEFAULT_INTENT_FAST_PATH_MIN_LENGTH;
         for (let i = 0; i < intents.length; i++) {
             const intent = intents[i];
-            if (
-                intent &&
-                Text.isSayText(
-                    intent.slots || [],
-                    text,
-                    intent.is_pattern,
-                    false,
-                    this.#getCustomRegExp,
-                )
-            ) {
+            if (!intent) {
+                continue;
+            }
+            const slots = intent.slots;
+            const fastPattern = fastCheck ? getDefaultIntentPattern(intent) : null;
+            const matched = fastPattern
+                ? fastPattern.test(text)
+                : Text.isSayText(
+                      slots || [],
+                      text,
+                      intent.is_pattern,
+                      false,
+                      this.#getCustomRegExp,
+                  );
+            if (matched) {
                 if (this.appContext.usedMetric) {
                     this.appContext.logMetric(EMetric.GET_INTENT, performance.now() - start, {
-                        intent,
+                        intent: intent.name,
                         status: true,
                     });
                 }
+                this.appContext.diagnostics?.search(this, 'intent', start);
                 return intent.name;
             }
         }
@@ -1309,6 +1753,7 @@ export abstract class BotController<
                 status: false,
             });
         }
+        this.appContext.diagnostics?.search(this, 'intent', start);
         return null;
     }
 
@@ -1342,9 +1787,15 @@ export abstract class BotController<
                 const command = result ? this.appContext.commands.get(result) : null;
                 if (result && command) {
                     const res = this.#commandExecute(result, command);
+                    if (res === false) {
+                        return;
+                    }
                     if (res) {
                         return res
-                            .then(() => {
+                            .then((allowed) => {
+                                if (allowed === false) {
+                                    return;
+                                }
                                 if (this.appContext?.usedMetric) {
                                     this.appContext.logMetric(
                                         EMetric.GET_COMMAND,
@@ -1397,13 +1848,21 @@ export abstract class BotController<
     }
 
     #commandCb(commandName: string, command: ICommandParam, start: number): void | Promise<void> {
+        this.appContext.diagnostics?.search(this, 'command', start);
+        this.appContext.diagnostics?.select(this, commandName, 'command');
         if (!command) {
             return;
         }
         const ex = this.#commandExecute(commandName, command);
+        if (ex === false) {
+            return;
+        }
         if (ex) {
             return ex
-                .then(() => {
+                .then((allowed) => {
+                    if (allowed === false) {
+                        return;
+                    }
                     if (this.appContext?.usedMetric) {
                         this.appContext.logMetric(EMetric.GET_COMMAND, performance.now() - start, {
                             commandName,
@@ -1413,6 +1872,13 @@ export abstract class BotController<
                     return this._actionMetric(commandName, true);
                 })
                 .catch((err) => {
+                    this.appContext.diagnostics?.error(
+                        this.appContext.diagnostics.host(this),
+                        'command',
+                        err,
+                        undefined,
+                        true,
+                    );
                     this.appContext.logError(
                         `BotController: Произошла ошибка во время обработки команды "${commandName}". Текст ошибки: "${err}"`,
                         {
@@ -1431,7 +1897,9 @@ export abstract class BotController<
     }
 
     #getStartMetric(): number {
-        return this.appContext.usedMetric ? performance.now() : 0;
+        return this.appContext.usedMetric || this.appContext.diagnostics?.searchEnabled
+            ? performance.now()
+            : 0;
     }
 
     #getExactCommand(start: number): void | null | Promise<void> {
@@ -1452,7 +1920,8 @@ export abstract class BotController<
      *
      * Порядок: кастомный резолвер → точное совпадение (хэш-таблица) → план
      * поиска (индекс подстрок и префильтр регулярок, см. `CommandReg.getSearchPlan()`).
-     * При любом пути побеждает команда, зарегистрированная раньше других.
+     * Точное совпадение строкового слота проверяется раньше подстрок и регулярок;
+     * среди кандидатов одного этапа побеждает команда, зарегистрированная раньше.
      *
      * @returns {void | null | Promise<void | null>} результат выполнения обработчика
      * найденной команды или null, если подходящая команда не найдена
@@ -1473,6 +1942,132 @@ export abstract class BotController<
         const plan = commandReg.getSearchPlan();
         const literalPos = plan.literal === null ? -1 : plan.literal.firstMatch(this.userCommand);
         return this.#getCommandByPlan(plan, literalPos, start);
+    }
+
+    /**
+     * Можно ли проверять команду в плане поиска (не fallback и есть слоты).
+     * @param commandName Имя команды
+     * @param command Параметры команды
+     * @returns true, если команда участвует в поиске по слотам
+     */
+    #isPlanRunnableCommand(
+        commandName: string,
+        command: ICommandParam | undefined,
+    ): command is ICommandParam {
+        if (commandName === DEFAULT_FALLBACK_COMMAND || !command) {
+            return false;
+        }
+        return Boolean(command.slots && command.slots.length > 0);
+    }
+
+    /**
+     * Ищет кандидата группы и решает, запускать ли его сразу или отложить до позиции регистрации.
+     * @param plan План поиска
+     * @param index Позиция команды в списке
+     * @param command Параметры команды
+     * @param commandList Снимок команд
+     * @param userCommand Текст пользователя
+     * @param literalPos Позиция литеральной команды
+     * @param useDirectRegExp Разрешить прямое использование RegExp
+     * @param getCustomRegExp Кастомный движок RegExp
+     * @returns Немедленный/отложенный кандидат либо null, если группа не совпала
+     */
+    #resolveGroupCandidate(
+        plan: ISearchPlan,
+        index: number,
+        command: ICommandParam,
+        commandList: [string, ICommandParam][],
+        userCommand: string,
+        literalPos: number,
+        useDirectRegExp: boolean,
+        getCustomRegExp: RegExpConstructor | undefined,
+    ): { run?: IGroupMatchCandidate; pending?: IGroupMatchCandidate } | null {
+        if (!command.isPattern) {
+            return null;
+        }
+        const group = plan.groups[index];
+        const members = plan.groupMembers[index];
+        if (!group || !members) {
+            return null;
+        }
+        const prefixes = getCustomRegExp === undefined ? plan.groupPrefixes?.get(index) : undefined;
+        const candidate = prefixes
+            ? this.#findPrefixedGroupMatch(
+                  prefixes,
+                  commandList,
+                  userCommand,
+                  useDirectRegExp,
+                  getCustomRegExp,
+              )
+            : this.#findGroupMatch(
+                  group,
+                  members,
+                  commandList,
+                  userCommand,
+                  useDirectRegExp,
+                  getCustomRegExp,
+              );
+        if (!this.#isGroupCandidateEligible(candidate, literalPos)) {
+            return null;
+        }
+        return candidate.position <= index ? { run: candidate } : { pending: candidate };
+    }
+
+    /**
+     * Пора ли выполнить отложенного кандидата группы до текущей позиции.
+     * @param pending Отложенный кандидат
+     * @param index Текущая позиция в списке команд
+     * @returns true, если кандидат готов к запуску
+     */
+    #isPendingGroupReady(pending: IGroupMatchCandidate | null, index: number): boolean {
+        return pending !== null && pending.position < index;
+    }
+
+    /**
+     * Остановлен ли обход из-за найденной литеральной команды раньше текущей позиции.
+     * @param index Текущая позиция
+     * @param literalPos Позиция литеральной команды (-1 — нет)
+     * @returns true, если дальше проверять не нужно
+     */
+    #isPastLiteral(index: number, literalPos: number): boolean {
+        return literalPos !== -1 && index > literalPos;
+    }
+
+    /**
+     * Относится ли проверяемая команда к группе регулярок.
+     * @param command Параметры команды
+     * @param plan План поиска
+     * @param index Позиция команды
+     * @returns true, если у позиции есть группа
+     */
+    #hasPlanGroup(command: ICommandParam, plan: ISearchPlan, index: number): boolean {
+        return Boolean(command.isPattern && plan.groups[index]);
+    }
+
+    /**
+     * Нужно ли заменить отложенного кандидата группы более ранним.
+     * @param current Текущий отложенный кандидат
+     * @param candidate Новый кандидат
+     * @returns true, если новый кандидат раньше по регистрации
+     */
+    #shouldReplacePending(
+        current: IGroupMatchCandidate | null,
+        candidate: IGroupMatchCandidate | undefined,
+    ): boolean {
+        return Boolean(candidate) && (current === null || candidate!.position < current.position);
+    }
+
+    /**
+     * Допустим ли кандидат группы с учётом точной литеральной позиции.
+     * @param candidate Кандидат группы
+     * @param literalPos Позиция литеральной команды (-1 — такой нет)
+     * @returns true, если кандидат может победить
+     */
+    #isGroupCandidateEligible(
+        candidate: IGroupMatchCandidate | null,
+        literalPos: number,
+    ): candidate is IGroupMatchCandidate {
+        return candidate !== null && (literalPos === -1 || candidate.position <= literalPos);
     }
 
     /**
@@ -1503,6 +2098,7 @@ export abstract class BotController<
         const count =
             plan.prefilter === null ? order.length : this.#collectCandidates(plan, userCommand);
         let prev = -1;
+        let pending: IGroupMatchCandidate | null = null;
         for (let k = 0; k < count; k++) {
             const i = order[k] as number;
             // Одна команда может попасть в кандидаты по нескольким подстрокам.
@@ -1510,8 +2106,13 @@ export abstract class BotController<
                 continue;
             }
             prev = i;
-            if (literalPos !== -1 && i > literalPos) {
+            if (this.#isPastLiteral(i, literalPos)) {
                 break;
+            }
+            // Найденное в группе совпадение может быть зарегистрировано позже
+            // текущей проверяемой команды: до его позиции идут обычные проверки.
+            if (this.#isPendingGroupReady(pending, i)) {
+                return this.#runGroupCandidate(pending as IGroupMatchCandidate, userCommand, start);
             }
             const commandTuple = commandList[i];
             if (commandTuple === undefined) {
@@ -1519,23 +2120,34 @@ export abstract class BotController<
             }
             const commandName = commandTuple[0];
             const command = commandTuple[1];
-            if (commandName === DEFAULT_FALLBACK_COMMAND || !command) {
+            if (!this.#isPlanRunnableCommand(commandName, command)) {
                 continue;
             }
-            if (!command.slots || command.slots.length === 0) {
-                continue;
-            }
-            const groups = command.isPattern ? plan.groups[i] : undefined;
-            if (groups) {
-                const groupRes = this.#searchCommandsInGroup(groups, userCommand, start);
-                if (groupRes !== null) {
-                    return groupRes;
+            if (this.#hasPlanGroup(command, plan, i)) {
+                const groupResult = this.#resolveGroupCandidate(
+                    plan,
+                    i,
+                    command,
+                    commandList,
+                    userCommand,
+                    literalPos,
+                    useDirectRegExp,
+                    getCustomRegExp,
+                );
+                if (groupResult?.run) {
+                    return this.#runGroupCandidate(groupResult.run, userCommand, start);
+                }
+                if (this.#shouldReplacePending(pending, groupResult?.pending)) {
+                    pending = groupResult!.pending as IGroupMatchCandidate;
                 }
                 continue;
             }
             if (this.#isCommandMatch(command, userCommand, useDirectRegExp, getCustomRegExp)) {
                 return this.#commandCb(commandName, command, start);
             }
+        }
+        if (pending !== null) {
+            return this.#runGroupCandidate(pending, userCommand, start);
         }
         if (literalPos !== -1) {
             const tuple = commandList[literalPos] as [string, ICommandParam];
@@ -1546,6 +2158,7 @@ export abstract class BotController<
                 status: false,
             });
         }
+        this.appContext.diagnostics?.search(this, 'command', start);
         return null;
     }
 
@@ -1600,6 +2213,27 @@ export abstract class BotController<
         useDirectRegExp: boolean,
         getCustomRegExp: RegExpConstructor | undefined,
     ): boolean {
+        if (!this.#commandMatches(command, userCommand, useDirectRegExp, getCustomRegExp)) {
+            return false;
+        }
+        this.#scheduleMatchedCommand(command, userCommand, useDirectRegExp);
+        return true;
+    }
+
+    /**
+     * Проверяет совпадение команды без побочных эффектов (не трогает `match`).
+     * @param command Параметры команды
+     * @param userCommand Текст пользователя
+     * @param useDirectRegExp Разрешить прямое использование RegExp
+     * @param getCustomRegExp Кастомный движок RegExp
+     * @returns true, если слоты команды совпали
+     */
+    #commandMatches(
+        command: ICommandParam,
+        userCommand: string,
+        useDirectRegExp: boolean,
+        getCustomRegExp: RegExpConstructor | undefined,
+    ): boolean {
         // Быстрый путь: один stateless-RegExp — .test напрямую, без обёртки
         // isSayText (сброс lastIndex сохранён для побитовой совместимости).
         const fastReg = command.__$singleStatelessRegExp;
@@ -1607,13 +2241,7 @@ export abstract class BotController<
             if (fastReg.lastIndex !== 0) {
                 fastReg.lastIndex = 0;
             }
-            const isMatch = fastReg.test(userCommand);
-            if (isMatch) {
-                // match ленивый: только запоминаем регулярку — exec произойдёт
-                // при первом чтении controller.match.
-                this.#scheduleMatch(fastReg, userCommand);
-            }
-            return isMatch;
+            return fastReg.test(userCommand);
         }
         // Слот-массив не пуст: проверено выше по command.slots.length в цикле,
         // но тип допускает undefined — сужаем с явным fallback.
@@ -1622,53 +2250,196 @@ export abstract class BotController<
             return false;
         }
         const directRegExp = command.isRegExpString || useDirectRegExp;
-        const isMatch = Text.isSayText(
-            slots,
-            userCommand,
-            command.isPattern,
-            directRegExp,
-            getCustomRegExp,
-        );
-        if (isMatch) {
-            // match ленивый: запоминаем регулярку команды, сам прогон будет
-            // при первом чтении controller.match (группы — только у regex-команд).
-            this.#scheduleCommandMatch(command, userCommand, directRegExp);
-        }
-        return isMatch;
+        return Text.isSayText(slots, userCommand, command.isPattern, directRegExp, getCustomRegExp);
     }
 
-    #searchCommandsInGroup(
-        groups: IGroupData,
+    /**
+     * Запоминает совпадение команды для ленивого `controller.match`.
+     * @param command Команда
+     * @param userCommand Текст пользователя
+     * @param useDirectRegExp Разрешить прямое использование RegExp
+     */
+    #scheduleMatchedCommand(
+        command: ICommandParam,
         userCommand: string,
-        startTimer: number,
-    ): void | null | Promise<void> {
+        useDirectRegExp: boolean,
+    ): void {
+        const fastReg = command.__$singleStatelessRegExp;
+        if (fastReg) {
+            // match ленивый: только запоминаем регулярку — exec произойдёт
+            // при первом чтении controller.match.
+            this.#scheduleMatch(fastReg, userCommand);
+            return;
+        }
+        this.#scheduleCommandMatch(command, userCommand, command.isRegExpString || useDirectRegExp);
+    }
+
+    /** По общему префиксу может совпасть только один участник; его слот проверяем штатно. */
+    #findPrefixedGroupMatch(
+        prefixes: IGroupPrefixIndex,
+        commandList: [string, ICommandParam][],
+        userCommand: string,
+        useDirectRegExp: boolean,
+        getCustomRegExp: RegExpConstructor | undefined,
+    ): IGroupMatchCandidate | null {
+        const member = prefixes.members.get(userCommand.slice(0, prefixes.length));
+        if (!member) {
+            return null;
+        }
+        const candidate = this.#groupMemberCandidate(member, commandList, useDirectRegExp);
+        return candidate &&
+            this.#commandMatches(candidate.command, userCommand, useDirectRegExp, getCustomRegExp)
+            ? candidate
+            : null;
+    }
+
+    /**
+     * В общем выражении захват есть только у каждой команды целиком.
+     * @param match Результат проверки общего выражения
+     * @returns Индекс участника или -1
+     */
+    #matchedGroupIndex(match: RegExpExecArray): number {
+        for (let i = 1; i < match.length; i++) {
+            if (match[i] !== undefined) {
+                return i - 1;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Кандидат на запуск для участника группы.
+     * @param member Участник группы
+     * @param commandList Снимок команд
+     * @param useDirectRegExp Разрешить прямое использование RegExp
+     * @returns Кандидат или null, если команда не подходит
+     */
+    #groupMemberCandidate(
+        member: IGroupMember,
+        commandList: [string, ICommandParam][],
+        useDirectRegExp: boolean,
+    ): IGroupMatchCandidate | null {
+        const entry = commandList[member.position];
+        if (!entry || entry[0] !== member.name) {
+            return null;
+        }
+        const command = entry[1];
+        if (!command || command.isExact || !command.slots?.length) {
+            return null;
+        }
+        return {
+            commandName: member.name,
+            command,
+            position: member.position,
+            directRegExp: command.isRegExpString || useDirectRegExp,
+        };
+    }
+
+    /**
+     * Находит в группе самую раннюю по регистрации совпавшую команду.
+     *
+     * Объединённая регулярка находит leftmost-совпадение, но приоритет задаёт
+     * порядок регистрации: поэтому после успешного exec проверяются участники
+     * с позицией раньше совпавшего. Возвращает кандидата без запуска handler'а:
+     * его позиция может оказаться позже ещё не проверенной команды.
+     * @param group Данные группы
+     * @param members Участники группы в порядке регистрации
+     * @param commandList Снимок команд
+     * @param userCommand Текст пользователя
+     * @param useDirectRegExp Разрешить прямое использование RegExp
+     * @param getCustomRegExp Кастомный движок RegExp
+     * @returns Кандидат или null
+     */
+    #findGroupMatch(
+        group: IGroupData,
+        members: readonly IGroupMember[],
+        commandList: [string, ICommandParam][],
+        userCommand: string,
+        useDirectRegExp: boolean,
+        getCustomRegExp: RegExpConstructor | undefined,
+    ): IGroupMatchCandidate | null {
         // Компиляция с кэшем: строковые паттерны групп больше не пересобираются
         // на каждый запрос (горячий путь поиска команд).
-        const reg = getGroupRegExpCompiled(groups, this.#getCustomRegExp);
+        const reg = getGroupRegExpCompiled(group, this.#getCustomRegExp);
         if (!reg) {
             return null;
         }
         const match = reg.exec(userCommand);
-        if (match) {
-            // Находим первую совпавшую подгруппу (index в массиве parts)
-            const commands = this.appContext.commands;
-            for (const key in match.groups) {
-                if (match.groups[key] === undefined) {
-                    continue;
+        if (!match) {
+            return null;
+        }
+        const matchedIndex = this.#matchedGroupIndex(match);
+        const matchedName = group.commands[matchedIndex];
+        if (matchedIndex < 0 || !matchedName) {
+            return null;
+        }
+        const candidateOf = (member: IGroupMember): IGroupMatchCandidate | null =>
+            this.#groupMemberCandidate(member, commandList, useDirectRegExp);
+        let matchedMember: IGroupMember | undefined;
+        for (const member of members) {
+            if (member.name === matchedName) {
+                matchedMember = member;
+                break;
+            }
+        }
+        if (matchedMember) {
+            if (matchedMember.position > 0) {
+                for (const member of members) {
+                    if (member.position >= matchedMember.position) {
+                        break;
+                    }
+                    const candidate = candidateOf(member);
+                    if (
+                        candidate &&
+                        this.#commandMatches(
+                            candidate.command,
+                            userCommand,
+                            useDirectRegExp,
+                            getCustomRegExp,
+                        )
+                    ) {
+                        return candidate;
+                    }
                 }
-                const commandName = groups.commands[+key.slice(1)];
-                if (!commandName || !commands.has(commandName)) {
-                    continue;
-                }
-                const command = commands.get(commandName) as ICommandParam;
-                // Совпадение объединённой группы неинформативно (именованные
-                // подгруппы g0..gN) — для controller.match запоминаем
-                // индивидуальную регулярку найденной команды (лениво).
-                this.#scheduleCommandMatch(command, userCommand, false);
-                return this.#commandCb(commandName, command, startTimer);
+            }
+            const matched = candidateOf(matchedMember);
+            if (matched) {
+                return matched;
+            }
+        }
+        // Согласованность плана нарушена (участник удалён/перерегистрирован) —
+        // проверяем оставшихся участников по порядку.
+        for (const member of members) {
+            const candidate = candidateOf(member);
+            if (
+                candidate &&
+                this.#commandMatches(
+                    candidate.command,
+                    userCommand,
+                    useDirectRegExp,
+                    getCustomRegExp,
+                )
+            ) {
+                return candidate;
             }
         }
         return null;
+    }
+
+    /**
+     * Запускает найденного группового кандидата: запоминает match и вызывает handler.
+     * @param candidate Кандидат из группы
+     * @param userCommand Текст пользователя
+     * @param startTimer Время начала поиска
+     * @returns Результат обработчика
+     */
+    #runGroupCandidate(
+        candidate: IGroupMatchCandidate,
+        userCommand: string,
+        startTimer: number,
+    ): void | null | Promise<void> {
+        this.#scheduleMatchedCommand(candidate.command, userCommand, candidate.directRegExp);
+        return this.#commandCb(candidate.commandName, candidate.command, startTimer);
     }
 
     /**
@@ -1685,42 +2456,48 @@ export abstract class BotController<
             this.#scheduleMatch(command.regExp, userCommand);
             return;
         }
-        if (!(command.isPattern || command.isRegExpString)) {
+        const slotsList = command.slots as TPatternRegExp[] | undefined;
+        if (!slotsList || slotsList.length === 0) {
             return;
         }
-        const slotsList = (command.slots || []) as TPatternRegExp[];
-        for (let s = 0; s < slotsList.length; s++) {
-            const slot = slotsList[s];
-            if (!slot) {
-                continue;
+        if (!command.isPattern && !command.isRegExpString) {
+            // Обычная команда только со строковыми слотами групп не даёт —
+            // рецепт не нужен, match остаётся null без аллокаций.
+            let hasRegexp = false;
+            for (const slot of slotsList) {
+                if (typeof slot !== 'string') {
+                    hasRegexp = true;
+                    break;
+                }
             }
-            // Строковые и объектные слоты идут через единый кэширующий путь
-            // Text.getMatchRegExp — компиляция на каждый совпавший запрос
-            // здесь запрещена (горячий путь, см. BENCHMARKS.md).
-            const reg = Text.getMatchRegExp(slot, directRegExp, this.#getCustomRegExp);
-            if (reg) {
-                this.#scheduleMatch(reg, userCommand);
+            if (!hasRegexp) {
                 return;
             }
         }
+        this.#matchSlots = slotsList;
+        this.#matchIsPattern = command.isPattern === true;
+        this.#matchDirectRegExp = directRegExp;
+        this.#matchUserCommand = userCommand;
+        this.#matchReg = null;
     }
 
     /**
      * Основной метод, в котором вы реализуете логику вашего голосового навыка или бота.
      *
-     * Этот метод вызывается фреймворком автоматически после того, как запрос пользователя
-     * был распознан как команда, интент или шаг диалога.
-     * В параметр `intentName` передаётся имя команды.
-     * Флаги `isCommand` и `isStep` позволяют различить источник вызова.
-     * Используется для более глубокой логики приложения, например можно использовать в качестве логирования, если все обработчики реализованы через команды.
-     * Либо использовать в качестве обработки команд, что не рекомендуется, так как из-за подобного подхода, размер метода может быть большим.
+     * Этот метод вызывается фреймворком после того, как запрос распознан как событие,
+     * команда, интент или шаг. `intentName` — имя команды (для события — его тип),
+     * флаги `isCommand` и `isStep` различают источник вызова.
+     *
+     * Используйте `action()` для сквозной логики: логирования, общих проверок,
+     * обработки того, что не покрыто командами. Складывать сюда все команды
+     * не рекомендуется — метод быстро становится большим.
      *
      * Метод необходимо обязательно реализовать в дочерних классах.
      *
      * Метод может быть асинхронным: если он вернёт Promise, фреймворк дождётся его
      * перед формированием ответа. Ошибка (синхронная или в промисе) логируется,
-     * а пользователь получает текст «Не удалось выполнить команду», если `text`
-     * ещё не заполнен.
+     * а пользователь получает текст «Не удалось выполнить команду. Попробуйте ещё раз.»,
+     * если `text` ещё не заполнен.
      *
      * @param {string | null} intentName - Название интента или команды
      * @param {boolean} [isCommand=false] - Флаг, указывающий что это команда
@@ -1768,14 +2545,33 @@ export abstract class BotController<
      * Выполнение команды.
      * @param commandName — Имя команды для выполнения
      * @param command — Параметры зарегистрированной команды
+     * @param authorized Проверки уже завершились в асинхронном продолжении
+     * @returns `false` при отказе; иначе результат выполнения callback
      */
-    #commandExecute(commandName: string, command?: ICommandParam): void | Promise<void> {
+    #commandExecute(
+        commandName: string,
+        command?: ICommandParam,
+        authorized = false,
+    ): void | false | Promise<void | false> {
+        const guards = this.appContext.commandGuards;
+        if (guards && !authorized) {
+            const allowed = guards.run(this, commandName);
+            if (isPromise(allowed)) {
+                return allowed.then((ok) =>
+                    ok ? this.#commandExecute(commandName, command, true) : false,
+                );
+            }
+            if (!allowed) {
+                return false;
+            }
+        }
         // Замыкание обработчика ошибок создаётся лениво — только когда ошибка
         // действительно произошла: в счастливом пути оно не аллоцируется вовсе.
         let errorCb: ((e: Error | Record<string, unknown>) => void) | undefined;
         const getErrorCb = (): ((e: Error | Record<string, unknown>) => void) => {
             if (!errorCb) {
                 errorCb = (e: Error | Record<string, unknown>): void => {
+                    this.#recordHandlerError(e);
                     this.appContext.logError(
                         `BotController: Произошла ошибка во время обработки команды "${commandName}". Текст ошибки: "${e}"`,
                         {
@@ -1824,6 +2620,12 @@ export abstract class BotController<
         isCommand: boolean = false,
         isStep: boolean = false,
     ): void | Promise<void> {
+        this.appContext?.diagnostics?.select(
+            this,
+            commandName,
+            isStep ? 'step' : 'action',
+            !isCommand && !isStep,
+        );
         const start = this.appContext?.usedMetric ? performance.now() : 0;
         let res: void | Promise<void>;
         try {
@@ -1853,13 +2655,37 @@ export abstract class BotController<
      * @param error Ошибка
      */
     #onActionError(commandName: string | null, error: unknown): void {
-        this.appContext?.logError(
-            `BotController: Произошла ошибка внутри action() для "${commandName}". Текст ошибки: "${error}"`,
-            { error },
+        this.#recordHandlerError(error);
+        const diagnostics = this.appContext?.diagnostics;
+        const host = diagnostics?.host(this);
+        diagnostics?.error(
+            host,
+            host?.stage === 'step' ? 'step' : 'action',
+            error,
+            undefined,
+            true,
         );
+        const text = `BotController: Произошла ошибка внутри action() для "${commandName}". Текст ошибки: "${error}"`;
+        if (diagnostics) {
+            diagnostics.legacyError(host, text, { error });
+        } else {
+            this.appContext?.logError(text, { error });
+        }
         if (!this.text) {
             this.text = 'Не удалось выполнить команду. Попробуйте ещё раз.';
         }
+    }
+
+    /**
+     * Запоминает текст ошибки бизнес-логики для адаптеров, показывающих её
+     * пользователю (VK — snackbar вместо сообщения на callback-кнопке).
+     * @param error Исключение обработчика
+     */
+    #recordHandlerError(error: unknown): void {
+        const message =
+            error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+        this.platformOptions.handlerError =
+            message.trim() || 'Не удалось выполнить запрос. Попробуйте ещё раз.';
     }
 
     /**
@@ -1878,6 +2704,19 @@ export abstract class BotController<
         }
     }
 
+    /** Сообщает об ошибке шага или формы до стандартного fallback. */
+    #reportStepError(error: unknown): void {
+        const diagnostics = this.appContext.diagnostics;
+        const host = diagnostics?.host(this);
+        diagnostics?.error(
+            host,
+            host?.handlerStage === 'form' ? 'form' : 'step',
+            error,
+            undefined,
+            true,
+        );
+    }
+
     /**
      * Обработка зарегистрированных шагов.
      * @private
@@ -1888,78 +2727,98 @@ export abstract class BotController<
             let step = this.oldIntentName ? this.appContext.steps.get(this.oldIntentName) : null;
             if (!step && intents) {
                 for (const intent in intents) {
-                    if (this.appContext.steps.has(intent)) {
-                        step = this.appContext.steps.get(intent);
+                    const candidate = this.appContext.steps.get(intent);
+                    if (candidate) {
+                        step = candidate;
                         break;
                     }
                 }
             }
             if (step) {
-                let res: void | false | string | Promise<void | false | string>;
-                try {
-                    res = step.cb(this);
-                } catch (error) {
-                    this.appContext.logError(
-                        `BotController: Произошла ошибка во время обработки шага "${step.stepName}". Текст ошибки: "${error}"`,
-                        {
-                            error,
-                        },
-                    );
-                    this.text = 'Не удалось выполнить шаг диалога. Попробуйте ещё раз.';
-                    return;
-                }
-                // Строка — текст ответа, как у обработчика addCommand.
-                if (typeof res === 'string') {
-                    this.text = res;
-                    return this._actionMetric(step.stepName, false, true);
-                }
-                if (isPromise(res)) {
-                    // Двухаргументный then: ошибка самого шага гасится здесь,
-                    // а продолжение конвейера (async-отказ шага) обрабатывает
-                    // ошибки своими цепочками, как и синхронный путь.
-                    return res.then(
-                        (result) => {
-                            if (result === false) {
-                                // Асинхронный шаг отказался — как и при синхронном
-                                // false, продолжаем обычный конвейер (команды → интенты).
-                                return this.#runCommandOrIntent();
-                            }
-                            if (typeof result === 'string') {
-                                this.text = result;
-                            }
-                            return this._actionMetric(step.stepName, false, true);
-                        },
-                        (error) => {
-                            this.appContext.logError(
-                                `BotController: Произошла ошибка во время обработки шага "${step.stepName}". Текст ошибки: "${error}"`,
-                                {
-                                    error,
-                                },
-                            );
-                            // Без fallback-текста платформа получила бы пустой ответ.
-                            // Не затираем текст, если обработчик успел его задать до ошибки.
-                            if (!this.text) {
-                                this.text = 'Не удалось выполнить шаг диалога. Попробуйте ещё раз.';
-                            }
-                        },
-                    );
-                } else if (res === false) {
-                    // Если передали false, значит хотят чтобы шаг не выполнялся, и дальше пошла логика с обработкой команд.
-                    // Как правило, нужно в случаях, когда был записан какой-то шаг, и диалог открыли заново. В таком случае сам шаг отрабатывать не нужно.
-                    return null;
-                }
-                return this._actionMetric(step.stepName, false, true);
+                return this.#runStep(step);
             }
         }
         return null;
     }
 
     /**
+     * Запускает выбранный шаг с обработкой синхронных и асинхронных ошибок.
+     * @param step Зарегистрированный шаг
+     * @returns Результат шага; `null` — синхронный отказ, чтобы конвейер пошёл к командам
+     * @private
+     */
+    #runStep(step: IStepParam): void | null | Promise<void> {
+        this.appContext.diagnostics?.select(
+            this,
+            step.stepName,
+            step.stepName.startsWith('__form_') ? 'form' : 'step',
+        );
+        let res: void | false | string | Promise<void | false | string>;
+        try {
+            res = step.cb(this);
+        } catch (error) {
+            this.#reportStepError(error);
+            this.appContext.logError(
+                `BotController: Произошла ошибка во время обработки шага "${step.stepName}". Текст ошибки: "${error}"`,
+                {
+                    error,
+                },
+            );
+            this.text = 'Не удалось выполнить шаг диалога. Попробуйте ещё раз.';
+            return;
+        }
+        // Строка — текст ответа, как у обработчика addCommand.
+        if (typeof res === 'string') {
+            this.text = res;
+            return this._actionMetric(step.stepName, false, true);
+        }
+        if (isPromise(res)) {
+            // Двухаргументный then: ошибка самого шага гасится здесь,
+            // а продолжение конвейера (async-отказ шага) обрабатывает
+            // ошибки своими цепочками, как и синхронный путь.
+            return res.then(
+                (result) => {
+                    if (result === false) {
+                        // Асинхронный шаг отказался — как и при синхронном
+                        // false, продолжаем обычный конвейер (команды → интенты).
+                        return this.#runCommandOrIntent();
+                    }
+                    if (typeof result === 'string') {
+                        this.text = result;
+                    }
+                    return this._actionMetric(step.stepName, false, true);
+                },
+                (error) => {
+                    this.#reportStepError(error);
+                    this.appContext.logError(
+                        `BotController: Произошла ошибка во время обработки шага "${step.stepName}". Текст ошибки: "${error}"`,
+                        {
+                            error,
+                        },
+                    );
+                    // Без fallback-текста платформа получила бы пустой ответ.
+                    // Не затираем текст, если обработчик успел его задать до ошибки.
+                    if (!this.text) {
+                        this.text = 'Не удалось выполнить шаг диалога. Попробуйте ещё раз.';
+                    }
+                },
+            );
+        } else if (res === false) {
+            // Если передали false, значит хотят чтобы шаг не выполнялся, и дальше пошла логика с обработкой команд.
+            // Как правило, нужно в случаях, когда был записан какой-то шаг, и диалог открыли заново. В таком случае сам шаг отрабатывать не нужно.
+            return null;
+        }
+        return this._actionMetric(step.stepName, false, true);
+    }
+
+    /**
      * Обрабатывает интенты и fallback-команду.
      * Вызывается из {@link run}, когда не сработал ни активный шаг, ни одна из команд.
-     * Fallback-команда ("*") имеет приоритет над welcome: она выполняется, если
-     * интент не найден и она зарегистрирована. Welcome-интент используется только
-     * при `messageId === 0` (начало диалога) и отсутствии зарегистрированного fallback.
+     * Fallback-команда ("*") выполняется, если ни один интент не совпал и она
+     * зарегистрирована. Принудительный welcome подставляется только при
+     * `messageId === 0`, когда интент не найден и fallback не зарегистрирован;
+     * welcome/help, совпавшие по слотам, обрабатываются как обычные интенты
+     * раньше fallback.
      *
      * @returns {void | Promise<void>} Может быть асинхронным
      */
@@ -1968,20 +2827,18 @@ export abstract class BotController<
         const fallbackCommand = this.appContext?.commands.get(DEFAULT_FALLBACK_COMMAND);
         if (!intent && fallbackCommand) {
             const res = this.#commandExecute(DEFAULT_FALLBACK_COMMAND, fallbackCommand);
+            if (res === false) {
+                return;
+            }
             if (isPromise(res)) {
-                return res.then(() => this._actionMetric(DEFAULT_FALLBACK_COMMAND, true));
+                return res.then((allowed) => {
+                    if (allowed !== false) {
+                        return this._actionMetric(DEFAULT_FALLBACK_COMMAND, true);
+                    }
+                });
             }
             return this._actionMetric(DEFAULT_FALLBACK_COMMAND, true);
         }
-        // if (
-        //     intent === null &&
-        //     this.originalUserCommand &&
-        //     this.userCommand !== this.originalUserCommand
-        // ) {
-        //     // Защита на случай, если сам запроса не был найден, но на самом деле должен был отработать.
-        //     // По хорошему стоит пересмотреть эту механику, и возможно удалить ее.
-        //     intent = this._getIntent(this.originalUserCommand.toLowerCase());
-        // }
         if (intent === null && this.messageId === 0) {
             intent = DEFAULT_WELCOME_INTENT_NAME;
         }
@@ -2043,7 +2900,9 @@ export abstract class BotController<
      *   ├── Шаг 2: Ищет команду
      *   │     → Если нашел → вызывает action(commandName, true, false)
      *   ├── Шаг 3: Ищет интент (включая welcome/help)
-     *   │     → Если нашел → вызывает action(intentName, false, false)
+     *   │     → Если нашел → вызывает action(intentName, false, false);
+     *   │       если welcome/help зарегистрирован командой (addCommand) —
+     *   │       action(name, true, false)
      *   │     → welcome-интент: messageId === 0 (начало диалога) и fallback-команда
      *   │       не зарегистрирована
      *   └── Шаг 4: Если интент не найден → fallback-команда ("*"), если зарегистрирована.
@@ -2075,6 +2934,22 @@ export abstract class BotController<
         const eventResult = this.#eventResolver();
         if (eventResult !== null) {
             return eventResult;
+        }
+        return this.#continueAfterEvents();
+    }
+
+    /**
+     * Продолжение обработки после исчерпания событийных обработчиков.
+     *
+     * Для служебного события адаптер может разрешить только обработчики
+     * `addEvent`, чтобы событие без реплики не запускало шаги и команды.
+     *
+     * @returns Результат обработки либо `undefined` — событие завершено
+     *   без конвейера
+     */
+    #continueAfterEvents(): void | Promise<void> {
+        if (this.platformOptions.eventHandlersOnly) {
+            return undefined;
         }
         return this.#runPipeline();
     }
@@ -2109,12 +2984,37 @@ export abstract class BotController<
         if (isPromise(commandResult)) {
             return commandResult.then((result) => {
                 if (result === null) {
-                    return this.#runIntentOrFallback();
+                    return this.#runOldIntentCommandOrFallback();
                 }
             });
         }
         if (commandResult !== null) {
             return commandResult;
+        }
+        return this.#runOldIntentCommandOrFallback();
+    }
+
+    /**
+     * Переход по `thisIntentName` на команду (так генератор flow связывает
+     * блоки с command-узлами) или обычная обработка интентов и fallback.
+     *
+     * Команда по `oldIntentName` выполняется, только если текущая реплика не
+     * совпала ни с одной командой по слотам: явный ввод пользователя важнее
+     * сохранённой цели перехода и не ломает приложения, хранившие в
+     * `thisIntentName` имена команд как обычные метки.
+     * @returns Результат обработки команды/интента/fallback
+     */
+    #runOldIntentCommandOrFallback(): void | Promise<void> {
+        const oldIntentName = this.oldIntentName;
+        if (
+            oldIntentName &&
+            oldIntentName !== DEFAULT_FALLBACK_COMMAND &&
+            !this.appContext.steps.has(oldIntentName)
+        ) {
+            const command = this.appContext.commands.get(oldIntentName);
+            if (command) {
+                return this.#commandCb(oldIntentName, command, this.#getStartMetric());
+            }
         }
         return this.#runIntentOrFallback();
     }
@@ -2168,10 +3068,11 @@ export abstract class BotController<
             if (!handler) {
                 continue;
             }
-            let res: void | string | Promise<void | string> | false;
+            let res: void | false | string | Promise<void | false | string>;
             try {
                 res = handler(this);
             } catch (error) {
+                this.#recordHandlerError(error);
                 this.appContext.logError(
                     `BotController: Произошла ошибка во время обработки события "${this.eventType}". Текст ошибки: "${error}"`,
                     {
@@ -2191,7 +3092,7 @@ export abstract class BotController<
                             // (это значение читает #eventResolver → run()).
                             const rest = this.#runEventHandlers(handlers, i + 1);
                             if (rest === null) {
-                                return this.#runPipeline();
+                                return this.#continueAfterEvents();
                             }
                             return rest;
                         }
@@ -2201,6 +3102,7 @@ export abstract class BotController<
                         return this._actionMetric(this.eventType, false, false);
                     },
                     (error: unknown) => {
+                        this.#recordHandlerError(error);
                         this.appContext.logError(
                             `BotController: Произошла ошибка во время обработки события "${this.eventType}". Текст ошибки: "${error}"`,
                             {

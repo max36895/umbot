@@ -28,7 +28,7 @@ class ScriptedAdapter extends TelegramAdapter {
     async getUpdates(signal: AbortSignal): Promise<unknown[] | null> {
         this.lastSignal = signal;
         const index = this.calls++;
-        const step = index < this.steps.length ? this.steps[index] : 'block';
+        const step = index < this.steps.length ? (this.steps[index] as TStep) : 'block';
         if (step === 'block') {
             return blockUntilAbort(signal);
         }
@@ -98,6 +98,26 @@ beforeEach(() => {
 });
 
 describe('Bot.startPolling()', () => {
+    it('не запускает новый цикл после начала close()', async () => {
+        const adapter = new ScriptedAdapter(['block']);
+        const { bot } = createBot(adapter);
+        bot.setLogger({ log: () => {}, warn: () => {}, error: () => {} });
+        const closing = bot.close();
+        let reason: unknown;
+        const attempt = bot.startPolling().catch((error: unknown) => {
+            reason = error;
+        });
+        try {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            expect(adapter.calls).toBe(0);
+            expect(reason).toBeInstanceOf(Error);
+            expect((reason as Error).message).toContain('Bot закрывается');
+        } finally {
+            await bot.stopPolling();
+            await Promise.all([closing, attempt]);
+        }
+    });
+
     it('обрабатывает полученные обновления и завершается по stopPolling()', async () => {
         const adapter = new ScriptedAdapter([
             [tgUpdate(1, 10, 'alpha'), tgUpdate(2, 20, 'beta')],
@@ -115,6 +135,72 @@ describe('Bot.startPolling()', () => {
         await bot.close();
     });
 
+    it('асинхронный setQueryData не переставляет события одного пользователя', async () => {
+        const adapter = new ScriptedAdapter([[tgUpdate(1, 1, 'one'), tgUpdate(2, 1, 'two')]]);
+        const original = adapter.setQueryData.bind(adapter);
+        // Асинхронный разбор: интерфейс адаптера допускает Promise<boolean>, хотя
+        // TelegramAdapter объявляет синхронный возврат — подменяем для теста.
+        (adapter as unknown as { setQueryData: unknown }).setQueryData = async (
+            query: Parameters<TelegramAdapter['setQueryData']>[0],
+            controller: Parameters<TelegramAdapter['setQueryData']>[1],
+        ): Promise<boolean> => {
+            const text = (query as { message?: { text?: string } })?.message?.text;
+            if (text === 'one') {
+                await new Promise((resolve) => setTimeout(resolve, 40));
+            }
+            return original(query, controller);
+        };
+        const { bot } = createBot(adapter);
+
+        void bot.startPolling();
+        await waitFor(() => handled.length === 2);
+        expect(handled).toEqual(['1:one', '1:two']);
+        await bot.close();
+    });
+
+    it('продолжает пачку после исключения и асинхронного отказа разбора', async () => {
+        const adapter = new ScriptedAdapter([
+            [tgUpdate(1, 1, 'bad'), tgUpdate(2, 1, 'reject'), tgUpdate(3, 1, 'ok')],
+        ]);
+        const original = adapter.setQueryData.bind(adapter);
+        let calls = 0;
+        (adapter as unknown as { setQueryData: unknown }).setQueryData = (
+            ...args: Parameters<typeof original>
+        ): boolean | Promise<boolean> => {
+            calls++;
+            if (calls === 1) {
+                throw new Error('sync parse');
+            }
+            if (calls === 2) {
+                return Promise.reject(new Error('async parse'));
+            }
+            return original(...args);
+        };
+        const { bot, errors } = createBot(adapter);
+        const polling = bot.startPolling();
+        try {
+            await waitFor(() => handled.length > 0);
+            expect(handled).toEqual(['1:ok']);
+            expect(errors.join(' ')).toContain('sync parse');
+            expect(errors.join(' ')).toContain('async parse');
+        } finally {
+            await bot.close();
+            await polling;
+        }
+    });
+
+    it('считает null после отмены штатной остановкой', async () => {
+        const adapter = new ScriptedAdapter([]);
+        jest.spyOn(adapter, 'getUpdates').mockImplementation((signal) =>
+            blockUntilAbort(signal).catch(() => null),
+        );
+        const { bot, errors } = createBot(adapter);
+        const stopped = expect(bot.startPolling()).resolves.toBeUndefined();
+        await bot.stopPolling();
+        await stopped;
+        expect(errors).toEqual([]);
+    });
+
     it('после ошибки запроса повторяет его с паузой и пишет причину в лог', async () => {
         const adapter = new ScriptedAdapter([new Error('network down'), [tgUpdate(1, 1, 'ok')]]);
         const { bot, errors } = createBot(adapter);
@@ -128,11 +214,14 @@ describe('Bot.startPolling()', () => {
         await bot.close();
     });
 
-    it('останавливает цикл, когда адаптер вернул null', async () => {
+    it('полный отказ всех циклов отклоняет startPolling с причиной', async () => {
         const adapter = new ScriptedAdapter([null]);
         const { bot, errors } = createBot(adapter);
 
-        await expect(bot.startPolling()).resolves.toBeUndefined();
+        // Единственная платформа не может получать обновления — это полный отказ,
+        // а не штатная остановка: вызывающий должен иметь возможность сообщить
+        // об ошибке (в т.ч. выставить ненулевой код выхода).
+        await expect(bot.startPolling()).rejects.toThrow('не может получать обновления');
         expect(adapter.calls).toBe(1);
         expect(errors.some((e) => e.includes('long polling "telegram" остановлен'))).toBe(true);
         await bot.close();

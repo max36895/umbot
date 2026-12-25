@@ -65,7 +65,8 @@ describe('bot.addAction', () => {
         bot.addAction('openRoom', (_t, ctx) => {
             ctx.text = 'opened';
         });
-        expect(await answer(bot, press({ action: 'openRoom' }))).toBe('opened');
+        // Регистрация приводит слот к нижнему регистру, payload — тоже.
+        expect(await answer(bot, press({ action: 'OPENROOM' }))).toBe('opened');
         await bot.close();
     });
 
@@ -141,18 +142,21 @@ describe('bot.defineAction', () => {
             return 'voted';
         });
         // JSON.parse создаёт __proto__ собственным свойством: присваивание
-        // data.__proto__ подменяло прототип объекта данных обработчика
-        expect(
-            await answer(
-                bot,
-                press({ action: 'vote', __proto__: { isWinner: true }, isAdmin: true }),
-            ),
-        ).toBe('voted');
+        // data.__proto__ подменяло прототип объекта данных обработчика.
+        const payload = JSON.parse(
+            '{"action":"vote","__proto__":{"isWinner":true},"constructor":"evil","prototype":"evil","isAdmin":true}',
+        ) as Record<string, unknown>;
+        expect(await answer(bot, press(payload))).toBe('voted');
         const data = received as { isWinner?: boolean; isAdmin?: boolean };
         expect(data.isWinner).toBeUndefined();
         // Легитимное собственное свойство по-прежнему доходит
         expect(data.isAdmin).toBe(true);
-        expect(Object.getOwnPropertyNames(data).includes('__proto__')).toBe(false);
+        const ownKeys = Object.getOwnPropertyNames(data);
+        expect(ownKeys).not.toContain('__proto__');
+        expect(ownKeys).not.toContain('constructor');
+        expect(ownKeys).not.toContain('prototype');
+        // Прототип данных не подменён атакующим объектом.
+        expect(Object.getPrototypeOf(data)).toBe(Object.prototype);
         await bot.close();
     });
 
@@ -191,7 +195,13 @@ describe('bot.defineAction', () => {
             action: 'vote',
             n: 3,
         });
-        expect(await answer(bot, press(vote.payload({ command: 'menu', n: 3 })))).toBe('voted');
+        // Данные без action намеренно: маршрут действия подставляет сам payload.
+        const spoofed = { command: 'menu', n: 3 } as unknown as {
+            command: string;
+            action: string;
+            n: number;
+        };
+        expect(await answer(bot, press(vote.payload(spoofed)))).toBe('voted');
         expect(received).toEqual({ n: 3 });
         expect(menuRan).toBe(false);
         expect(warns.some((w) => w.includes('"command"') && w.includes('vote'))).toBe(true);

@@ -1,4 +1,4 @@
-import { AppContext, BotController } from '../../src';
+import { AppContext, Bot, BotController } from '../../src';
 import {
     MaxAdapter,
     TelegramAdapter,
@@ -29,6 +29,64 @@ function createContext(): AppContext {
  * Все такие события должны тихо помечаться `skipAutoReply` и подтверждаться.
  */
 describe('Служебные события платформ', () => {
+    it('MAX без mid не выдаёт порядковый номер за ссылку на сообщение', () => {
+        const context = createContext();
+        const adapter = new MaxAdapter();
+        adapter.init(context);
+        const controller = new TestController(context);
+        controller.appType = T_MAX_APP;
+        adapter.setQueryData(
+            {
+                update_type: 'message_created',
+                timestamp: 1,
+                message: {
+                    sender: { user_id: 9 },
+                    recipient: { chat_id: 42 },
+                    body: { seq: 17, text: 'текст' },
+                },
+            } as never,
+            controller,
+        );
+        expect(controller.messageId).toBeNull();
+        expect(controller.messageRef).toBeNull();
+    });
+    it.each(['message_edited', 'message_callback'])(
+        'MAX сохраняет ссылку на сообщение: %s',
+        (update_type) => {
+            const context = createContext();
+            const adapter = new MaxAdapter('max-token');
+            adapter.init(context);
+            const controller = new TestController(context);
+            controller.appType = T_MAX_APP;
+            adapter.setQueryData(
+                {
+                    update_type,
+                    timestamp: 1,
+                    message: {
+                        sender: { user_id: 9 },
+                        recipient: { chat_id: 42 },
+                        body: { mid: 'mid-1', text: 'Новый текст' },
+                    },
+                    ...(update_type === 'message_callback'
+                        ? { callback: { callback_id: 'cb', user: { user_id: 8 }, payload: 'buy' } }
+                        : {}),
+                } as never,
+                controller,
+            );
+            expect(controller.messageId).toBe('mid-1');
+            expect(controller.messageRef).toEqual({
+                platform: T_MAX_APP,
+                chatId: 42,
+                messageId: 'mid-1',
+                userId: update_type === 'message_callback' ? 8 : 9,
+            });
+            expect(controller.userId).toBe(update_type === 'message_callback' ? 8 : 9);
+            expect(controller.originalUserCommand).toBe(
+                update_type === 'message_callback' ? 'buy' : 'Новый текст',
+            );
+        },
+    );
+
     it('Viber подтверждает событие webhook, которое приходит при set_webhook', async () => {
         const context = createContext();
         context.appConfig.tokens[T_VIBER] = { token: 'viber-token' };
@@ -168,5 +226,27 @@ describe('Служебные события платформ', () => {
             ),
         ).toBe(true);
         expect(controller.skipAutoReply).toBe(true);
+    });
+
+    it('MAX подтверждает редактирование без шагов и команд, сохраняя addEvent', async () => {
+        const bot = new Bot();
+        bot.setLogger({ log: jest.fn(), error: jest.fn(), warn: jest.fn() });
+        bot.initBotController(TestController);
+        bot.use(new MaxAdapter('max-token'));
+        const middleware = jest.fn((_ctx, next: () => Promise<void>) => next());
+        const fallback = jest.fn();
+        bot.use(middleware);
+        bot.addCommand('fallback', ['*'], fallback);
+        const edit = { update_type: 'message_edited', timestamp: 1 };
+
+        await expect(bot.run(T_MAX_APP, edit)).resolves.toBe('ok');
+        expect(middleware).not.toHaveBeenCalled();
+
+        const onEdit = jest.fn(async (): Promise<false> => false);
+        // async-фильтр возвращает false: событие не перехвачено, команда не выполняется.
+        bot.addEvent('message_edited', onEdit);
+        await expect(bot.run(T_MAX_APP, edit)).resolves.toBe('ok');
+        expect(onEdit).toHaveBeenCalledTimes(1);
+        expect(fallback).not.toHaveBeenCalled();
     });
 });

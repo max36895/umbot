@@ -66,7 +66,7 @@ export function createCoffeeBot<TBot extends Bot>(
     bot.use(fullPlatforms);
     bot.use(new FileAdapter());
     // Для MongoAdapter достаточно добавить в appConfig настройки подключения:
-    // bot.setAppConfig({ db: { host: '...', name: '...', user: '...', password: '...' } });
+    // bot.setAppConfig({ db: { host: '...', database: '...', user: '...', pass: '...' } });
 
     // ===== Middleware =====
     // rateLimiter ограничивает частоту запросов одного пользователя,

@@ -1,176 +1,547 @@
 # Кастомизация HTTP-слоя
 
-Вы можете заменить встроенный `fetch` на любой совместимый HTTP-клиент через
-`AppContext.httpClient`. Это позволяет добавлять retry-логику, тайм-ауты, tracing, моки в тестах и т.д.
+Все вызовы API платформ и запросы вашего кода через `Request` идут через один клиент —
+`appContext.httpClient`. Исключение одно — скачивание файла по URL: для него есть отдельный
+транспорт. Через общий клиент адаптеры отправляют сообщения, `getUpdates` держит соединение при
+long polling, API-клиенты получают ответы платформ. Поэтому замена клиента — одна точка, из
+которой можно повлиять на весь сетевой слой приложения: отключить сеть в тестах, провести запросы
+через прокси, добавить метрики или повторять отказы платформ.
 
-## Зачем это нужно?
+Разберём путь одного вызова и точки, где на него можно повлиять: сам клиент и его тайм-ауты, отмена
+запроса, готовый повтор отказов, измерение времени и разбор ошибок. Редиректы и скачивание файлов
+разобраны в конце: там цена ошибки — утёкшие токены и запросы во внутреннюю сеть.
 
-- **Тайм-ауты** — ограничение времени запросов
-- **Retry-логика** — повторные попытки при ошибках
-- **Tracing** — трассировка запросов
-- **Моки** — подмена в тестах
+## Содержание
 
-## Пример: тайм-аут
+- [Как проходит исходящий запрос](#как-проходит-исходящий-запрос)
+- [Замена клиента](#замена-клиента)
+- [Тайм-аут HTTP-вызова](#тайм-аут-http-вызова)
+- [Предел тела ответа](#предел-тела-ответа)
+- [Отмена запроса (`Request.signal`)](#отмена-запроса-requestsignal)
+- [Готовый плагин: `outboundRetry`](#готовый-плагин-outboundretry)
+- [Логирование длительности HTTP-вызовов](#логирование-длительности-http-вызовов)
+- [Результат запроса при ошибке](#результат-запроса-при-ошибке)
+- [Диагностика отказов](#диагностика-отказов)
+- [Пример: мок в тестах](#пример-мок-в-тестах)
+- [Редиректы: opt-in с allowlist](#редиректы-opt-in-с-allowlist)
+- [Редиректы при загрузке вложений](#редиректы-при-загрузке-вложений)
+- [Справочник](#справочник)
 
-```ts
-import { Bot } from 'umbot';
-import { fullPlatforms } from 'umbot/plugins';
+## Как проходит исходящий запрос
 
-const bot = new Bot();
-bot.use(fullPlatforms);
-const ctx = bot.getAppContext();
+Обработчик команды обычно не работает с HTTP напрямую. Он вызывает метод API-клиента, например
+`TelegramRequest.sendMessage`, или создаёт `new Request(appContext).send(url)`. Клиент собирает
+URL, заголовки и тело и передаёт запрос в `Request`; бюджет вызова задаётся в `maxTimeQuery`, по
+умолчанию 2000 мс. `Request` добавляет `redirect: 'manual'` и сигнал отмены, вызывает
+`appContext.httpClient` и разбирает ответ: проверяет `response.ok`, затем читает JSON,
+`arrayBuffer` или текст.
 
-ctx.httpClient = async (input, init) => {
-    const controller = new AbortController();
-    const id = setTimeout(() => controller.abort(), 5000);
-    try {
-        const res = await fetch(input, { ...init, signal: controller.signal });
-        clearTimeout(id);
-        return res;
-    } catch (e) {
-        clearTimeout(id);
-        throw e;
-    }
-};
+Отсюда три уровня, на которых настраивается поведение:
 
-bot.start('localhost', 3000);
-```
+- **клиент** — транспорт: своя библиотека, прокси, метрики, дополнительный тайм-аут;
+- **`Request`** — параметры одного вызова: бюджет времени, внешний сигнал, переходы по редиректам;
+- **обёртка над клиентом** — что делать при отказе, например повтор 429.
 
-## Пример: retry-логика
+Дальше разберём эти уровни и наблюдение за запросами. Скачивание файла по URL в цепочку не входит:
+у него свой транспорт, который проверяет адрес соединения. О нём — в конце статьи, вместе с
+редиректами.
 
-```ts
-import { Bot } from 'umbot';
-import { fullPlatforms } from 'umbot/plugins';
+## Замена клиента
 
-const bot = new Bot();
-bot.use(fullPlatforms);
-const ctx = bot.getAppContext();
-
-ctx.httpClient = async (input, init) => {
-    const maxRetries = 3;
-    let lastError: Error | undefined;
-
-    for (let attempt = 1; attempt <= maxRetries; attempt++) {
-        try {
-            const res = await fetch(input, init);
-            if (res.ok) return res;
-            lastError = new Error(`HTTP ${res.status}`);
-        } catch (e) {
-            lastError = e as Error;
-        }
-        // Экспоненциальная задержка перед повтором
-        if (attempt < maxRetries) {
-            await new Promise((r) => setTimeout(r, 1000 * 2 ** (attempt - 1)));
-        }
-    }
-    throw lastError;
-};
-
-bot.start('localhost', 3000);
-```
-
-## Пример: tracing (логирование запросов)
-
-```ts
-import { Bot } from 'umbot';
-import { fullPlatforms } from 'umbot/plugins';
-
-const bot = new Bot();
-bot.use(fullPlatforms);
-const ctx = bot.getAppContext();
-
-ctx.httpClient = async (input, init) => {
-    const start = performance.now();
-    // input может быть string | URL | Request — сужаем тип
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    console.log(`[HTTP] → ${init?.method ?? 'GET'} ${url}`);
-
-    try {
-        const res = await fetch(input, init);
-        const ms = (performance.now() - start).toFixed(1);
-        console.log(`[HTTP] ← ${res.status} ${url} (${ms}ms)`);
-        return res;
-    } catch (e) {
-        const ms = (performance.now() - start).toFixed(1);
-        console.log(`[HTTP] ✗ ${url} ERROR (${ms}ms): ${e}`);
-        throw e;
-    }
-};
-
-bot.start('localhost', 3000);
-```
-
-## Пример: мок в тестах
-
-```ts
-import { BotTest } from 'umbot/test';
-import { fullPlatforms } from 'umbot/plugins';
-
-const bot = new BotTest();
-bot.use(fullPlatforms);
-const ctx = bot.getAppContext();
-
-// Подменяем fetch на мок
-ctx.httpClient = async (input, init) => {
-    // input может быть string | URL | Request — сужаем тип
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-
-    if (url.includes('api.weather.com')) {
-        return new Response(JSON.stringify({ temp: 25 }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-        });
-    }
-
-    return new Response('Not Found', { status: 404 });
-};
-
-// Запускаем через simulate() — в отличие от интерактивного bot.test()
-// он не блокируется в ожидании ввода из консоли (реальных запросов к API
-// платформ нет и там, и там — оба выставляют skipAutoReply)
-await bot.simulate('какая сегодня погода?');
-```
-
-## Результат запроса при ошибке
-
-`Request.send()` не бросает исключений: при ошибке возвращается `{ status: false, data: null, err }`. Если сервер
-ответил, но не 2xx, в результате есть ещё `httpStatus` и `errorBody` (тело ответа, до 1000 символов). По ним можно
-отличить «повторить позже» (429) от ошибки запроса (400). При тайм-ауте и сетевой ошибке этих полей нет.
-
-```ts
-const res = await request.send('https://api.example.com/method');
-if (!res.status && res.httpStatus === 429) {
-    // res.errorBody — причина отказа и параметры повтора от API
-}
-```
-
-`TelegramRequest` пользуется этим сам: на 429 с `retry_after` до 5 секунд запрос повторяется один раз с тем же
-телом. Более долгую паузу (например, лимит 20 сообщений в минуту в группах) ждать внутри ответа на вебхук нельзя —
-такое сообщение не отправляется, причина пишется в лог.
-
-## Отмена запроса (`Request.signal`)
-
-У `Request` кроме таймаута `maxTimeQuery` есть поле `signal` — внешний сигнал отмены. Оба действуют вместе:
-запрос обрывается, что бы ни сработало раньше. Как и тело запроса, `signal` относится к одному вызову и
-сбрасывается после `send()`, а подписка запроса на внешний сигнал снимается после его завершения — долгоживущий
-сигнал (сеанс long polling) не копит подписки. Так встроенные адаптеры обрывают долгий запрос long polling при
-`bot.stopPolling()`.
-
-```ts
-const controller = new AbortController();
-const request = new Request(appContext);
-request.maxTimeQuery = 35_000;
-request.signal = controller.signal;
-const pending = request.send('https://api.example.com/updates');
-controller.abort(); // send() вернёт { status: false, err } без ожидания таймаута
-```
-
-## Какой тип использовать?
-
-`httpClient` должен соответствовать сигнатуре:
+Клиент описывается типом `THttpClient` из `umbot`:
 
 ```ts
 type THttpClient = (url: URL | RequestInfo, init?: RequestInit) => Promise<Response>;
 ```
 
-Это совместимо с глобальным `fetch` в Node.js 20.19+, а также с библиотеками типа `node-fetch`, `undici`, `got` (через обёртку).
+Сигнатура повторяет `fetch`: на входе адрес и необязательные параметры запроса, на выходе —
+стандартный `Response`. Подойдёт любая fetch-совместимая библиотека или собственная обёртка.
+
+Заменять клиент имеет смысл, когда нужен общий транспорт для всех запросов: прокси, mTLS или другая
+библиотека с собственным пулом соединений. Клиент же — удобное место для трассировки: через него
+видно каждый вызов. В тестах это способ вообще не ходить в сеть.
+
+```ts
+import { Bot } from 'umbot';
+
+const bot = new Bot();
+const appContext = bot.getAppContext();
+
+// Один клиент на всё приложение: его читают адаптеры и ваш код через Request.
+appContext.httpClient = async (input, init) => {
+    return fetch(input, init);
+};
+```
+
+Клиент задавайте на контексте, а не в отдельных вызовах. Адаптеры и `Request` читают
+`appContext.httpClient` в момент запроса, поэтому замена действует сразу на все вызовы.
+
+Если клиент возвращает не `Response` или теряет `init.signal`, `Request` не сможет прочитать статус,
+заголовки и тело, а отмена запроса при остановке приложения или по тайм-ауту не сработает. Если
+заменить клиент после `bot.use(outboundRetry())`, новый клиент окажется вне обёртки: запросы пойдут
+через него без повторов.
+
+## Тайм-аут HTTP-вызова
+
+Бюджет вызова у `Request` уже есть — `maxTimeQuery`, по умолчанию 2000 мс. API-клиенты платформ
+настраивают его под свои лимиты: `TelegramRequest` ставит 5,5 с на обычный вызов и 30 с на отправку
+файла, long polling — под тайм-аут платформы. `Request` сам превращает бюджет в
+`AbortSignal.timeout()` и передаёт сигнал клиенту.
+
+Свой тайм-аут клиента — второй предел: он нужен для вызовов мимо `Request` и как страховка от
+зависшего транспорта. Входящий `init.signal` при этом терять нельзя — в нём бюджет `Request` и
+отмена. Сигналы объединяют через `AbortSignal.any()`: она срабатывает по первому, поэтому отмена
+фреймворка и ваш лимит действуют вместе. Если входящий сигнал проигнорировать, `stopPolling()` и
+`bot.close()` будут ждать, пока клиент не закончит запрос по своему тайм-ауту.
+
+```ts
+import { Bot } from 'umbot';
+
+const bot = new Bot();
+
+bot.getAppContext().httpClient = async (input, init) => {
+    // Предел на транспорт: клиент не должен ждать ответа бесконечно.
+    const timeout = AbortSignal.timeout(5000);
+    // Входящий сигнал несёт бюджет Request и отмену; терять его нельзя.
+    const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+    return fetch(input, { ...init, signal });
+};
+```
+
+Сработает тот предел, чей сигнал придёт раньше. Если `maxTimeQuery` остался 2000 мс,
+пятисекундный лимит клиента не успеет: запрос оборвётся по бюджету `Request`. Чтобы действительно
+ждать дольше, поднимите `maxTimeQuery` у запроса или в API-клиенте. На скачивание вложений этот
+клиент не влияет: там свой транспорт и свой `timeoutMs`.
+
+## Предел тела ответа
+
+JSON и текст читаются потоком с пределом 5 МБ: раздутый ответ чужого endpoint не занимает память
+процесса, а `send()` возвращает `status: false` с ошибкой о превышении. Тело ошибочного ответа
+читается не более 4 КиБ, в лог попадают первые 1000 символов. Бинарные ответы
+(`isBinaryResponse`, например TTS SpeechKit) этим пределом не ограничены.
+
+## Отмена запроса (`Request.signal`)
+
+Тайм-аут обрывает запрос, когда время вышло. Внешний `signal` нужен, когда отменить запрос должно
+не время, а внешнее событие: например, `bot.stopPolling()` останавливает сеанс long polling, не
+дожидаясь ответа платформы.
+
+`Request.signal` — поле одного вызова. `Request` подписывается на сигнал только на время `send()` и
+снимает подписку после завершения, поэтому долгоживущий сигнал (сеанс polling) не копит подписки.
+Сам сигнал и тело запроса сбрасываются после `send()`, как и остальные настройки вызова;
+`maxTimeQuery` сохраняется, потому что это настройка клиента, а не одного вызова.
+
+Вместе `signal` и `maxTimeQuery` дают общий бюджет: что сработает раньше, то и оборвёт вызов.
+`send()` вернёт `{ status: false, err }`, а не бросит исключение.
+
+```ts
+import { Request, type AppContext } from 'umbot';
+
+async function stopPollingRequest(appContext: AppContext): Promise<void> {
+    const abortController = new AbortController();
+    const request = new Request(appContext);
+    // Бюджет вызова: внешний сигнал и тайм-аут действуют вместе.
+    request.maxTimeQuery = 35_000;
+    request.signal = abortController.signal;
+
+    const pending = request.send('https://api.example.com/updates');
+    // Остановка polling: запрос завершится сразу, не дожидаясь тайм-аута.
+    abortController.abort();
+
+    const result = await pending;
+    // status: false и err — штатный результат отмены, исключения не будет.
+    console.log(result.status, result.err);
+}
+```
+
+Так встроенные адаптеры обрывают долгий запрос long polling при `bot.stopPolling()`.
+
+## Готовый плагин: `outboundRetry`
+
+Даже с бюджетом вызова и отменой запрос может завершиться отказом, который имеет смысл повторить:
+платформа ограничивает частоту и просит подождать при flood control, сервер бывает временно
+недоступен. Без плагина такая отправка завершается неуспехом: сообщение не уходит, причина пишется
+в лог, а вебхук всё равно отвечает 200, чтобы платформа не повторяла доставку.
+
+Своя retry-логика опасна: повторять неидемпотентный POST можно только тогда, когда запрос точно не
+дошёл до платформы. `outboundRetry` из `umbot/plugins` уже учитывает это: он оборачивает
+`httpClient` и повторяет только те отказы, повтор которых безопасен.
+
+```ts
+import { Bot } from 'umbot';
+import { fullPlatforms, outboundRetry } from 'umbot/plugins';
+
+const bot = new Bot()
+    .use(fullPlatforms)
+    // Четыре попытки: просьбу платформы подождать до 10 с плагин выдержит и повторит.
+    .use(outboundRetry({ maxAttempts: 4, maxDelayMs: 10_000 }));
+
+// Клиент адаптеров обёрнут: отправка завершится после повторов или последнего отказа.
+bot.start('localhost', 3000);
+```
+
+Повторяются 429 и сетевые ошибки `fetch` до установления соединения: `TypeError` с причиной
+`ECONNREFUSED`, `ENOTFOUND`, `EAI_AGAIN`, `EHOSTUNREACH`, `ENETUNREACH` или
+`UND_ERR_CONNECT_TIMEOUT`. Такой запрос не мог дойти до платформы, поэтому повтор безопасен и для
+неидемпотентного POST. Обрыв сокета после отправки (`UND_ERR_SOCKET`, `ECONNRESET`) и `TypeError`
+без причины не повторяются: платформа могла уже обработать отправку, и повтор стал бы дублем
+сообщения. Остальные статусы тоже не повторяются: 4xx при повторе отклонится снова, а 5xx
+сознательно оставлен платформе — она могла уже принять запрос.
+
+Пауза берётся из `Retry-After` (заголовок в секундах или HTTP-дата) либо из тела ответа
+(`parameters.retry_after` у Telegram). Если платформа просит ждать дольше `maxDelayMs`, повтор не
+делается: раньше её просьбы повторять нельзя. Без `Retry-After` работает экспоненциальный backoff
+от `baseDelayMs` (по умолчанию 500 мс) с потолком `maxDelayMs` (по умолчанию 8000 мс).
+
+Пауза расходует бюджет вызова. Сигнал `Request` (тайм-аут `maxTimeQuery` или внешняя отмена,
+например при остановке polling) прерывает ожидание: если повторов больше нет, вызывающий получает
+сам отказ с `retry_after`, а не ошибку тайм-аута; при сетевом сбое — исходную ошибку. `bot.close()`
+уже принятые отправки не прерывает, а дожидается их, поэтому `maxDelayMs` стоит держать умеренным:
+иначе остановка приложения задержится на паузу.
+
+Порядок подключения важен. Плагин запоминает клиент на момент `bot.use(outboundRetry())`, поэтому
+`httpClient` заменяйте до подключения. Повторное подключение не наслаивает обёртки: плагин
+распознаёт свой клиент, пропускает второе подключение и пишет предупреждение.
+
+У `TelegramRequest` есть собственный единичный повтор 429 с паузой не больше 5 с. Плагин перекрывает
+его: пока у плагина остаются попытки, повторяет он. Встроенный сработает только если после всех
+попыток Telegram всё ещё просит подождать не дольше 5 с — суммарно получается до `maxAttempts + 1`
+отправок на один вызов. Если платформа просит ждать дольше 5 с (например, лимит 20 сообщений в
+минуту в группах), встроенный повтор не срабатывает: сообщение не отправляется, причина пишется в
+лог. Встроенная пауза сигналом не прерывается — она досыпает свою задержку, в отличие от паузы
+плагина.
+
+Повтор может доставить сообщение дважды, если соединение оборвалось уже после того, как платформа
+обработала запрос. Плагин исключает этот случай по кодам сетевых ошибок, но `TypeError` без
+`cause.code` у стороннего `fetch` считает недоказанным и не повторяет. Для `getUpdates` дубль
+безопасен: повтор заберёт ту же пачку обновлений, и обработка не запустится дважды. Запрос к
+серверу загрузки файлов при повторе просто выдаст новый токен — лишняя передача файла, но не дубль
+сообщения.
+
+## Логирование длительности HTTP-вызовов
+
+Когда ответ приходит медленно, нужно понять, сколько времени уходит на API, а сколько на всё
+остальное. Клиент — подходящее место: через него проходят все запросы. Обёртка записывает
+HTTP-статус и длительность. URL в журнал не пишем: токены платформ встречаются в пути и
+query-параметрах, а текст ошибки транспорта иногда содержит исходный адрес. Статус и время
+безопасны.
+
+Обёртка должна передать `init` дальше без изменений: в нём бюджет времени и `signal`.
+
+```ts
+import type { Bot } from 'umbot';
+
+function enableHttpTimings(bot: Bot): void {
+    const context = bot.getAppContext();
+    // Берём текущий клиент, чтобы не потерять установленную ранее обёртку.
+    const client = context.httpClient;
+
+    context.httpClient = async (input, init) => {
+        const startedAt = performance.now();
+        try {
+            const response = await client(input, init);
+            // В журнал — только статус и время: адрес может содержать токен.
+            context.log('[HTTP]', response.status, Math.round(performance.now() - startedAt), 'мс');
+            return response;
+        } catch (error) {
+            context.logWarn('[HTTP] Ошибка транспорта', {
+                elapsedMs: Math.round(performance.now() - startedAt),
+            });
+            throw error;
+        }
+    };
+}
+```
+
+Вызовите `enableHttpTimings(bot)` после настройки своего клиента и перед запуском.
+
+Порядок с `outboundRetry` меняет смысл записи. Если обернуть клиент до подключения плагина, плагин
+будет повторять через неё: в журнале появится каждая попытка с её длительностью. Если после — одна
+запись на итоговый ответ, зато не видно, сколько заняли повторы. Чтобы связать отказ API с
+конкретной репликой, используйте [диагностику](#диагностика-отказов): она добавляет идентификатор
+запроса и стадию обработки.
+
+`Request.send()` без аргумента использует настроенный адрес. Явная пустая строка считается некорректным URL. В режиме JSON успешный `HEAD`, как и ответы 204 и 205, возвращает `data: null`.
+
+## Результат запроса при ошибке
+
+`Request.send()` не бросает исключений: при любой ошибке возвращается результат, по которому видно,
+что произошло. Для вебхука это важно: необработанное исключение при отправке ответа превратилось бы
+в HTTP 500, и платформа повторила бы доставку. Поэтому адаптеры и код приложения проверяют `status`,
+а не ловят исключения.
+
+- `status: false` — запроса не было или он завершился отказом;
+- `data: null` — тела ответа нет;
+- `err` — причина: `Error` или строка;
+- `httpStatus` — HTTP-статус, если сервер ответил не 2xx;
+- `errorBody` — тело отказа, обрезанное до 1000 символов;
+- `headers` — заголовки ответа, имена в нижнем регистре.
+
+`httpStatus`, `errorBody` и `headers` нужны, чтобы отличить «повторить позже» (429) от ошибки
+запроса (400), и прочитать паузу, которую платформа отдаёт только заголовком (`Retry-After` у
+Slack). При тайм-ауте и сетевой ошибке этих полей нет: смотреть нужно `err`.
+
+```ts
+import { platformErrorFromRequest, Request } from 'umbot';
+
+async function readRateLimit(request: Request, url: string): Promise<number | null> {
+    const res = await request.send(url);
+    if (!res.status && res.httpStatus === 429) {
+        // Причина отказа — в errorBody, пауза — в headers['retry-after'] или в теле.
+        const error = platformErrorFromRequest(res, {
+            platform: 'slack',
+            action: 'chat.postMessage',
+        });
+        return error.retryAfterMs;
+    }
+    return null;
+}
+```
+
+`platformErrorFromRequest` собирает `BotPlatformError` с категорией (`rate_limit`, `auth`,
+`permission`, `bad_request`, `server`, `network` или `unknown`) и подсказкой `retryAfterMs`.
+Вызывайте его только для `status: false`: для успешного результата он бросает исключение, потому
+что смешивать успех с ошибкой нельзя.
+
+`Request` редактирует URL в сообщении об ошибке: скрывает userinfo, секретные query-параметры
+(`token`, `api_key`, `hash`, `rhash` и подобные) и сегменты пути, похожие на ключи. Из заголовков
+ответа исключаются `set-cookie`, `cookie`, `authorization` и `proxy-authorization` — для повтора
+они не нужны. Для Telegram Bot API токен дополнительно скрывается в тексте ошибки клиента и в теле
+ответа.
+
+## Диагностика отказов
+
+Когда отказ уже случился, мало строки в журнале — нужна связь с конкретным запросом. Диагностика
+включается явно и по умолчанию выключена:
+
+```ts
+import { Bot } from 'umbot';
+
+function createBotWithDiagnostics(): Bot {
+    // Сбор включаем тогда, когда нужен разбор инцидента, а не постоянно.
+    return new Bot().setAppConfig({ diagnostics: { enabled: true } });
+}
+```
+
+С включённым сбором отказ `Request.send` дополнительно отмечается событием `api.error`, а
+вызывающий всё равно получает `status: false`. Отказ исходящей операции представляет
+`outbound.failed`: это событие уже несёт категорию ошибки, поэтому `api.error` для той же операции
+не дублируется. HTTP-категории строит `platformErrorFromRequest`, а семантические ошибки при HTTP
+200 распознаёт платформенный клиент: ответ `ok: false` в Telegram — тоже отказ, хотя статус
+успешный.
+
+Без `diagnostics.enabled` подписка не получает событий, а `controller.diagnostics` равен `null`.
+События, идентификаторы и хуки описаны в
+[диагностике](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/diagnostics). Сам
+`platformErrorFromRequest` работает и без диагностики: он просто классифицирует результат запроса.
+
+Проверить, как приложение ведёт себя при отказе, проще всего в тесте с подменённым клиентом —
+пример ниже.
+
+## Пример: мок в тестах
+
+Проверить команду, которая ходит во внешний API, можно без сети: `Request` читает клиент из
+контекста, поэтому в тесте достаточно вернуть `Response`. Главное — вернуть настоящий `Response` со
+статусом и заголовками, чтобы код запроса прошёл тот же путь, что в бою.
+
+Допустим, команда получает температуру из внешнего сервиса через `Request`. Сохраните проверку в
+`src/check-weather.ts`.
+
+```ts
+import { strict as assert } from 'node:assert';
+import { Request } from 'umbot';
+import { AlisaAdapter } from 'umbot/plugins';
+import { BotTest } from 'umbot/test';
+
+interface IWeather {
+    temp: number;
+}
+
+async function main(): Promise<void> {
+    const bot = new BotTest().use(new AlisaAdapter());
+    const app = bot.getAppContext();
+    const weatherUrl = 'https://weather.example/current';
+
+    // Заглушка вместо сети: Request получит Response и разберёт его как обычно.
+    app.httpClient = async (input) => {
+        const url =
+            typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        assert.equal(url, weatherUrl);
+        return new Response(JSON.stringify({ temp: 25 }), {
+            headers: { 'Content-Type': 'application/json' },
+        });
+    };
+
+    try {
+        bot.addCommand('weather', ['погода'], async (_, controller) => {
+            const result = await new Request(app).send<IWeather>(weatherUrl);
+            // status: false — сеть, тайм-аут или не-2xx: команда отвечает без падения.
+            controller.text =
+                result.status && typeof result.data?.temp === 'number'
+                    ? `Сейчас ${result.data.temp} °C.`
+                    : 'Прогноз недоступен.';
+        });
+
+        const reply = await bot.simulate('погода', { withDetails: true });
+        assert.equal(reply.text, 'Сейчас 25 °C.');
+        console.log(reply.text);
+    } finally {
+        // close() дожидается принятых запросов и освобождает ресурсы.
+        await bot.close();
+    }
+}
+
+main().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});
+```
+
+Выполните `npm run build`, затем `node dist/check-weather.js`. Команда прочитает температуру из
+подставленного ответа и выведет `Сейчас 25 °C.`. Чтобы проверить ветку с отказом сервиса, верните
+из заглушки `new Response(null, { status: 503 })` и ожидайте `Прогноз недоступен.`.
+
+Здесь проверяется внешний вызов из обработчика команды. Если нужно проверить запрос, который сам
+адаптер отправит в API мессенджера, используйте
+[`captureOutgoing`](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing#проверка-исходящих-запросов-captureoutgoing).
+Тест запишет метод, адрес и тело запроса без обращения к сети. Скачивание файлов по URL идёт мимо
+`httpClient`; чтобы и оно не ходило в сеть, задайте `appContext.attachmentHttpClient` с тестовым
+ответом.
+
+Дальше — два места, где ошибка в настройке стоит дороже неудачной отправки: переходы по редиректам и
+скачивание файлов.
+
+## Редиректы: opt-in с allowlist
+
+Сервер может ответить 3xx, а `Request` по умолчанию считает такой ответ ошибкой
+(`redirect: 'manual'`). Клиенты фреймворка ходят на фиксированные endpoint'ы платформ, а
+`Authorization`, `X-Viber-Auth-Token` и токен Telegram в URL не должны уехать на сторонний хост при
+компрометации DNS/CDN или редиректе со стороны API.
+
+Если API вашего сценария отвечает редиректом — например, отдаёт результат по одноразовой
+capability-ссылке, — переход можно разрешить на один вызов и только на перечисленные хосты:
+
+```ts
+import { Request, type AppContext } from 'umbot';
+
+async function fetchJobResult(appContext: AppContext, capabilityUrl: string) {
+    const request = new Request(appContext);
+    // Переход разрешён только на цель из списка: остальные хосты отклоняются до сети.
+    request.redirect = 'follow';
+    request.allowRedirectHosts = ['files.example.com'];
+    return request.send(capabilityUrl);
+}
+```
+
+Правила `follow`:
+
+- без непустого `allowRedirectHosts` запрос отклоняется до сети;
+- при смене origin (хост, порт или схема) заголовки `Authorization`, `Cookie`,
+  `Proxy-Authorization` и `Referer` снимаются: они выданы исходному серверу. Остальные заголовки
+  сохраняются, поэтому не передавайте в них долгоживущие секреты;
+- запись без порта (`files.example.com`) разрешает только порт протокола по умолчанию, с портом
+  (`files.example.com:8443`) — ровно этот порт: редирект на другой порт того же хоста увёл бы
+  запрос к другому сервису; регистр не важен, логин/пароль в `Location` запрещены;
+- понижение `https → http` запрещено; разрешён `http → https`;
+- не больше трёх переходов; общий таймаут `maxTimeQuery`/`signal` не продлевается;
+- 303 (кроме HEAD) и 301/302 с POST становятся GET без тела, `Content-Type` и `Content-Length`;
+  307/308 сохраняют метод и тело;
+- `redirect` и `allowRedirectHosts` сбрасываются после `send()`, как остальные настройки вызова.
+
+Список ограничивает только цели переходов. Начальный URL выбираете вы; DNS-проверки, как у загрузчика
+файлов, у `Request` нет. Поэтому файлы из payload скачивайте загрузчиком из следующего раздела, а не
+через `Request`.
+
+`Request` не создаёт потоковых тел (строка или `FormData`), поэтому повтор тела на 307/308
+безопасен. Если платформа может ответить 301/302 на POST с телом, используйте 307-совместимый
+endpoint: тело при таком редиректе по правилам HTTP отбрасывается.
+
+## Редиректы при загрузке вложений
+
+Скачивание файла по URL — единственный путь, где адрес приходит из внешних данных. На платформах без
+подписи его контролирует отправитель, и загрузчик, который просто переходит по ссылке, выполнил бы
+GET во внутреннюю сеть по команде атакующего (SSRF). Поэтому файл скачивает не `httpClient`, а
+отдельный транспорт.
+
+Загрузчик `downloadAttachmentFile` по умолчанию работает через встроенный транспорт: он
+устанавливает прямое HTTP(S)-соединение, проверяет сертификат при HTTPS и смотрит все IPv4- и
+IPv6-адреса, которые вернул DNS. Если среди них есть приватный или зарезервированный адрес,
+загрузка отклоняется. Проверка повторяется для каждого разрешённого редиректа. Для ответов со
+сжатием `gzip`, `deflate` или `br` распаковка идёт потоком, а `maxBytes` применяется к
+распакованным данным: иначе сжатая бомба обошла бы предел.
+
+Для собственного прокси или тестового транспорта задайте `AppContext.attachmentHttpClient` с той же
+сигнатурой, что у `httpClient`. По контракту этот транспорт проверяет конечный адрес, соблюдает
+`signal` и не выполняет переход при `redirect: 'manual'`. Сам фреймворк по-прежнему проверяет URL,
+схему, отсутствие userinfo и allowlist переходов. Обычный `httpClient` применяется к API платформ.
+При `allowPrivateHosts: true` загрузчик не использует встроенный транспорт с проверкой DNS, а идёт
+через `attachmentHttpClient` или `httpClient`, поэтому проверка адреса ложится на выбранный клиент.
+
+Проверка адресов у `downloadAttachmentFile` та же, что у `Request` в режиме `follow`: только HTTP(S),
+без понижения HTTPS до HTTP, без userinfo, с точным сопоставлением host и порта. В цепочке не больше
+трёх переходов; один `timeoutMs` охватывает все запросы и чтение файла; промежуточные тела
+закрываются.
+
+Загрузчик по умолчанию разрешает переходы только на исходный хост и порт; размер ограничен 20 МБ,
+время — 30 с. Для другого доверенного CDN укажите `IAttachmentDownloadOptions.allowRedirectHosts` —
+список целей без wildcard:
+
+```ts
+import type { IAttachment } from 'umbot/plugins';
+
+declare const attachment: IAttachment;
+
+async function downloadFromCdn(): Promise<Buffer | null> {
+    return attachment.download({
+        maxBytes: 10 * 1024 * 1024,
+        timeoutMs: 30_000,
+        // CDN платформы: переходы разрешены только на эти хосты.
+        allowRedirectHosts: ['cdn.example', 'files.example:8443'],
+    });
+}
+```
+
+Каждый переход выполняется вручную после проверки `Location`. При смене origin снимаются
+`Authorization`, `Cookie`, `Proxy-Authorization` и `Referer`. Для публичного helper параметр
+`requestInit.redirect: 'follow'` не обходит проверку: переходы всё равно идут по allowlist. `manual`
+и `error` запрещают их полностью. Это отличается от `Request`, где `follow` требует явного списка:
+загрузчик по умолчанию переходы разрешает, но только на тот же хост.
+
+Telegram-файлы и URL исходящих документов не следуют редиректам вообще: у Telegram токен находится
+в пути URL, и пользовательский allowlist этого не меняет. Отказ политики возвращает `null` и
+предупреждение без исходного URL и секретов. Помните, что allowlist ограничивает цели переходов, а
+не доверие к начальному URL.
+
+## Справочник
+
+| Настройка                   | Где                                               | По умолчанию                              | Когда менять                              |
+| --------------------------- | ------------------------------------------------- | ----------------------------------------- | ----------------------------------------- |
+| Транспорт вызовов `Request` | `appContext.httpClient`                           | глобальный `fetch`                        | Прокси, метрики, тесты, другая библиотека |
+| Транспорт скачивания файлов | `appContext.attachmentHttpClient`                 | встроенный, с проверкой адреса соединения | Прокси или тестовый транспорт             |
+| Бюджет вызова               | `Request.maxTimeQuery`                            | 2000 мс                                   | Долгий API, long polling                  |
+| Внешняя отмена              | `Request.signal`                                  | не задан                                  | Остановка по команде, polling             |
+| Переходы по 3xx             | `Request.redirect` и `Request.allowRedirectHosts` | `manual`, не задан                        | Capability URL                            |
+| Повтор 429 и сетевых сбоев  | `outboundRetry(options)`                          | не подключён                              | Flood control, нестабильная сеть          |
+| Предел и тайм-аут файла     | `IAttachmentDownloadOptions`                      | 20 МБ, 30 с                               | Большие файлы, медленный CDN              |
+
+Опции `outboundRetry` (тип `IOutboundRetryOptions` из `umbot/plugins`):
+
+| Опция         | По умолчанию | Что задаёт                                                        |
+| ------------- | ------------ | ----------------------------------------------------------------- |
+| `maxAttempts` | 3            | Всего попыток, включая первую; `1` отключает повторы              |
+| `baseDelayMs` | 500          | Пауза перед первым повтором без `Retry-After`; дальше удваивается |
+| `maxDelayMs`  | 8000         | Потолок паузы; просьбу ждать дольше плагин не выполняет           |
+
+Результат `Request.send()`:
+
+| Поле         | Когда есть            | Что содержит                              |
+| ------------ | --------------------- | ----------------------------------------- |
+| `status`     | всегда                | `true` — ответ 2xx, `false` — отказ       |
+| `data`       | при `status: true`    | Разобранное тело ответа                   |
+| `err`        | при `status: false`   | `Error` или строка с причиной             |
+| `httpStatus` | сервер ответил не 2xx | HTTP-статус отказа                        |
+| `errorBody`  | сервер ответил не 2xx | Тело отказа, до 1000 символов             |
+| `headers`    | сервер ответил не 2xx | Заголовки ответа, имена в нижнем регистре |
+
+Полный список полей `Request` и методов — в
+[справочнике API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference).

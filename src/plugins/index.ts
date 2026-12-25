@@ -82,6 +82,7 @@ export type {
     ITelegramChat,
     ITelegramContent,
     ITelegramDocument,
+    ITelegramEphemeralMessageParameters,
     ITelegramFrom,
     ITelegramInlineKeyboard,
     ITelegramKeyboard,
@@ -206,7 +207,7 @@ export type {
     IViberUser,
 } from './platforms/Viber/interfaces/IViberPlatform';
 /**
- * Построение кнопок Viber: rich_media-сетка 6×7, до 6 кнопок в текущей реализации адаптера.
+ * Построение кнопок Viber: клавиатура 6 колонок × 24 ряда, кнопки карточки rich_media — до 7 рядов.
  */
 export * as ViberButton from './platforms/Viber/Button';
 /**
@@ -230,7 +231,7 @@ export type {
     IMaxSender,
 } from './platforms/Max/interfaces/IMaxPlatform';
 /**
- * Построение кнопок MAX: до 30 рядов по одной кнопке, текст обязателен, URL до 2048 символов.
+ * Построение кнопок MAX: до 30 рядов, 7 в ряду (3 для link/open_app/geo/contact), текст обязателен, URL до 2048 символов.
  */
 export * as MaxButton from './platforms/Max/Button';
 /**
@@ -341,6 +342,30 @@ export { voicePlatforms } from './platforms/voicePlatforms';
 export { fullPlatforms } from './platforms/fullPlatforms';
 export { botPlatforms } from './platforms/botPlatforms';
 export { adapters } from './platforms/adapters';
+
+export { outboundRetry } from './outboundRetry';
+export type { IOutboundRetryOptions } from './outboundRetry';
+
+export { createI18n } from './createI18n';
+export type {
+    II18nOptions,
+    II18nPlugin,
+    II18nPluralForms,
+    TI18nCatalog,
+    TI18nEntry,
+} from './createI18n';
+
+export {
+    asNumber,
+    asString,
+    downloadAttachmentFile,
+    getAttachments,
+    makeAttachment,
+} from './attachments';
+export type { IAttachment, IAttachmentDownloadOptions, TAttachmentKind } from './attachments';
+
+export { sendDocument } from './sendDocument';
+export type { TOutgoingDocument } from './sendDocument';
 
 export { BaseDbAdapter, FileAdapter, MongoAdapter } from './db';
 export type { IDBFileData, IDBFileInfo, IFileDbInfo, IMongoDbInfo, TFileData } from './db';

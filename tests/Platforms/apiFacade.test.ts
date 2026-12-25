@@ -97,6 +97,11 @@ describe('makePlatformApi: выбор фасада по платформе', () 
             expect.stringContaining('sendPhoto'),
             expect.objectContaining({ method: 'POST' }),
         );
+        const body = (global.fetch as jest.Mock).mock.calls[0][1].body as FormData;
+        expect(body).toBeInstanceOf(FormData);
+        expect(body.get('chat_id')).toBe('42');
+        expect(body.get('photo')).toBeTruthy();
+        expect(body.get('caption')).toBe('подпись');
         // TelegramRequest.call() возвращает конверт {ok, result} целиком.
         expect(result).toEqual({ ok: true, result: { message_id: 1 } });
     });
@@ -229,7 +234,9 @@ describe('Telegram webhook-reply (opt-in)', () => {
         controller.card.addImage('http://localhost/x.jpg', 'заголовок');
         const result = await adapter.getContent(controller);
         expect(result).toBe('ok');
-        expect(global.fetch).toHaveBeenCalled();
+        // Карточка не помещается в webhook-ответ: изображение уходит POST'ом.
+        const urls = (global.fetch as jest.Mock).mock.calls.map((call) => String(call[0]));
+        expect(urls.some((url) => url.includes('/sendPhoto'))).toBe(true);
     });
 
     it('включён, но callback-запрос уходит обычным путём (нужен answerCallbackQuery)', async () => {
@@ -254,8 +261,10 @@ describe('Telegram webhook-reply (opt-in)', () => {
         controller.text = 'заказ оформлен';
         const result = await adapter.getContent(controller);
         expect(result).toBe('ok');
-        // answerCallbackQuery и sendMessage ушли через API.
-        expect(global.fetch).toHaveBeenCalled();
+        // В webhook-reply режиме callback-ответ не помещается в тело вебхука —
+        // текст уходит обычным POST sendMessage.
+        const urls = (global.fetch as jest.Mock).mock.calls.map((call) => String(call[0]));
+        expect(urls.some((url) => url.includes('/sendMessage'))).toBe(true);
     });
 
     it('включён: текст длиннее 4096 обрезается, сеть не трогаем (Telegram отклонил бы молча)', async () => {
@@ -342,19 +351,19 @@ describe('MAX-фасад: вложения и answerCallback', () => {
             expect(calls.length).toBe(3);
             // Последний вызов — POST messages с вложением и подписью
             // (текст и attachments на верхнем уровне тела).
-            const last = calls[calls.length - 1] as unknown[];
+            const last = calls[calls.length - 1] as [string, RequestInit];
             expect(String(last[0])).toContain('/messages');
-            const body = JSON.parse(String(last[1]?.body)) as {
+            const body = JSON.parse(String(last[1].body)) as {
                 attachments: { type: string; payload: { token: string } }[];
                 text: string;
             };
-            expect(body.attachments[0].type).toBe(expectedType);
-            expect(body.attachments[0].payload.token).toBe('tok-1');
+            expect(body.attachments[0]!.type).toBe(expectedType);
+            expect(body.attachments[0]!.payload.token).toBe('tok-1');
             expect(body.text).toBe('подпись');
         },
     );
 
-    it('answerCallback передаёт chat_id запроса как dialog_id (очередь 2 ответа/сек)', async () => {
+    it('answerCallback отправляет callback_id и текст ответа в /answers', async () => {
         const { context, controller } = setupMax();
         // Callback-запрос MAX: callback_id внутри query.callback, чат — в
         // query.message.recipient.chat_id (адаптер кладёт их в requestData).
@@ -374,16 +383,12 @@ describe('MAX-фасад: вложения и answerCallback', () => {
         });
         const api = makePlatformApi(controller) as IControllerApi;
         const result = await api.answerCallback('готово');
-        // Ответ API максимума возвращается конвертом; главное — запрос ушёл.
         expect(result).not.toBeNull();
-        const calls = (global.fetch as jest.Mock).mock.calls;
-        expect(calls.length).toBeGreaterThan(0);
-        const last = calls[calls.length - 1] as unknown[];
-        expect(String(last[0])).toContain('/answers');
-        expect(String(last[0])).toContain(`callback_id=${encodeURIComponent('cb-77')}`);
-        // dialogId=777 включает waitForMaxMessageTurn ДО fetch: если путь
-        // сломан, fetch не вызывается вовсе.
-        expect(last[1]).toBeDefined();
+        const [url, options] = (global.fetch as jest.Mock).mock.calls[0] as [string, RequestInit];
+        expect(String(url)).toContain('/answers');
+        expect(String(url)).toContain(`callback_id=${encodeURIComponent('cb-77')}`);
+        const body = JSON.parse(String(options.body)) as { message?: { text?: string } };
+        expect(body.message?.text).toBe('готово');
     });
 });
 
@@ -421,13 +426,12 @@ describe('VK-фасад: caption у sendDocument', () => {
         await api.sendDocument('doc.pdf', { caption: 'ваш отчёт' });
         const calls = (global.fetch as jest.Mock).mock.calls;
         expect(calls.length).toBe(4);
-        const messagesCall = calls[calls.length - 1] as unknown[];
+        const messagesCall = calls[calls.length - 1] as [string, RequestInit];
         expect(String(messagesCall[0])).toContain('messages.send');
-        const body = String(messagesCall[1]?.body);
-        // httpBuildQuery кодирует пробел как '+', не как '%20'.
-        expect(body).toContain(encodeURIComponent('ваш').slice(0, 3));
-        expect(body).toContain('%D0%BE%D1%82%D1%87%D1%91%D1%82');
-        expect(body).toContain(`attachment=${encodeURIComponent('doc5_10')}`);
+        const body = new URLSearchParams(String(messagesCall[1].body));
+        // Пробел кодируется как '+', URLSearchParams декодирует обратно.
+        expect(body.get('message')).toBe('ваш отчёт');
+        expect(body.get('attachment')).toBe('doc5_10');
     });
 });
 
@@ -582,6 +586,46 @@ describe('Контракты загрузки: VK photo-поле, MAX dialogId �
         );
     });
 
+    it('VK sendPhoto поддерживает v2/bulk_upload и сохраняет фото из files.file1', async () => {
+        const context = createContext();
+        context.appConfig.tokens[T_VK] = { token: 'vk-token', v: '5.199' };
+        const controller = new TestController(context);
+        controller.appType = 'vk';
+        controller.userId = 42;
+        (global.fetch as jest.Mock)
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({
+                    response: {
+                        upload_url: 'https://pu.vk.com/gu/photo/v2/bulk_upload?token=x',
+                    },
+                }),
+            })
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({
+                    files: { file1: { sha: '7e3f', secret: '-179' } },
+                    hash: 'bd59',
+                    server: 999,
+                }),
+            })
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({ response: [{ id: 7, owner_id: 3 }] }),
+            })
+            .mockResolvedValueOnce({ ok: true, json: async () => ({ response: 1 }) });
+        const api = makePlatformApi(controller) as IControllerApi;
+        await api.sendPhoto(__filename);
+        const calls = (global.fetch as jest.Mock).mock.calls;
+        const uploadBody = calls[1]?.[1]?.body as FormData;
+        expect(uploadBody.has('file1')).toBe(true);
+        expect(uploadBody.has('photo')).toBe(false);
+        const saveBody = new URLSearchParams(String(calls[2]?.[1]?.body));
+        expect(saveBody.get('photo')).toBe('7e3f_-179');
+        expect(saveBody.get('server')).toBe('999');
+        expect(saveBody.get('hash')).toBe('bd59');
+    });
+
     it('MAX answerCallback в личке использует userId как ключ диалога', async () => {
         const context = createContext();
         context.appConfig.tokens[T_MAX_APP] = { token: 'max-token' };
@@ -605,5 +649,158 @@ describe('Контракты загрузки: VK photo-поле, MAX dialogId �
         await api.answerCallback('ок');
         expect(spy).toHaveBeenCalledWith('cb-dm', 'ок', null, 100);
         spy.mockRestore();
+    });
+});
+
+describe('API-фасад: URL в sendPhoto и sendDocument', () => {
+    beforeEach(() => {
+        (global.fetch as jest.Mock).mockReset();
+    });
+
+    it('VK sendPhoto скачивает URL и загружает фото в multipart-поле photo', async () => {
+        const context = createContext();
+        context.appConfig.tokens[T_VK] = { token: 'vk-token', v: '5.199' };
+        const download = jest
+            .fn()
+            .mockResolvedValue(new Response(new Uint8Array([1, 2, 3]), { status: 200 }));
+        context.attachmentHttpClient = download;
+        const controller = new TestController(context);
+        controller.appType = 'vk';
+        controller.userId = 42;
+        (global.fetch as jest.Mock)
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({ response: { upload_url: 'http://localhost/u' } }),
+            })
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({ server: 1, photo: '[{"photo":"x"}]', hash: 'h' }),
+            })
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({ response: [{ id: 7, owner_id: 3 }] }),
+            })
+            .mockResolvedValueOnce({ ok: true, json: async () => ({ response: 1 }) });
+
+        const api = makePlatformApi(controller) as IControllerApi;
+        const result = await api.sendPhoto('https://cdn.example/photo.jpg', { caption: 'фото' });
+
+        expect(result).not.toBeNull();
+        expect(download).toHaveBeenCalledWith('https://cdn.example/photo.jpg', expect.anything());
+        const calls = (global.fetch as jest.Mock).mock.calls;
+        expect(calls).toHaveLength(4);
+        const uploadBody = calls[1]?.[1]?.body as FormData;
+        const uploaded = uploadBody.get('photo');
+        expect(uploaded).toBeInstanceOf(File);
+        expect((uploaded as File).name).toBe('photo.jpg');
+        expect(String(calls[3]?.[1]?.body)).toContain(
+            `attachment=${encodeURIComponent('photo3_7')}`,
+        );
+    });
+
+    it('VK sendDocument скачивает URL и загружает документ', async () => {
+        const context = createContext();
+        context.appConfig.tokens[T_VK] = { token: 'vk-token', v: '5.199' };
+        const download = jest
+            .fn()
+            .mockResolvedValue(new Response(new Uint8Array([1, 2, 3]), { status: 200 }));
+        context.attachmentHttpClient = download;
+        const controller = new TestController(context);
+        controller.appType = 'vk';
+        controller.userId = 42;
+        (global.fetch as jest.Mock)
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({ response: { upload_url: 'http://localhost/u' } }),
+            })
+            .mockResolvedValueOnce({ ok: true, json: async () => ({ file: 'file-key' }) })
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({ response: { type: 'doc', doc: { id: 10, owner_id: 5 } } }),
+            })
+            .mockResolvedValueOnce({ ok: true, json: async () => ({ response: 123 }) });
+
+        const api = makePlatformApi(controller) as IControllerApi;
+        const result = await api.sendDocument('https://cdn.example/report.pdf', {
+            caption: 'отчёт',
+        });
+
+        expect(result).not.toBeNull();
+        expect(download).toHaveBeenCalledTimes(1);
+        const calls = (global.fetch as jest.Mock).mock.calls;
+        expect(calls).toHaveLength(4);
+        const uploadBody = calls[1]?.[1]?.body as FormData;
+        const uploaded = uploadBody.get('file');
+        expect(uploaded).toBeInstanceOf(File);
+        expect((uploaded as File).name).toBe('report.pdf');
+        expect(String(calls[3]?.[1]?.body)).toContain(
+            `attachment=${encodeURIComponent('doc5_10')}`,
+        );
+    });
+
+    it('MAX sendPhoto отправляет URL изображения вложением без загрузки', async () => {
+        const context = createContext();
+        context.appConfig.tokens[T_MAX_APP] = { token: 'max-token' };
+        const controller = new TestController(context);
+        controller.appType = 'max_app';
+        controller.userId = 100;
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({ message: { body: { mid: 'm1' } } }),
+        });
+
+        const api = makePlatformApi(controller) as IControllerApi;
+        const result = await api.sendPhoto('https://cdn.example/cat.png', { caption: 'кот' });
+
+        expect(result).not.toBeNull();
+        const calls = (global.fetch as jest.Mock).mock.calls;
+        expect(calls).toHaveLength(1);
+        const [url, init] = calls[0] as [string, RequestInit];
+        expect(String(url)).toContain('/messages');
+        const body = JSON.parse(String(init.body)) as {
+            text?: string;
+            attachments?: { type: string; payload: { url?: string } }[];
+        };
+        expect(body.text).toBe('кот');
+        expect(body.attachments).toEqual([
+            { type: 'image', payload: { url: 'https://cdn.example/cat.png' } },
+        ]);
+    });
+
+    it('MAX sendDocument скачивает URL и загружает файл через /uploads', async () => {
+        const context = createContext();
+        context.appConfig.tokens[T_MAX_APP] = { token: 'max-token' };
+        const download = jest
+            .fn()
+            .mockResolvedValue(new Response(new Uint8Array([1, 2, 3]), { status: 200 }));
+        context.attachmentHttpClient = download;
+        const controller = new TestController(context);
+        controller.appType = 'max_app';
+        controller.userId = 100;
+        (global.fetch as jest.Mock)
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({ url: 'http://localhost/upload', token: 'tok-doc' }),
+            })
+            .mockResolvedValueOnce({ ok: true, text: async () => '{}' })
+            .mockResolvedValueOnce({ ok: true, json: async () => ({ message: { body: {} } }) });
+
+        const api = makePlatformApi(controller) as IControllerApi;
+        const result = await api.sendDocument('https://cdn.example/doc.pdf', { caption: 'док' });
+
+        expect(result).not.toBeNull();
+        expect(download).toHaveBeenCalledTimes(1);
+        const calls = (global.fetch as jest.Mock).mock.calls;
+        expect(calls).toHaveLength(3);
+        const uploadBody = calls[1]?.[1]?.body as FormData;
+        const uploaded = uploadBody.get('data');
+        expect(uploaded).toBeInstanceOf(File);
+        expect((uploaded as File).name).toBe('doc.pdf');
+        const messageBody = JSON.parse(String(calls[2]?.[1]?.body)) as {
+            text?: string;
+            attachments?: { type: string; payload: { token?: string } }[];
+        };
+        expect(messageBody.text).toBe('док');
+        expect(messageBody.attachments).toEqual([{ type: 'file', payload: { token: 'tok-doc' } }]);
     });
 });

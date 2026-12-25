@@ -3,6 +3,10 @@ apply: always
 mode: all
 ---
 
+> **Scope.** This file is for developing the umbot framework itself (`src/`, `cli/`, `tests/`).
+> If you are building a bot ON umbot in your own project, these rules do not apply — use the public API and see
+> [README](README.md), [src/docs/GUIDE.md](src/docs/GUIDE.md) and [examples/umbot-demo/AGENTS.md](examples/umbot-demo/AGENTS.md).
+
 You are an AI agent working with the umbot framework codebase. Your task is to modify the code, strictly adhering to architectural invariants, build order, and quality standards. Any deviation from these rules is considered an error.
 
 1. Project Structure and Responsibilities
@@ -22,6 +26,8 @@ You are an AI agent working with the umbot framework codebase. Your task is to m
    │ ├── utils/UserQueues.ts # INTERNAL. Per-user sequential execution of requests.
    │ ├── utils/PollingRunner.ts # INTERNAL. Long-polling loops for Telegram/VK/MAX.
    │ ├── utils/WebhookServer.ts # INTERNAL. Built-in HTTP webhook server (Bot.start/close).
+   │ ├── utils/WebhookDelivery.ts # INTERNAL. HTTP and serverless delivery, acknowledgements and deduplication.
+   │ ├── utils/PendingOperations.ts # INTERNAL. Shared drain of accepted deliveries and turns before shutdown.
    │ ├── utils/FormWizard.ts # INTERNAL. Multi-step forms engine (addForm/startForm).
    │ ├── utils/menu.ts # INTERNAL. Menu-from-screens factory (defineMenu).
    │ ├── utils/actions.ts # INTERNAL. Button-action factory (defineAction).
@@ -75,11 +81,11 @@ You are an AI agent working with the umbot framework codebase. Your task is to m
 2. Architectural Invariants (Strict Rules)
    Dependency Direction: Modules from src/plugins/ MAY import from src/core/, src/components/, and src/utils/. Modules from src/core/ or src/components/ MUST NOT import anything from src/plugins/.
    Public API Stability: Changing method signatures, class names, or removing exports from any public entry point is prohibited. Doing so will break code for library users. Any extension must be backwards compatible.
-   The public entry points are exactly the keys of "exports" in package.json (verify there, do not trust this list if it drifts): src/index.ts (umbot), src/build.ts (umbot/build), src/plugins.ts (umbot/plugins), src/middleware.ts (umbot/middleware), src/utils/index.ts (umbot/utils), src/test.ts (umbot/test), src/Preload.ts (umbot/preload). Adding a new entry point means adding an "exports" key — that is a public API change and needs a CHANGELOG entry plus documentation.
+   The public entry points are exactly the keys of "exports" in package.json (verify there, do not trust this list if it drifts): src/index.ts (umbot), src/build.ts (umbot/build), src/plugins.ts (umbot/plugins), src/extPlugins.ts (umbot/extPlugins), src/middleware.ts (umbot/middleware), src/utils/index.ts (umbot/utils), src/validate.ts (umbot/validate), src/test.ts (umbot/test), src/Preload.ts (umbot/preload). Adding a new entry point means adding an "exports" key — that is a public API change and needs a CHANGELOG entry plus documentation.
    Export decision: every new helper, type or constant needs a conscious answer to "does anyone outside the framework need this?". Users write their own platform adapters, DB adapters and middleware; a missing export forces them to copy our logic, and a needless export must be supported forever. Both are mistakes.
    What to export (and document): what an extension author needs to do the same job as a built-in adapter/middleware: helpers the built-in adapters share (`pUtils` in `umbot/plugins`), types of a contract (`IButtonRowItem`, `IDbTableSchema`), values users pass or compare against. Test: "if a user writes their own Telegram-like adapter, would they have to re-implement this?" — if yes, export it.
    Keep module-private: implementation details that may change (internal markers like the `buttons.row()` group prefix, caches, retry delays, private state), and anything that only makes sense inside one class.
-   Export chain: public entry points and the barrels leading to them (src/index.ts, src/plugins.ts, src/utils/index.ts, src/core/index.ts, src/components/_, src/models/_, etc.) list exports EXPLICITLY — no `export *`: any symbol added deep in the tree does not become public API by accident. The export set of every entry point is pinned by the snapshot test tests/PublicApi/publicApi.test.ts (compares dist/*.d.ts against the committed snapshot) — adding or removing a public symbol fails CI and must show up in review. A new public symbol gets JSDoc with `@example`, a mention in the relevant doc (for adapter helpers — `src/docs/adapter/platformAdapter.md`) and a CHANGELOG `Добавлено` entry.
+   Export chain: public entry points and the barrels leading to them (src/index.ts, src/plugins.ts, src/utils/index.ts, src/core/index.ts, src/components/_, src/models/_, etc.) list exports EXPLICITLY — no `export *`: any symbol added deep in the tree does not become public API by accident. Adding or removing a public symbol is a deliberate change: it must be visible in the diff review (the change description lists added and removed symbols) and is checked by consumer fixtures (`tests/helpers/typecheck.ts` compiles a consumer project against `dist/*.d.ts`) for the symbols those fixtures use; a symbol outside them is protected only by review. A new public symbol gets JSDoc with `@example`, a mention in the relevant doc (for adapter helpers — `src/docs/adapter/platformAdapter.md`) and a CHANGELOG `Добавлено` entry.
    Encapsulation: Use private fields (#field) for internal class state. The "any" type is prohibited. Use "unknown" with type narrowing or strict interfaces.
    Where a new feature lives (growth rule — default answer is "outside Bot"): ask three questions in order.
     1. Can it be implemented on the public API without quality loss? Yes → outside: middleware (request handling), a component (UX primitive), or a plugin in `umbot/plugins` (a ready-made scenario — e.g. `expressServer(bot)`: `webhookHandle` already works as an express middleware, so web-framework integrations do not belong in the core). "Out of the box" is about the package, not the class: a plugin in `umbot/plugins` is also out of the box.
@@ -96,7 +102,7 @@ You are an AI agent working with the umbot framework codebase. Your task is to m
    When you receive a code modification task, perform the steps strictly in the specified order. Do not proceed to the next step if the previous one is not completed successfully.
    Step 3.1 Analysis: Identify the affected files using the structure map from Section 1. Look for an existing spec or notes for the task BEFORE designing (untracked `*.md` in the root from `git status`, `audit/`): finding a spec after the implementation means redoing it.
    A spec (ТЗ) is input, not truth. For every requirement decide "agree / disagree and why" (does its premise hold in this code? does it contradict its own goal?). A disagreement goes to the user with the reason BEFORE implementing — never follow a wrong requirement silently, never drop one silently.
-   Step 3.2 Plan: Formulate a brief plan of changes (which files, what logic).
+   Step 3.2 Plan: Formulate a brief plan of changes (which files, what logic). If the task allows several reasonable approaches (architecture, algorithm, data structure, placement, API shape), research the variants first — compare correctness, simplicity, hot-path cost, memory, backward compatibility — and record the chosen one and why (`.agents/quality-standards.md`, Section 2). If the right approach is obvious and unique, skip the comparison.
    Step 3.3 Modification: Make the changes to the code.
    Step 3.4 Persistence check: если с репозиторием могут работать параллельно (IDE, другой агент, аудит-скрипт), после правок проверь, что они физически сохранились (grep по ключевым маркерам правок), и коммить/фиксируй промежуточное состояние до того, как другой процесс сделает checkout/stash. Инструмент правок может отчитаться об успехе, а файл — быть откачен параллельным процессом.
    Step 3.5 Documentation: update JSDoc and every affected Markdown document in the SAME change (see Section 6). A feature whose documentation is missing is an unfinished task, not a follow-up item.
@@ -104,13 +110,14 @@ You are an AI agent working with the umbot framework codebase. Your task is to m
    Step 3.6.1: npm run build — Compile TypeScript. Tests cannot be run if the build fails. Fix type errors.
    Step 3.6.2: npm run test — Run Jest. Ensure that all tests pass, including new ones.
    Step 3.6.3: npm run prettier — Format code according to .prettierrc.
-   Step 3.6.4: npm run lint — Check ESLint. If there are errors, you are responsible for fixing them yourself, not just reporting them.
+   Step 3.6.4: npm run lint — Check ESLint. Zero errors AND zero warnings: a warning is an unfixed defect, not noise. If there are any, you are responsible for fixing them yourself, not just reporting them.
    Step 3.6.5: Self-review — run the `umbot-code-review` checklist on your own diff as if someone else wrote it (full functions, skeptical filter, verdict). Green build/tests/lint are the entry ticket, not the verdict. Findings are fixed before the report, not listed as "known limitations". Code whose correctness depends on runtime behaviour (AbortSignal, timers, memory of long-lived objects) is checked on the minimum Node from `engines`, not only on the local one. The report states separately what was NOT verified (live platform APIs, manual scenarios).
    Step 3.7 Commit — only when the user asks for it. Never push unless the user explicitly asks.
    Commit message: the first line is `v-<version> <описание>`, where `<version>` is the CHANGELOG.md section the change belongs to (the topmost not-yet-released section, e.g. `v-3.1.4`), not necessarily the version in package.json. If the change closes an issue, put its URL right after the version: `v-3.1.4 https://github.com/max36895/umbot/issues/NNN <описание>`. The description is in Russian and says what was done — take it from this change's CHANGELOG entries or from the actual diff. For a large change, add a body with a short list of the main items.
    Commit does not mean release: do not change the release date in CHANGELOG.md and do not bump the version in package.json as part of a commit. If the version for the commit is unclear (no suitable CHANGELOG section), ask the user.
    Commit content: stage files explicitly by path, never `git add -A` / `git add .`. Before committing, read `git status`: every new file the change depends on (new `src/` modules, new tests) must be staged, and nothing unrelated may be staged — drafts, notes, local scripts, sandbox/repro files, `.env` and other secrets. If you are not sure whether a file belongs to the commit, ask the user instead of guessing.
 4. Coding Standards
+   Quality bar: every change must satisfy `.agents/quality-standards.md` — readable and simple code, no crutches or "temporary" solutions, no dead code, conscious complexity, bounded memory, measurable performance on the hot path, handled errors, validated external input, no obvious vulnerabilities; the solution is the best among reasonable alternatives (`.agents/quality-standards.md`, Section 2), and the diff passes `umbot-code-review` as if written by someone else. A change that works but violates this bar is not done. If a solution needs a crutch, stop and find the root cause; an exception is agreed with the owner and documented.
    Language: Comments and JSDoc must be in Russian. The wording must be clear and descriptive ("what it does" and "why"), without the formal style.
    Comments describe the code as it is NOW, not its history. No `Fix:` prefixes and no "раньше было X, теперь Y" / "как в прежних версиях" narratives: the history of a change belongs in CHANGELOG.md and the commit message. Write the reason the code must stay this way: "null, а не delete: Алиса очищает поле только значением null".
    Comment size: 1–2 lines. If the reason needs a paragraph, it goes into the JSDoc of the function or into the docs. Do not comment what the code already says, and do not repeat the same explanation in several files — explain once and refer to it. No unverified numbers ("блокирует поток на ~20 с") unless measured in this change. A comment copied from another file must be true in the new place (a `strict_prod` comment next to `setAppMode('dev')` is wrong).
@@ -120,7 +127,7 @@ You are an AI agent working with the umbot framework codebase. Your task is to m
    Performance:
    Avoid creating heavy objects or compiling RegExp inside hot loops. Use caching (see src/utils/standard/Text.ts and RegExp.ts).
    Request path (a request costs ~0.5–1.5 µs, so 0.1 µs is already 10%): no `async`/`.finally` without a real wait — return a value, a promise only when there is I/O; no eviction by iterating a `Map` from the start (V8 walks deleted "holes": O(capacity) per call — use a ring buffer or a linked list); no lookups by freshly concatenated string keys longer than 12 chars (`${platform}:${userId}` — use nested maps); import hot helpers from leaf modules, not barrels. Measure before/after on the same machine (`benchmark/comparison`, `npm run stress`); details — skills `umbot-code-review`, `umbot-code-audit`.
-   Command search: the winner is always the command registered first. Any change to `CommandReg`/`BotController._getCommand` (search plan, literal index, regex prefilter, groups) must keep that and be checked with a differential test against the previous behavior.
+   Command search: exact string-literal match is checked before substring/regex slots; among candidates of the same stage, the winner is always the command registered first. Any change to `CommandReg`/`BotController._getCommand` (search plan, literal index, regex prefilter, groups) must keep that (documented in GUIDE and `addCommand`) and be checked with a differential test against the previous behavior.
    Strictly enforce ReDoS protection. The framework validates RegExp, but you also shouldn't generate vulnerable patterns (e.g., nested quantifiers (a+)+).
    Generated HTTP code and framework HTTP clients must have bounded timeouts. Do not generate or add unbounded fetch/request calls in request handlers.
    Security: Never log tokens or sensitive data in cleartext. Use built-in escaping. Custom loggers must receive masked secrets by default, including nested metadata; an explicit opt-out such as maskSecrets: false may keep raw values only when already supported by the public API.
@@ -171,14 +178,15 @@ You are an AI agent working with the umbot framework codebase. Your task is to m
 7. Forbidden Actions
    Breaking dependency direction (the core does not depend on plugins).
    Breaking backward compatibility of the public API.
-   Leaving code that fails npm run build. npm run test, npm run prettier, or npm run lint.
+   Leaving code that fails npm run build. npm run test, npm run prettier, or npm run lint (errors or warnings).
    Write tests that depend on the order of other tests.
-   Ignore linter errors, assuming "it doesn't matter."
+   Ignore linter errors or warnings, assuming "it doesn't matter."
+   Ship a code change that violates `.agents/quality-standards.md`: crutches, temporary solutions, dead code, unhandled errors, unbounded memory growth, or obvious vulnerabilities.
    Ship a new feature, option, or behavior change without updating the documentation that describes it (Section 6).
    Write a CHANGELOG entry into [Unreleased], or invent a release version/date instead of asking the user (Section 6).
    If the task is ambiguous or requires violating architectural invariants, stop at the "Plan" stage, ask a clarifying question, and wait for a response.
 8. Available Skills (for umbot contributors)
-   The following skills live in `.agents/skills/` — the single source. `npm i` links `.claude/skills` to it (prepare hook, scripts/link-skills.js), so Claude Code can load them; `npm run skills:link` recreates the link. Use a skill when the task matches its scope:
+   The following skills live in `.agents/skills/` — the single source. The shared quality bar for all code changes is `.agents/quality-standards.md`; every code-writing skill references it and treats its violations as defects. `npm i` links `.claude/skills` to it (prepare hook, scripts/link-skills.js), so Claude Code can load them; `npm run skills:link` recreates the link. Use a skill when the task matches its scope:
     - **`umbot-platform-add`** — add a new platform adapter from scratch (skeleton in `src/plugins/platforms/<Name>/`, registration, tests).
     - **`umbot-platform-code-update`** — verify adapters/API-classes against current official platform APIs, plan migration (version bump / new feature / rework).
     - **`umbot-platform-code-audit`** — audit platform adapters for API contract violations (buttons, cards, signatures, limits) with mandatory verification discipline.
@@ -190,18 +198,18 @@ You are an AI agent working with the umbot framework codebase. Your task is to m
     - **`umbot-doc-audit`** — documentation audit and refactoring (Markdown + JSDoc), verified against real code and cross-checked with CHANGELOG.md to find features that shipped without documentation.
     - **`umbot-release-prepare`** — run pre-release checklist: build/test/prettier/lint, version bump, CHANGELOG audit, `npm pack` verification.
     - **`umbot-fix-bug`** — workflow for fixing a bug: reproducer test → root cause → minimal fix → regression test.
-    - **`umbot-write-tests`** — how to write unit tests and integration tests with `BotTest`, how to stub logger, mock fetch, isolate DB.
+    - **`umbot-write-tests`** — how to design useful unit and integration tests: ideal, boundary, negative and worst-case scenarios, mandatory coverage of critical paths, then the mechanics (BotTest, logger stub, fetch mock, DB isolation).
 9. Platform compatibility matrix (reference for contributors)
 
-    | Platform | Text limit   | Buttons/row | Card types                                | Webhook signature                 | Long polling            |
-    | -------- | ------------ | ----------- | ----------------------------------------- | --------------------------------- | ----------------------- |
-    | Alisa    | 1024         | unlimited   | BigImage, ItemsList, ImageGallery (до 10) | (none)                            | -                       |
-    | Marusia  | 1024 (≠ ∅)   | unlimited   | BigImage, ItemsList (image_id: int only)  | (none)                            | -                       |
-    | Telegram | 4096         | 8           | Photo, MediaGroup                         | `x-telegram-bot-api-secret-token` | `getUpdates` (offset)   |
-    | VK       | 4096         | 5           | Carousel                                  | `secret_key` in body              | Bots Long Poll (ts/key) |
-    | Max      | 4000         | 7x30        | Inline keyboard                           | `x-max-bot-api-secret`            | `GET /updates` (marker) |
-    | Viber    | 7000         | 6x7         | RichMedia                                 | `x-viber-content-signature`       | -                       |
-    | SmartApp | 250 (bubble) | -           | ListCard                                  | (none)                            | -                       |
+    | Platform | Text limit   | Buttons (адаптер)                                                                 | Card types                                | Webhook signature                                         | Long polling            |
+    | -------- | ------------ | --------------------------------------------------------------------------------- | ----------------------------------------- | --------------------------------------------------------- | ----------------------- |
+    | Alisa    | 1024         | 10                                                                                | BigImage, ItemsList, ImageGallery (до 10) | (none)                                                    | -                       |
+    | Marusia  | 1024 (≠ ∅)   | 10                                                                                | BigImage, ItemsList (image_id: int only)  | `x-marusia-signature` (opt-in HMAC, ключ `webhookSecret`) | -                       |
+    | Telegram | 4096         | 40 (8 в ряду)                                                                     | Photo, MediaGroup                         | `x-telegram-bot-api-secret-token`                         | `getUpdates` (offset)   |
+    | VK       | 4096         | 10 (5 в ряду)                                                                     | Carousel                                  | `secret_key` in body                                      | Bots Long Poll (ts/key) |
+    | Max      | 4000         | 30 рядов × 7 (3 для link/open_app/geo/contact); без row() — ряд на кнопку (до 30) | Inline keyboard                           | `x-max-bot-api-secret`                                    | `GET /updates` (marker) |
+    | Viber    | 7000         | 6 колонок × 24 ряда; rich_media 6×7                                               | RichMedia                                 | `x-viber-content-signature`                               | -                       |
+    | SmartApp | 250 (bubble) | 8                                                                                 | ListCard                                  | (none)                                                    | -                       |
 
     When changing limits or adding platforms, update this table.
 
@@ -212,7 +220,7 @@ You are an AI agent working with the umbot framework codebase. Your task is to m
 
     Two rules apply to ANY code on the request path (adapters, `Bot.webhookHandle`, middleware):
     - Any update type Telegram/VK/Viber/MAX sends that the adapter cannot answer must still return HTTP 200. On 5xx Telegram replays the update forever, VK Callback API disables the server, and Viber refuses to register the webhook. Unknown events belong in `skipAutoReply`, never in `setQueryData() === false`.
-    - Alisa, Marusia and SmartApp provide NO webhook signature. Everything in the payload — including `user_id` — is attacker-controlled. Never interpolate it into a URL or a query without escaping, never treat it as an authenticated identity, and never let a stream of new ids make per-request work grow (unbounded maps, O(n) eviction).
+    - Alisa and SmartApp provide NO webhook signature; Marusia's `x-marusia-signature` is verified only when opted in (`marusia_verify_signature` + `tokens.marusia.webhookSecret`). Everything in the payload — including `user_id` — is attacker-controlled. Never interpolate it into a URL or a query without escaping, never treat it as an authenticated identity, and never let a stream of new ids make per-request work grow (unbounded maps, O(n) eviction).
 
 10. Anti-patterns — what NOT to do
     1. ❌ Do not reassign `ctx.userData = {...}` — merge keys instead (`Object.assign(ctx.userData, ...)` or direct assignments).

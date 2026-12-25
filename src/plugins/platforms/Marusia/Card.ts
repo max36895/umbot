@@ -3,10 +3,12 @@
  * и ItemsList (набор изображений). Элементы карточек Маруси содержат только
  * `image_id` (integer) — заголовков, описаний и кнопок в карточках нет.
  */
-import { ICardInfo, BotController } from '../../../index';
+import { BotController } from '../../../controller/BotController';
+import { ICardInfo } from '../../../core/interfaces/IBot';
 
 import { MarusiaRequest } from '../API';
 import { getImageToken, cacheMediaToken } from '../Base/utils';
+import { resolveUploadFile } from '../Base/uploadFile';
 import { IMarusiaBigImage, IMarusiaItemsList } from './interfaces/IMarusiaPlatform';
 import {
     T_MARUSIA,
@@ -35,7 +37,13 @@ export async function getImageInDB(
 
         // Картинки Маруси загружаются на ту же инфраструктуру, что и фото VK
         // (ответ {server, photo, hash}) — файл принимается только в поле `photo`.
-        const upload = await mImage.upload(uploadLink.picture_upload_link, path, 'photo');
+        const uploadFile = await resolveUploadFile(controller, path, {
+            fallbackName: 'image.jpg',
+        });
+        if (!uploadFile) {
+            return null;
+        }
+        const upload = await mImage.upload(uploadLink.picture_upload_link, uploadFile, 'photo');
         if (!upload?.photo || !upload.server || !upload.hash) {
             return null;
         }
@@ -121,6 +129,9 @@ export async function cardProcessing(
         return imageId === undefined ? null : { type: MARUSIA_CARD_BIG_IMAGE, image_id: imageId };
     }
     const limit = cardInfo.usedGallery ? MARUSIA_MAX_GALLERY_IMAGES : MARUSIA_MAX_IMAGES;
+    if (cardInfo.images.length > limit) {
+        controller.appContext.logWarn(`Маруся: показаны первые ${limit} изображений карточки.`);
+    }
     const ids = await getImageIds(cardInfo, controller, limit);
     if (!ids.length) {
         return null;

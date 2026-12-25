@@ -22,10 +22,6 @@ describe('YandexRequest', () => {
         appContext.close();
     });
 
-    it('should set OAuth header correctly', () => {
-        expect(yandex.oauth).toBe('test-yandex-token');
-    });
-
     it('не отправляет Authorization со значением OAuth null', async () => {
         yandex.setOAuth(null);
         (global.fetch as jest.Mock).mockResolvedValueOnce({
@@ -39,7 +35,7 @@ describe('YandexRequest', () => {
         expect(new Headers(options.headers).has('Authorization')).toBe(false);
     });
 
-    it('should call API with OAuth header', async () => {
+    it('передаёт OAuth-токен в заголовке Authorization', async () => {
         (global.fetch as jest.Mock).mockResolvedValueOnce({
             ok: true,
             json: async () => ({ result: 'ok' }),
@@ -48,13 +44,11 @@ describe('YandexRequest', () => {
         const result = await yandex.call('https://api.yandex.ru/test');
 
         expect(result).toEqual({ result: 'ok' });
-        expect(global.fetch).toHaveBeenCalledWith(
-            'https://api.yandex.ru/test',
-            expect.objectContaining({}),
-        );
+        const options = (global.fetch as jest.Mock).mock.calls[0][1] as RequestInit;
+        expect(new Headers(options.headers).get('Authorization')).toBe('OAuth test-yandex-token');
     });
 
-    it('should return null on API error', async () => {
+    it('возвращает тело ошибки API как есть', async () => {
         (global.fetch as jest.Mock).mockResolvedValueOnce({
             ok: true,
             json: async () => ({ error: 'Invalid token' }),

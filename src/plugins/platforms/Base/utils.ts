@@ -1,10 +1,23 @@
+import { getCrypto } from '../../../utils/lazyModule';
 import { ImageTokens, SoundTokens } from '../../../models';
 import { BotController } from '../../../controller';
 import { ISoundInfo } from '../../../core';
 import type { TEventType } from '../../../core/events';
 import { isFile, stripTags, Text } from '../../../utils';
 import { IButtonType, IEffect, ISound } from '../../../components';
+import * as SoundConstants from '../../../components/sound/constants';
 import { IAlisaRequest } from '../Alisa/interfaces/IAlisaPlatform';
+import { FileAdapter } from '../../db/File/Adapter';
+import { ownedDbQueries } from '../../../models/db/QueryData';
+import { MAX_USER_COMMAND_LENGTH } from '../../../core/Bot';
+
+export { encodePathSegment } from './path';
+export { resolveUploadFile } from './uploadFile';
+
+/** Разметка голосовых звуков: теги speaker, паузы sil и #pause_<[N]>#. */
+const SOUND_MARKUP_REGEXP = /<speaker[^>]*>|sil\s*<\[\d+]>|#pause_<\[\d+]>#/gi;
+/** Горизонтальные пробелы, остающиеся после удаления маркеров звука. */
+const HORIZONTAL_SPACES_REGEXP = /[ \t]+/g;
 
 /**
  * Кэширует токен загруженного медиафайла в БД (ImageTokens/SoundTokens).
@@ -28,8 +41,13 @@ export async function cacheMediaToken(
     controller: BotController,
 ): Promise<void> {
     // Без DB-адаптера кэшировать некуда — это штатный режим, не ошибка.
-    if (!controller.appContext.database.adapter) {
+    const adapter = controller.appContext.database.adapter;
+    if (!adapter) {
         return;
+    }
+    const query = model.queryData;
+    if (adapter.constructor === FileAdapter) {
+        ownedDbQueries.add(query);
     }
     try {
         if (!(await model.save(true))) {
@@ -43,7 +61,21 @@ export async function cacheMediaToken(
             'Не удалось сохранить токен медиафайла в БД — при следующем ответе файл будет загружен повторно.',
             { platform: model.platform, path: model.path, error },
         );
+    } finally {
+        ownedDbQueries.delete(query);
     }
+}
+
+/** Встроенный поиск копирует поля модели и не передаёт строку БД приложению. */
+function findMediaToken(
+    model: ImageTokens | SoundTokens,
+    controller: BotController,
+): Promise<boolean> {
+    const where = { platform: model.platform, path: model.path };
+    if (controller.appContext.database.adapter?.constructor === FileAdapter) {
+        ownedDbQueries.add(where);
+    }
+    return model.whereOne(where);
 }
 
 /**
@@ -88,10 +120,7 @@ export async function getImageToken(
         const model = new ImageTokens(controller.appContext);
         model.platform = platform;
         model.path = path;
-        const query = await model.whereOne({
-            platform,
-            path,
-        });
+        const query = await findMediaToken(model, controller);
         if (query && model.imageToken) {
             return model.imageToken;
         }
@@ -142,10 +171,7 @@ export async function getSoundToken(
         const model = new SoundTokens(controller.appContext);
         model.platform = platform;
         model.path = path;
-        const query = await model.whereOne({
-            platform,
-            path,
-        });
+        const query = await findMediaToken(model, controller);
         if (query && model.soundToken) {
             return model.soundToken;
         }
@@ -260,11 +286,12 @@ export function removeSound(text: string): string {
  *
  * Ядро копирует `text` в `tts` только для голосовых платформ. Чтобы бизнес-логика,
  * заполнившая только `ctx.tts`, не молчала на Telegram, VK, Viber и MAX, при пустом
- * `text` берём `tts`, предварительно убрав из него звуковую SSML-разметку, которая
- * в чате бессмысленна.
+ * `text` берём `tts`, предварительно убрав из него звуковую SSML-разметку и
+ * звуковые ключи, которые в чате бессмысленны.
  *
  * @param text Текст ответа (`controller.text`)
  * @param tts Озвучиваемый текст (`controller.tts`)
+ * @param controller Контроллер запроса: из него берутся ключи пользовательских звуков
  * @returns Текст для отправки в чат
  *
  * @example
@@ -273,17 +300,141 @@ export function removeSound(text: string): string {
  * getChatText('Привет', 'что угодно'); // -> 'Привет'
  * ```
  */
-export function getChatText(text: string, tts: string | null): string {
+export function getChatText(text: string, tts: string | null, controller?: BotController): string {
     if (text) {
         return text;
     }
     if (!tts) {
         return '';
     }
-    // Убираем только то, что заведомо является разметкой: теги <speaker>, паузы sil
-    // и директиву #pause_<[мс]>#. Произвольные пользовательские ключи звуков вида
-    // #my_sound# здесь не известны, поэтому их не трогаем.
-    return removeSound(tts.replace(PAUSE_REG, '')).trim();
+    const soundKeys =
+        controller?.isSoundInit() === true
+            ? controller.sound.sounds.map((sound) => sound.key)
+            : undefined;
+    return stripSoundMarkup(tts, soundKeys);
+}
+
+/**
+ * Стандартные звуковые и эффектные ключи голосовых платформ. Собираются один
+ * раз из констант, чтобы очистка чат-текста не зависела от ручного списка.
+ */
+const STANDARD_SOUND_KEYS = Object.values(SoundConstants).reduce<string[]>((keys, value) => {
+    if (typeof value === 'string' && value.startsWith('#')) {
+        keys.push(value);
+    }
+    return keys;
+}, []);
+const STANDARD_SOUND_KEYS_RE =
+    STANDARD_SOUND_KEYS.length > 0
+        ? new RegExp(
+              STANDARD_SOUND_KEYS.map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join(
+                  '|',
+              ),
+              'g',
+          )
+        : null;
+
+/**
+ * Удаляет из текста разметку голосовых звуков: теги `<speaker>`, паузы `sil` и
+ * `#pause_<[...]>#`, стандартные ключи звуков/эффектов и ключи пользовательских
+ * звуков из `extraKeys`. Произвольные `#хэштеги#` не трогаются. Маркеры
+ * заменяются пробелом, чтобы соседние слова не склеивались.
+ * @param text Исходный текст
+ * @param extraKeys Ключи пользовательских звуков (например, `#bell#`)
+ * @returns Текст без звуковой разметки
+ * @example
+ * ```ts
+ * stripSoundMarkup('Привет #game_win# мир'); // -> 'Привет мир'
+ * ```
+ */
+export function stripSoundMarkup(text: string, extraKeys?: readonly string[]): string {
+    if (!text) {
+        return '';
+    }
+    let result = text.replace(SOUND_MARKUP_REGEXP, ' ');
+    if (STANDARD_SOUND_KEYS_RE && result.includes('#')) {
+        result = result.replace(STANDARD_SOUND_KEYS_RE, ' ');
+    }
+    if (extraKeys) {
+        for (const key of extraKeys) {
+            if (key) {
+                result = result.split(key).join(' ');
+            }
+        }
+    }
+    return result.replace(HORIZONTAL_SPACES_REGEXP, ' ').trim();
+}
+
+/**
+ * Резолвит пользовательские звуки голосовой платформы: пути и URL загружаются
+ * через `getSoundInDB` (кэш `SoundTokens` + upload), готовые SSML-теги и ссылки
+ * на стандартные ключи сохраняются как есть. Если файл не получен, ключ
+ * удаляется из текста, чтобы путь не попал в озвучку.
+ * @param soundInfo Исходные данные звуков
+ * @param controller Контроллер запроса
+ * @param getSoundInDB Загрузчик токена звука платформы
+ * @returns Новые данные для `defaultSoundProcessing`
+ * @example
+ * ```ts
+ * const prepared = await prepareVoiceSoundInfo(soundInfo, controller, getSoundInDB);
+ * // звуки с путями заменены на <speaker audio="…">, недоступные ключи убраны из текста
+ * ```
+ */
+export async function prepareVoiceSoundInfo(
+    soundInfo: ISoundInfo,
+    controller: BotController,
+    getSoundInDB: (controller: BotController, path: string) => Promise<string | null>,
+): Promise<ISoundInfo> {
+    const resolvedSounds: ISound[] = [];
+    let text = soundInfo.text;
+    for (const sound of soundInfo.sounds) {
+        if (!sound?.key) {
+            continue;
+        }
+        const resolved: string[] = [];
+        let hasFailed = false;
+        for (const raw of sound.sounds ?? []) {
+            const value = typeof raw === 'string' ? raw.trim() : '';
+            if (!value) {
+                continue;
+            }
+            if (value.startsWith('<') || value.startsWith('#')) {
+                resolved.push(value);
+                continue;
+            }
+            let token: string | null;
+            try {
+                token = await getSoundInDB(controller, value);
+            } catch {
+                // Ошибка загрузчика/БД не должна ронять весь ответ: звук
+                // пропускается, а ключ при полном отказе убирается из текста.
+                token = null;
+            }
+            if (token) {
+                resolved.push(`<speaker audio="${token}">`);
+            } else {
+                hasFailed = true;
+            }
+        }
+        if (resolved.length > 0) {
+            resolvedSounds.push({ key: sound.key, sounds: resolved });
+            if (hasFailed) {
+                controller.appContext.logWarn(
+                    `[Голос] Не удалось загрузить часть звуков для ключа "${sound.key}" — недоступные звуки пропущены.`,
+                );
+            }
+        } else if (hasFailed) {
+            controller.appContext.logWarn(
+                `[Голос] Не удалось загрузить собственный звук для ключа "${sound.key}" — ключ удалён из озвучки.`,
+            );
+            text = text.split(sound.key).join(' ').replace(HORIZONTAL_SPACES_REGEXP, ' ').trim();
+        }
+    }
+    return {
+        ...soundInfo,
+        text,
+        sounds: resolvedSounds,
+    };
 }
 
 /**
@@ -330,7 +481,17 @@ export function defaultSoundProcessing(
                 sound.key !== undefined
             ) {
                 const sText: string = Text.getText(sound.sounds);
-                if (sText) {
+                if (
+                    sText &&
+                    !sText.startsWith('<') &&
+                    (looksLikeSoundFilePath(sText) || Text.isUrl(sText))
+                ) {
+                    res = res
+                        .split(sound.key)
+                        .join(' ')
+                        .replace(HORIZONTAL_SPACES_REGEXP, ' ')
+                        .trim();
+                } else if (sText) {
                     res = replaceSound(sound.key, sText, res);
                 }
             }
@@ -375,6 +536,7 @@ const SOUND_MARKER_REGEXP = /#[\w-]+#/g;
  * которую иначе SpeechKit зачитал бы вслух.
  *
  * @param text Текст TTS из контроллера
+ * @param extraKeys Ключи пользовательских звуков (в т.ч. без `#`)
  * @returns Чистый текст для синтеза (пустая строка, если озвучивать нечего)
  *
  * @example
@@ -382,11 +544,14 @@ const SOUND_MARKER_REGEXP = /#[\w-]+#/g;
  * getSpeechText('Победа! #game_win#'); // 'Победа!'
  * ```
  */
-export function getSpeechText(text: string | null | undefined): string {
+export function getSpeechText(
+    text: string | null | undefined,
+    extraKeys?: readonly string[],
+): string {
     if (!text) {
         return '';
     }
-    let result = text;
+    let result = stripSoundMarkup(text, extraKeys);
     for (const reg of PAUSE_MARKUP_REGEXPS) {
         result = result.replace(reg, ' ');
     }
@@ -394,6 +559,22 @@ export function getSpeechText(text: string | null | undefined): string {
     // на тексте вида «<<<<…» без закрывающей «>».
     result = stripTags(result, ' ').replace(SOUND_MARKER_REGEXP, ' ');
     return result.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Похоже ли значение на путь к локальному аудиофайлу (а не на готовый токен).
+ * Нужна, чтобы несуществующий путь не ушёл платформе как токен вложения.
+ * @param value Значение из `sound.sounds`
+ * @returns true для относительного/абсолютного пути, `file://` или имени с аудио-расширением
+ */
+export function looksLikeSoundFilePath(value: string): boolean {
+    if (!value) {
+        return false;
+    }
+    if (/^(?:file:\/\/|[./\\]|[A-Za-z]:[\\/])/.test(value)) {
+        return true;
+    }
+    return /\.(?:mp3|ogg|opus|wav|m4a|aac|flac|weba|webm|amr)$/i.test(value);
 }
 
 /**
@@ -419,6 +600,13 @@ export async function getBaseDataSoundProcessing(
                 let sText: string | null = Text.getText(sound.sounds);
                 if (Text.isUrl(sText) || (await isFile(sText))) {
                     sText = await getSoundInDB(controller, sText);
+                } else if (looksLikeSoundFilePath(sText)) {
+                    // Несуществующий локальный файл нельзя отправлять как токен:
+                    // платформа отклонит всё сообщение без понятной причины.
+                    controller.appContext.logWarn(
+                        `getBaseDataSoundProcessing(): файл звука "${sText}" не найден — звук пропущен.`,
+                    );
+                    continue;
                 }
 
                 if (sText) {
@@ -431,21 +619,47 @@ export async function getBaseDataSoundProcessing(
 }
 
 /**
+ * Проверяет, что значение — объект состояния с хотя бы одним полем.
+ * Пустой `{}` в payload Алисы/Маруси означает отсутствие данных и не должен
+ * перекрывать непустой state из другого хранилища (session/application).
+ * @param value Значение из state
+ * @returns true для непустого объекта
+ */
+export function isNonEmptyStateObject(value: unknown): value is Record<string, unknown> {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+        return false;
+    }
+    for (const key in value) {
+        if (Object.hasOwn(value, key)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
  * Базовая функция, которая инициализирует команду пользователя.
  * Обрабатывает различные типы запросов и сохраняет команду в контроллере
  * @param request Объект запроса от пользователя
  * @param controller Контроллер приложения
  */
 export function initUserCommand(request: IAlisaRequest, controller: BotController): void {
+    // Поля request приходят от отправителя без подписи (Алиса, Маруся, SmartApp):
+    // нестроковое значение не повод падать с TypeError на пути запроса.
+    const command = typeof request.command === 'string' ? request.command.toLowerCase().trim() : '';
+    const originalUtterance =
+        typeof request.original_utterance === 'string' ? request.original_utterance : '';
     if (request.type === 'SimpleUtterance') {
-        controller.userCommand = request.command?.trim() || '';
-        // original_utterance может отсутствовать в malformed-запросе — `?.` обязателен.
-        controller.originalUserCommand = request.original_utterance?.trim() || '';
+        controller.userCommand = command;
+        controller.originalUserCommand = originalUtterance;
     } else {
         // ButtonPressed по протоколу НЕ содержит command/original_utterance —
         // только payload и nlu.tokens (слова надписи кнопки).
-        const buttonText = (request.nlu?.tokens ?? []).join(' ');
-        const utterance = request.original_utterance?.trim() || buttonText;
+        const tokens = Array.isArray(request.nlu?.tokens)
+            ? request.nlu.tokens.filter((token) => typeof token === 'string')
+            : [];
+        const buttonText = tokens.join(' ');
+        const utterance = originalUtterance || buttonText;
         // Как у Telegram/VK/MAX: payload 'buy' или {command|action: 'buy'} → 'buy',
         // чтобы срабатывали addAction/addCommand.
         const hasActionName =
@@ -455,13 +669,20 @@ export function initUserCommand(request: IAlisaRequest, controller: BotControlle
                 (typeof request.payload.command === 'string' ||
                     typeof request.payload.action === 'string'));
         const fromPayload = hasActionName ? normalizeActionPayload(request.payload) : '';
-        controller.userCommand = fromPayload || request.command?.trim() || buttonText;
+        controller.userCommand = fromPayload || command || buttonText;
         controller.originalUserCommand =
             typeof request.payload === 'string' ? request.payload : utterance;
         controller.payload = request.payload;
     }
     if (!controller.userCommand) {
-        controller.userCommand = controller.originalUserCommand;
+        // Потолок матчинга применяем до trim/toLowerCase: текст длиннее 7000
+        // матчинг всё равно не увидит (truncateUserCommand в Bot.run), а копии
+        // полного текста (trim + lower) платятся на каждый fallback-запрос.
+        const fallbackText = controller.originalUserCommand ?? '';
+        controller.userCommand =
+            fallbackText.length > MAX_USER_COMMAND_LENGTH
+                ? fallbackText.slice(0, MAX_USER_COMMAND_LENGTH).toLowerCase().trim()
+                : fallbackText.toLowerCase().trim();
     }
 }
 
@@ -523,38 +744,49 @@ export function layoutButtonRows<T>(
     appContext?: { logWarn(message: string, meta?: Record<string, unknown>): void },
 ): T[][] {
     const rows: T[][] = [];
-    const rowByGroup = new Map<string, T[]>();
+    let rowByGroup: Map<string, T[]> | null = null;
     for (const { group, item } of items) {
         if (group === undefined || group === null || group === '') {
             rows.push([item]);
             continue;
         }
         const key = String(group);
-        const row = rowByGroup.get(key);
-        if (row) {
-            row.push(item);
+        let row = rowByGroup?.get(key);
+        if (row === undefined) {
+            row = [item];
+            (rowByGroup ??= new Map()).set(key, row);
+            rows.push(row);
         } else {
-            const newRow = [item];
-            rowByGroup.set(key, newRow);
-            rows.push(newRow);
+            row.push(item);
         }
     }
-    const result: T[][] = [];
-    for (const row of rows) {
+    if (rowByGroup === null) {
+        return rows;
+    }
+    let result: T[][] | null = null;
+    for (let i = 0; i < rows.length; i++) {
+        const row = rows[i]!;
+        if (row.length <= 1) {
+            result?.push(row);
+            continue;
+        }
         const limit = Math.max(1, getRowLimit(row));
         if (row.length <= limit) {
-            result.push(row);
+            result?.push(row);
             continue;
+        }
+        if (result === null) {
+            result = rows.slice(0, i);
         }
         appContext?.logWarn(
             `[${platform}] В ряду ${row.length} кнопок, а платформа разрешает не больше ${limit}: ` +
                 'лишние кнопки перенесены на следующую строку.',
         );
-        for (let i = 0; i < row.length; i += limit) {
-            result.push(row.slice(i, i + limit));
+        for (let j = 0; j < row.length; j += limit) {
+            result.push(row.slice(j, j + limit));
         }
     }
-    return result;
+    return result ?? rows;
 }
 
 /**
@@ -712,6 +944,11 @@ export function setThisUserToNlu(
     }
 }
 
+function actionCommand(payload: Record<string, unknown>): string {
+    const command = payload.command ?? payload.action;
+    return typeof command === 'string' ? command.toLowerCase().trim() : '';
+}
+
 /**
  * Нормализует payload callback-кнопки в «имя действия» для матчинга команд.
  *
@@ -720,7 +957,7 @@ export function setThisUserToNlu(
  * с этим payload. Хелпер извлекает имя действия:
  * - `'buy'` → `'buy'`;
  * - `'{"command":"buy"}'` / `{ command: 'buy' }` → `'buy'`;
- * - прочий JSON/текст — возвращается как есть (матчинг по слоту).
+ * - прочий JSON/текст — приводится к нижнему регистру для сопоставления со слотом.
  *
  * Так кнопка с payload вызывает `bot.addAction('buy', ...)` / команду `buy`
  * без ручного разбора — как `bot.action()` в популярных фреймворках.
@@ -741,7 +978,7 @@ export function normalizeActionPayload(payload: unknown): string {
         return '';
     }
     if (typeof payload === 'string') {
-        const trimmed = payload.trim().toLowerCase();
+        const trimmed = payload.toLowerCase().trim();
         if (!trimmed) {
             return '';
         }
@@ -749,10 +986,7 @@ export function normalizeActionPayload(payload: unknown): string {
         if (trimmed[0] === '{' && trimmed[trimmed.length - 1] === '}') {
             try {
                 const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-                const command = parsed.command ?? parsed.action;
-                if (typeof command === 'string' && command.trim()) {
-                    return command.trim().toLowerCase();
-                }
+                return actionCommand(parsed) || trimmed;
             } catch {
                 // Битый JSON — используем строку как есть.
             }
@@ -760,10 +994,9 @@ export function normalizeActionPayload(payload: unknown): string {
         return trimmed;
     }
     if (typeof payload === 'object') {
-        const source = payload as Record<string, unknown>;
-        const command = source.command ?? source.action;
-        if (typeof command === 'string' && command.trim()) {
-            return command.trim().toLowerCase();
+        const command = actionCommand(payload as Record<string, unknown>);
+        if (command) {
+            return command;
         }
         try {
             return JSON.stringify(payload).toLowerCase();
@@ -837,4 +1070,124 @@ export function viberMessageEvent(type: string | undefined): TEventType {
             // 'text', 'rich_media', undefined и будущие типы — обычное сообщение.
             return 'message';
     }
+}
+
+/**
+ * Проверяет HMAC-SHA256 подпись вебхука за постоянное время (timing-safe).
+ * Общий хелпер для адаптеров платформ с подписью в заголовке или теле: длина
+ * подписи различается — кодируйте её в том же виде, в котором передаёте `encoding`.
+ * Подпись считается от ИСХОДНЫХ байтов тела: передавайте `rawBodyBuffer` из
+ * `IIngressRequest`, а не строку, повторно закодированную из разбранного payload.
+ *
+ * Префикс версии, timestamp и проверку его свежести собирайте в адаптере:
+ * формат подписываемого сообщения задаёт протокол платформы.
+ *
+ * @param secret Секрет вебхука платформы
+ * @param body Тело запроса — исходные байты
+ * @param signature Значение заголовка/поля подписи
+ * @param options Кодировка подписи (`hex` — по умолчанию, или `base64`) и её префикс
+ *   (`prefix` — например, `v0=`, отбрасывается перед сравнением)
+ * @returns `true`, если подпись совпадает
+ *
+ * @example
+ * ```ts
+ * // HMAC-SHA256 от исходного тела, подпись в hex-заголовке.
+ * const ok = verifyHmacSha256(token, request.rawBodyBuffer, headerValue);
+ * ```
+ */
+export function verifyHmacSha256(
+    secret: string,
+    body: Buffer | string,
+    signature: unknown,
+    options: { encoding?: 'hex' | 'base64'; prefix?: string } = {},
+): boolean {
+    if (typeof signature !== 'string' || signature === '') {
+        return false;
+    }
+    let received = signature;
+    if (options.prefix) {
+        if (!received.startsWith(options.prefix)) {
+            return false;
+        }
+        received = received.slice(options.prefix.length);
+    }
+    const expected = getCrypto()
+        .createHmac('sha256', secret)
+        .update(body)
+        .digest(options.encoding ?? 'hex');
+    return verifyPlainSecret(expected, received);
+}
+
+/**
+ * Сравнивает два секрета за постоянное время (timing-safe). Общий хелпер
+ * адаптеров, чья платформа передаёт секрет значением, а не HMAC от тела
+ * в HTTP-заголовке или теле запроса.
+ * @param expected Ожидаемый секрет
+ * @param received Секрет из запроса
+ * @returns `true`, если секреты совпадают
+ *
+ * @example
+ * ```ts
+ * return verifyPlainSecret(webhookSecret, headers['x-webhook-secret']);
+ * ```
+ */
+export function verifyPlainSecret(expected: string, received: unknown): boolean {
+    if (typeof received !== 'string') {
+        return false;
+    }
+    const expectedBuffer = Buffer.from(expected);
+    const receivedBuffer = Buffer.from(received);
+    if (expectedBuffer.length !== receivedBuffer.length) {
+        return false;
+    }
+    return getCrypto().timingSafeEqual(expectedBuffer, receivedBuffer);
+}
+
+/**
+ * Разбирает тело `application/x-www-form-urlencoded`.
+ * Ключи с прототипно-опасными именами (`__proto__`, `constructor`, `prototype`)
+ * пропускаются: тело формы приходит от отправителя запроса, а присваивание
+ * по ключу `__proto__` подменяет прототип объекта.
+ *
+ * @param rawBody Тело запроса; percent-encoding и `+` декодируются
+ * @returns Пары ключ-значение формы
+ *
+ * @example
+ * ```ts
+ * const form = parseFormBody(request.rawBody);
+ * const payload = JSON.parse(String(form.payload ?? '{}'));
+ * ```
+ */
+export function parseFormBody(rawBody: string): Record<string, string> {
+    const form: Record<string, string> = {};
+    if (!rawBody) {
+        return form;
+    }
+    for (const pair of rawBody.split('&')) {
+        if (!pair) {
+            continue;
+        }
+        const eq = pair.indexOf('=');
+        const rawKey = eq === -1 ? pair : pair.slice(0, eq);
+        const rawValue = eq === -1 ? '' : pair.slice(eq + 1);
+        let key: string;
+        try {
+            key = decodeURIComponent(rawKey.replace(/\+/g, ' '));
+        } catch {
+            // Некорректная percent-последовательность — ключ пропускаем:
+            // подбирать её значение в объект не нужно.
+            continue;
+        }
+        if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+            continue;
+        }
+        let value: string;
+        try {
+            value = decodeURIComponent(rawValue.replace(/\+/g, ' '));
+        } catch {
+            value = rawValue;
+        }
+        form[key] = value;
+    }
+    return form;
 }

@@ -1,20 +1,12 @@
 /**
  * Контекст приложения: конфигурация, токены, реестры, логгер и метрики.
- * Создаётся фреймворком внутри Bot; напрямую не инстанцируется — доступ
- * через `bot.getAppContext()`.
+ * Обычно создаётся фреймворком внутри Bot; доступ к рабочему экземпляру —
+ * через `bot.getAppContext()`. Публичный конструктор позволяет создать
+ * контекст в тестах и собственных интеграциях без `Bot`.
  *
- * Предоставляет функциональность для:
- * - Управления конфигурацией приложения
- * - Работы с базой данных
- * - Обработки команд и интентов
- * - Логирования и сохранения данных
- *
- * Основные возможности:
- * - Поддержка множества платформ (Алиса, Маруся, SmartApp, Telegram, Viber, VK, MAX)
- * - Гибкая система конфигурации
- * - Управление командами и интентами
- * - Работа с базой данных
- * - Логирование и отладка
+ * Здесь живёт всё, что нужно приложению: настройки самого приложения и платформ,
+ * подключённые плагины, база данных, логгер и метрики. Контекст общий для
+ * всех запросов, поэтому настройки задают до первого запроса, а не во время обработки.
  *
  * @example
  * ```ts
@@ -55,6 +47,7 @@
  * });
  * ```
  */
+import { DatabaseLifecycle } from './utils/DatabaseLifecycle';
 import { IDatabaseAdapter, IDatabaseInfo, IPlatform } from './interfaces/IBot';
 import { ILogger } from './interfaces/ILogger';
 import {
@@ -68,6 +61,9 @@ import {
 } from './interfaces/IAppContext';
 
 import { CommandReg, ICommandParam, IGroupData, IStepParam } from './utils/CommandReg';
+import { DELIVERY_CACHE_SIZE, DELIVERY_RESPONSE_BUDGET_DEFAULT } from './utils/DeliveryDedup';
+import { escapeLogText } from './utils/logText';
+import { DEFAULT_SHUTDOWN_TIMEOUT_MS } from './utils/ShutdownSignals';
 import { IEnvConfig, loadEnvFile } from '../utils/EnvConfig';
 import { saveData, safeStringify } from '../utils';
 import {
@@ -79,6 +75,10 @@ import {
 import * as process from 'node:process';
 import { join } from 'node:path';
 import { rename, stat } from 'node:fs/promises';
+import { Diagnostics } from './utils/diagnostics/Diagnostics';
+import { CommandGuards } from './utils/CommandGuards';
+import type { TBeforeCommandCb } from './interfaces/ICommandGuard';
+import type { BotController } from '../controller/BotController';
 
 /**
  * Тип платформы: Автоопределение
@@ -123,23 +123,34 @@ const regYandexIam = /\bt1\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
  * (`db: {host, user, pass}`) не покрывался.
  */
 const SECRET_KEY_PATTERN =
-    /token|secret|password|passwd|pass\b|api[_-]?key|private[_-]?key|authorization|credential|access[_-]?key|client[_-]?secret/i;
+    /token|secret|password|passwd|pass\b|api[_-]?key|private[_-]?key|authorization|response[_-]?url|credential|access[_-]?key|client[_-]?secret|hash[_-]?salt|(?:^|[_-])salt(?:$|[_-])/i;
+
+// response_url — bearer-секрет; путь не должен попадать в метрики HTTP-клиента.
+const regSlackResponseUrl = /https:\/\/hooks\.slack\.com\/actions\/[^\s"'<>]+/g;
+const regSlackToken = /\bxox[baprs]-[A-Za-z0-9-]+/g;
 
 const PATTERNS = [
-    { regex: regBot, replacement: 'bot***' },
-    { regex: regTelegramBare, replacement: '***' },
-    { regex: regVk, replacement: 'vk1.a.***' },
-    { regex: regJwt, replacement: '***' },
-    { regex: regYandexOAuth, replacement: '***' },
-    { regex: regYandexIam, replacement: 't1.***' },
-    { regex: regUuid, replacement: '***' },
-    { regex: regApiKey, replacement: '***' },
+    {
+        regex: regSlackResponseUrl,
+        minLength: 33,
+        replacement: 'https://hooks.slack.com/actions/***',
+    },
+    { regex: regSlackToken, minLength: 6, replacement: 'xox*-***' },
+    { regex: regBot, minLength: 40, replacement: 'bot***' },
+    { regex: regTelegramBare, minLength: 41, replacement: '***' },
+    { regex: regVk, minLength: 26, replacement: 'vk1.a.***' },
+    { regex: regJwt, minLength: 29, replacement: '***' },
+    { regex: regYandexOAuth, minLength: 23, replacement: '***' },
+    { regex: regYandexIam, minLength: 24, replacement: 't1.***' },
+    { regex: regUuid, minLength: 36, replacement: '***' },
+    { regex: regApiKey, minLength: 32, replacement: '***' },
     {
         regex: regVk2,
+        minLength: 15,
         replacement: '$1:"***"',
     },
-    { regex: regToken, replacement: '"***"' },
-    { regex: regToken2, replacement: '***' },
+    { regex: regToken, minLength: 32, replacement: '"***"' },
+    { regex: regToken2, minLength: 40, replacement: '***' },
 ];
 
 /**
@@ -154,6 +165,21 @@ const LOG_STORAGE_MAX_FAILURES = 3;
  * (read-only ФС в serverless, отсутствие прав) за это время доступнее не станет.
  */
 const LOG_STORAGE_PAUSE_MS = 60_000;
+
+/** Записывает JSON, сериализованный вызывающим кодом. */
+export function saveJsonFile(
+    config: Pick<IAppConfig, 'json'>,
+    fileName: string,
+    json: string,
+    onError: Parameters<typeof saveData>[3],
+): Promise<boolean> {
+    return saveData(
+        { path: config.json || join(__dirname, '..', '..', 'json'), fileName },
+        json,
+        undefined,
+        onError,
+    );
+}
 
 /**
  * Размер файла лога (error.log / warn.log), после которого он переименовывается в `<имя>.1`.
@@ -176,8 +202,9 @@ function getDefaultAppMode(): TAppMode {
 }
 
 /**
- * Внутренний класс для хранения состояния и конфигурации приложения.
- * Используется внутри Bot для хранения состояния и конфигурации
+ * Контекст приложения: конфигурация, реестры, логгер, БД и диагностика.
+ * Создаётся Bot и доступен через `bot.getAppContext()`; отдельный экземпляр
+ * может использоваться в тестах или собственной интеграции без `Bot`.
  *
  * @remarks
  * Разработчикам обычно НЕ нужно создавать экземпляры этого класса напрямую.
@@ -195,23 +222,73 @@ function getDefaultAppMode(): TAppMode {
  *
  * @example
  * ```ts
+ * import { Bot } from 'umbot';
+ *
  * // AppContext создаётся самим Bot:
  * const bot = new Bot();
  * const appContext = bot.getAppContext(); // если нужен прямой доступ
  * ```
+ *
+ * @group Основное
  */
 export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
+    #commandGuards: CommandGuards | null = null;
+    #blockedCommands: WeakSet<BotController> | null = null;
+
+    /** Отмечает отказ, не удерживая завершённый запрос в памяти. @internal */
+    markCommandBlocked(controller: BotController): void {
+        (this.#blockedCommands ??= new WeakSet()).add(controller);
+    }
+
+    /** Итог проверки для хуков turn. @internal */
+    wasCommandBlocked(controller: BotController): boolean {
+        return this.#blockedCommands?.has(controller) ?? false;
+    }
+
+    /** Позволяет повторную проверку того же контроллера. @internal */
+    resetCommandBlocked(controller: BotController): void {
+        this.#blockedCommands?.delete(controller);
+    }
+
+    /** Реестр проверок выбранной команды; без подписчиков отсутствует. @internal */
+    get commandGuards(): CommandGuards | null {
+        return this.#commandGuards;
+    }
+
+    /** Подключает проверку команды и возвращает отписку. @internal */
+    addCommandGuard(handler: TBeforeCommandCb, platform?: string): () => void {
+        const registry = (this.#commandGuards ??= new CommandGuards());
+        const remove = registry.add(handler, platform);
+        return () => {
+            remove();
+            if (registry.size === 0 && this.#commandGuards === registry) {
+                this.#commandGuards = null;
+            }
+        };
+    }
+
+    /** Удаляет проверки вместе с остальными расширениями Bot. @internal */
+    clearCommandGuards(): void {
+        this.#commandGuards = null;
+    }
+
     /**
-     * Список подключенных платформ
+     * Реестр подключённых платформ: ключ — `platformName`, значение — адаптер.
+     * Заполняется `bot.use()` и `init()` адаптера; вручную не редактируется.
      */
     platforms: IPlatform<TQuery> = {};
 
     /**
-     * Список подключенных плагинов
+     * Реестр слотов плагинов (`i18n`, `nlu`, `regExp` и произвольные).
+     * Заполняется плагинами в `init()`; см. {@link TAppPlugin}.
      */
     plugins: TAppPlugin = {};
+    /** @internal Координация подключения и закрытия адаптеров этого контекста. */
+    readonly databaseLifecycle = new DatabaseLifecycle(this);
+
     /**
-     * Информация по подключению к базе данных.
+     * Подключение к БД: активный адаптер, данные подключения и флаг успешного
+     * `connect()`. Пустой объект — база не подключена.
      */
     database: {
         /**
@@ -250,6 +327,32 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      * после серии сбоев. 0 — пауза не активна.
      */
     #logStoragePausedUntil = 0;
+
+    /** @internal Активный сервис; null сохраняет короткий выключенный путь. */
+    public diagnostics: Diagnostics | null = null;
+    #diagnosticsService: Diagnostics | undefined;
+    #diagnosticsSubscribeWarned = false;
+    #diagnosticLoggerWarnAt = Number.NEGATIVE_INFINITY;
+
+    /** @internal Создаёт сервис для подписок, не включая диагностику. */
+    public ensureDiagnostics(): Diagnostics {
+        if (this.appConfig.diagnostics?.enabled !== true && !this.#diagnosticsSubscribeWarned) {
+            this.#diagnosticsSubscribeWarned = true;
+            this.logWarn(
+                'AppContext: подписка на диагностику при выключенном diagnostics.enabled не получает событий; включите diagnostics.enabled: true в конфигурации приложения.',
+            );
+        }
+        return (this.#diagnosticsService ??= new Diagnostics(
+            this,
+            (text) => this.#maskDiagnosticText(text),
+            (name, value, labels) => this.#writeMetric(name, value, labels),
+        ));
+    }
+
+    /** @internal Дожидается хуков, если сервис создавался. */
+    public async ensureDiagnosticsIfCreatedFlush(): Promise<void> {
+        await this.#diagnosticsService?.flush();
+    }
 
     #logErrorBind = this.logError.bind(this);
 
@@ -318,18 +421,44 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
     #usedMetricCache: boolean = false;
 
     /**
-     * Конфигурация приложения
+     * Текущая конфигурация приложения.
+     *
+     * Заполнена значениями по умолчанию (`IAppConfig`); `memorySession`,
+     * `turnConcurrency`, `conversationKey` и `diagnostics` остаются `undefined`,
+     * пока их не задать. Изменяйте через `setAppConfig()`, чтобы обновились
+     * токены, env и диагностика; `tokens` содержит секреты — не сериализуйте
+     * объект целиком.
+     *
+     * Подробнее — `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/configuration`.
      */
-    public appConfig: Required<Omit<IAppConfig, 'memorySession'>> &
-        Pick<IAppConfig, 'memorySession'> = {
-        error_log: join(process.cwd(), 'logs'),
-        json: join(process.cwd(), 'json'),
-        db: { host: '', user: '', pass: '', database: '' },
-        dbTables: [],
-        isLocalStorage: false,
-        tokens: {},
-        env: '',
-    };
+    public appConfig: Required<
+        Omit<IAppConfig, 'memorySession' | 'turnConcurrency' | 'conversationKey' | 'diagnostics'>
+    > &
+        Pick<IAppConfig, 'memorySession' | 'turnConcurrency' | 'conversationKey' | 'diagnostics'> =
+        {
+            // 0 — deadline-подтверждение вебхука отключено
+            webhookAckTimeout: 0,
+            shutdownTimeoutMs: DEFAULT_SHUTDOWN_TIMEOUT_MS,
+            // 10 000 — окно дедупликации не меньше минуты примерно до 165 запросов/с
+            deliveryDedupSize: DELIVERY_CACHE_SIZE,
+            // 16 МиБ — ответы с содержимым для повторов; 0 отключает их сохранение
+            deliveryDedupResponseBytes: DELIVERY_RESPONSE_BUDGET_DEFAULT,
+            // 'text' — человекочитаемый вывод; 'json' — для агрегаторов
+            logFormat: 'text',
+            // Ошибка middleware останавливает обработку и отдаёт 200; 'fail' пробрасывает её наружу
+            middlewareErrorMode: 'skip',
+            // 5000 — асинхронный NLU не должен держать turn дольше; 0 отключает таймаут
+            nluTimeoutMs: 5000,
+            // «Печатает» показывает только разработчик (bot.typing/bot.streaming)
+            autoTyping: false,
+            error_log: join(process.cwd(), 'logs'),
+            json: join(process.cwd(), 'json'),
+            db: { host: '', user: '', pass: '', database: '' },
+            dbTables: [],
+            isLocalStorage: false,
+            tokens: {},
+            env: '',
+        };
 
     /**
      * Параметры приложения
@@ -343,11 +472,11 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
             { name: WELCOME_INTENT_NAME, slots: WELCOME_INTENT_SLOTS },
             { name: HELP_INTENT_NAME, slots: HELP_INTENT_SLOTS },
         ],
-        utm_text: null,
+        utm_text: '',
     };
 
     /**
-     * Кастомный HTTP-клиент для выполнения всех исходящих запросов фреймворка.
+     * Кастомный HTTP-клиент для запросов фреймворка, кроме защищённой загрузки вложений.
      * По умолчанию используется глобальный `fetch`.
      * Вы можете заменить его на любой совместимый клиент (например, axios, undici, got),
      * реализующий интерфейс:
@@ -361,24 +490,35 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      * - использовать альтернативные HTTP-библиотеки.
      * @example
      * ```ts
+     * import { Bot } from 'umbot';
+     *
      * const bot = new Bot();
-     * const ctx = bot.getAppContext();
-     * ctx.httpClient = async (url, options) => {
-     *   // добавляем таймаут 5 сек
-     *   const controller = new AbortController();
-     *   const id = setTimeout(() => controller.abort(), 5000);
-     *   try {
-     *     const res = await fetch(url, { ...options, signal: controller.signal });
-     *     clearTimeout(id);
-     *     return res;
-     *   } catch (e) {
-     *     clearTimeout(id);
-     *     throw e;
-     *   }
+     * const appContext = bot.getAppContext();
+     * appContext.httpClient = async (input, init) => {
+     *   // Свой предел транспорта; входящий signal несёт бюджет Request и отмену.
+     *   const timeout = AbortSignal.timeout(5000);
+     *   const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+     *   return fetch(input, { ...init, signal });
      * };
      * ```
      */
     public httpClient: THttpClient = global.fetch;
+
+    /**
+     * Доверенный транспорт файлов, которые бот скачивает по URL. Без него загрузчик сам проверяет
+     * адрес соединения. Заменяйте только клиентом, который проверяет назначение,
+     * соблюдает `signal` и возвращает редиректы без перехода при `redirect: 'manual'`.
+     *
+     * @example
+     * ```ts
+     * import { Bot, type THttpClient } from 'umbot';
+     *
+     * declare const trustedEgress: THttpClient;
+     * const context = new Bot().getAppContext();
+     * context.attachmentHttpClient = trustedEgress;
+     * ```
+     */
+    public attachmentHttpClient?: THttpClient;
 
     /**
      * Определяет режим работы приложения.
@@ -397,8 +537,10 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      *
      * @example
      * ```ts
+     * import { Bot } from 'umbot';
      * import { requestId } from 'umbot/middleware';
      *
+     * const bot = new Bot();
      * bot.use(requestId());
      * // после обработки запроса:
      * console.log(bot.getAppContext().lastRequestId); // '3f8c...-...'
@@ -413,8 +555,8 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      * @example
      * ```ts
      * // NODE_ENV=production node dist/index.js
-     * const ctx = new AppContext();
-     * ctx.appMode; // 'strict_prod'
+     * const appContext = new AppContext();
+     * appContext.appMode; // 'strict_prod'
      * ```
      */
     public constructor() {
@@ -422,20 +564,25 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
     }
 
     /**
-     * Закрывает все подключения, для корректного завершения работы приложения
+     * Сбрасывает буфер логов и закрывает DB-адаптер контекста.
      *
-     * @returns {Promise<void>} Завершается, когда все подключения закрыты и логи сохранены
+     * Платформы, плагины, очередь и провайдеры координации не останавливает:
+     * полное завершение выполняет `bot.close()`, который вызывает этот метод
+     * последним. Напрямую вызывайте, только если контекст используется без `Bot`.
+     *
+     * @returns {Promise<void>} Завершается после записи логов и `destroy()` DB-адаптера
      *
      * @example
      * ```ts
-     * await bot.getAppContext().close(); // при завершении работы приложения
+     * import { Bot } from 'umbot';
+     *
+     * const appContext = new Bot().getAppContext();
+     * await appContext.close(); // сохраняет буфер логов и закрывает DB-адаптер
      * ```
      */
     public async close(): Promise<void> {
         await this.#saveErrorData();
-        if (this.database.adapter && this.database.isSendConnect) {
-            await this.database.adapter.destroy();
-        }
+        await this.databaseLifecycle.close();
     }
 
     /**
@@ -578,6 +725,11 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
                 if (!silent) {
                     this.logError('AppContext: ' + errorMsg);
                 }
+                // Старый env-файл не должен оставаться источником токенов, если
+                // новый файл не прочитан и в process.env переменных нет.
+                this.#envVars = undefined;
+                this.#envVarsFromSilentEnv = silent;
+                this.#envVarsPath = null;
             } else {
                 this.#envVars = correctEnvValue;
                 this.#envVarsFromSilentEnv = silent;
@@ -652,17 +804,51 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
     }
 
     /**
-     * Устанавливает конфигурацию приложения
+     * Устанавливает конфигурацию приложения.
+     *
+     * Частичное обновление: переданные поля заменяют текущие, `tokens` и
+     * `diagnostics` объединяются по ключам. При заданном `env` токены и настройки
+     * БД подхватываются из файла или `process.env`; диагностика пересоздаётся
+     * по флагу `enabled`.
+     *
+     * Лимиты дедупликации читаются при первом использовании (`deliveryDedupSize` —
+     * при первой доставке, `deliveryDedupResponseBytes` — при первом ответе
+     * с содержимым), поэтому задавайте их до первого запроса. Неверное значение
+     * лимита не бросает исключение: подсистема берёт значение по умолчанию
+     * и пишет предупреждение.
+     *
      * @param {Partial<IAppConfig>} config - Пользовательская конфигурация
      * @returns {void}
      *
      * @example
      * ```ts
-     * ctx.setAppConfig({ error_log: './logs', json: './data' });
+     * import { Bot } from 'umbot';
+     *
+     * const appContext = new Bot().getAppContext();
+     * appContext.setAppConfig({ error_log: './logs', json: './data' });
      * ```
      */
     public setAppConfig(config: Partial<IAppConfig>): void {
         const correctConfig: Partial<IAppConfig> = { ...config };
+        if (correctConfig.diagnostics) {
+            correctConfig.diagnostics = {
+                ...this.appConfig.diagnostics,
+                ...correctConfig.diagnostics,
+                logRateLimit: {
+                    ...this.appConfig.diagnostics?.logRateLimit,
+                    ...correctConfig.diagnostics.logRateLimit,
+                },
+            };
+            if (
+                correctConfig.diagnostics.identifiers === 'hash' &&
+                correctConfig.diagnostics.hashSalt === undefined
+            ) {
+                const salt = process.env.UMBOT_DIAGNOSTICS_SALT;
+                if (salt !== undefined) {
+                    correctConfig.diagnostics.hashSalt = salt;
+                }
+            }
+        }
         if (correctConfig.tokens) {
             for (const platform of Object.keys(correctConfig.tokens)) {
                 this.appConfig.tokens[platform] = {
@@ -676,6 +862,7 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
             ...this.appConfig,
             ...correctConfig,
         };
+        this.diagnostics = this.appConfig.diagnostics?.enabled ? this.ensureDiagnostics() : null;
         if (correctConfig.env) {
             const envVars = this.#getEnvVars(correctConfig.env);
             if (envVars) {
@@ -694,16 +881,22 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
     }
 
     /**
-     * Устанавливает параметры приложения
-     * @param {IAppParam} params - Пользовательские параметры
+     * Устанавливает параметры приложения.
+     *
+     * Частичное обновление: недостающие поля остаются прежними. Интенты
+     * копируются, а при `is_pattern: true` проверяются на ReDoS: в `strict_prod`
+     * небезопасные слоты отбрасываются, интент без слотов удаляется
+     * (см. {@link IAppParam.intents}).
+     *
+     * @param {Partial<IAppParam>} params - Пользовательские параметры; недостающие поля остаются прежними
      * @returns {void}
      *
      * @example
      * ```ts
-     * ctx.setPlatformParams({ welcome_text: 'Привет!', help_text: 'Список команд…' });
+     * appContext.setPlatformParams({ welcome_text: 'Привет!', help_text: 'Список команд…' });
      * ```
      */
-    public setPlatformParams(params: IAppParam): void {
+    public setPlatformParams(params: Partial<IAppParam>): void {
         this.platformParams = { ...this.platformParams, ...params };
         if (this.platformParams.intents) {
             this.platformParams.intents = this.platformParams.intents.map((intent) => ({
@@ -725,20 +918,41 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
                 }
                 return true;
             }) || [];
-        // Перезапись токенов значениями из окружения допустима только при явно
-        // настроенном env ('local' или файл). При тихом подхвате process.env
-        // токены, заданные разработчиком, не затираются.
-        this.#setTokens(!!this.appConfig.env);
+        const upperSlots: string[] = [];
+        for (const intent of this.platformParams.intents) {
+            if (intent.is_pattern) {
+                continue;
+            }
+            for (const slot of intent.slots) {
+                if (typeof slot === 'string' && slot !== slot.toLowerCase()) {
+                    upperSlots.push(slot);
+                }
+            }
+        }
+        if (upperSlots.length) {
+            this.logWarn(
+                `Интенты: слоты ${upperSlots.map((s) => `"${s}"`).join(', ')} содержат заглавные буквы и не сработают — реплика пользователя сравнивается в нижнем регистре. Укажите слоты строчными: ${upperSlots.map((s) => `"${s.toLowerCase()}"`).join(', ')}.`,
+            );
+        }
+        // Токены заполняются из окружения только там, где ещё пусто: настройка
+        // текстов и интентов не должна подменять явно заданные токены.
+        this.#setTokens(false);
     }
 
     /**
-     * Позволяет установить свою реализацию для логирования
-     * @param {ILogger | null} logger - Экземпляр логгера или null для отключения
+     * Позволяет установить свою реализацию для логирования.
+     *
+     * `null` не отключает логирование: кастомный логгер снимается, и снова
+     * работает встроенный (консоль и файлы в `logs/`).
+     * @param {ILogger | null} logger - Логгер или null, чтобы вернуться к встроенному
      * @returns {void}
      *
      * @example
      * ```ts
-     * ctx.setLogger({ error: (msg, meta) => console.error(msg, meta) });
+     * import { Bot } from 'umbot';
+     *
+     * const appContext = new Bot().getAppContext();
+     * appContext.setLogger({ error: (msg, meta) => console.error(msg, meta) });
      * ```
      */
     public setLogger(logger: ILogger | null): void {
@@ -752,7 +966,7 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
     /**
      * Логирование информации
      *
-     * ⚠️ **Секреты не маскируются.** В отличие от {@link logError} / {@link logWarn} /
+     * **Секреты не маскируются.** В отличие от {@link logError} / {@link logWarn} /
      * {@link logMetric}, этот метод НЕ прогоняет аргументы через конвейер
      * маскирования — они уходят в логгер как есть. Предназначен для
      * операционных сообщений (статус сервера, метрики старта). Никогда не
@@ -763,32 +977,80 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      *
      * @example
      * ```ts
-     * ctx.log('Запрос обработан за', 42, 'мс');
-     * ctx.log({ userId: '123', command: 'start' });
+     * appContext.log('Запрос обработан за', 42, 'мс');
+     * appContext.log({ userId: '123', command: 'start' });
      * ```
      */
     public log(...args: unknown[]): void {
         if (this.#logger?.log) {
-            this.#logger.log(...args);
+            try {
+                this.#logger.log(...args);
+            } catch {
+                this.#diagnosticLoggerFailure();
+            }
+        } else if (this.#isJsonLogs()) {
+            // console.log печатает аргументы через пробел; в JSON-режиме склеиваем
+            // их той же пробельной схемой, сериализуя не-строки одной строкой.
+            console.log(
+                this.#jsonLine(
+                    'log',
+                    args
+                        .map((arg) => (typeof arg === 'string' ? arg : safeStringify(arg)))
+                        .join(' '),
+                ),
+            );
         } else {
             console.log(...args);
         }
     }
 
     /**
-     * Логирование ошибки
+     * Логирование ошибки.
+     *
+     * Текст и метаданные маскируются от секретов (если у логгера не задано
+     * `maskSecrets: false`); запись буферизуется для `error.log`, а без своего
+     * логгера вне `dev` дополнительно выводится в stderr.
+     *
      * @param {string} str - Текст ошибки
      * @param {Record<string, unknown>} [meta] - Дополнительные метаданные
      *
      * @example
      * ```ts
-     * ctx.logError('Ошибка подключения к БД', { host: 'localhost', error: err.message });
+     * appContext.logError('Ошибка подключения к БД', { host: 'localhost', error: err.message });
      * ```
      */
     public logError(str: string, meta?: Record<string, unknown>): void {
-        const [maskedText, maskedMeta] = this.#maskLogData(str, meta);
+        // Управляющие символы из payload/ошибок платформ не должны делить запись
+        // на строки: иначе внешнее значение подделывает error.log и stderr.
+        const safeStr = escapeLogText(str);
+        if (
+            this.#logStoragePausedUntil &&
+            !this.#logger?.error &&
+            Date.now() < this.#logStoragePausedUntil
+        ) {
+            // Пауза записи в файл не должна глотать ошибку в dev: без своего логгера
+            // она идёт в stderr всегда, как и в prod.
+            process.stderr.write(`[umbot] ${this.#maskSecrets(safeStr)}\n`);
+            return;
+        }
+        const [maskedText, maskedMeta] = this.#maskLogData(safeStr, meta);
         if (this.#logger?.error) {
-            this.#logger.error(maskedText, maskedMeta);
+            try {
+                this.#logger.error(maskedText, maskedMeta);
+            } catch {
+                this.#diagnosticLoggerFailure();
+            }
+        } else if (this.#isJsonLogs()) {
+            // Одна и та же строка уходит и в файл, и в stderr: два вызова #jsonLine
+            // дали бы разные time и stack — две «разные» записи об одной ошибке.
+            const line = this.#jsonLine('error', maskedText, maskedMeta);
+            this.#errWarnLog(line, true);
+            // Файл logs/error.log в контейнере и serverless никто не читает (а на
+            // read-only ФС он и не пишется), поэтому вне dev дублируем запись
+            // в stderr — она попадёт в `docker logs` и журнал функции.
+            if (this.appMode !== 'dev') {
+                process.stderr.write(`${line}\n`);
+            }
         } else {
             const data = maskedMeta
                 ? { ...maskedMeta, trace: new Error().stack }
@@ -812,8 +1074,8 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      *
      * @example
      * ```ts
-     * if (ctx.usedMetric) {
-     *   ctx.logMetric('GET_COMMAND', 0.42, { platform: 'alisa' });
+     * if (appContext.usedMetric) {
+     *   appContext.logMetric('GET_COMMAND', 0.42, { platform: 'alisa' });
      * }
      * ```
      */
@@ -835,14 +1097,23 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      *
      * @example
      * ```ts
-     * ctx.logMetric('GET_COMMAND', 0.42, { platform: 'alisa', command: 'weather' });
-     * ctx.logMetric('DB_SELECT', 12.5, { table: 'UsersData' });
+     * appContext.logMetric('GET_COMMAND', 0.42, { platform: 'alisa', command: 'weather' });
+     * appContext.logMetric('DB_SELECT', 12.5, { table: 'UsersData' });
      * ```
      */
     public logMetric(name: string, value: unknown, label: Record<string, unknown>): void {
         if (this.#logger?.metric) {
-            const [maskedName, maskedLabel] = this.#maskLogData(name, label);
-            this.#logger.metric(maskedName, value, maskedLabel ?? label);
+            const [maskedName, maskedLabel] = this.#maskLogData(name, label, false);
+            this.#writeMetric(maskedName, value, maskedLabel ?? label);
+        }
+    }
+
+    /** Принимает только проверенные метаданные: публичный logMetric очищает их до вызова. */
+    #writeMetric(name: string, value: unknown, labels: Record<string, unknown>): void {
+        try {
+            this.#logger?.metric?.(name, value, labels);
+        } catch {
+            this.#diagnosticLoggerFailure();
         }
     }
 
@@ -891,6 +1162,7 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
             // Хранилище доступно (в том числе снова доступно после паузы) —
             // снимаем счётчик сбоев.
             this.#logStorageFailCount = 0;
+            this.#logStoragePausedUntil = 0;
             return;
         }
         this.#logStorageFailCount++;
@@ -915,19 +1187,26 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
     }
 
     #errWarnLog(msg: string, isError: boolean): void {
+        // В JSON-режиме запись уже содержит time; текстовый формат ставит время
+        // префиксом — оба вида остаются построчно парсимыми.
         if (isError) {
-            this.#errWarnData.errors.push(`[${new Date().toISOString()}]: ${msg}`);
+            this.#errWarnData.errors.push(
+                this.#isJsonLogs() ? msg : `[${new Date().toISOString()}]: ${msg}`,
+            );
         } else {
-            this.#errWarnData.warnings.push(`[${new Date().toISOString()}]: ${msg}`);
+            this.#errWarnData.warnings.push(
+                this.#isJsonLogs() ? msg : `[${new Date().toISOString()}]: ${msg}`,
+            );
         }
         if (!this.#errWarnData.timeout) {
+            // Таймер удерживает процесс до записи буфера, даже если polling остановлен.
             this.#errWarnData.timeout = setTimeout(() => {
                 this.#errWarnData.timeout = null;
                 this.#saveErrorData().catch(() => {
                     // Сбои записи обрабатываются внутри #writeErrorData;
                     // логировать их здесь нельзя — новый цикл ошибок.
                 });
-            }, 200).unref();
+            }, 200);
         }
     }
 
@@ -942,8 +1221,8 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      *
      * @example
      * ```ts
-     * ctx.logWarn('Текст обрезан до 1024 символов', { original: longText, truncated: shortText });
-     * ctx.logWarn('Вебхук принимает запросы без проверки подписи', undefined, { stderr: true });
+     * appContext.logWarn('Текст обрезан до 1024 символов', { original: longText, truncated: shortText });
+     * appContext.logWarn('Вебхук принимает запросы без проверки подписи', undefined, { stderr: true });
      * ```
      */
     public logWarn(
@@ -951,19 +1230,60 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
         meta?: Record<string, unknown>,
         options?: { stderr?: boolean },
     ): void {
-        const [maskedText, maskedMeta] = this.#maskLogData(str, meta);
-        if (this.#logger?.warn) {
-            this.#logger.warn(maskedText, maskedMeta);
-        } else {
-            if (this.appMode === 'dev') {
-                if (maskedMeta) {
-                    console.warn(maskedText, maskedMeta);
-                } else {
-                    console.warn(maskedText);
-                }
-            } else if (options?.stderr) {
-                process.stderr.write(`[umbot] ${maskedText}\n`);
+        // Как в logError: внешние значения не должны добавлять строки в журнал.
+        const safeStr = escapeLogText(str);
+        const filePaused =
+            this.#logStoragePausedUntil !== 0 &&
+            !this.#logger?.warn &&
+            Date.now() < this.#logStoragePausedUntil;
+        if (filePaused && this.appMode !== 'dev') {
+            if (options?.stderr) {
+                process.stderr.write(`[umbot] ${this.#maskSecrets(safeStr)}\n`);
             }
+            return;
+        }
+        const [maskedText, maskedMeta] = this.#maskLogData(safeStr, meta);
+        if (this.#logger?.warn) {
+            try {
+                this.#logger.warn(maskedText, maskedMeta);
+            } catch {
+                this.#diagnosticLoggerFailure();
+            }
+        } else if (this.#isJsonLogs()) {
+            const line = this.#jsonLine('warn', maskedText, maskedMeta);
+            if (this.appMode === 'dev') {
+                console.warn(line);
+            } else if (options?.stderr) {
+                process.stderr.write(`${line}\n`);
+            }
+            if (!filePaused) {
+                this.#errWarnLog(line, false);
+            }
+        } else {
+            this.#logWarnText(maskedText, maskedMeta, options?.stderr === true, filePaused);
+        }
+    }
+
+    /**
+     * Человекочитаемая ветка {@link logWarn}: консоль в dev, stderr по запросу
+     * и буфер файлового warn.log с многострочным представлением метаданных.
+     */
+    #logWarnText(
+        maskedText: string,
+        maskedMeta: Record<string, unknown> | undefined,
+        toStderr: boolean,
+        filePaused: boolean,
+    ): void {
+        if (this.appMode === 'dev') {
+            if (maskedMeta) {
+                console.warn(maskedText, maskedMeta);
+            } else {
+                console.warn(maskedText);
+            }
+        } else if (toStderr) {
+            process.stderr.write(`[umbot] ${maskedText}\n`);
+        }
+        if (!filePaused) {
             this.#errWarnLog(
                 maskedMeta ? `${maskedText}\n${safeStringify(maskedMeta, null, '\t')}` : maskedText,
                 false,
@@ -979,30 +1299,98 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      *
      * @example
      * ```ts
-     * const saved = await ctx.saveFileData('config.json', { key: 'value' });
+     * const saved = await appContext.saveFileData('config.json', { key: 'value' });
      * if (saved) console.log('Данные сохранены');
      * ```
      */
     public async saveFileData(fileName: string, data: unknown): Promise<boolean> {
-        const dir: IDir = {
-            path: this.appConfig.json || join(__dirname, '..', '..', 'json'),
-            fileName: fileName,
-        };
-        return saveData(dir, JSON.stringify(data), undefined, this.#logErrorBind);
+        return saveJsonFile(this.appConfig, fileName, JSON.stringify(data), this.#logErrorBind);
     }
 
     /**
-     * Скрывает секретные данные в тексте
-     * @param text - Текст для маскировки секретов
+     * Включён ли JSON-формат встроенного логгера (`logFormat: 'json'`).
      */
-    #maskSecrets(text: string): string {
-        if (!text || this.#logger?.maskSecrets === false) {
+    #isJsonLogs(): boolean {
+        return this.appConfig.logFormat === 'json';
+    }
+
+    /**
+     * Собирает запись JSON-лога одной строкой: `{time, level, msg, meta?, stack?}`.
+     * `meta` включается только когда есть, `stack` — только у error (в warn/log
+     * стек трейсинга нет: он раздувал бы агрегаторы без пользы).
+     * @param level Уровень записи: 'log', 'warn' или 'error'
+     * @param msg Маскированный текст записи
+     * @param meta Маскированные метаданные (опционально)
+     * @returns Одна строка JSON — агрегаторы парсят её построчно
+     */
+    #jsonLine(
+        level: 'log' | 'warn' | 'error',
+        msg: string,
+        meta?: Record<string, unknown>,
+    ): string {
+        return safeStringify({
+            time: new Date().toISOString(),
+            level,
+            msg,
+            ...(meta !== undefined ? { meta } : {}),
+            ...(level === 'error' ? { stack: new Error().stack } : {}),
+        });
+    }
+
+    /** Маскирует известные секреты конфигурации также при нестандартном формате токена. */
+    #maskDiagnosticText(text: string): string {
+        let result = this.#maskSecrets(text, true);
+        const salt = this.appConfig.diagnostics?.hashSalt;
+        if (salt) {
+            result = result.replaceAll(salt, '***');
+        }
+        for (const platform in this.appConfig.tokens) {
+            const values = this.appConfig.tokens[platform];
+            for (const key in values) {
+                const value = values[key];
+                if (
+                    typeof value === 'string' &&
+                    value.length > 0 &&
+                    value.length <= result.length &&
+                    SECRET_KEY_PATTERN.test(key)
+                ) {
+                    result = result.replaceAll(value, '***');
+                }
+            }
+        }
+        return result;
+    }
+
+    /** Ошибка пользовательского логгера не должна повторно попасть в тот же логгер. */
+    #diagnosticLoggerFailure(): void {
+        const now = Date.now();
+        if (now - this.#diagnosticLoggerWarnAt < 60_000) {
+            return;
+        }
+        this.#diagnosticLoggerWarnAt = now;
+        try {
+            process.stderr.write('[umbot] diagnostic logger failed\n');
+        } catch {
+            /* Канал stderr может быть закрыт приложением. */
+        }
+    }
+
+    /**
+     * Скрывает секретные данные в тексте.
+     * @param text Текст для маскировки секретов
+     * @param force Маскировать независимо от настройки пользовательского логгера
+     */
+    #maskSecrets(text: string, force = false): string {
+        if (!text || (!force && this.#logger?.maskSecrets === false)) {
             return text;
         }
 
         let result = text;
-        for (const { regex, replacement } of PATTERNS) {
-            result = result.replace(regex, replacement);
+        for (const { regex, minLength, replacement } of PATTERNS) {
+            // Граница задана рядом с шаблоном; короткие labels не запускают лишние RegExp.
+            if (result.length >= minLength) {
+                result = result.replace(regex, replacement);
+            }
         }
 
         return result;
@@ -1018,7 +1406,15 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
     #maskLogData(
         text: string,
         meta?: Record<string, unknown>,
+        diagnosticContext = true,
     ): [string, Record<string, unknown> | undefined] {
+        if (diagnosticContext && this.diagnostics?.config.errorMessages === 'kind-only') {
+            const host = this.diagnostics.current;
+            return [
+                'Диагностика: текст записи отключён (kind-only)',
+                host ? this.diagnostics.snapshot(host).toLogMeta() : undefined,
+            ];
+        }
         if (this.#logger?.maskSecrets === false) {
             return [text, meta];
         }
@@ -1032,6 +1428,10 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
                 // logError вызывается в catch-блоках, и исключение там потеряет исходную ошибку.
                 maskedMeta = { meta: '[meta unserializable]' };
             }
+        }
+        const host = diagnosticContext ? this.diagnostics?.current : undefined;
+        if (diagnosticContext && host && !maskedMeta?.diagnostics) {
+            maskedMeta = { ...maskedMeta, ...this.diagnostics!.snapshot(host).toLogMeta() };
         }
         return [this.#maskSecrets(text), maskedMeta];
     }
@@ -1127,3 +1527,6 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
         }
     }
 }
+
+/** @internal */
+export const defaultSaveFileData = AppContext.prototype.saveFileData;

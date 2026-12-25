@@ -1,16 +1,17 @@
 import { BasePlugin } from '../../Base';
+import { BaseBotController } from '../../../controller/BaseBotController';
+import { BotController, IControllerApi } from '../../../controller/BotController';
+import { AppContext } from '../../../core/AppContext';
 import {
-    AppContext,
-    IPlatformAdapter,
-    BotController,
-    BaseBotController,
     IDatabaseInfo,
-    IControllerApi,
-} from '../../../index';
+    IMessageDestination,
+    IMessageRef,
+    IPlatformAdapter,
+} from '../../../core/interfaces/IBot';
 import type { TEventType } from '../../../core/events';
 import { isPromise } from '../../../utils/isPromise';
 import { similarText } from '../../../utils/standard/util';
-import { createHmac, timingSafeEqual } from 'crypto';
+import { verifyHmacSha256 } from './utils';
 
 /**
  * Опции, общие для всех адаптеров платформ: `send_rate_limit` — переопределение
@@ -92,14 +93,16 @@ export abstract class BasePlatform<TQuery = unknown>
     implements IPlatformAdapter<TQuery>
 {
     /**
-     * Порог предупреждения в миллисекундах: при его превышении в лог записывается warning
+     * Порог предупреждения в миллисекундах (по умолчанию 2500): при его превышении в лог записывается warning
      */
-    protected WARNING_TIME_REQUEST = 2000;
+    protected WARNING_TIME_REQUEST = 2500;
     /**
      * Максимальное время обработки запроса в миллисекундах: при его превышении в лог
-     * записывается ошибка (ответ платформе при этом не модифицируется)
+     * записывается ошибка (ответ платформе при этом не модифицируется). Порог 3,9 с
+     * оставляет запас на сеть до ответа голосовых платформ (Алиса ждёт 4,5 с, Маруся — 5 с,
+     * SmartApp — 7 с)
      */
-    protected MAX_TIME_REQUEST = 2900;
+    protected MAX_TIME_REQUEST = 3900;
 
     /**
      * Токен из конструктора адаптера (`new MyAdapter(token)`). Во время работы берите токен из
@@ -129,6 +132,33 @@ export abstract class BasePlatform<TQuery = unknown>
     sendLimit: number | null = null;
 
     /**
+     * Извлечение идентификатора отправленного сообщения из ответа API — контракт
+     * `IPlatformAdapter.getSentMessageId`. Реализуется в адаптерах, поддерживающих
+     * refs (`bot.sendTo`); в `checkSendResult` вызывается через контракт, поэтому
+     * адаптеры без метода не требуют ничего.
+     * @param result Ответ API платформы из запроса отправки
+     * @returns Идентификатор сообщения или `null`, если адаптер не реализовал метод
+     */
+    #getSentMessageId(result: unknown): string | number | null {
+        return (this as unknown as IPlatformAdapter).getSentMessageId?.(result) ?? null;
+    }
+
+    /**
+     * Уточнение адреса доставки — контракт `IPlatformAdapter.getSentMessageRef`.
+     * Опциональный метод класса не объявлен (его реализуют наследники), поэтому
+     * вызов идёт через интерфейс, как у `getSentMessageId`.
+     * @param result Ответ API платформы из запроса отправки
+     * @param destination Адрес, по которому отправляли
+     * @returns Уточнённые поля ссылки или `null`
+     */
+    #getSentMessageRef(
+        result: unknown,
+        destination: IMessageDestination,
+    ): Partial<IMessageRef> | null {
+        return (this as IPlatformAdapter<TQuery>).getSentMessageRef?.(result, destination) ?? null;
+    }
+
+    /**
      * Время (мс), с которого можно отправить следующее сообщение через {@link send}.
      */
     #nextSendAt = 0;
@@ -136,13 +166,15 @@ export abstract class BasePlatform<TQuery = unknown>
     /**
      * Контекст приложения
      */
-    appContext?: AppContext<unknown, TQuery>;
+    appContext?: AppContext;
     /**
      * Имя платформы
      */
     platformName: string = 'unknown';
     /**
-     * Голосовая ли платформа (TTS-ответ в теле HTTP). Чат-платформы переопределяют на false.
+     * Голосовая ли платформа (TTS-ответ в теле HTTP). Единственный источник
+     * классификации: ядро и наборы botPlatforms/voicePlatforms читают это поле
+     * экземпляра. Чат-платформы переопределяют на false.
      */
     isVoice = true;
 
@@ -219,7 +251,7 @@ export abstract class BasePlatform<TQuery = unknown>
      */
     init(appContext: AppContext<IDatabaseInfo, TQuery>): void {
         appContext.platforms[this.platformName] = this;
-        this.appContext = appContext;
+        this.appContext = appContext as AppContext;
         appContext.appConfig.tokens[this.platformName] ??= {};
         this.#warnUnknownPlatformOptions();
     }
@@ -350,7 +382,7 @@ export abstract class BasePlatform<TQuery = unknown>
      *
      * Если хотя бы один из этих параметров не задан, метод вернёт `true` без проверки — это **opt-in** механизм.
      *
-     * ⚠️ **Важно:** не все платформы используют HMAC-SHA256 от тела. Переопределите этот метод
+     * **Важно:** не все платформы используют HMAC-SHA256 от тела. Переопределите этот метод
      * в адаптере платформы, если её формат подписи отличается:
      * - **Telegram** — переопределён (использует plain `x-telegram-bot-api-secret-token`).
      * - **Viber** — умолчание корректно (Viber шлёт `x-viber-content-signature` как HMAC-SHA256(auth_token, body)).
@@ -358,7 +390,9 @@ export abstract class BasePlatform<TQuery = unknown>
      *   (plain-сравнение через timingSafeEqual, без HMAC).
      * - **Max** — переопределён: сверяет заголовок `x-max-bot-api-secret` со значением webhook-secret
      *   (`options.secret` / `tokens.max_app.webhookSecret`).
-     * - Для платформ без подписи (Alisa, Marusia, SmartApp) проверка пропускается из-за отсутствия `signatureName`.
+     * - Для платформ без подписи (Alisa, SmartApp) проверка пропускается из-за отсутствия `signatureName`.
+     *   У Маруси подпись есть, но её ключ — отдельное поле `webhookSecret` (не `token`):
+     *   проверка включается опцией `marusia_verify_signature` и переопределена в `MarusiaAdapter.isCorrectQuery`.
      *
      * @param query - Объект запроса от платформы
      * @param headers - HTTP-заголовки запроса
@@ -373,16 +407,7 @@ export abstract class BasePlatform<TQuery = unknown>
 
             const token = platformToken.token as string;
             const payload = typeof query === 'string' ? query : JSON.stringify(query);
-            const expected = createHmac('sha256', token).update(payload).digest('hex');
-
-            try {
-                return timingSafeEqual(
-                    Buffer.from(headers[this.signatureName] as string),
-                    Buffer.from(expected),
-                );
-            } catch {
-                return false;
-            }
+            return verifyHmacSha256(token, payload, headers[this.signatureName]);
         }
         return true;
     }
@@ -404,8 +429,8 @@ export abstract class BasePlatform<TQuery = unknown>
     /**
      * Умеет ли платформа подписывать вебхук. По умолчанию — да, если задан
      * `signatureName` (подпись в заголовке) или переопределён `isSignatureCheckEnabled`
-     * (подпись в теле, как у VK). Ядро по этому признаку решает, предупреждать ли
-     * при старте о вебхуке без проверки подписи.
+     * (подпись в теле, как у VK). По этому признаку `bot.start()` различает
+     * отсутствие заявленной проверки источника и выключенную проверку подписи.
      *
      * @returns `true`, если у платформы есть механизм подписи вебхука
      *
@@ -493,14 +518,17 @@ export abstract class BasePlatform<TQuery = unknown>
 
     /**
      * Отправка текста пользователю
-     * Этот метод используется для активных рассылок — когда голосовой навык или чат-бот инициирует диалог первым (например, уведомление).
-     * В методе реализована механика преобразования текстового значения `controllerOrText` в контроллер, а также базовый механизм для отправки ответа.
+     * Для активных рассылок, когда навык или бот начинает диалог первым
+     * (например, уведомление). Строку метод оборачивает в контроллер,
+     * готовый контроллер отправляет как есть.
      *
-     * Переопределять данный метод не рекомендуется. Переопределить стоит только в том случае, если по каким-то технических условиям текущая реализация метода вам не подходит.
+     * Переопределяйте метод только при необходимости: если текущая реализация
+     * по техническим причинам не подходит.
      *
-     * Если платформа не поддерживает возможность начать диалог самостоятельно, то можно оставить метод пустым, либо вывести любую заглушку.
-     * @param userId Ид пользователя, которому нужно отправить сообщение
-     * @param controllerOrText Контроллер приложения или текст. Если необходимо отправить просто текст, можно передать строку, в случае, если необходимо передать картинку звук и тд, то необходимо корректно заполнить контроллер.
+     * Если платформа не умеет начинать диалог сама, верните `false`.
+     * @param userId ID пользователя, которому нужно отправить сообщение
+     * @param controllerOrText Контроллер приложения или текст. Для простого текста
+     * можно передать строку; для картинки, звука или другого содержимого заполните контроллер.
      * @returns Результат getContent() — ответ в формате платформы (TContent); `false`, если платформа
      * не поддерживает рассылку или отклонила отправку (адаптер выставил `platformOptions.sendFailed`)
      *
@@ -518,7 +546,7 @@ export abstract class BasePlatform<TQuery = unknown>
     send(userId: string | number, controllerOrText: BotController | string): TContent | boolean {
         let controller: BotController;
         if (typeof controllerOrText === 'string') {
-            controller = new BaseBotController(this.appContext as AppContext);
+            controller = new BaseBotController(this.appContext);
             controller.text = controllerOrText;
         } else {
             controller = controllerOrText;
@@ -594,8 +622,10 @@ export abstract class BasePlatform<TQuery = unknown>
      * Отправляет сообщение (часть {@link send}) и переводит ошибку отправки в `false`.
      *
      * Адресат — аргумент `send()`: один контроллер можно по очереди отправить разным людям.
-     * После отправки `userId` и `isProactive` возвращаются прежними: если передан контроллер
-     * текущего запроса, его ответ и `userData` не должны уйти другому пользователю.
+     * После отправки `userId`, `chatId`, `threadId` и `isProactive` не меняются:
+     * если передан контроллер текущего запроса, его ответ и `userData` не должны уйти другому
+     * пользователю, а адрес чата/темы запроса не должен перехватить рассылку. Адрес sendTo()
+     * живёт в `options.chatId`/`options.threadId` — его restore не трогает.
      * @param controller Контроллер сообщения
      * @param userId Адресат
      * @returns Результат getContent() или `false`
@@ -603,16 +633,30 @@ export abstract class BasePlatform<TQuery = unknown>
     #sendNow(controller: BotController, userId: string | number): TContent | boolean {
         const options = controller.platformOptions;
         const previousUserId = controller.userId;
+        const previousChatId = controller.chatId;
+        const previousThreadId = controller.threadId;
         const wasProactive = options.isProactive === true;
         const restore = (): void => {
             controller.userId = previousUserId;
+            controller.chatId = previousChatId;
+            controller.threadId = previousThreadId;
             if (!wasProactive) {
                 delete options.isProactive;
             }
         };
         controller.userId = userId;
+        controller.chatId = null;
+        // `send()` адресует личный диалог: тема входящего запроса осталась бы
+        // чужой (например, тема форума Telegram) и увела бы сообщение не туда.
+        // Явная тема — только через `sendTo()` (`options.threadId`).
+        controller.threadId = options.threadId ?? null;
         options.isProactive = true;
         options.sendFailed = false;
+        delete options.emptyResponse;
+        delete options.responseSent;
+        // Предыдущая отправка того же контроллера не должна отдавать свой id/адрес.
+        delete options.sentMessageId;
+        delete options.sentMessageRef;
         let content: TContent;
         try {
             content = this.getContent(controller);
@@ -636,6 +680,16 @@ export abstract class BasePlatform<TQuery = unknown>
         return options.sendFailed ? false : content;
     }
 
+    /** Отмечает отсутствие содержимого отдельно от ошибки API.
+     * @param controller Контроллер запроса. @returns Ничего.
+     * @example `this.markEmptyResponse(controller);`
+     */
+    protected markEmptyResponse(controller: BotController): void {
+        if (this.appContext?.diagnostics) {
+            controller.platformOptions.emptyResponse = true;
+        }
+    }
+
     /**
      * Отмечает в контроллере, что платформа отклонила отправку: тогда {@link send} вернёт `false`.
      * Вызывается в `getContent` с результатом запроса отправки; тело ответа на вебхук не меняется.
@@ -651,29 +705,85 @@ export abstract class BasePlatform<TQuery = unknown>
     protected checkSendResult(controller: BotController, result: unknown): void {
         if (!result) {
             controller.platformOptions.sendFailed = true;
+            return;
+        }
+        if (this.appContext?.diagnostics) {
+            controller.platformOptions.responseSent = true;
+        }
+        // Ссылка для bot.sendTo(): идентификатор доставленного сообщения извлекает
+        // сам адаптер — формат ответа API знает только он. Берём первую отправку
+        // контроллера: у медиагрупп последующие вызовы checkSendResult не должны
+        // перезаписывать уже захваченный id.
+        if (controller.platformOptions.sentMessageId === undefined) {
+            const id = this.#getSentMessageId(result);
+            if (id !== null && id !== undefined) {
+                controller.platformOptions.sentMessageId = id;
+            }
+        }
+        // Адрес, который платформа фактически использовала: sendTo({userId})
+        // может открыть DM с другим chatId. Уточняем только при проактивной
+        // отправке — обычному ответу на вебхук ссылка не нужна.
+        if (
+            controller.platformOptions.isProactive === true &&
+            controller.platformOptions.sentMessageRef === undefined
+        ) {
+            const sentRef = this.#getSentMessageRef(result, {
+                platform: this.platformName,
+                ...(controller.userId !== null ? { userId: controller.userId } : {}),
+                ...(controller.platformOptions.chatId !== undefined
+                    ? { chatId: controller.platformOptions.chatId }
+                    : {}),
+                ...(controller.threadId !== null ? { threadId: controller.threadId } : {}),
+            });
+            if (sentRef) {
+                controller.platformOptions.sentMessageRef = sentRef;
+            }
         }
     }
 
     /**
-     * Сбрасывает таймер начала обработки запроса (private).
-     * Вызывается из {@link updateTimeStart}.
+     * Тело подтверждения для необработанного запроса (turnConcurrency: 'drop'/'latest',
+     * переполнение очереди 'serial'). Стандартные чат-платформы принимают любое 2xx-тело;
+     * переопределите, если платформе нужен особый формат.
+     * @returns Тело подтверждения платформы
      */
-    #initProcessingTime(controller: BotController): void {
-        controller.platformOptions.timeStart = Date.now();
+    public getBusyResponse(): string {
+        return 'ok';
+    }
+
+    /**
+     * Показывает индикатор «печатает» — контракт `IPlatformAdapter.sendTyping`
+     * (`bot.typing()`, `bot.streaming()`). Базовая реализация отвечает
+     * `false`: у платформы нет такого API. Переопределите, если платформа умеет
+     * показывать набор текста, — тогда `Bot.streaming()` покажет «печатает»,
+     * пока первое сообщение не отправлено.
+     * @param _controller Контроллер с адресом чата (`chatId`/`userId`)
+     * @returns `true`, если платформа показала индикатор
+     */
+    public sendTyping(_controller: BotController): boolean | Promise<boolean> {
+        return false;
     }
 
     /**
      * Публичная точка входа для сброса времени начала обработки запроса.
      * Вызывайте перед началом бизнес-логики, чтобы метрики
      * (см. {@link getProcessingTime}) считались отсюда.
+     *
+     * @param controller Контроллер текущего запроса
+     * @remarks Метка записывается в шкале `Date.now()`.
      */
     public updateTimeStart(controller: BotController): void {
-        this.#initProcessingTime(controller);
+        controller.platformOptions.timeStart = Date.now();
     }
 
     /**
-     * Получает время выполнения запроса в миллисекундах
-     * @returns {number} Время выполнения запроса
+     * Получает время выполнения запроса в миллисекундах: от метки
+     * {@link updateTimeStart} до текущего момента.
+     *
+     * @param controller Контроллер с меткой начала запроса
+     * @remarks Текущее время считывается напрямую, чтобы расчёт оставшегося
+     * срока ответа не зависел от выполнения фоновых таймеров.
+     * @returns {number} Время выполнения запроса, мс
      */
     public getProcessingTime(controller: BotController): number {
         return Date.now() - (controller.platformOptions.timeStart as number);
@@ -683,13 +793,16 @@ export abstract class BasePlatform<TQuery = unknown>
      * При превышении допустимого времени обработки запроса логирует информацию.
      * Вызывается вручную в конце `getContent()` голосовых адаптеров (Alisa, Marusia, SmartApp);
      * адаптеры чат-платформ его не вызывают.
-     * - `>= WARNING_TIME_REQUEST` (по умолчанию 2000 мс) — warning в лог.
-     * - `>= MAX_TIME_REQUEST` (по умолчанию 2900 мс) — текст ошибки пишется
+     * - `>= WARNING_TIME_REQUEST` (по умолчанию 2500 мс) — warning в лог.
+     * - `>= MAX_TIME_REQUEST` (по умолчанию 3900 мс) — текст ошибки пишется
      *   в controller.platformOptions.error (не в лог).
      *
      * Пороги вынесены в `protected` поля — при необходимости переопределите в потомке.
      */
     protected _timeLimitLog(controller: BotController): void {
+        if (this.appContext?.diagnostics) {
+            return;
+        }
         const timeEnd: number = this.getProcessingTime(controller);
         if (timeEnd >= this.MAX_TIME_REQUEST) {
             controller.platformOptions.error = `${this.constructor.name}:getContent(): Превышено ограничение на отправку ответа. Время ответа составило: ${timeEnd / 1000} сек.`;
@@ -768,6 +881,8 @@ export abstract class BasePlatform<TQuery = unknown>
 
     /**
      * Метод-флаг: указывает, что платформа голосовая (например, Алиса, Маруся).
+     * @deprecated Совместимый legacy-шим для старого кода. Наборы botPlatforms/voicePlatforms
+     * и ядро классифицируют адаптер по экземплярному полю {@link isVoice}; переопределяйте поле.
      */
     static isVoice(): boolean {
         return true;

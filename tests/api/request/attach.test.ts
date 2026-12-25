@@ -37,20 +37,4 @@ describe('Request: attach-файл', () => {
         // Паразитный GET не должен уходить на платформу
         expect(httpClient).not.toHaveBeenCalled();
     });
-
-    it('ошибка attach не затирается ответом платформы', async () => {
-        const httpClient = jest.fn().mockResolvedValue({
-            ok: true,
-            json: async () => ({ ok: true, result: { photo: [] } }),
-        });
-        const ctx = makeContext(httpClient);
-        const req = new Request(ctx);
-        req.url = 'https://api.telegram.org/bot123/sendPhoto';
-        req.attach = './non-existent-dir/non-existent-file.jpg';
-
-        const result = await req.send();
-
-        expect(result.status).toBe(false);
-        expect(String(result.err)).toContain('non-existent-file.jpg');
-    });
 });

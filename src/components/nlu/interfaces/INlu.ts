@@ -35,7 +35,8 @@ export interface IBaseEntities {
  */
 export interface IBaseNlu {
     /**
-     * Массив слов из фразы пользователя
+     * Массив слов из фразы пользователя.
+     * Тип расширен до unknown ради разных платформ: проверьте Array.isArray и приведите к string[].
      */
     tokens?: string[] | unknown;
     /**
@@ -55,11 +56,8 @@ export interface IBaseNlu {
      *     "YANDEX.REJECT": {
      *         slots: []
      *     },
-     *     "YANDEX.DATETIME": {
-     *         slots: [{
-     *             type: "YANDEX.DATETIME",
-     *             value: { year: 2024 }
-     *         }]
+     *     "YANDEX.HELP": {
+     *         slots: []
      *     }
      * }
      * ```
@@ -68,8 +66,30 @@ export interface IBaseNlu {
 }
 
 /**
- * @interface INluResult
- * Интерфейс результата поиска в NLU
+ * Интерфейс удачного результата поиска в NLU
+ *
+ * @template T - Тип возвращаемого результата (по умолчанию object)
+ */
+export interface INluResultFound<T = object> {
+    /**
+     * Статус поиска.
+     */
+    readonly status: true;
+    /**
+     * Результат поиска.
+     */
+    readonly result: T;
+}
+
+/**
+ * Интерфейс неудачного результата поиска в NLU
+ */
+export interface INluResultNotFound {
+    readonly status: false;
+}
+
+/**
+ * Результат поиска в NLU: успешный с `result` или неудачный без него.
  *
  * @template T - Тип возвращаемого результата (по умолчанию object)
  *
@@ -84,20 +104,10 @@ export interface IBaseNlu {
  * // Пример неудачного результата
  * const failResult: INluResult<string> = {
  *     status: false,
- *     result: null
  * };
  * ```
  */
-export interface INluResult<T = object> {
-    /**
-     * Статус поиска. true если значение найдено, false если не найдено
-     */
-    status: boolean;
-    /**
-     * Результат поиска. null если значение не найдено
-     */
-    result: T | null;
-}
+export type INluResult<T = object> = INluResultFound<T> | INluResultNotFound;
 
 /**
  * @interface INluFIO

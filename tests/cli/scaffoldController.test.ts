@@ -6,7 +6,7 @@
  * Изменился контракт адаптера или middleware, а шаблон нет — падает здесь, а не у пользователя.
  */
 import { execFileSync } from 'node:child_process';
-import {
+import fs, {
     copyFileSync,
     existsSync,
     mkdirSync,
@@ -22,6 +22,7 @@ import {
 } from '../../cli/controllers/ScaffoldController.js';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 import { expectProjectToTypeCheck } from '../helpers/typecheck';
+import { compileTsProject, loadTypeScriptApi } from '../helpers/tsApi';
 
 const PROJECT_ROOT = resolve(__dirname, '..', '..');
 
@@ -58,11 +59,19 @@ function buildProject(dir: string): void {
     );
     const tscBin = join(PROJECT_ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
     try {
-        execFileSync(process.execPath, [tscBin, '-p', configPath], {
-            encoding: 'utf8',
-            stdio: 'pipe',
-        });
+        const ts = loadTypeScriptApi();
+        if (ts) {
+            compileTsProject(ts, configPath, dir, (filePath) => readFileSync(filePath, 'utf8'));
+        } else {
+            execFileSync(process.execPath, [tscBin, '-p', configPath], {
+                encoding: 'utf8',
+                stdio: 'pipe',
+            });
+        }
     } catch (error) {
+        if (error instanceof Error && error.message.includes('не компилируется')) {
+            throw error;
+        }
         const execError = error as { stdout?: string; stderr?: string };
         throw new Error(
             `Каркас не компилируется:\n${execError.stdout ?? ''}${execError.stderr ?? ''}`,
@@ -99,6 +108,11 @@ function runNodeTest(dir: string, testFile: string): string {
 
 describe('umbot add: разбор имени', () => {
     it.each([
+        [
+            'my-chat-adapter',
+            ['Adapter'],
+            { Name: 'MyChat', platformName: 'my_chat', ENV_NAME: 'MY_CHAT' },
+        ],
         ['discord', ['Adapter'], { Name: 'Discord', name: 'discord', platformName: 'discord' }],
         [
             'DiscordAdapter',
@@ -153,7 +167,29 @@ describe('umbot add: файлы проекта', () => {
         expect(res.hint).toContain('bot.use(new DiscordAdapter(discordToken));');
         const adapter = readFileSync(join(dir, 'src/platforms/DiscordAdapter.ts'), 'utf8');
         expect(adapter).toContain("platformName = 'discord';");
+        // Каркас показывает и опциональные возможности, а не только базовый текст.
+        expect(adapter).toContain('getAttachments');
+        expect(adapter).toContain('makeAttachment');
+        // IAttachment экспортируется из umbot/plugins, а не из umbot: пример
+        // должен компилироваться после раскомментирования.
+        expect(adapter).toContain("import type { IAttachment } from 'umbot/plugins';");
+        expect(adapter).toContain('sendEphemeral');
+        expect(adapter).not.toMatch(/sendEphemeral\([^]*?return this\.send\(/);
+        expect(adapter).toContain('handleIngress');
         expect(adapter).not.toMatch(/\{\{\w+\}\}/);
+    });
+
+    it('примеры адресации компилируются после раскомментирования', () => {
+        addScaffold('platform', 'discord', { cwd: dir });
+        const file = join(dir, 'src/platforms/DiscordAdapter.ts');
+        let source = readFileSync(file, 'utf8');
+        source = source.replace(
+            / {4}\/\/ (getSentMessageId\([^]*?)(?= {4}\/\*\*)/,
+            (_, block: string) => '    ' + block.replace(/^ {4}\/\/ ?/gm, '    '),
+        );
+        source = "import type { IMessageRef } from 'umbot';\n" + source;
+        writeFileSync(file, source);
+        expectProjectToTypeCheck(dir);
     });
 
     it('создаёт адаптер БД и middleware', () => {
@@ -165,6 +201,16 @@ describe('umbot add: файлы проекта', () => {
             'src/middleware/authCheck.ts',
             'src/middleware/authCheck.test.ts',
         ]);
+    });
+
+    it('каркас БД содержит ensureSchema — для баз со схемой это обязательный метод контракта', () => {
+        addScaffold('db', 'Postgres', { cwd: dir });
+        const adapter = readFileSync(join(dir, 'src/db/PostgresDbAdapter.ts'), 'utf8');
+        // Базовая реализация — no-op с true: без заглушки тесты каркаса не заметят,
+        // что автор SQL-адаптера не реализовал создание таблиц.
+        expect(adapter).toMatch(/^ {4}ensureSchema\(/m);
+        const test = readFileSync(join(dir, 'src/db/PostgresDbAdapter.test.ts'), 'utf8');
+        expect(test).toContain('db.ensureSchema(DB_TABLES_SCHEMA)');
     });
 
     it('не перезаписывает файлы без force и не пишет вторую половину пары', () => {
@@ -186,6 +232,124 @@ describe('umbot add: файлы проекта', () => {
         expect(readFileSync(join(dir, 'src/platforms/DiscordAdapter.ts'), 'utf8')).toContain(
             'class DiscordAdapter',
         );
+    });
+
+    it('восстанавливает первый файл, если перезапись второго с force прервалась', () => {
+        const dbDir = join(dir, 'src/db');
+        mkdirSync(dbDir);
+        const adapter = join(dbDir, 'DemoDbAdapter.ts');
+        const target = join(dbDir, 'DemoDbAdapter.test.ts');
+        writeFileSync(adapter, '// старый адаптер');
+        writeFileSync(target, '// старый тест');
+        const rename = fs.renameSync;
+        const renameSpy = jest.spyOn(fs, 'renameSync').mockImplementation((source, dest) => {
+            if (dest === target) {
+                throw new Error('test file locked');
+            }
+            return rename(source, dest);
+        });
+        try {
+            expect(() => addScaffold('db', 'demo', { cwd: dir, force: true })).toThrow(
+                'test file locked',
+            );
+            expect(readFileSync(adapter, 'utf8')).toBe('// старый адаптер');
+            expect(readFileSync(target, 'utf8')).toBe('// старый тест');
+            expect(fs.readdirSync(dbDir).sort()).toEqual([
+                'DemoDbAdapter.test.ts',
+                'DemoDbAdapter.ts',
+            ]);
+        } finally {
+            renameSpy.mockRestore();
+        }
+    });
+
+    it('сохраняет резервную копию, когда файловая система отклоняет откат', () => {
+        const dbDir = join(dir, 'src/db');
+        mkdirSync(dbDir);
+        const adapter = join(dbDir, 'DemoDbAdapter.ts');
+        const target = join(dbDir, 'DemoDbAdapter.test.ts');
+        writeFileSync(adapter, '// старый адаптер');
+        writeFileSync(target, '// старый тест');
+        const rename = fs.renameSync;
+        const renameSpy = jest.spyOn(fs, 'renameSync').mockImplementation((source, dest) => {
+            if (dest === target || String(source).endsWith('.old')) {
+                throw new Error('file locked');
+            }
+            return rename(source, dest);
+        });
+        try {
+            expect(() => addScaffold('db', 'demo', { cwd: dir, force: true })).toThrow(
+                /Временные файлы сохранены/,
+            );
+            const stage = fs.readdirSync(dbDir).find((name) => name.startsWith('.umbot-scaffold-'));
+            expect(stage).toBeDefined();
+            expect(readFileSync(join(dbDir, stage!, '0.old'), 'utf8')).toBe('// старый адаптер');
+            expect(readFileSync(target, 'utf8')).toBe('// старый тест');
+        } finally {
+            renameSpy.mockRestore();
+        }
+    });
+
+    it.each([false, true])(
+        'отклоняет занятый каталогом путь теста до записи каркаса (force: %s)',
+        (force) => {
+            const dbDir = join(dir, 'src/db');
+            const target = join(dbDir, 'DemoDbAdapter.test.ts');
+            mkdirSync(target, { recursive: true });
+            const adapter = join(dbDir, 'DemoDbAdapter.ts');
+            if (force) {
+                writeFileSync(adapter, '// код пользователя');
+            }
+
+            expect(() => addScaffold('db', 'demo', { cwd: dir, force })).toThrow(/обычный файл/);
+            if (force) {
+                expect(readFileSync(adapter, 'utf8')).toBe('// код пользователя');
+            } else {
+                expect(existsSync(adapter)).toBe(false);
+            }
+            expect(fs.statSync(target).isDirectory()).toBe(true);
+        },
+    );
+
+    it('не публикует каркас, если подготовка второго файла прервалась', () => {
+        const dbDir = join(dir, 'src/db');
+        const target = join(dbDir, 'DemoDbAdapter.test.ts');
+        const adapter = join(dbDir, 'DemoDbAdapter.ts');
+        const write = fs.writeFileSync;
+        const writeSpy = jest.spyOn(fs, 'writeFileSync').mockImplementation((file, ...args) => {
+            if (String(file).endsWith('1.new')) {
+                write(file, 'partial data');
+                throw new Error('ENOSPC');
+            }
+            return write(file, ...args);
+        });
+        try {
+            expect(() => addScaffold('db', 'demo', { cwd: dir })).toThrow('ENOSPC');
+            expect(existsSync(adapter)).toBe(false);
+            expect(existsSync(target)).toBe(false);
+            expect(fs.readdirSync(dbDir)).toEqual([]);
+        } finally {
+            writeSpy.mockRestore();
+        }
+    });
+
+    it('откатывает свой файл, сохраняя второй файл, созданный другим процессом', () => {
+        const dbDir = join(dir, 'src/db');
+        const target = join(dbDir, 'DemoDbAdapter.test.ts');
+        const copy = fs.copyFileSync;
+        const copySpy = jest.spyOn(fs, 'copyFileSync').mockImplementation((source, dest, mode) => {
+            if (dest === target && mode === fs.constants.COPYFILE_EXCL) {
+                writeFileSync(target, '// параллельная запись');
+            }
+            return copy(source, dest, mode);
+        });
+        try {
+            expect(() => addScaffold('db', 'demo', { cwd: dir })).toThrow('EEXIST');
+            expect(existsSync(join(dbDir, 'DemoDbAdapter.ts'))).toBe(false);
+            expect(readFileSync(target, 'utf8')).toBe('// параллельная запись');
+        } finally {
+            copySpy.mockRestore();
+        }
     });
 
     it('предупреждает о совпадении со встроенной платформой', () => {
@@ -249,6 +413,46 @@ describe('umbot add: файлы проекта', () => {
     });
 });
 
+describe('umbot add: имена каркасов не дают дублей в сгенерированном коде', () => {
+    let dir: string;
+
+    beforeAll(() => {
+        dir = createTestDir('scaffold-names');
+        createProject(dir);
+        // Имена совпадают с импортами node:test/node:assert и хелперами теста middleware.
+        for (const name of ['test', 'assert', 'createBot', 'reply']) {
+            addScaffold('middleware', name, { cwd: dir });
+        }
+        // Имена совпадают с импортируемыми базовыми классами.
+        addScaffold('platform', 'base-platform', { cwd: dir });
+        addScaffold('db', 'base', { cwd: dir });
+    });
+
+    afterAll(async () => {
+        await removeTestDir(dir);
+    });
+
+    it('компилируется под tsconfig шаблона create', () => {
+        expectProjectToTypeCheck(dir);
+    });
+
+    it('сгенерированные тесты проходят', () => {
+        buildProject(dir);
+        for (const testFile of [
+            'dist/middleware/test.test.js',
+            'dist/middleware/assert.test.js',
+            'dist/middleware/createBot.test.js',
+            'dist/middleware/reply.test.js',
+            'dist/platforms/BasePlatformAdapter.test.js',
+            'dist/db/BaseDbAdapter.test.js',
+        ]) {
+            const output = runNodeTest(dir, testFile);
+            expect(output).toMatch(/^# pass [1-9]/m);
+            expect(output).toMatch(/^# fail 0$/m);
+        }
+    });
+});
+
 describe('umbot add: каркас компилируется и его тесты проходят', () => {
     let dir: string;
 
@@ -304,5 +508,35 @@ describe('umbot add: каркас компилируется и его тест�
             stdio: ['ignore', 'pipe', 'pipe'],
         });
         expect(JSON.parse(stdout)).toEqual({ res: 'ok', calls: 0 });
+    });
+
+    it('проактивная отправка каркаса использует нового адресата, а не чат исходного запроса', () => {
+        const script = `
+            const { Bot, BaseBotController } = require('umbot');
+            const { MyChatAdapter } = require('./dist/platforms/MyChatAdapter.js');
+            const bot = new Bot();
+            const adapter = new MyChatAdapter('fake');
+            bot.use(adapter);
+            bot.setLogger({ error() {}, warn() {}, log() {} });
+            const calls = [];
+            bot.getAppContext().httpClient = async (_url, options) => {
+                calls.push(JSON.parse(options.body).chat_id);
+                return Response.json({ message_id: 1 });
+            };
+            const ctx = new BaseBotController(bot.getAppContext());
+            adapter.setQueryData({ type: 'message', user_id: 'actor', chat_id: 'source', text: 'hello' }, ctx);
+            ctx.text = 'Сообщение';
+            (async () => {
+                await bot.send('destination', ctx, 'my_chat');
+                await bot.close();
+                process.stdout.write(JSON.stringify(calls));
+            })().catch((error) => { process.stderr.write(String(error)); process.exitCode = 1; });
+        `;
+        const stdout = execFileSync(process.execPath, ['-e', script], {
+            cwd: dir,
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        expect(JSON.parse(stdout)).toEqual(['destination']);
     });
 });

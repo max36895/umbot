@@ -1,4 +1,7 @@
-import { ITextSimilarity, Text } from '../../utils';
+import { Text } from '../../utils/standard/Text';
+import { similarityScore } from '../../utils/standard/util';
+
+const MIN_SIMILARITY = 75;
 
 /**
  * Тип элементов, по которым будет происходить навигация.
@@ -55,10 +58,12 @@ export type TKeys = string | string[];
  *   { id: 4, name: 'Элемент 4' }
  * ];
  *
- * // Получение элементов текущей страницы
+ * // Переход на вторую страницу
  * const pageElements = navigation.getPageElements(elements, 'вперед');
  *
- * // Выбор элемента по тексту
+ * // selectedElement ищет только на текущей странице: вернитесь на первую,
+ * // иначе 'Элемент 2' не будет найден
+ * navigation.thisPage = 0;
  * const selected = navigation.selectedElement(elements, 'Элемент 2', ['name']);
  * ```
  *
@@ -120,6 +125,10 @@ export class Navigation<ElementType = TElementType> {
      */
     public maxVisibleElements: number;
 
+    #pageSize(size = this.maxVisibleElements): number {
+        return Number.isSafeInteger(size) && size > 0 ? size : 5;
+    }
+
     /**
      * Текущая страница.
      * Читайте значение после getPageElements/selectedElement — эти методы
@@ -145,13 +154,15 @@ export class Navigation<ElementType = TElementType> {
         this.nextText = [];
         this.oldText = [];
         this.elements = [];
-        this.maxVisibleElements = maxVisibleElements;
+        this.maxVisibleElements = this.#pageSize(maxVisibleElements);
         this.thisPage = 0;
     }
 
     /**
      * Определяет желание пользователя двигаться вперед.
-     * Проверяет наличие команд навигации вперед в тексте
+     * Проверяет наличие команд навигации вперед в тексте.
+     * Сравнение чувствительно к регистру: стандартные команды — в нижнем регистре,
+     * передавайте `controller.userCommand` или другой нормализованный текст.
      *
      * @param {string} text Пользовательский запрос
      * @returns {boolean} true если обнаружена команда навигации вперед
@@ -173,7 +184,9 @@ export class Navigation<ElementType = TElementType> {
 
     /**
      * Определяет желание пользователя двигаться назад.
-     * Проверяет наличие команд навигации назад в тексте
+     * Проверяет наличие команд навигации назад в тексте.
+     * Сравнение чувствительно к регистру: стандартные команды — в нижнем регистре,
+     * передавайте `controller.userCommand` или другой нормализованный текст.
      *
      * @param {string} text Пользовательский запрос
      * @returns {boolean} true если обнаружена команда навигации назад
@@ -204,7 +217,7 @@ export class Navigation<ElementType = TElementType> {
         if (this.thisPage >= maxValue) {
             this.thisPage = maxValue - 1;
         }
-        if (this.thisPage < 0) {
+        if (!Number.isSafeInteger(this.thisPage) || this.thisPage < 0) {
             this.thisPage = 0;
         }
     }
@@ -303,16 +316,16 @@ export class Navigation<ElementType = TElementType> {
         if (elements) {
             this.elements = elements;
         }
+        this._validatePage();
         this._nextPage(text);
         this._oldPage(text);
-        const start: number = this.thisPage * this.maxVisibleElements;
-        const end: number = start + this.maxVisibleElements;
-        if (this.elements.length >= start) {
-            for (let i = start; i < end; i++) {
-                const element = this.elements[i];
-                if (element !== undefined) {
-                    showElements.push(element);
-                }
+        const size = this.#pageSize();
+        const start = this.thisPage * size;
+        const end = Math.min(start + size, this.elements.length);
+        for (let i = start; i < end; i++) {
+            const element = this.elements[i];
+            if (element !== undefined) {
+                showElements.push(element);
             }
         }
         return showElements;
@@ -328,7 +341,7 @@ export class Navigation<ElementType = TElementType> {
      * @returns Число в конце текста или null, если текст не оканчивается цифрами
      */
     static #getTrailingNumber(text: string): number | null {
-        const trimmed = text.trim();
+        const trimmed = text.trimEnd();
         let digitsStart = trimmed.length;
         while (digitsStart > 0) {
             const code = trimmed.charCodeAt(digitsStart - 1);
@@ -342,7 +355,8 @@ export class Navigation<ElementType = TElementType> {
 
     /**
      * Выбор элемента из списка по тексту или номеру.
-     * Поддерживает поиск по тексту с учетом схожести и выбор по номеру
+     * При поиске по тексту точное написание имеет приоритет. Из похожих вариантов
+     * с оценкой от 75% выбирается лучший, при равенстве — первый.
      *
      * @param {ElementType[] | null} elements Массив элементов для обработки
      * @param {string} text Пользовательский запрос
@@ -377,24 +391,52 @@ export class Navigation<ElementType = TElementType> {
         if (elements) {
             this.elements = elements;
         }
+        this._validatePage();
+
+        const size = this.#pageSize();
+        const start = this.thisPage * size;
+        const end = Math.min(start + size, this.elements.length);
+        // Точное совпадение в начале страницы не требует разбора номера и поиска по сходству.
+        const first = this.elements[start];
+        if (first === text) {
+            return first;
+        }
 
         // Число трактуем как выбор элемента, только если это последнее слово
         // текста («выбери 1», «2»): «закажи 2 литра» должно уйти в поиск по
         // схожести, а не выбрать 2-й элемент.
         const number = Navigation.#getTrailingNumber(text);
 
-        const start: number = this.thisPage * this.maxVisibleElements;
+        const keysToSearch = typeof keys === 'string' ? [keys] : keys;
         let index: number = 1;
         let selectElement: ElementType | null = null;
         let maxPercent: number = 0;
-        const end: number = start + this.maxVisibleElements;
 
-        const setMaxElement = (index: number, res: ITextSimilarity): void => {
-            const element = this.elements[index];
-            if (res.status && res.percent > maxPercent && element !== undefined) {
-                selectElement = element;
-                maxPercent = res.percent;
+        const normalized = text.toLowerCase();
+        // Точное совпадение завершает поиск. Похожее сохраняем до конца страницы.
+        const matchesExactly = (element: ElementType, raw: unknown): boolean => {
+            if (typeof raw !== 'string' && typeof raw !== 'number') {
+                return false;
             }
+            const value = String(raw);
+            if (value === text) {
+                return true;
+            }
+            // При равном проценте остаётся первый кандидат, но точное написание ещё может победить.
+            if (maxPercent === 100) {
+                return false;
+            }
+            const percent = similarityScore(
+                value.toLowerCase(),
+                normalized,
+                MIN_SIMILARITY,
+                maxPercent,
+            );
+            if (percent >= MIN_SIMILARITY && percent > maxPercent) {
+                selectElement = element;
+                maxPercent = percent;
+            }
+            return false;
         };
 
         for (let i = start; i < end; i++) {
@@ -406,33 +448,19 @@ export class Navigation<ElementType = TElementType> {
                 return element;
             }
 
-            const elementsTypeof = typeof element;
-
-            if (keys === null || elementsTypeof === 'string') {
-                const elemText = element + '';
-                if (elemText === text) {
+            if (keysToSearch === null || typeof element === 'string') {
+                if (matchesExactly(element, element + '')) {
                     return element;
                 }
-                const r = Text.textSimilarity(elemText, text, 75);
-                setMaxElement(i, r);
-            } else if (elementsTypeof === 'object') {
-                const elemObj = element as Record<string, string>;
-                const keysToSearch = typeof keys === 'object' ? keys : [keys];
+            } else if (element !== null && typeof element === 'object') {
+                const elemObj = element as Record<string, unknown>;
                 for (const key of keysToSearch) {
-                    const value = elemObj[key];
-                    if (value === text) {
+                    if (matchesExactly(element, elemObj[key])) {
                         return element;
-                    }
-                    if (value) {
-                        const r = Text.textSimilarity(value, text, 75);
-                        setMaxElement(i, r);
                     }
                 }
             }
             index++;
-            if (maxPercent > 90) {
-                return selectElement;
-            }
         }
         return selectElement;
     }
@@ -510,10 +538,7 @@ export class Navigation<ElementType = TElementType> {
      * ```
      */
     public getPageInfo(): string {
-        if (
-            this.elements[this.thisPage * this.maxVisibleElements] === undefined ||
-            this.thisPage < 0
-        ) {
+        if (this.elements[this.thisPage * this.#pageSize()] === undefined || this.thisPage < 0) {
             this.thisPage = 0;
         }
         let pageInfo: string = this.thisPage + 1 + ' страница из ';
@@ -550,7 +575,7 @@ export class Navigation<ElementType = TElementType> {
         }
         if (typeof this.elements === 'object') {
             const countEl: number = this.elements.length;
-            return Math.ceil(countEl / this.maxVisibleElements);
+            return Math.ceil(countEl / this.#pageSize());
         }
         return 0;
     }

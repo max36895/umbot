@@ -1,7 +1,13 @@
-import { BotController, AppContext, Request, Text, httpBuildQuery } from '../../../index';
+import { Request } from '../../../api/request/Request';
+import { BotController } from '../../../controller/BotController';
+import { AppContext } from '../../../core/AppContext';
+import { Text } from '../../../utils/standard/Text';
+import { httpBuildQuery } from '../../../utils/standard/util';
 import type { IControllerApi } from '../../../controller';
 import type { TEventType } from '../../../core/events';
+import type { IMessageRef } from '../../../core/interfaces/IBot';
 import { VkRequest, IVkParams } from '../API';
+import { VK_MESSAGE_MAX_LENGTH } from '../API/VkRequest';
 import { BasePlatform, EMPTY_QUERY_ERROR } from '../Base/Base';
 import { buttonProcessing } from './Button';
 import { cardProcessing } from './Card';
@@ -9,6 +15,8 @@ import { soundProcessing } from './Sound';
 import { T_VK } from './constants';
 import { IVkRequestContent, IVkCard } from './interfaces/IVkPlatform';
 import { makeVkApi } from './apiFacade';
+import { vkAttachments } from './attachments';
+import type { IAttachment } from '../../../core/interfaces/IAttachment';
 import {
     getChatText,
     getPlatformRequestData,
@@ -16,9 +24,11 @@ import {
     setThisUserToNlu,
     tryParse,
     shouldProcessChatSound,
+    verifyPlainSecret,
 } from '../Base/utils';
+import { queryExampleUserId } from '../Base/queryExampleUserId';
+import { escapeLogText } from '../../../core/utils/logText';
 import { POLLING_REQUEST_MARGIN, describePollingError } from '../Base/polling';
-import { timingSafeEqual } from 'crypto';
 
 /** Адрес методов VK API. */
 const VK_API_URL = 'https://api.vk.ru/method/';
@@ -38,6 +48,26 @@ interface IVkLongPollServer {
 
 /** Результат вызова метода VK API для long polling. */
 type TVkPollingApiResult = { response: unknown } | { apiError: string };
+
+/**
+ * Приводит ID VK к целому числу.
+ * @param value ID из ссылки или адреса
+ * @returns Целое число или null, если значение не числовое
+ */
+function toVkInteger(value: string | number): number | null {
+    const parsed = typeof value === 'number' ? value : Number(value);
+    return Number.isInteger(parsed) && parsed !== 0 ? parsed : null;
+}
+
+/**
+ * Приводит положительный ID сообщения VK к целому числу.
+ * @param value ID сообщения
+ * @returns Положительное целое число или null
+ */
+function toPositiveVkInteger(value: string | number): number | null {
+    const parsed = toVkInteger(value);
+    return parsed !== null && parsed > 0 ? parsed : null;
+}
 
 type IVkRequestData = Record<string, unknown> & {
     eventId?: string;
@@ -191,6 +221,10 @@ export function clearVkUserCache(): void {
  * @returns Имя действия (как у addAction) либо пустая строка
  */
 function getKeyboardActionName(payload: unknown): string {
+    if (typeof payload === 'string') {
+        const actionName = normalizeActionPayload(payload);
+        return actionName === 'start' ? '' : actionName;
+    }
     if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
         return '';
     }
@@ -204,25 +238,23 @@ function getKeyboardActionName(payload: unknown): string {
 }
 
 /**
- * Адаптер, обеспечивающий поддержку платформы VK. Позволяет разрабатывать чат-ботов для мессенджера ВК на TypeScript с использованием кросс-платформенного функционала: обработка текстовых запросов, работа с карточками и кнопками.
+ * Адаптер VK: принимает Callback API или Bots Long Poll, заполняет
+ * `BotController` и отправляет ответ через VK API.
  *
- * Подключение адаптера не требует изменения существующей бизнес-логики: после интеграции
- * все команды и обработчики, написанные для umbot, автоматически становятся доступны для VK.
- * Единый интерфейс позволяет одновременно использовать одну бизнес-логику для нескольких
- * платформ (Viber, VK, Алиса и др.) без дублирования кода.
+ * Настройка:
+ * - нужен токен сообщества с правами на сообщения (`VK_TOKEN`);
+ * - включите Callback API в настройках сообщества; `vk_confirmation_token` —
+ *   строка подтверждения из того же раздела;
+ * - `vk_secret_key` — секрет Callback API: VK присылает его в поле `secret`,
+ *   адаптер сверяет значение и отклоняет чужие запросы;
+ * - локально без HTTPS: `bot.startPolling()` (Bots Long Poll).
  *
- * Этот адаптер автоматически обрабатывает входящие вебхуки от мессенджера VK,
- * преобразует их в унифицированный формат фреймворка и формирует ответ,
- * совместимый с требованиями платформы. Подключается одной строкой и
- * не мешает работе других адаптеров (например, для Алисы или Маруси).
+ * Опции конструктора: `vk_api_version`, `vk_confirmation_token`,
+ * `vk_load_user_info`, `vk_secret_key`.
  *
- * Поддерживает:
- * - текстовые запросы, callback-кнопки (message_event);
- * - карточки, кнопки;
+ * Поддерживает текст, `message_event`/callback-кнопки, клавиатуры, карусели и голос.
  *
- * Подключается как любой другой адаптер: `bot.use(new VkAdapter(token))`.
- * Несколько адаптеров могут работать одновременно — система сама выберет подходящий
- * на основе заголовков и структуры входящего запроса.
+ * @see https://dev.vk.com/ru/api/bots/getting-started
  * @example
  * ```ts
  * // Простейший бот для VK, который отвечает на приветствие
@@ -235,7 +267,7 @@ function getKeyboardActionName(payload: unknown): string {
  *         ctx.text = 'Привет! Я твой первый бот для ВК';
  *     });
  *
- * bot.start('localhost', 3000);
+ * bot.start('0.0.0.0', 3000); // снаружи — HTTPS-URL Callback API
  * ```
  *
  * @see Bot
@@ -277,6 +309,11 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
     sendLimit = 20;
 
     /**
+     * Предупреждение о выдаче confirmation_token без secret_key показывается один раз.
+     */
+    #warnedConfirmationWithoutSecret = false;
+
+    /**
      * Сервер Bots Long Poll текущей сессии; `null` — запросить заново перед следующим опросом.
      */
     #longPoll: IVkLongPollServer | null = null;
@@ -286,6 +323,11 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
      */
     #longPollTs: string | null = null;
 
+    /** @inheritDoc */
+    getAttachments(controller: BotController): IAttachment[] {
+        return vkAttachments(controller);
+    }
+
     /**
      * API-фасад VK для `controller.api` (sendPhoto/sendDocument через штатный
      * upload-flow, answerCallback-snackbar). Подключается ядром через контракт
@@ -294,6 +336,98 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
      */
     createApi(controller: BotController): IControllerApi | null {
         return makeVkApi(controller);
+    }
+
+    /**
+     * Извлекает идентификатор отправленного сообщения из ответа `messages.send`.
+     * Для рассылки берёт ID первого получателя из `user_ids`. Принимает также
+     * исходный ответ VK в поле `response` или без обёртки.
+     * @param result Ответ API VK из запроса отправки
+     * @returns Идентификатор сообщения или `null`, если ответ его не содержит
+     */
+    getSentMessageId(result: unknown): string | number | null {
+        let response = result;
+        if (typeof result === 'object' && result !== null) {
+            if ('response' in result) {
+                response = result.response;
+            } else if ('user_ids' in result && Array.isArray(result.user_ids)) {
+                response = result.user_ids;
+            }
+        }
+        if (Array.isArray(response)) {
+            const first = response[0] as { message_id?: unknown } | undefined;
+            return typeof first?.message_id === 'number' ? first.message_id : null;
+        }
+        return typeof response === 'number' ? response : null;
+    }
+
+    /**
+     * Предел текста одного сообщения для разбиения длинного ответа.
+     * @returns 4096 символов
+     */
+    getMessageTextLimit(): number {
+        return VK_MESSAGE_MAX_LENGTH;
+    }
+
+    /**
+     * Изменяет текст ранее отправленного сообщения (`messages.edit`).
+     * Пространство идентификатора берётся из messageIdScope ссылки.
+     * @param ref Ссылка на сообщение
+     * @param controller Контроллер с новым текстом
+     * @returns Та же ссылка при успехе; `null` при отказе API
+     */
+    async editMessage(ref: IMessageRef, controller: BotController): Promise<IMessageRef | null> {
+        const vkApi = new VkRequest(controller.appContext);
+        const text = getChatText(controller.text, controller.tts, controller);
+        if (!text) {
+            this.appContext?.logWarn(
+                'VkAdapter.editMessage(): VK меняет только текст сообщения, а в ответе нет ни текста, ни tts.',
+            );
+            return null;
+        }
+        const res = await vkApi.messagesEdit(
+            (ref.chatId ?? ref.userId ?? null) as number,
+            ref.messageId,
+            text,
+            ref.messageIdScope,
+        );
+        return res?.response === 1 || res?.response === true ? ref : null;
+    }
+
+    /**
+     * Удаляет ранее отправленное сообщение (`messages.delete`, для всех участников).
+     * @param ref Ссылка на сообщение
+     * @returns `true`, если VK подтвердил удаление
+     */
+    async deleteMessage(ref: IMessageRef): Promise<boolean> {
+        if (!this.appContext) {
+            return false;
+        }
+        const vkApi = new VkRequest(this.appContext);
+        return await vkApi.messagesDelete(
+            (ref.chatId ?? ref.userId ?? null) as number,
+            ref.messageId,
+            ref.messageIdScope,
+        );
+    }
+
+    /**
+     * Показывает «печатает» в диалоге (`messages.setActivity` с `type: 'typing'`).
+     * Действие живёт несколько секунд или до сообщения бота: обновление
+     * индикатора на потоке берёт на себя ядро (`Bot.streaming`).
+     * @param controller Контроллер с адресом диалога (`chatId`/`userId`)
+     * @returns `true`, если VK подтвердил показ
+     */
+    async sendTyping(controller: BotController): Promise<boolean> {
+        if (!this.appContext) {
+            return false;
+        }
+        const peerId = controller.chatId ?? controller.userId;
+        if (peerId == null) {
+            return false;
+        }
+        const vkApi = new VkRequest(this.appContext);
+        return await vkApi.messagesSetActivity(peerId as number, 'typing');
     }
 
     /**
@@ -341,7 +475,7 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
      * ```
      */
     async getUpdates(signal: AbortSignal): Promise<unknown[] | null> {
-        const appContext = this.appContext as AppContext | undefined;
+        const appContext = this.appContext;
         const token = appContext?.appConfig.tokens[this.platformName]?.token;
         if (!appContext || !token) {
             appContext?.logError(
@@ -564,14 +698,15 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
         } else {
             content = query;
         }
-        if (!content.secret) {
+        if (!content || typeof content !== 'object' || Array.isArray(content)) {
             return false;
         }
-        // Сравнение через timingSafeEqual: plain !== уязвимо к тайминг-оракулу,
+        if (!content.secret || typeof content.secret !== 'string') {
+            return false;
+        }
+        // timingSafeEqual внутри хелпера: plain !== уязвимо к тайминг-оракулу,
         // позволяющему побайтово восстановить секрет по времени ответа.
-        const a = Buffer.from(String(content.secret));
-        const b = Buffer.from(String(expectedSecret));
-        if (a.length !== b.length || !timingSafeEqual(a, b)) {
+        if (!verifyPlainSecret(String(expectedSecret), content.secret)) {
             this.appContext?.logWarn(
                 'VkAdapter.isCorrectQuery(): secret в теле запроса не совпадает с secret_key из конфигурации.',
             );
@@ -582,8 +717,8 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
 
     /**
      * VK проверяет поле `secret` в теле запроса против `tokens.vk.secret_key`
-     * (задаётся через опцию `vk_secret_key`). Токен доступа из конструктора
-     * проверку подписи не включает.
+     * (задаётся через опцию `vk_secret_key`). Наличие токена доступа проверку
+     * секрета не включает.
      */
     isSignatureCheckEnabled(): boolean {
         return Boolean(this.appContext?.appConfig.tokens[this.platformName]?.secret_key);
@@ -596,10 +731,17 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
      * @returns `event_id` или `null`
      */
     getDeliveryId(query: IVkRequestContent): string | null {
-        if (!query?.event_id || query.type === 'confirmation') {
+        const eventId = query?.event_id;
+        // Объект вместо ID дал бы ключ, который никогда не совпадёт с повтором;
+        // нестроковое/нечисловое значение — битый запрос без ID доставки.
+        if (
+            (typeof eventId !== 'string' && typeof eventId !== 'number') ||
+            !eventId ||
+            query.type === 'confirmation'
+        ) {
             return null;
         }
-        return query.event_id;
+        return String(eventId);
     }
 
     /**
@@ -622,9 +764,14 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
         controller.userId = message.from_id;
         getPlatformRequestData<IVkRequestData>(controller, this.platformName).peerId =
             message.peer_id ?? object.peer_id ?? message.from_id;
-        const rawText = message.text ?? '';
+        // Адрес разговора: peer_id в личном диалоге равен from_id (ключ сессии не
+        // меняется), в беседе — идентификатор беседы (независимые разговоры).
+        controller.chatId = message.peer_id ?? object.peer_id ?? message.from_id;
+        // text приходит от отправителя: нестроковое значение считаем отсутствием
+        // текста, чтобы битый апдейт не превращался в TypeError и 5xx.
+        const rawText = typeof message.text === 'string' ? message.text : '';
         controller.userCommand = rawText.toLowerCase().trim();
-        controller.originalUserCommand = rawText.trim();
+        controller.originalUserCommand = rawText;
         controller.messageId = message.id;
         controller.payload = tryParse(message.payload || null);
         // Кнопка клавиатуры VK приходит обычным сообщением с payload. «Именная» кнопка
@@ -664,7 +811,7 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
      */
     async #loadUserInfo(controller: BotController): Promise<boolean> {
         const user = await getVkUserInfo(
-            this.appContext as AppContext,
+            this.appContext ?? controller.appContext,
             controller.userId as number,
         );
         if (user) {
@@ -703,8 +850,10 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
         controller.userId = query.object.user_id as number;
         const requestData = getPlatformRequestData<IVkRequestData>(controller, this.platformName);
         requestData.peerId = query.object.peer_id ?? query.object.user_id ?? 0;
+        controller.chatId = query.object.peer_id ?? query.object.user_id ?? null;
         controller.payload = tryParse(query.object.payload);
         controller.messageId = query.object.conversation_message_id || 0;
+        controller.platformOptions.messageIdScope = 'conversation';
         // exactOptionalPropertyTypes: eventId заполняем только фактическим значением.
         if (query.object.event_id !== undefined) {
             requestData.eventId = query.object.event_id;
@@ -750,8 +899,7 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
                     controller.platformOptions.sendInInit = 'ok';
                     return true;
                 }
-                controller.platformOptions.sendInInit = String(confirmToken);
-                return true;
+                return this.#confirmWebhook(controller, confirmToken);
             }
 
             case 'message_new':
@@ -775,10 +923,37 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
                         (object.user_id as number) ?? (object.from_id as number) ?? null;
                 }
                 this.appContext?.log(
-                    `VkAdapter.setQueryData(): событие "${query.type}" не требует ответа и было пропущено.`,
+                    `VkAdapter.setQueryData(): событие "${escapeLogText(query.type)}" не требует ответа и было пропущено.`,
                 );
                 return true;
         }
+    }
+
+    /**
+     * Отвечает VK токеном подтверждения вебхука.
+     *
+     * Без `secret_key` токен получит любой, кто знает URL, поэтому адаптер
+     * предупреждает об этом один раз; возвращать `ok` вместо токена нельзя —
+     * VK не подтвердит Callback-сервер.
+     * @param controller Контроллер текущего запроса
+     * @param confirmToken Токен подтверждения из опций или конфигурации
+     * @returns Всегда true: подтверждение не проходит бизнес-логику
+     */
+    #confirmWebhook(controller: BotController, confirmToken: unknown): true {
+        const secretConfigured = Boolean(
+            this._platformOptions?.vk_secret_key ||
+            this.appContext!.appConfig.tokens?.[this.platformName]?.secret_key,
+        );
+        if (!secretConfigured && !this.#warnedConfirmationWithoutSecret) {
+            this.#warnedConfirmationWithoutSecret = true;
+            this.appContext!.logWarn(
+                'VkAdapter.setQueryData(): confirmation_token выдан без проверки secret_key — ' +
+                    'любой, кто знает URL вебхука, получит токен. Задайте vk_secret_key в опциях, ' +
+                    'tokens.vk.secret_key или VK_SECRET_KEY в окружении.',
+            );
+        }
+        controller.platformOptions.sendInInit = String(confirmToken);
+        return true;
     }
 
     /**
@@ -854,6 +1029,110 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
         return controller.skipAutoReply ? 'ok' : this.#sendContent(controller);
     }
 
+    /** Не считает отказом API ответ без текста и вложений. */
+    #markEmptyContent(controller: BotController, text: string, params: object): void {
+        if (!text.trim() && Object.keys(params).length === 0) {
+            this.markEmptyResponse(controller);
+        }
+    }
+
+    /**
+     * Параметры цитирования для `messages.send`.
+     *
+     * Для глобального `message_id` используется `reply_to`; для
+     * `conversation_message_id` (callback-события) VK требует `forward` с
+     * `is_reply` и массивом `conversation_message_ids`.
+     * @param controller Контроллер с целью ответа
+     * @param peerId Адресат сообщения
+     * @returns Параметры `reply_to`/`forward` или null, если цель не задана/некорректна
+     */
+    #getReplyParams(
+        controller: BotController,
+        peerId: string | number,
+    ): Pick<IVkParams, 'reply_to' | 'forward'> | null {
+        const replyTo = controller.platformOptions.replyToMessageId;
+        if (replyTo === undefined) {
+            return null;
+        }
+        const messageId = toPositiveVkInteger(replyTo);
+        if (messageId === null) {
+            controller.appContext.logWarn(
+                'VkAdapter.getContent(): replyToMessageId не является положительным целым — сообщение отправлено без цитирования.',
+            );
+            return null;
+        }
+        if (controller.platformOptions.replyToMessageIdScope === 'conversation') {
+            const peer = toVkInteger(peerId);
+            if (peer === null) {
+                controller.appContext.logWarn(
+                    'VkAdapter.getContent(): для ответа на сообщение диалога нужен числовой peer_id — сообщение отправлено без цитирования.',
+                );
+                return null;
+            }
+            return {
+                forward: JSON.stringify({
+                    peer_id: peer,
+                    conversation_message_ids: [messageId],
+                    is_reply: true,
+                }),
+            };
+        }
+        return { reply_to: messageId };
+    }
+
+    /**
+     * Добавляет параметры цитирования к сообщению, если у него есть содержимое.
+     * @param controller Контроллер с целью ответа
+     * @param peerId Адресат сообщения
+     * @param text Текст сообщения
+     * @param params Параметры, которые будут переданы в `messages.send`
+     */
+    #applyReplyParams(
+        controller: BotController,
+        peerId: string | number,
+        text: string,
+        params: IVkParams,
+    ): void {
+        if (!text && Object.keys(params).length === 0) {
+            return;
+        }
+        const replyParams = this.#getReplyParams(controller, peerId);
+        if (replyParams) {
+            Object.assign(params, replyParams);
+        }
+    }
+
+    /**
+     * Добавляет звуки ответа к параметрам сообщения VK.
+     * Сбой слоя звука не роняет ответ: сообщение уходит без звука.
+     * @param controller Контроллер запроса
+     * @param params Параметры messages.send
+     */
+    async #applySoundAttachments(controller: BotController, params: IVkParams): Promise<void> {
+        if (!shouldProcessChatSound(controller, this.platformName)) {
+            return;
+        }
+        try {
+            const attach = await controller.sound.getSounds(
+                controller.tts,
+                soundProcessing,
+                controller,
+            );
+            const attachments = [
+                ...(Array.isArray(attach) ? attach : []),
+                ...(params.attachments || []),
+            ];
+            if (attachments.length) {
+                params.attachments = attachments;
+            }
+        } catch (error) {
+            controller.appContext.logError(
+                `VkAdapter.getContent(): ошибка обработки звука, сообщение отправлено без звука. Текст ошибки: "${error instanceof Error ? error.message : String(error)}"`,
+                { error },
+            );
+        }
+    }
+
     /**
      * Отправляет ответ в VK API (часть {@link getContent}).
      * @param controller Контроллер приложения
@@ -862,20 +1141,27 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
     async #sendContent(controller: BotController): Promise<string> {
         const vkApi = new VkRequest(this.appContext as AppContext);
         const requestData = getPlatformRequestData<IVkRequestData>(controller, this.platformName);
-        const eventId = requestData.eventId ?? controller.platformOptions.eventId;
+        // Проактивная отправка (bot.send/sendTo с контроллером callback-запроса)
+        // не должна повторно подтверждать чужое событие и слать answer новому адресату.
+        const eventId =
+            controller.platformOptions.isProactive === true
+                ? undefined
+                : (requestData.eventId ?? controller.platformOptions.eventId);
         const callbackPeerId = requestData.peerId ?? controller.userId ?? undefined;
 
         // Для callback-кнопок (message_event) отправляем sendMessageEvent вместо messagesSend.
         // Если в процессе обработки возникла ошибка — показываем её пользователю через show_snackbar
         // и не отправляем обычное сообщение.
         if (eventId) {
-            if (controller.platformOptions.error) {
+            const callbackError =
+                controller.platformOptions.error || controller.platformOptions.handlerError;
+            if (callbackError) {
                 await vkApi.sendMessageEvent(
                     controller.userId as string,
                     eventId,
                     {
                         type: 'show_snackbar',
-                        text: Text.resize(controller.platformOptions.error as string, 90),
+                        text: Text.resize(callbackError, 90),
                     },
                     callbackPeerId,
                 );
@@ -902,34 +1188,32 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
             }
         }
         const keyboard = this.#buildKeyboard(controller);
-        if (keyboard && params.template === undefined) {
-            params.keyboard = keyboard;
-        }
-        if (shouldProcessChatSound(controller, this.platformName)) {
-            const attach = await controller.sound.getSounds(
-                controller.tts,
-                soundProcessing,
-                controller,
-            );
-            const attachments = [...(attach as string[]), ...(params.attachments || [])];
-            if (attachments.length) {
-                params.attachments = attachments;
+        if (keyboard) {
+            if (params.template === undefined) {
+                params.keyboard = keyboard;
+            } else {
+                controller.appContext.logWarn(
+                    'VkAdapter.getContent(): клавиатура не отправлена — VK не принимает keyboard вместе с шаблоном карточки (template).',
+                );
             }
         }
+        await this.#applySoundAttachments(controller, params);
         // Если заполнен только tts, используем его как текст сообщения:
         // иначе общая с голосовой платформой логика оставляла бы ВК без ответа.
-        let text = getChatText(controller.text, controller.tts);
+        let text = getChatText(controller.text, controller.tts, controller);
         if (!text && params.template !== undefined) {
             text = this.#getCarouselText(controller);
         }
-        // Адресат протактивной отправки — аргумент send(): peerId входящего запроса
-        // принадлежит чату этого запроса, а не получателю рассылки.
+        // Адресат проактивной отправки — аргумент send()/sendTo() (в options.chatId):
+        // peerId входящего запроса принадлежит чату этого запроса, а не получателю.
         const peerId = (
             controller.platformOptions.isProactive
-                ? controller.userId
+                ? (controller.platformOptions.chatId ?? controller.userId)
                 : (requestData.peerId ?? controller.userId)
         ) as string;
-        const sent = await vkApi.messagesSend(peerId, Text.resize(text, 4096), params);
+        this.#markEmptyContent(controller, text, params);
+        this.#applyReplyParams(controller, peerId, text, params);
+        const sent = await vkApi.messagesSend(peerId, text, params);
         this.checkSendResult(controller, sent);
         return 'ok';
     }
@@ -938,14 +1222,22 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
      * Текст сообщения для карусели, когда ответ не содержит текста.
      *
      * VK требует непустой `message` в сообщении с каруселью и без него
-     * отклоняет всё сообщение. Берём заголовок карточки, затем заголовок
-     * первого элемента; если нет и их — предупреждаем (VK ответит ошибкой).
+     * отклоняет всё сообщение. Берём заголовок карточки, затем заголовок или
+     * описание первого элемента, затем подпись первой кнопки; если нет и их —
+     * предупреждаем (VK ответит ошибкой).
      *
      * @param controller Контроллер приложения
      * @returns Текст для сообщения с каруселью (пустой, если взять неоткуда)
      */
     #getCarouselText(controller: BotController): string {
-        const text = controller.card.title || controller.card.images[0]?.title || '';
+        const firstImage = controller.card.images[0];
+        const text =
+            controller.card.title?.trim() ||
+            firstImage?.title?.trim() ||
+            firstImage?.desc?.trim() ||
+            firstImage?.button?.buttons[0]?.title?.trim() ||
+            controller.card.button.buttons[0]?.title?.trim() ||
+            '';
         if (!text) {
             controller.appContext.logWarn(
                 'VkAdapter.getContent(): VK требует текст сообщения для карусели, а в ответе нет ни текста, ни заголовка карточки — сообщение будет отклонено.',
@@ -954,6 +1246,9 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
         return text;
     }
 
+    /**
+     * @deprecated Совместимый legacy-шим; классификация идёт по полю `isVoice` экземпляра.
+     */
     static isVoice(): boolean {
         return false;
     }
@@ -973,7 +1268,9 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
             group_id: 1,
             object: {
                 message: {
-                    from_id: +userId,
+                    from_id: queryExampleUserId(userId, this.platformName, (m) =>
+                        this.appContext?.logWarn(m),
+                    ),
                     text: query,
                     id: count,
                 },

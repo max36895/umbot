@@ -1,21 +1,35 @@
 import { Base } from '../Base/Base';
-import {
-    IModelRes,
-    TQueryCb,
-    IQueryData,
-    IQuery,
-    Text,
-    AppContext,
-    IDatabaseInfo,
-    IAppDB,
-    IDbTableSchema,
-} from '../../../index';
+import { AppContext } from '../../../core/AppContext';
+import { IAppDB } from '../../../core/interfaces/IAppContext';
+import { IDatabaseInfo } from '../../../core/interfaces/IBot';
+import { IQuery, IQueryData } from '../../../models/db/QueryData';
+import { IDbTableSchema } from '../../../models/db/schema';
+import { IModelRes, TQueryCb } from '../../../models/interface/IModel';
+import { Text } from '../../../utils/standard/Text';
 import type { MongoClient, MongoClientOptions, Db, Document, Filter, OptionalId } from 'mongodb';
 
 /**
  * Тип модуля mongodb, получаемого через ленивую загрузку (`import('mongodb')`).
  */
 type TMongoModule = typeof import('mongodb');
+
+/**
+ * Приводит хост из конфигурации к виду, который принимает драйвер MongoDB:
+ * `localhost:27017` → `mongodb://localhost:27017`. Строки со схемой
+ * `mongodb://` и `mongodb+srv://` возвращаются как есть.
+ * @param host Хост из appConfig.db.host
+ * @returns Строка подключения MongoDB
+ */
+function normalizeMongoHost(host: string): string {
+    const value = (host || '').trim();
+    if (!value) {
+        return 'mongodb://localhost:27017';
+    }
+    if (/^mongodb(?:\+srv)?:\/\//i.test(value)) {
+        return value;
+    }
+    return `mongodb://${value}`;
+}
 
 /**
  * Интерфейс для сохранения информации работы базы данных
@@ -32,7 +46,25 @@ export interface IMongoDbInfo extends IDatabaseInfo {
 }
 
 /**
- * Адаптер для работы с базой данных mongodb
+ * Адаптер для работы с базой данных MongoDB.
+ *
+ * Пакет `mongodb` — опциональная peer-зависимость: адаптер загружает его лениво
+ * при первом подключении (`import('mongodb')`), поэтому проектам без MongoDB
+ * устанавливать драйвер не нужно. Установка: `npm install mongodb`.
+ *
+ * TTL из `ensureSchema` обслуживает сам MongoDB: адаптер создаёт TTL-индекс,
+ * а документы удаляет сервер, без фонового таймера в приложении. Повторный
+ * `ensureSchema` с частью таблиц не сбрасывает TTL-политики остальных таблиц.
+ *
+ * @example
+ * ```ts
+ * import { Bot } from 'umbot';
+ * import { MongoAdapter } from 'umbot/plugins';
+ *
+ * const bot = new Bot();
+ * // Хост можно указывать без схемы — адаптер добавит mongodb:// сам.
+ * bot.use(new MongoAdapter({ host: 'localhost', user: 'root', pass: 'secret', database: 'bot' }));
+ * ```
  *
  * @group Адаптеры баз данных
  */
@@ -53,8 +85,17 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
      */
     #mongoModule: TMongoModule | null = null;
 
+    // Соединение принадлежит экземпляру дольше, чем его регистрация в контексте.
+    readonly #connection: IMongoDbInfo = { mongoClient: null, mongoConnect: null };
+
     /** Общий промис идущего connect(): дедуп конкурентных вызовов. */
     #connectInFlight: Promise<boolean> | null = null;
+
+    /**
+     * TTL-поля таблиц из `ensureSchema`. MongoDB удаляет документы только по
+     * BSON Date, поэтому строку/epoch из модели адаптер приводит к Date.
+     */
+    #ttlFields = new Map<string, string>();
 
     /**
      * Лениво загружает модуль mongodb (один раз) и кэширует его.
@@ -117,6 +158,7 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
             }
         }
         super.init(appContext);
+        this.databaseInfo = this.#connection;
     }
 
     /**
@@ -161,7 +203,7 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
      * @protected
      */
     protected async _closePreviousClient(): Promise<void> {
-        const databaseInfo = this._appContext.database.databaseInfo;
+        const databaseInfo = this.databaseInfo;
         const oldClient = databaseInfo?.mongoClient;
         if (oldClient) {
             await oldClient.close(true).catch(() => {});
@@ -188,7 +230,10 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
     ): Promise<{ client: MongoClient; connect: MongoClient }> {
         let lastError: Error | null = null;
         for (let tryNum = 0; tryNum < 2; tryNum++) {
-            const client = new mongo.MongoClient(this._appContext.appConfig.db!.host, options);
+            const client = new mongo.MongoClient(
+                normalizeMongoHost(this._appContext.appConfig.db!.host),
+                options,
+            );
             try {
                 const connected = await client.connect();
                 // Проверяем подключение сразу после установки
@@ -202,9 +247,10 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
                 lastError = e as Error;
                 await client.close(true).catch(() => {});
                 if (tryNum === 0) {
-                    // Небольшая пауза перед повторной попыткой
+                    // Небольшая пауза перед повторной попыткой; без unref, потому что
+                    // connect() ждёт эту паузу.
                     await new Promise((resolve) => {
-                        setTimeout(resolve, 2000).unref();
+                        setTimeout(resolve, 2000);
                     });
                 }
             }
@@ -253,19 +299,18 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
             return false;
         }
         try {
+            const registration = this._appContext.database;
             const mongo = await this._loadMongo();
             const options = this._buildConnectOptions(mongo);
             await this._closePreviousClient();
             const { client, connect } = await this._attemptConnect(mongo, options);
-            if (this._appContext.database.databaseInfo) {
-                this._appContext.database.databaseInfo.mongoClient = client;
-                this._appContext.database.databaseInfo.mongoConnect = connect;
-            } else {
-                this._appContext.database.databaseInfo = {
-                    mongoClient: client,
-                    mongoConnect: connect,
-                };
+            if (this._appContext.database !== registration) {
+                await client.close();
+                return false;
             }
+            this.#connection.mongoClient = client;
+            this.#connection.mongoConnect = connect;
+            this.databaseInfo = this.#connection;
             return true;
         } catch (err) {
             this._saveLog('При подключении в базе данных произошла ошибка:', err as Error);
@@ -281,7 +326,7 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
      */
     protected async isConnectedWith(client: MongoClient): Promise<boolean> {
         try {
-            await client.db().command({ ping: 1 });
+            await client.db(this._appContext.appConfig.db?.database).command({ ping: 1 });
             return true;
         } catch {
             return false;
@@ -367,6 +412,10 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
                 this.#logRejectedQuery(`ключ "${key}" (прототип)`);
                 return false;
             }
+            if (key.includes('.$')) {
+                this.#logRejectedQuery(`оператор внутри пути "${key}"`);
+                return false;
+            }
             if (key.startsWith('$')) {
                 if (mode === 'data') {
                     this.#logRejectedQuery(`ключ "${key}" в данных записи`);
@@ -398,16 +447,52 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
     }
 
     /**
+     * Приводит значение TTL-поля к BSON Date: Mongo удаляет документы только
+     * по дате, а модель хранит ISO-строку, совместимую с SQL-адаптерами.
+     * @param tableName Таблица запроса
+     * @param data Данные вставки или обновления
+     */
+    #applyTtlField(tableName: string, data: IQueryData | null | undefined): void {
+        const field = this.#ttlFields.get(tableName);
+        if (!field || !data) {
+            return;
+        }
+        const value = data[field];
+        if (value === undefined || value === null || value instanceof Date) {
+            return;
+        }
+        const time =
+            typeof value === 'number'
+                ? value
+                : typeof value === 'string'
+                  ? Date.parse(value)
+                  : Number.NaN;
+        if (Number.isFinite(time)) {
+            data[field] = new Date(time);
+        }
+    }
+
+    /**
      * Выполняет UPDATE-запрос.
-     * @param updateData Дополнительная информация для запроса. Содержит сам запрос, а также название таблицы и прочие данные.
+     * @param updateData Дополнительная информация о запросе. Содержит сам запрос, а также название таблицы и прочие данные.
      * @returns true при успешном обновлении, иначе false (нет данных/первичного ключа, запрещённый запрос, ошибка драйвера)
      */
     public async _update(updateData: IQuery): Promise<boolean> {
         let update = updateData.data;
         let select = updateData.query;
-        if (this._appContext.database.databaseInfo) {
+        if (this.databaseInfo) {
             update = this.validate(updateData, update);
             select = this.validate(updateData, select);
+            if (!this.#hasWriteFilter(select)) {
+                return false;
+            }
+            const oversized = this.#findOversizedKeyField(updateData, update);
+            if (oversized) {
+                this._appContext.logWarn(
+                    `MongoAdapter: значение ключевого поля "${oversized}" превышает max правил модели — обновление отклонено.`,
+                );
+                return false;
+            }
             // Драйвер не отклоняет $-операторы сам: $set с инъекцией 'a.b' расползается
             // по вложенным путям, а $ne в where разворачивает фильтр. Отказ до запроса.
             if (
@@ -424,6 +509,7 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
                     ),
                 ) as IQueryData;
             }
+            this.#applyTtlField(updateData.tableName, update);
             if (updateData.primaryKeyName) {
                 return !!(await this.query(async (_client, db: Db) => {
                     try {
@@ -449,36 +535,111 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
 
     /**
      * Выполняет INSERT-запрос.
+     *
+     * Занятый ключ — не ошибка: метод возвращает `false` до записи. Проверка
+     * перед вставкой нужна старым базам без уникального индекса; в новых его
+     * создаёт {@link ensureSchema}, и гонку двух первых запросов закрывает сам Mongo.
      * @param insertData Дополнительная информация для запроса. Содержит сам запрос, а также название таблицы и прочие данные.
-     * @returns true при успешной вставке, иначе false (нет данных/первичного ключа, запрещённый запрос, ошибка драйвера)
+     * @returns true при успешной вставке, иначе false (нет данных/первичного ключа, занятый ключ, запрещённый запрос, ошибка драйвера)
      */
     public async _insert(insertData: IQuery): Promise<boolean> {
         let insert = insertData.data;
-        if (this._appContext.database.databaseInfo) {
+        if (this.databaseInfo) {
             insert = this.validate(insertData, insert);
+            const oversized = this.#findOversizedKeyField(insertData, insert);
+            if (oversized) {
+                this._appContext.logWarn(
+                    `MongoAdapter: значение ключевого поля "${oversized}" превышает max правил модели — вставка отклонена.`,
+                );
+                return this.insertFailed(insertData);
+            }
             // $-ключи и ключи прототипа — защита от NoSQL-инъекции в драйвер
             if (!this.#isSafeMongoQuery(insert, 'data')) {
-                return false;
+                return this.insertFailed(insertData);
             }
+            this.#applyTtlField(insertData.tableName, insert);
             if (insertData.primaryKeyName) {
-                return !!(await this.query(async (_client, db: Db) => {
-                    try {
-                        const collection = db.collection(insertData.tableName);
-                        const result = await collection.insertOne(insert as OptionalId<Document>);
-                        return {
-                            status: true,
-                            data: { insertedId: result.insertedId },
-                        };
-                    } catch (err) {
-                        return {
-                            status: false,
-                            error: err instanceof Error ? err : 'Unknown error',
-                        };
+                const client = this.databaseInfo.mongoConnect;
+                if (!client) {
+                    this._saveLog('Не удалось выполнить запрос.');
+                    return this.insertFailed(insertData);
+                }
+                const keyFilter = this.#insertKeyFilter(insertData, insert);
+                if (!keyFilter) {
+                    return this.insertFailed(insertData);
+                }
+                try {
+                    const collection = client
+                        .db(this._appContext.appConfig.db?.database)
+                        .collection(insertData.tableName);
+                    if (await collection.findOne(keyFilter, { projection: { _id: 1 } })) {
+                        return false;
                     }
-                }));
+                    await collection.insertOne(insert as OptionalId<Document>);
+                    return true;
+                } catch (err) {
+                    // Уникальный индекс мог сработать раньше проверки: это та же гонка.
+                    if (this.#isDuplicateKeyError(err)) {
+                        return false;
+                    }
+                    this._saveLog(
+                        err instanceof Error ? err.message : String(err),
+                        err instanceof Error ? err : undefined,
+                    );
+                    return this.insertFailed(insertData);
+                }
             }
         }
-        return false;
+        return this.insertFailed(insertData);
+    }
+
+    /**
+     * Собирает фильтр по ключу вставляемой строки. Без значения первичного ключа
+     * проверять нечего; отсутствующий `uniqueKey` сужает фильтр до первичного —
+     * так же выбирает строку `FileAdapter`.
+     * @param query Описание таблицы и ключей
+     * @param data Данные вставки
+     * @returns Фильтр Mongo или null, если ключ не задан
+     */
+    #insertKeyFilter(query: IQuery, data: IQueryData | null): Filter<Document> | null {
+        if (!data || !query.primaryKeyName) {
+            return null;
+        }
+        if (!Object.hasOwn(data, query.primaryKeyName)) {
+            return null;
+        }
+        const id = data[query.primaryKeyName];
+        if (id === undefined || id === null || id === '') {
+            return null;
+        }
+        const filter: IQueryData = { [query.primaryKeyName]: id };
+        for (const key of query.uniqueKeys ?? []) {
+            const value = data[key];
+            if (value !== undefined && value !== null) {
+                filter[key] = value;
+            }
+        }
+        return filter as Filter<Document>;
+    }
+
+    /** Пустой фильтр заставляет updateOne/deleteOne выбрать произвольный документ. */
+    #hasWriteFilter(filter: IQueryData): boolean {
+        return (
+            !Array.isArray(filter) && Object.keys(filter).some((key) => filter[key] !== undefined)
+        );
+    }
+
+    /**
+     * Проверяет ошибку уникального индекса Mongo.
+     * @param error Ошибка драйвера
+     * @returns true для дубликата ключа (E11000/E11001)
+     */
+    #isDuplicateKeyError(error: unknown): boolean {
+        if (typeof error !== 'object' || error === null) {
+            return false;
+        }
+        const code = (error as { code?: number }).code;
+        return code === 11_000 || code === 11_001;
     }
 
     /**
@@ -488,8 +649,11 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
      */
     public async _remove(removeData: IQuery): Promise<boolean> {
         let remove = removeData.query;
-        if (this._appContext.database.databaseInfo) {
+        if (this.databaseInfo) {
             remove = this.validate(removeData, remove);
+            if (!this.#hasWriteFilter(remove)) {
+                return false;
+            }
             // Запрещённые операторы в фильтре ($where и т.п.) — отвергаем до драйвера
             if (!this.#isSafeMongoQuery(remove, 'where')) {
                 return false;
@@ -519,7 +683,7 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
      * @param callback функция обработчик
      */
     public async _query(callback: TQueryCb<MongoClient, Db>): Promise<unknown | null> {
-        const vDB = this._appContext.database.databaseInfo;
+        const vDB = this.databaseInfo;
         try {
             if (vDB?.mongoConnect) {
                 const client = vDB.mongoConnect;
@@ -535,8 +699,7 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
                 return null;
             }
         } catch (err) {
-            // Не-Error исключение приводим к строке явно, чтобы в логе была
-            // причина, а не "[object Object]".
+            // Не-Error исключение приводим к строке явно.
             this._saveLog(
                 err instanceof Error ? err.message : String(err),
                 err instanceof Error ? err : undefined,
@@ -556,9 +719,62 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
     }
 
     /**
+     * Проверяет, входит ли поле в первичный или составной ключ запроса.
+     * @param query Запрос с описанием ключей
+     * @param field Имя проверяемого поля
+     * @returns true, если поле ключевое
+     */
+    #isKeyField(query: IQuery, field: string): boolean {
+        return field === query.primaryKeyName || (query.uniqueKeys ?? []).includes(field);
+    }
+
+    /**
+     * Ищет ключевое поле длиннее max. Запись с таким ключом отклоняется:
+     * обрезка сделала бы её недоступной для select по исходному значению,
+     * а два ключа с общим префиксом столкнулись бы в одной строке.
+     * @param query Запрос: источник правил валидации
+     * @param element Проверяемый элемент
+     * @returns Имя превышающего лимит поля или null
+     */
+    #findOversizedKeyField(query: IQuery, element: IQueryData | null): string | null {
+        if (!element) {
+            return null;
+        }
+        for (const rule of query.rules ?? []) {
+            if (rule.max === undefined) {
+                continue;
+            }
+            if (rule.type !== 'string' && rule.type !== 'text') {
+                continue;
+            }
+            for (const field of rule.name) {
+                if (!this.#isKeyField(query, field)) {
+                    continue;
+                }
+                const value = element[field];
+                if (typeof value === 'string' && value.length > rule.max) {
+                    return field;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
      * Валидация запросов.
      * Правила валидации (query.rules) применяются к element — метод мутирует
      * и возвращает его. При element === null возвращается {}.
+     *
+     * Ключевые поля (`primaryKeyName`, `uniqueKeys`) не преобразуются: select
+     * ищет по исходному значению, поэтому обрезка или приведение типа сделали
+     * бы запись недоступной, а общий префикс длинных ключей — одну строку на
+     * двух пользователей. Запись с ключом длиннее max отклоняет адаптер.
+     *
+     * Строковые правила (`string`/`text`) применяются только к строкам:
+     * число, boolean или объект адаптер хранит как есть (как FileAdapter).
+     * Иначе `Text.resize` падает на числе (`text.charCodeAt is not a function`),
+     * а `escapeString` превращает объект в `"[object Object]"`; кроме того,
+     * приведение `123 → "123"` сломало бы `select`/`getOne` по исходному id.
      * @param query - Запрос: источник правил валидации (query.rules)
      * @param element - Валидируемый элемент данных
      * @returns Валидированный элемент; при element === null — {}
@@ -570,7 +786,7 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
         const rules = query.rules;
         if (rules) {
             rules.forEach((rule) => {
-                let type = 'number';
+                let type: 'string' | 'number' | 'date' | 'bool' = 'string';
                 switch (rule.type) {
                     case 'string':
                     case 'text':
@@ -578,22 +794,53 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
                         break;
                     case 'int':
                     case 'integer':
-                    case 'bool':
                         type = 'number';
+                        break;
+                    case 'date':
+                        type = 'date';
+                        break;
+                    case 'bool':
+                        type = 'bool';
                         break;
                 }
                 rule.name.forEach((data) => {
-                    if (element[data] === undefined || element[data] === null) {
+                    if (this.#isKeyField(query, data)) {
+                        return;
+                    }
+                    const value = element[data];
+                    if (value === undefined || value === null) {
                         return;
                     }
                     if (type === 'string') {
-                        if (rule.max !== undefined) {
-                            element[data] = Text.resize(element[data] as string, rule.max);
+                        if (typeof value !== 'string') {
+                            return;
                         }
-                        element[data] = this.escapeString(element[data] as string);
-                    } else {
-                        element[data] = +(element[data] as number);
+                        const text = rule.max !== undefined ? Text.resize(value, rule.max) : value;
+                        element[data] = this.escapeString(text);
+                    } else if (type === 'number') {
+                        element[data] = +(value as number);
+                    } else if (type === 'bool') {
+                        // Нестроковые/строковые формы Boolean: иначе `+"false"` давал NaN.
+                        const normalized =
+                            typeof value === 'string' ? value.toLowerCase().trim() : value;
+                        if (
+                            normalized === true ||
+                            normalized === 1 ||
+                            normalized === '1' ||
+                            normalized === 'true'
+                        ) {
+                            element[data] = true;
+                        } else if (
+                            normalized === false ||
+                            normalized === 0 ||
+                            normalized === '0' ||
+                            normalized === 'false'
+                        ) {
+                            element[data] = false;
+                        }
                     }
+                    // date: значение (ISO-строка или Date) остаётся как есть — Mongo
+                    // и FileAdapter хранят его в одном виде, число из строки не делается.
                 });
             });
         }
@@ -605,15 +852,16 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
      * @param selectData Дополнительная информация для запроса. Содержит информацию о таблице и структуре.
      * @param where Сам запрос
      * @param isOne Определяет нужно ли вернуть только 1 найденную запись, либо отдать все доступные данные.
-     * @returns Promise<IModelRes> — `{ status: true, data }` при успехе; `{ status: false }`, если запись
-     *   не найдена; `{ status: false, error }` при ошибке или запрещённом запросе
+     * @returns Promise<IModelRes> — `{ status: true, data }` при успехе; `{ status: false }`, если
+     *   запись не найдена (`isOne: true`); для списка пустой результат — `{ status: true, data: [] }`;
+     *   `{ status: false, error }` при ошибке или запрещённом запросе
      */
     public async _select(
         selectData: IQuery,
         where: IQueryData | null,
         isOne: boolean = false,
     ): Promise<IModelRes> {
-        if (this._appContext.database.databaseInfo) {
+        if (this.databaseInfo) {
             // В _select validate() не применяется вовсе — where идёт в драйвер
             // как есть. Объект-оператор ($ne) или ключ прототипа в условии
             // выборки разворачивал фильтр: защита до обращения к коллекции.
@@ -625,7 +873,7 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
             }
             // Не через query(): он возвращает сам результат драйвера, а не IModelRes,
             // и найденная запись не отличалась бы от «не найдено».
-            const client = this._appContext.database.databaseInfo.mongoConnect;
+            const client = this.databaseInfo.mongoConnect;
             if (!client) {
                 this._saveLog('Не удалось выполнить запрос.');
                 return { status: false, error: 'Нет подключения к базе данных' };
@@ -661,15 +909,18 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
      * Проверяет, установлено ли соединение с БД.
      */
     public async isConnected(): Promise<boolean> {
-        if (!this._appContext.database.databaseInfo) {
+        if (!this.databaseInfo) {
             return false;
         }
         try {
-            if (!this._appContext.database.databaseInfo.mongoClient) {
+            if (!this.databaseInfo.mongoClient) {
                 return false;
             }
-            // Пингуем базу данных для проверки подключения
-            await this._appContext.database.databaseInfo.mongoClient.db().command({ ping: 1 });
+            // Пингуем ту же базу, к которой идут запросы: у пользователя могут
+            // быть права только на прикладную БД, а default-база из URI — чужая.
+            await this.databaseInfo.mongoClient
+                .db(this._appContext.appConfig.db?.database)
+                .command({ ping: 1 });
             return true;
         } catch (err) {
             this._appContext.logError((err as Error).message, {
@@ -696,13 +947,18 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
      * медиа идёт полным перебором коллекции и замедляется с ростом базы.
      * Коллекции MongoDB создаёт сама при первой записи, поэтому здесь — только индексы.
      *
-     * Индексы не уникальные: в данных прежних версий могут быть дубли (параллельные
-     * первые запросы одного пользователя), и уникальный индекс на них не создался бы.
-     * Создание существующего индекса — no-op. Если у пользователя БД нет прав на
-     * создание индексов, адаптер пишет предупреждение и продолжает работу.
+     * По ключевым полям создаётся уникальный индекс: он не даёт двум параллельным
+     * первым запросам записать одного пользователя дважды. Остальные индексы —
+     * обычные. Если в базе прежних версий уже есть дубли или у пользователя БД нет
+     * прав `createIndex`, адаптер пишет предупреждение и продолжает работу;
+     * вставка при этом всё равно проверяет ключ перед записью.
+     *
+     * Создание существующего индекса — no-op. Повторный вызов с подмножеством
+     * таблиц не сбрасывает TTL-политики остальных: TTL-карта обновляется только
+     * для переданных таблиц.
      *
      * @param tables Описание встроенных таблиц (`DB_TABLES_SCHEMA`)
-     * @returns true, если все индексы есть; false, если какой-то создать не удалось
+     * @returns true, если все индексы (включая уникальный) есть; false, если какой-то создать не удалось
      *
      * @example
      * ```ts
@@ -711,14 +967,64 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
      * ```
      */
     public async ensureSchema(tables: readonly IDbTableSchema[]): Promise<boolean> {
-        const client = this._appContext.database.databaseInfo?.mongoConnect;
+        const client = this.databaseInfo?.mongoConnect;
         if (!client) {
             return false;
         }
+        const registration = this._appContext.database;
         const db = client.db(this._appContext.appConfig.db?.database);
         let ok = true;
+        // Только переданные таблицы: частичный вызов не должен лишать TTL
+        // остальные (иначе новые expiresAt пишутся строкой, и индекс их не видит).
         for (const table of tables) {
+            if (table.ttl) {
+                this.#ttlFields.set(table.tableName, table.ttl.field);
+            } else {
+                this.#ttlFields.delete(table.tableName);
+            }
+        }
+        for (const table of tables) {
+            if (this._appContext.database !== registration) {
+                return false;
+            }
+            const keyFields = [...new Set([table.primaryKeyName, ...table.uniqueKeys])].filter(
+                Boolean,
+            );
+            let uniqueReady = false;
+            if (keyFields.length) {
+                const name = `umbot_unique_${table.tableName}_${keyFields.join('_')}`;
+                try {
+                    await db
+                        .collection(table.tableName)
+                        .createIndex(Object.fromEntries(keyFields.map((field) => [field, 1])), {
+                            name,
+                            unique: true,
+                        });
+                    uniqueReady = true;
+                } catch (err) {
+                    ok = false;
+                    // Дубли в старой базе или нет прав: вставка всё равно проверяет ключ,
+                    // но без индекса два параллельных первых запроса могут создать дубль.
+                    this._appContext.logWarn(
+                        `MongoAdapter: не удалось создать уникальный индекс "${name}" для "${table.tableName}" — ` +
+                            'в коллекции есть дубли ключей или нет прав createIndex. ' +
+                            'Удалите дубли и перезапустите приложение, иначе гонка первых запросов ' +
+                            `теоретически может создать повтор. Текст ошибки: ${(err as Error).message}`,
+                    );
+                }
+            }
             for (const fields of table.indexes) {
+                if (this._appContext.database !== registration) {
+                    return false;
+                }
+                // Уникальный индекс по тем же полям уже покрывает поиск.
+                if (
+                    uniqueReady &&
+                    fields.length === keyFields.length &&
+                    fields.every((field, index) => field === keyFields[index])
+                ) {
+                    continue;
+                }
                 const name = `umbot_${fields.join('_')}`;
                 try {
                     await db
@@ -735,8 +1041,44 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
                     );
                 }
             }
+            if (table.ttl) {
+                if (this._appContext.database !== registration) {
+                    return false;
+                }
+                if (!(await this.#ensureTtlIndex(db, table.tableName, table.ttl))) {
+                    ok = false;
+                }
+            }
         }
         return ok;
+    }
+
+    async #ensureTtlIndex(
+        db: Db,
+        table: string,
+        ttl: NonNullable<IDbTableSchema['ttl']>,
+    ): Promise<boolean> {
+        const { field, seconds } = ttl;
+        const name = `umbot_${table}_ttl_${field}`;
+        if (!Number.isFinite(seconds) || seconds < 0) {
+            this._appContext.logWarn(
+                `MongoAdapter: TTL для "${table}" не создан — секунды должны быть неотрицательным числом.`,
+            );
+            return false;
+        }
+        try {
+            await db
+                .collection(table)
+                .createIndex({ [field]: 1 }, { name, expireAfterSeconds: seconds });
+            return true;
+        } catch (err) {
+            this._appContext.logWarn(
+                `MongoAdapter: не удалось создать TTL-индекс "${name}" для "${table}" — ` +
+                    'устаревшие записи не будут удаляться автоматически. Проверьте права ' +
+                    `пользователя БД (createIndex). Текст ошибки: ${(err as Error).message}`,
+            );
+            return false;
+        }
     }
 
     /**
@@ -753,13 +1095,18 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
      * @param tableName - Имя таблицы
      */
     public async close(tableName: string): Promise<void> {
+        // connect() можно вызвать напрямую, без Bot.connect().
+        const dbInfo = this.databaseInfo ?? this.#connection;
+        if (this.#connectInFlight) {
+            await this.#connectInFlight;
+        }
         await super.close(tableName);
-        const dbInfo = this._appContext.database.databaseInfo;
-        if (dbInfo?.mongoClient) {
+        const client = dbInfo.mongoClient;
+        if (client) {
+            dbInfo.mongoConnect = null;
+            dbInfo.mongoClient = null;
             try {
-                await dbInfo.mongoClient.close();
-                dbInfo.mongoConnect = null;
-                dbInfo.mongoClient = null;
+                await client.close();
             } catch (err) {
                 this._appContext.logError((err as Error).message, {
                     error: err,

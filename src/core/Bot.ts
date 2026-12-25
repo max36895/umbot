@@ -1,18 +1,23 @@
+import type { IErrorReport, ISafeDiagnosticEvent, ISlowReport } from './utils/diagnostics/types';
+import type { Diagnostics, TraceHost } from './utils/diagnostics/Diagnostics';
 import { IAppConfig, IAppParam, TAppType, EMetric, TAppMode } from './interfaces/IAppContext';
 import {
     IAddFormOptions,
-    IBotResponseState,
+    IAckEarly,
     IBroadcastOptions,
     IBroadcastResult,
     IButtonAction,
-    IDatabaseAdapter,
     IMenu,
     IMenuOptions,
+    IMessageDestination,
+    IMessageRef,
     IPlatformAdapter,
     IPlugin,
     IPluginFn,
     IPollingOptions,
     ISendMessage,
+    ISendToOptions,
+    ITurnConcurrency,
     TActionData,
     TBotAuth,
     TBotContent,
@@ -21,6 +26,7 @@ import {
     TFormContext,
     TPlugin,
     TRunResult,
+    TTurnConcurrencyMode,
 } from './interfaces/IBot';
 
 import {
@@ -30,20 +36,38 @@ import {
     IStepParam,
     IEventParam,
 } from './utils/CommandReg';
-import { ALL_EVENT_TYPES, isEventType, type TEventType } from './events';
+import { isEventType, type TEventType } from './events';
 import { MemorySessionStorage } from './utils/MemorySessionStorage';
-import { DeliveryDedup, type IDelivery } from './utils/DeliveryDedup';
-import { UserQueues, type IUserQueueEntry } from './utils/UserQueues';
+import type { ICoordinationProviders, ITurnQueue } from './interfaces/ICoordination';
+import {
+    USER_QUEUE_MAX_DEPTH,
+    USER_QUEUE_MAX_WAIT,
+    UserQueues,
+    type IUserQueueEntry,
+} from './utils/UserQueues';
+import { TurnQueueContext } from './utils/TurnQueueContext';
 import { PollingRunner } from './utils/PollingRunner';
 import { BotBadRequestError } from './utils/errors';
+import { formatSessionKey } from './utils/sessionKey';
 import { WebhookServer } from './utils/WebhookServer';
-import { ShutdownSignals } from './utils/ShutdownSignals';
+import { PendingOperations } from './utils/PendingOperations';
+import {
+    WebhookDelivery,
+    type IWebhookEventOptions,
+    type IWebhookEventResult,
+} from './utils/WebhookDelivery';
+import {
+    DEFAULT_SHUTDOWN_TIMEOUT_MS,
+    MAX_SHUTDOWN_TIMEOUT_MS,
+    ShutdownSignals,
+} from './utils/ShutdownSignals';
 import { FormWizard } from './utils/FormWizard';
 import { MenuFactory } from './utils/menu';
 import { ActionFactory } from './utils/actions';
 import { OutboundSender } from './utils/outbound';
-import { MAX_REQUEST_SIZE, defaultSend, getBearerToken, readRequestData, send } from './utils/http';
-import { IncomingMessage, ServerResponse, type Server } from 'node:http';
+import { StreamingReply, type IStreamingReplyOptions } from './utils/StreamingReply';
+import { escapeLogText } from './utils/logText';
+import type { IncomingMessage, ServerResponse, Server } from 'node:http';
 import type { BotController, IControllerApi, IPlatformData, IUserData } from '../controller';
 import { AppContext, T_AUTO } from './AppContext';
 import {
@@ -52,16 +76,38 @@ import {
     WELCOME_INTENT_NAME,
     WELCOME_INTENT_SLOTS,
 } from './constants';
-import { UsersData, DB_TABLES_SCHEMA } from '../models';
+import { UsersData } from '../models/UsersData';
 import { ILogger } from './interfaces/ILogger';
-import { Text } from '../utils/standard/Text';
 import { isPromise } from '../utils/isPromise';
 import { keysCount } from '../utils/standard/util';
+import { TurnHooks, TurnHookRun } from './utils/TurnHooks';
+import type { ITurnHooks } from './interfaces/ITurnHooks';
+import type { INlu } from '../components/nlu/interfaces/INlu';
+import { NluContext } from './utils/NluContext';
+import type { TBeforeCommandCb } from './interfaces/ICommandGuard';
+
+export type { IWebhookEventOptions, IWebhookEventResult } from './utils/WebhookDelivery';
 
 const DEFAULT_HELP_INTENT_NAME = HELP_INTENT_NAME;
 const DEFAULT_HELP_INTENT_SLOTS = HELP_INTENT_SLOTS;
 const DEFAULT_WELCOME_INTENT_NAME = WELCOME_INTENT_NAME;
 const DEFAULT_WELCOME_INTENT_SLOTS = WELCOME_INTENT_SLOTS;
+// Ошибка NLU-провайдера при массовых запросах повторяется каждый turn:
+// после первой записи в лог сообщаем о ней не чаще раза в минуту.
+const NLU_FAILURE_LOG_INTERVAL_MS = 60_000;
+
+/** Пробрасывает исходный отказ после уведомления хуков. */
+function throwAfter(
+    notification: Promise<void> | null | undefined,
+    error: unknown,
+): never | Promise<never> {
+    if (notification) {
+        return notification.then(() => {
+            throw error;
+        });
+    }
+    throw error;
+}
 
 /**
  * Тип для класса контроллера приложения
@@ -72,32 +118,12 @@ export type TBotControllerClass<
 > = new (appContext: AppContext) => BotController<TUserData, TPlatformState>;
 
 /**
- * Результат обработки входящего события серверлесс-платформы (например, Yandex Cloud Functions).
- * Содержит HTTP-статус и тело ответа, которые нужно вернуть из cloud-функции.
- */
-export interface IWebhookEventResult {
-    /**
-     * HTTP-статус ответа (200, 400, 401, 404, 500).
-     */
-    statusCode: number;
-    /**
-     * Тело ответа платформы или `null`, если ответ отсутствует.
-     */
-    body: TRunResult | null;
-}
-
-/**
  * Максимальная длина пользовательской команды, урезанная до 7000 символов
  * (лимит Viber — максимум среди поддерживаемых платформ). Защита от ReDoS:
  * без обрезки текст любой длины попадает в `.test()` регулярных выражений.
- * Бизнес-логика по-прежнему видит полный текст в `originalUserCommand`.
+ * Бизнес-логика видит полный текст в `originalUserCommand`.
  */
-const MAX_USER_COMMAND_LENGTH = 7000;
-
-/** Минимальная пауза перед повторным подключением к недоступной БД, мс. */
-const DB_RETRY_MIN_DELAY = 5000;
-/** Максимальная пауза перед повторным подключением к недоступной БД, мс. */
-const DB_RETRY_MAX_DELAY = 60000;
+export const MAX_USER_COMMAND_LENGTH = 7000;
 
 /**
  * Страховка принудительного выхода после graceful shutdown, мс: если event loop
@@ -128,6 +154,82 @@ export type MiddlewareNext = () => Promise<void>;
 export type MiddlewareFn = (ctx: BotController, next: MiddlewareNext) => void | Promise<void>;
 
 /**
+ * Готовый промис для `next()` в конце цепочки middleware: контракт требует промис,
+ * а общий экземпляр экономит по аллокации на каждый запрос.
+ */
+const MIDDLEWARE_CHAIN_END: Promise<void> = Promise.resolve();
+
+/** Результат цепочки middleware при исключении: выделяется только на ошибке. */
+interface IMiddlewareFailure {
+    readonly error: unknown;
+}
+
+/** Ошибка middleware из результата цепочки; на успешном пути не выделяет объект. */
+function middlewareFailureOf(result: boolean | IMiddlewareFailure): IMiddlewareFailure | null {
+    return typeof result === 'boolean' ? null : result;
+}
+
+/** Проверенная конфигурация turnConcurrency (см. `Bot.#resolveTurnConcurrency`). */
+interface TResolvedTurnConcurrency {
+    /** Значение конфигурации, из которого получены значения: с новым значением пересчитываются */
+    source: unknown;
+    /** Режим конкурентности */
+    mode: TTurnConcurrencyMode;
+    /** Предел ожидания в режиме `'wait'`, мс */
+    maxWait: number;
+    /** Потолок глубины очереди в режиме `'serial'` */
+    maxQueue: number;
+}
+
+/** Допустимые режимы очереди разговоров. */
+const TURN_CONCURRENCY_MODES = new Set<string>(['wait', 'serial', 'drop', 'latest']);
+
+/** Значение из конфигурации для текста предупреждения (BigInt и символы не бросают). */
+function describedConfigValue(value: unknown): string {
+    return typeof value === 'string' ? JSON.stringify(value) : String(value);
+}
+
+/** Конфигурация конкуренции — объект; строку или число из JS/JSON-конфига читать нельзя. */
+function isTurnConcurrencyConfig(value: unknown): value is ITurnConcurrency {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Режим очереди из конфигурации: неизвестное значение заменяется `wait`,
+ * а причина попадает в список проблем для одного предупреждения.
+ */
+function resolveConcurrencyMode(configured: unknown, problems: string[]): TTurnConcurrencyMode {
+    if (typeof configured === 'string' && TURN_CONCURRENCY_MODES.has(configured)) {
+        return configured as TTurnConcurrencyMode;
+    }
+    problems.push(`mode: ${describedConfigValue(configured)}`);
+    return 'wait';
+}
+
+/** Числовой предел из конфигурации: непригодное значение заменяется стандартным. */
+function resolveConcurrencyLimit(
+    configured: number | undefined,
+    fallback: number,
+    name: string,
+    problems: string[],
+    isValid: (value: number) => boolean,
+): number {
+    if (configured === undefined) {
+        return fallback;
+    }
+    if (isValid(configured)) {
+        return configured;
+    }
+    problems.push(`${name}: ${describedConfigValue(configured)}`);
+    return fallback;
+}
+
+/** Повторная регистрация даже того же адаптера создаёт другое подключение. */
+class TurnUsersData extends UsersData {
+    readonly database = this._appContext.database;
+}
+
+/**
  * Storage-состояние запроса (см. `Bot.#initRequestState`).
  */
 interface IRequestState {
@@ -137,9 +239,24 @@ interface IRequestState {
     isNewUser: boolean | null;
     /** Хранилище сессии в памяти процесса; `null` — сессия в памяти не используется */
     memoryStore: MemorySessionStorage<IUserData> | null;
-    /** Ключ в хранилище сессии — id пользователя */
+    /**
+     * Ключ в хранилище сессии — ключ разговорной сессии: `userId` в личном
+     * диалоге, `userId_chatId[_threadId]` в группе/треде.
+     */
     memoryKey: string | null;
 }
+
+// Без БД и memory-сессии состояние содержит только постоянные признаки.
+const LOCAL_STATE: Readonly<IRequestState> = Object.freeze({
+    isLocalStorage: true,
+    isNewUser: true,
+    memoryStore: null,
+    memoryKey: null,
+});
+const NO_STORAGE: Readonly<IRequestState> = Object.freeze({
+    ...LOCAL_STATE,
+    isLocalStorage: false,
+});
 
 /**
  * Обрезает текст команды до потолка легитимных сообщений до NLU и матчинга
@@ -154,11 +271,6 @@ function truncateUserCommand(botController: BotController): void {
     if (command && command.length > MAX_USER_COMMAND_LENGTH) {
         botController.userCommand = command.slice(0, MAX_USER_COMMAND_LENGTH);
     }
-}
-
-interface IAppConnectStatus {
-    isConnecting: boolean;
-    status?: Promise<boolean> | boolean;
 }
 
 /**
@@ -178,7 +290,7 @@ interface IAppConnectStatus {
  * ```ts
  * bot.setPlatformResolver((query, headers, detect) => {
  *   // Сначала пробуем стандартное определение
- *   const platform = detect(query, headers);
+ *   const platform = detect?.(query, headers) ?? null;
  *   if (platform === 'telegram' && headers?.['x-force-vk']) {
  *     return 'vk';
  *   }
@@ -193,123 +305,53 @@ export type TPlatformResolver = (
 ) => TAppType | null;
 
 /**
- * Мультиплатформенный фреймворк для разработки голосовых навыков и чат-ботов. Он даёт единую бизнес-логику для всех платформ и одинаково эффективен, даже если вы работаете только с одной.
+ * Мультиплатформенный фреймворк для голосовых навыков и чат-ботов: один контроллер
+ * и один набор команд работают на всех подключённых платформах.
  *
- * **`Bot` — главный класс**, управляющий всем жизненным циклом приложения:
- *  - регистрацией платформ (Алиса, Telegram, VK, Маруся, Max и др.);
- *  - обработкой входящих запросов;
- *  - маршрутизацией команд;
- *  - middleware;
- *  - работой с базой данных;
- *  - логированием
- *  - метриками.
+ * `Bot` управляет жизненным циклом приложения: регистрирует адаптеры через
+ * {@link Bot.use}, принимает запросы ({@link Bot.start}, {@link Bot.webhookHandle},
+ * {@link Bot.webhookEvent}, {@link Bot.startPolling}), ищет команды и шаги,
+ * пропускает запрос через middleware, загружает и сохраняет `userData` и возвращает
+ * ответ платформе. Преобразование запроса и ответа выполняют адаптеры: вы пишете
+ * бизнес-логику против `BotController`, а не против API конкретной платформы.
+ * Хранение `userData` настраивается DB-адаптером (MongoDB, файлы), локальным
+ * хранилищем платформы или сессией в памяти процесса.
  *
- * Фреймворк построен на **адаптерах** — каждый адаптер отвечает за преобразование
- * специфичного для платформы запроса в унифицированный `BotController`, который
- * содержит всю информацию о пользователе, текст команды, NLU, состояние и методы ответа
- * (кнопки, карточки, TTS). Вы пишете **один код**, а фреймворк доставляет его
- * на все поддерживаемые платформы.
- *
- * ## 📖 КРАТКОЕ РУКОВОДСТВО
- *
- * 1. **Создайте приложение:** `const bot = new Bot();`
- * 2. **Настройте токены:** `bot.setAppConfig({ tokens: { telegram: {token: '...'}} });`
- * 3. **Добавьте логику при необходимости:** `bot.initBotController(MyController);`
- * 4. **Добавьте команды:** `bot.addCommand('start', ['старт'], handler);`
- * 5. **Запустите:** `bot.start();`
- *
- * ## 🎯 Ключевые возможности
- * - ✅ **Поддержка множества платформ** через подключаемые адаптеры (Алиса, Telegram, VK, Маруся и др.)
- * - ✅ **Единая логика** для голосовых навыков и ботов
- * - ✅ **Мощная система команд и интентов** с поддержкой регулярных выражений
- * - ✅ **Управление состоянием диалога** (шаги) и пользовательскими данными
- * - ✅ **Встроенная работа с БД** (MongoDB через плагины)
- * - ✅ **Middleware и плагины** для расширения функциональности
- * - ✅ **Гибкая настройка** (режимы разработки/продакшена, защита от ReDoS, кастомные резолверы команд)
- * - ✅ **Логирование и метрики** для отладки и мониторинга
- *
- * ## 🚀 БЫСТРЫЙ СТАРТ
- * Создание простого Telegram бота
+ * Минимальный запуск:
  * ```ts
  * import { Bot } from 'umbot';
  * import { botPlatforms } from 'umbot/plugins';
  *
- * // 1. Создаем бота для Telegram
  * const bot = new Bot();
- *
- * // 2. Настраиваем токен (рекомендуется через .env файл)
- * bot.setAppConfig({
- *   env: './.env'
- * });
- *
- * // 3. Говорим приложению, что нужно поддерживать только платформы для чат-ботов
+ * bot.setAppConfig({ env: './.env' }); // токены платформ из .env
  * bot.use(botPlatforms);
- *
- * // 4. Добавляем команды
- * bot.addCommand('help', ['помощь', 'справка'], (cmd, controller) => {
- *   controller.text = 'Я могу:\n• Приветствовать\n• Помогать\n• И многое другое!';
+ * bot.addCommand('help', ['помощь'], (_, ctx) => {
+ *     ctx.text = 'Я на связи.';
  * });
- *
- * // 5. Запускаем сервер
- * bot.start('localhost', 3000);
- *
- * // 6. Настройте webhook в Telegram: https://api.telegram.org/bot{YOUR_TOKEN}/setWebhook?url=https://ваш-домен/webhook
+ * bot.start();
  * ```
  *
- * Создание простого приложения со своим контроллером:
+ * Параметры типа позволяют описать `userData` и состояние платформы без `as any`:
  * ```ts
- * const bot = new Bot();
- * bot.setPlatformParams({
- *   intents: [{
- *     name: 'greeting',
- *     slots: ['привет', 'здравствуй']
- *   }]
- * });
+ * import { Bot, type IUserData, type IPlatformData } from 'umbot';
  *
- * class MyController extends BotController {
- *   public action(intentName: string | null): void {
- *     if (intentName === 'greeting') {
- *       this.text = 'Привет! Я ваш помощник 🤖';
- *       this.buttons
- *         .addBtn('Помощь')
- *         .addBtn('Настройки');
- *     }
- *   }
- * }
- *
- * bot.initBotController(MyController);
- * ```
- * Использование с базой данных:
- * ```ts
- * import { Bot } from 'umbot'
- * import { MongoAdapter } from 'umbot/plugins'
- * const bot = new Bot();
- * bot.use(new MongoAdapter({
- *     host: 'localhost',
- *     database: 'bot_db',
- *     user: 'user',
- *     pass: 'password'
- *   }));
- * ```
- * Параметры типов позволяют написать типобезопасный бот без `as any`:
- * ```ts
- * import { Bot, IUserData, IPlatformData } from 'umbot';
- *
- * interface MyUserData extends IUserData { name?: string; age?: number }
+ * interface MyUserData extends IUserData { name?: string }
  * interface MyPlatformState extends IPlatformData { cartCount?: number }
  *
  * const bot = new Bot<MyUserData, MyPlatformState>();
- * bot.addCommand('view', [], (_, ctx) => {
- *     ctx.userData.name = 'Bob';        // ✅ типизировано
- *     ctx.state!.cartCount = 5;         // ✅ типизировано
- *     ctx.userData.foo = 1;             // ✅ допустимо: у IUserData есть индексная сигнатура [key: string]: unknown
- *     ctx.userData.count += 1;          // ❌ TS error: unknown нельзя использовать в арифметике без приведения типа
+ * bot.addCommand('view', ['профиль'], (_, ctx) => {
+ *     ctx.userData.name = 'Bob';
+ *     ctx.state!.cartCount = 5;
  * });
  * ```
+ *
+ * См. также {@link BotController}, {@link Bot.addCommand}, {@link Bot.addStep},
+ * {@link Bot.addForm}, {@link Bot.defineAction} и {@link Bot.defineMenu}.
  *
  * @template TUserData - Тип пользовательских данных, по умолчанию {@link IUserData}.
  * @template TPlatformState - Тип данных в локальном хранилище платформы, по умолчанию {@link IPlatformData}.
  * @see BotController
+ * @see Bot.setAppConfig
  *
  * @group Основное
  */
@@ -330,7 +372,11 @@ export class Bot<
      */
     get #shutdownSignals(): ShutdownSignals {
         if (!this.#_shutdownSignals) {
-            this.#_shutdownSignals = new ShutdownSignals(() => void this.#gracefulShutdown());
+            this.#_shutdownSignals = new ShutdownSignals(() => {
+                this.#gracefulShutdown().catch(() => {
+                    process.stderr.write('[umbot] Ошибка при завершении работы бота.\n');
+                });
+            });
         }
         return this.#_shutdownSignals;
     }
@@ -368,21 +414,6 @@ export class Bot<
      * Тип платформы по умолчанию
      */
     #defaultAppType: TAppType | 'auto' = 'auto';
-    // Чтобы не повторять подключение к базе.
-    readonly #appConnectStatus: IAppConnectStatus = {
-        isConnecting: false,
-    };
-
-    /**
-     * Момент (мс), до которого после неудачного подключения к БД новая попытка
-     * не делается, и текущая пауза между попытками.
-     *
-     * Попытка подключения к недоступной базе занимает секунды (у MongoAdapter ~6 с),
-     * а у платформ жёсткий лимит на ответ (у Алисы 3 с). Поэтому во время паузы
-     * запросы обрабатываются сразу без БД, а не ждут очередного таймаута.
-     */
-    #dbRetryAt = 0;
-    #dbRetryDelay = 0;
 
     #_formWizard?: FormWizard;
     /**
@@ -442,6 +473,12 @@ export class Bot<
     #platformMiddlewares: Partial<Record<TAppType, MiddlewareFn[]>> = {};
 
     /**
+     * Хуки вокруг turn. `null` — ни одного хука не зарегистрировано: горячий
+     * путь платит только чтением поля и проверкой на `null`.
+     */
+    #turnHooks: TurnHooks | null = null;
+
+    /**
      * Платформы, для которых уже выведено предупреждение о неподдерживаемом
      * локальном хранилище. Проверка выполняется в горячем пути каждого
      * запроса, поэтому предупреждение дедуплицируется — один раз на платформу
@@ -450,38 +487,95 @@ export class Bot<
     readonly #warnedNoLocalStoragePlatforms = new Set<TAppType>();
 
     /**
+     * Платформы, для которых уже предупреждали о `null` из `getLocalStorage()`
+     * при включённом isLocalStorage. Предупреждение дедуплицируется — один раз
+     * на платформу за жизнь процесса.
+     */
+    readonly #warnedNullLocalStorage = new Set<string>();
+
+    /**
+     * Платформы, для которых уже предупреждали об использовании шагов/форм
+     * без настроенной персистентности — один раз на платформу за жизнь процесса.
+     */
+    readonly #warnedNoStatePersistence = new Set<TAppType>();
+
+    /**
+     * Платформы, для которых уже выведено предупреждение о запрошенном
+     * `platformOptions.ephemeral` без capability `sendEphemeral` у адаптера —
+     * один раз на платформу за жизнь процесса.
+     */
+    readonly #warnedNoEphemeralPlatforms = new Set<TAppType>();
+
+    /**
+     * Платформы, для которых уже предупреждали о запросах без идентификатора
+     * пользователя — один раз на платформу за экземпляр бота.
+     */
+    readonly #warnedEmptySessionKey = new Set<TAppType>();
+
+    /** Проверенная конфигурация turnConcurrency; пересчитывается для нового значения конфигурации. */
+    #turnConcurrency: TResolvedTurnConcurrency | null = null;
+
+    /**
+     * Когда последний раз писали в лог ошибку асинхронного NLU. Ограничивает
+     * поток сообщений, когда внешний провайдер недоступен.
+     */
+    #nluFailureLoggedAt = Number.NEGATIVE_INFINITY;
+    /** Сколько ошибок NLU подавлено с момента последней записи в лог. */
+    #nluFailureSuppressed = 0;
+
+    /**
      * Сессии userData в памяти процесса — по одному хранилищу на платформу:
      * `isLocalStorage: true`, платформа без локального хранилища, DB-адаптер
      * не подключён. Создаются лениво — конфигурации с БД или localStorage
-     * платформы за них не платят. Вложенность (платформа → userId), а не
-     * склеенный ключ `platform:userId`: склейка на каждом запросе строила бы
-     * ConsString, и V8 считал бы её хэш через runtime.
+     * платформы за них не платят. Вложенность (платформа → ключ разговорной
+     * сессии), а не склеенный ключ `platform:sessionKey`: склейка на каждом запросе
+     * строила бы ConsString, и V8 считал бы её хэш через runtime.
      */
     readonly #memorySessions = new Map<TAppType, MemorySessionStorage<IUserData>>();
 
-    #plugins: (IPlugin | ((bot: Bot) => void))[] = [];
+    #plugins: (IPlugin | ((bot: Bot) => void | Promise<void>))[] = [];
 
     /**
-     * Очереди запросов пользователей: запросы одного пользователя выполняются
-     * по очереди — иначе параллельные апдейты читают один и тот же userData,
-     * и сохраняется только последний.
+     * Промисы запущенных `destroy()` плагинов: `close()` дожидается их через
+     * `allSettled`, чтобы transport успел закрыть соединения до завершения.
+     * Записи удаляются после завершения — набор не растёт при повторных `clearUse`.
      */
-    readonly #userQueues: UserQueues;
+    readonly #pendingDestroys = new Set<Promise<void>>();
+
+    /**
+     * Очередь запросов разговоров: запросы одного ключа сессии выполняются
+     * по очереди — иначе параллельные апдейты читают один и тот же userData,
+     * и сохраняется только последний. По умолчанию — in-memory `UserQueues`,
+     * заменяется через {@link Bot.setCoordination}.
+     */
+    #turnQueue: ITurnQueue;
 
     /**
      * Фабрики API-фасада по адаптеру: одна на адаптер, а не новое замыкание
      * на каждый запрос.
      */
-    readonly #apiFactories = new Map<
+    readonly #apiFactories = new WeakMap<
         IPlatformAdapter,
         (controller: BotController) => IControllerApi | null
     >();
+    /** Фабрика-заглушка для платформ без createApi: сбрасывает фасад предыдущего запроса. */
+    readonly #noApiFactory = (): IControllerApi | null => null;
 
     /**
-     * Дедупликация доставок вебхуков: повтор той же доставки (платформа не
-     * дождалась ответа) подтверждается без повторного выполнения логики.
+     * Обработка доставок по HTTP и через серверлесс-вход.
      */
-    readonly #deliveryDedup: DeliveryDedup;
+    readonly #webhooks: WebhookDelivery;
+
+    /**
+     * После первого обращения к очереди её провайдер закрепляется за ботом.
+     */
+    #turnQueueUsed = false;
+
+    /** Доставки с БД, для которых повтор после ответа дублирует побочные эффекты. */
+    readonly #dbWebhooks = new WeakSet<BotController<TUserData, TPlatformState>>();
+    readonly #operations = new PendingOperations();
+    #closePromise: Promise<void> | null = null;
+    #signalShutdownActive = false;
 
     /**
      * Получение корректного контроллера
@@ -524,6 +618,9 @@ export class Bot<
                 this.#apiFactories.set(platformClass, factory);
             }
             botController.setApiFactory(factory);
+        } else {
+            // Платформа без createApi не должна получить фасад предыдущего запроса.
+            botController.setApiFactory(this.#noApiFactory);
         }
     }
 
@@ -535,47 +632,69 @@ export class Bot<
      *
      * @example
      * ```ts
-     * import { Bot } from 'umbot';
+     * import { Bot, BotController } from 'umbot';
      * import { T_ALISA, T_TELEGRAM, T_VK } from 'umbot/plugins';
      *
+     * // Ваш контроллер с бизнес-логикой
+     * class MyController extends BotController {
+     *     public action(): void {}
+     * }
+     *
      * // Создание навыка для Алисы
-     * const bot = new Bot(T_ALISA, MyController);
+     * const alisaBot = new Bot(T_ALISA, MyController);
      *
      * // Создание бота для Telegram
-     * const bot = new Bot(T_TELEGRAM, MyController);
+     * const telegramBot = new Bot(T_TELEGRAM, MyController);
      *
      * // Создание бота для VK
-     * const bot = new Bot(T_VK, MyController);
+     * const vkBot = new Bot(T_VK, MyController);
      *
      * // Создание приложения по умолчанию
-     * const bot = new Bot();
+     * const defaultBot = new Bot();
      * ```
      */
     constructor(type?: TAppType, botController?: TBotControllerClass<TUserData, TPlatformState>) {
         this.#botControllerClass = this.#getBotController(botController);
         this.#appContext = new AppContext();
-        this.#deliveryDedup = new DeliveryDedup(this.#appContext);
-        // Контроллер приводим обратно к дженерикам Bot: TQueueRunner типизирован
-        // базовым BotController, чтобы не ломать совместимость Bot<T> с plugin(bot)
-        // (см. TQueueRunner). UserQueues контроллер только пробрасывает.
-        this.#userQueues = new UserQueues((controller, platformClass, appType, entry) =>
-            this.#runApp(
-                controller as BotController<TUserData, TPlatformState>,
-                platformClass,
-                appType,
-                entry,
-            ),
+        this.#webhooks = new WebhookDelivery(
+            this.#appContext,
+            this.#operations,
+            (query, headers) => this.#getAppType(query, headers),
+            (appType, content, auth, clientIp, onAckEarly, host) =>
+                this.#runRequest(
+                    appType,
+                    content,
+                    auth,
+                    clientIp,
+                    onAckEarly,
+                    host,
+                    undefined,
+                    true,
+                ),
         );
+        this.#turnQueue = this.#createDefaultQueue();
         this.#defaultAppType = type || T_AUTO;
     }
 
     /**
-     * Явно устанавливает тип платформы для всего приложения. Стоит использовать в крайнем случае
-     * @param {TAppType | 'auto'} appType - Тип платформы или 'auto' для автоматического определения
+     * Жёстко задаёт платформу для всех запросов приложения.
+     *
+     * По умолчанию — `'auto'`: платформа определяется по полям запроса.
+     * Явное значение отключает автоопределение: все запросы пойдут в адаптер этой
+     * платформы, остальные адаптеры перестанут выбираться. Используйте, если
+     * приложение обслуживает одну платформу; её адаптер должен быть подключён,
+     * иначе `run()` завершится ошибкой определения платформы.
+     *
+     * @param {TAppType | 'auto'} appType Тип платформы или `'auto'` для автоматического
+     *   определения
      *
      * @example
      * ```ts
+     * import { Bot } from 'umbot';
+     * import { AlisaAdapter } from 'umbot/plugins';
+     *
      * const bot = new Bot();
+     * bot.use(new AlisaAdapter());
      * bot.appType = 'alisa'; // все запросы обрабатываются адаптером Алисы
      * ```
      */
@@ -598,11 +717,17 @@ export class Bot<
     }
 
     /**
-     * Задает режим работы с регулярными выражениями.
-     * При значении auto, регулярные выражения будут группироваться в группу, благодаря чему уменьшается время обработки. Логика начинает отрабатывать после того, как добавили более 300 команд с регулярными выражениями.
-     * При значении no-group, группировка регулярных выражений производиться не будет, из-за чего каждое регулярное выражение будет обрабатываться отдельно. Указывать данное значение стоит в том случае, если вы получаете сильную деградацию при обработке групп.
-     * При значении group, все регулярные выражения будут добавляться в группу. Перед использованием данного значения, перепроверьте производительность, так как при группировке определенных регулярных выражений, производительность может быть ниже.
-     * @param {TCommandGroupMode} mode - Определяет режим работы с регулярными выражениями.
+     * Режим группировки регулярных выражений.
+     *
+     * - `auto` — включить группировку после 300 команд с RegExp. Если начало реплики
+     *   однозначно выбирает участника группы, проверяется только его слот.
+     * - `no-group` — не группировать: каждая RegExp проверяется отдельно.
+     *   Используйте, если группировка заметно замедляет обработку.
+     * - `group` — группировать совместимые шаблоны с первой команды. Сначала проверьте производительность:
+     *   на части шаблонов группа может работать медленнее.
+     * Шаблоны с обратными ссылками проверяются отдельно, чтобы сохранить нумерацию захватов.
+     *
+     * @param {TCommandGroupMode} mode Режим работы с регулярными выражениями
      * @returns {this} Текущий экземпляр Bot для цепочки вызовов
      *
      * @example
@@ -647,7 +772,7 @@ export class Bot<
      * // Резолвер, который вызывает стандартное определение и при необходимости
      * // заменяет результат для конкретного заголовка.
      * bot.setPlatformResolver((query, headers, detect) => {
-     *   const platform = detect?.(query, headers);
+     *   const platform = detect?.(query, headers) ?? null;
      *   if (platform === 'telegram' && headers?.['x-force-vk']) {
      *     return 'vk';
      *   }
@@ -676,13 +801,28 @@ export class Bot<
     }
 
     /**
-     * Позволяет установить свою реализацию для логирования
-     * @param {ILogger | null} logger - Экземпляр логгера или null для отключения
+     * Заменяет встроенное логирование своим.
+     *
+     * `null` не отключает логирование: кастомный логгер снимается, и снова работает
+     * встроенный (консоль и файлы в `logs/`). Методы `error`/`warn`/`metric` получают
+     * секреты уже замаскированными; маскировку можно отключить только явно
+     * (`maskSecrets: false`). Метод `log` маскировку не выполняет — не передавайте
+     * в него токены и пароли.
+     *
+     * @param {ILogger | null} logger Экземпляр логгера или `null`, чтобы вернуться
+     *   ко встроенному логированию
      * @returns {this} Текущий экземпляр Bot для цепочки вызовов
      *
      * @example
      * ```ts
-     * bot.setLogger({ error: (msg, meta) => console.error(msg, meta) });
+     * import { Bot, type ILogger } from 'umbot';
+     *
+     * const bot = new Bot();
+     * const logger: ILogger = {
+     *     error: (msg, meta) => console.error(msg, meta),
+     *     warn: (msg, meta) => console.warn(msg, meta),
+     * };
+     * bot.setLogger(logger);
      * ```
      */
     public setLogger(logger: ILogger | null): this {
@@ -702,19 +842,20 @@ export class Bot<
      * @param {string} commandName - Уникальное имя команды (например, `'greeting'`). Используется для логирования и отладки.
      * @param {TSlots} slots - Массив шаблонов для сопоставления:
      *   - Если элемент — строка → ищется как подстрока (`text.includes(...)`).
+     *     Для обычной команды сравнение идёт с `userCommand` в нижнем регистре: слот с заглавными буквами
+     *     не сработает — при регистрации выводится предупреждение.
      *   - Если элемент — RegExp → проверяется как регулярное выражение (`.test(text)`).
-     *   - При `isPattern = true` строковые слоты компилируются в одно объединённое
-     *     регулярное выражение с флагом `ium`.
-     *   - Если ВСЕ элементы `slots` — готовые `RegExp`, `isPattern` для строк
-     *     не применяется (строк нет): каждый элемент обрабатывается по своему типу.
+     *   - При `isPattern = true` строка или объединение нескольких слотов использует флаги `ium`.
+     *     Одиночный RegExp сохраняет свои флаги без состояния поиска.
+     *   - Без `isPattern` готовые RegExp с разными флагами проверяются отдельно.
      * @param {ICommandParam['cb']} cb - Обработчик команды. Принимает:
      *   - `text` — нормализованный текст пользователя (`userCommand`: нижний регистр, обрезка;
      *     исходный текст доступен в `controller.originalUserCommand`);
      *   - `controller` — экземпляр `BotController` для формирования ответа (кнопки, текст, шаги, данные и т.д.);
      *
      *   Поддерживает `async`.
-     * @param {boolean} isPattern - Если `true` и в `slots` **нет RegExp**, все строки преобразуются в регулярные выражения.
-     *                   ⚠️ Используйте с осторожностью: возможен ReDoS. Все RegExp проверяются на уязвимости.
+     * @param {boolean} isPattern - Если `true`, все строки преобразуются в регулярные выражения.
+     *                   Используйте с осторожностью: возможен ReDoS. Все RegExp проверяются на уязвимости.
      *
      * @example
      * Простая текстовая команда:
@@ -829,7 +970,7 @@ export class Bot<
     /**
      * Удаляет **все** зарегистрированные команды
      *
-     * > ⚠️ Это **глобальная операция**: все сценарии станут недоступны.
+     * > Это **глобальная операция**: все сценарии станут недоступны.
      * > Используйте с осторожностью (например, при перезагрузке логики приложения).
      *
      * @returns {this} Текущий экземпляр Bot для цепочки вызовов
@@ -895,13 +1036,16 @@ export class Bot<
         // Валидация имени события и поддержки подключёнными адаптерами.
         // Знание живёт у адаптеров (supportedEvents), а не в ядре: кастомная
         // платформа, унаследованная от BasePlatform, участвует в проверке
-        // автоматически. Регистрация до подключения адаптеров валидна —
+        // автоматически. События сторонних адаптеров ядро по имени не знает —
+        // если хоть один подключённый адаптер объявил имя, ложного
+        // предупреждения нет. Регистрация до подключения адаптеров валидна —
         // предупреждение выводится только когда ни один адаптер не поддерживает
         // событие; после подключения нужной платформы обработчик заработает.
-        if (!isEventType(eventType)) {
+        if (!isEventType(eventType) && !this.#isEventSupported(eventType)) {
             this.#appContext.logWarn(
-                `Bot:addEvent(): неизвестное событие "${eventType}". Обработчик зарегистрирован, ` +
-                    `но ни один адаптер его не выставит. Допустимые значения: ${ALL_EVENT_TYPES.join(', ')}.`,
+                `Bot:addEvent(): событие "${eventType}" не из стандартного перечня и не объявлено ` +
+                    `ни одним подключённым адаптером. Обработчик зарегистрирован, но не заработает, ` +
+                    `пока адаптер не начнёт выставлять это событие в controller.eventType.`,
             );
         } else if (!this.#isEventSupported(eventType)) {
             this.#appContext.logWarn(
@@ -1103,7 +1247,7 @@ export class Bot<
      * После вызова `ctx.thisIntentName = 'myStep'` в команде или другом шаге,
      * следующее сообщение пользователя будет обработано этим обработчиком.
      *
-     * > 💡 Обработчик получает полный `BotController`, как и в командах:
+     * > Обработчик получает полный `BotController`, как и в командах:
      * > доступны `this.text`, `this.userData`, `this.buttons` и т.д.
      *
      * @param stepName — Уникальное имя шага (например, `'enter_email'`).
@@ -1162,9 +1306,10 @@ export class Bot<
      *
      * Под капотом создаётся цепочка `addStep` — по одному на каждое поле. Состояние формы
      * (частичные ответы) сохраняется в `ctx.userData.__formdata_<formName>`, контекст из
-     * {@link startForm} — в `ctx.userData.__formctx_<formName>`; после заполнения или отмены
-     * формы поля получают значение `null` (не удаляются: Алиса очищает поле
-     * `user_state_update` только значением `null`).
+     * {@link startForm} — в `ctx.userData.__formctx_<formName>`, служебные история
+     * переходов и счётчик попыток — в `ctx.userData.__formmeta_<formName>`; после
+     * заполнения или отмены формы поля получают значение `null` (не удаляются: Алиса
+     * очищает поле `user_state_update` только значением `null`).
      *
      * Запускайте форму через {@link startForm}: он задаёт первый вопрос (с кнопками вариантов)
      * и передаёт контекст. Ручной запуск `ctx.thisIntentName = '__form_<formName>_0'` тоже
@@ -1176,10 +1321,12 @@ export class Bot<
      * @remarks
      * Метод использует зарезервированные префиксы:
      * - имена шагов — `__form_<formName>_<idx>`
-     * - ключи `userData` — `__formdata_<formName>` (ответы) и `__formctx_<formName>` (контекст)
+     * - ключи `userData` — `__formdata_<formName>` (ответы), `__formctx_<formName>`
+     *   (контекст) и `__formmeta_<formName>` (служебное состояние формы)
      *
-     * Не создавайте свои команды, шаги или поля `userData` с такими префиксами —
-     * они будут перезаписаны или удалены при `removeForm`.
+     * Не создавайте свои команды, шаги или поля `userData` с такими префиксами: шаги
+     * формы удаляются при `removeForm`, а её ключи в `userData` перезаписываются при
+     * повторном запуске и очищаются значением `null` после завершения.
      *
      * @param formName — Уникальное имя формы. Используется как префикс для шагов
      *   и для ключа `__formdata_<formName>` в `userData`. Рекомендуется формат
@@ -1236,7 +1383,7 @@ export class Bot<
      * @param formName Имя формы
      * @param context Данные для формы (например, id комнаты): доступны в `prompt(ctx, context)`
      *   и `onComplete(ctx, answers, context)`. Хранятся в `userData` до конца формы, поэтому
-     *   должны сериализоваться в JSON
+     *   должны сериализоваться в JSON. Служебные поля формы в этот объект не добавляются.
      * @returns `true`, если форма запущена; `false`, если форма не найдена или в ней нет полей
      *
      * @example
@@ -1260,12 +1407,8 @@ export class Bot<
      * После удаления форма больше не будет обрабатываться, даже если она активна у пользователя.
      * (Рекомендуется завершать активные сценарии через `ctx.thisIntentName = null` перед удалением.)
      *
-     * @remarks
-     * Сравнение идёт по префиксу `__form_<formName>_`. Осторожно: если у вас
-     * есть формы `user` и `user_2`, вызов `removeForm('user')` также удалит
-     * шаги формы `user_2` (её имя начинается с `__form_user_`).
-     * Чтобы избежать этого, выбирайте `formName` с уникальным суффиксом,
-     * не являющимся префиксом другой формы (например, `signup` vs `signupV2`).
+     * Шаги формы именуются `__form_<formName>_<число>`, поэтому удаляются только шаги
+     * именно этой формы: форма `user` не задевает шаги формы `user_2`.
      *
      * @param {string} formName — Имя формы для удаления.
      * @returns {this} Текущий экземпляр `Bot`.
@@ -1304,7 +1447,7 @@ export class Bot<
      * форма живёт на шагах, и `startForm` после очистки честно вернёт `false`, а не задаст
      * вопрос, на который некому ответить.
      *
-     * > ⚠️ Это **глобальная операция**: все сценарии станут недоступны.
+     * > Это **глобальная операция**: все сценарии станут недоступны.
      * > Используйте с осторожностью (например, при перезагрузке логики приложения).
      *
      * @returns {this} Текущий экземпляр `Bot`.
@@ -1322,9 +1465,13 @@ export class Bot<
 
     /**
      * Удаляет **все** зарегистрированные платформы, плагины и middleware службы.
-     * Для каждого объектного плагина вызывается метод `destroy()`.
+     * Для каждого плагина запускается `destroy()` (у объектных — метод, у функциональных —
+     * возвращённая при подключении функция очистки). Метод не ждёт завершения `destroy()`:
+     * запущенные промисы дожидается {@link Bot.close}. Ошибка `destroy()` логируется,
+     * но не прерывает очистку остальных плагинов.
      *
-     * > ⚠️ Это **глобальная операция**: все адаптеры и middleware станут недоступны.
+     * Подключение снятого адаптера не активирует его повторно. Закрытия БД дожидается `bot.close()`.
+     * > Это **глобальная операция**: все адаптеры, middleware и хуки `onTurn` станут недоступны.
      * > Команды и шаги при этом **не удаляются** — для их очистки используйте `clearCommands()` / `clearSteps()`.
      *
      * @returns {this} Текущий экземпляр `Bot`.
@@ -1335,26 +1482,61 @@ export class Bot<
      * ```
      */
     public clearUse(): this {
+        this.#appContext.databaseLifecycle.detach();
+        this.#clearPlugins();
+        return this;
+    }
+
+    /** При штатной остановке плагины завершают фоновые записи до отключения БД. */
+    #clearPlugins(): void {
         this.#appContext.platforms = {};
         this.#globalMiddlewares = [];
         this.#platformMiddlewares = {};
+        this.#turnHooks = null;
+        this.#appContext.clearCommandGuards();
         this.#appContext.plugins = {};
-        this.#plugins.forEach((plugin) => {
-            if (typeof plugin === 'function') {
-                plugin(this);
-            } else {
-                plugin.destroy?.(this)?.catch((e) => {
-                    this.#appContext.logError(
-                        `Произошла ошибка при уничтожении адаптера! Текст ошибки: ${e.message}`,
-                        {
-                            error: e,
-                        },
-                    );
-                });
-            }
-        });
+        const plugins = this.#plugins;
         this.#plugins = [];
-        return this;
+        for (const plugin of plugins) {
+            this.#startPluginDestroy(plugin);
+        }
+    }
+
+    /**
+     * Запускает `destroy()` плагина и регистрирует его промис для ожидания в `close()`.
+     * Каждый промис получает собственный обработчик отклонения — ошибка логируется,
+     * а `allSettled` в `close()` не порождает unhandled rejection. Синхронный бросок
+     * `destroy()` обрабатывается так же: ошибка одного плагина не отменяет очистку остальных.
+     */
+    #startPluginDestroy(plugin: IPlugin | ((bot: Bot) => void | Promise<void>)): void {
+        let result: void | Promise<void>;
+        try {
+            result = typeof plugin === 'function' ? plugin(this) : plugin.destroy?.(this);
+        } catch (e) {
+            this.#appContext.logError(
+                `Произошла ошибка при уничтожении адаптера! Текст ошибки: ${e instanceof Error ? e.message : String(e)}`,
+                {
+                    error: e,
+                },
+            );
+            return;
+        }
+        if (!isPromise(result)) {
+            return;
+        }
+        const tracked = result.catch((e: unknown) => {
+            this.#appContext.logError(
+                `Произошла ошибка при уничтожении адаптера! Текст ошибки: ${e instanceof Error ? e.message : String(e)}`,
+                {
+                    error: e,
+                },
+            );
+        });
+        this.#pendingDestroys.add(tracked);
+        const forget = (): void => {
+            this.#pendingDestroys.delete(tracked);
+        };
+        void tracked.then(forget, forget);
     }
 
     /**
@@ -1365,9 +1547,11 @@ export class Bot<
      *   всегда — в dev/prod опасные выражения логируются (error без re2 / warn с re2),
      *   но не отклоняются
      * - 'prod': минимальные логи, производительность, НО небезопасные RegExp всё равно регистрируются
-     * - 'strict_prod': строгая проверка безопасности — любая RegExp с потенциальным ReDoS отклоняется с ошибкой
+     * - 'strict_prod': строгая проверка безопасности — опасные слоты (RegExp с потенциальным ReDoS и
+     *   некомпилируемые выражения) отбрасываются с ошибкой в лог; команда остаётся с безопасными
+     *   слотами, а если безопасных не осталось — не регистрируется
      *
-     * ⚠️ ВАЖНО: В продакшене всегда используйте 'strict_prod' для защиты от атак через регулярные выражения.
+     * В продакшене используйте `'strict_prod'`: он отбрасывает слоты с ReDoS и пишет причину в лог.
      * Выражения проверяются в момент регистрации (addCommand, setPlatformParams), поэтому вызывайте
      * метод до регистрации команд и параметров: уже зарегистрированное повторно не проверяется.
      * Без вызова режим — `strict_prod` при `NODE_ENV=production`, иначе `dev`.
@@ -1385,6 +1569,9 @@ export class Bot<
      * ```
      */
     public setAppMode(appMode: TAppMode): this {
+        if (appMode !== 'dev' && appMode !== 'prod' && appMode !== 'strict_prod') {
+            throw new TypeError('Bot.setAppMode(): ожидается dev, prod или strict_prod.');
+        }
         this.#appContext.appMode = appMode;
         this.#appContext.command.strictMode = appMode === 'strict_prod';
         return this;
@@ -1447,7 +1634,7 @@ export class Bot<
      * Задаёт **инфраструктурную конфигурацию** приложения: подключение к БД, загрузку `.env`, и другие
      * настройки, связанные с окружением выполнения (а не с бизнес-логикой приложения).
      *
-     * > 🔒 **Безопасность**: никогда не храните секреты (пароли, токены, API-ключи) прямо в коде.
+     * > **Безопасность:** никогда не храните секреты (пароли, токены, API-ключи) прямо в коде.
      * > Всегда используйте `.env`-файлы или переменные окружения.
      *
      * @param {Partial<IAppConfig>} config - Конфигурация приложения
@@ -1482,28 +1669,83 @@ export class Bot<
     }
 
     /**
-     * Возвращает контекст приложения — центральный объект для расширенной настройки фреймворка.
+     * Заменяет координацию между инстансами: дедупликацию доставок и очередь
+     * разговоров.
      *
-     * **Когда использовать:**
-     * - Замена HTTP-клиента: `bot.getAppContext().httpClient = customFetch`
-     * - Доступ к зарегистрированным адаптерам: `bot.getAppContext().platforms`
-     * - Настройка метрик и логирования
+     * По умолчанию обе реализации живут в памяти процесса. Для нескольких
+     * реплик или serverless подключите внешние `IDeliveryDedup`/`ITurnQueue`
+     * (Redis, БД, общий сервис). Готовые реализации — отдельные официальные
+     * пакеты `umbot-redis-coordination` и `umbot-db-coordination`; здесь
+     * только контракт и требования к провайдеру.
      *
-     * **Пример:**
+     * Вызывайте до первого запроса: после начала работы провайдеры не меняются,
+     * иначе потеряются ожидающие задачи и соединения. Аргумент целиком или
+     * отдельное поле `null` возвращают встроенную in-memory реализацию.
+     *
+     * @param providers Провайдеры координации; `null` — вернуть обе встроенные
+     *   реализации
+     * @returns Текущий экземпляр Bot для цепочки вызовов
+     * @throws {Error} Если запрос уже обрабатывался или начат `close()`
+     *
+     * @example
      * ```ts
-     * // Добавление таймаутов к запросам
-     * const customFetch: THttpClient = async (url, init) => {
-     *   const controller = new AbortController();
-     *   const timeout = setTimeout(() => controller.abort(), 5000);
-     *   return fetch(url, { ...init, signal: controller.signal });
-     * };
+     * import type { Bot, IDeliveryDedup, ITurnQueue } from 'umbot';
      *
-     * bot.getAppContext().httpClient = customFetch;
+     * declare const bot: Bot;
+     * declare const deliveryDedup: IDeliveryDedup;
+     * declare const turnQueue: ITurnQueue;
+     *
+     * bot.setCoordination({ deliveryDedup, turnQueue });
+     * bot.setCoordination(null); // вернуться к встроенным in-memory реализациям
      * ```
+     */
+    public setCoordination(providers: ICoordinationProviders | null): this {
+        if (this.#operations.closing || this.#turnQueueUsed || this.#webhooks.dedupUsed) {
+            throw new Error(
+                'Bot.setCoordination(): провайдеры задаются до первого запроса — ' +
+                    'замена во время работы потеряет ожидающие задачи и соединения.',
+            );
+        }
+        if (providers === null) {
+            this.#webhooks.setDedup(null);
+            this.#turnQueue = this.#createDefaultQueue();
+            return this;
+        }
+        if (providers.deliveryDedup !== undefined) {
+            this.#webhooks.setDedup(providers.deliveryDedup);
+        }
+        if (providers.turnQueue !== undefined) {
+            this.#turnQueue = providers.turnQueue ?? this.#createDefaultQueue();
+        }
+        return this;
+    }
+
+    /**
+     * Возвращает контекст приложения — объект для расширенной настройки фреймворка.
      *
-     * ⚠️ Важно: Не модифицируйте внутренние поля контекста напрямую (например, commands, steps). Используйте публичные методы addCommand(), addStep().
+     * Через него можно заменить HTTP-клиент (`httpClient`), получить подключённые
+     * адаптеры (`platforms`), настроить логирование и метрики. Внутренние реестры
+     * (`command`, `steps` и т.п.) меняйте только публичными методами
+     * {@link Bot.addCommand}, {@link Bot.addStep} и {@link Bot.addForm}: прямая запись
+     * обходит индексы поиска и проверку ReDoS.
      *
      * @returns {AppContext} Контекст приложения
+     *
+     * @example
+     * ```ts
+     * import { Bot } from 'umbot';
+     *
+     * const bot = new Bot();
+     * const context = bot.getAppContext();
+     *
+     * // Свой тайм-аут клиента: входящий signal сохраняем, иначе отмена
+     * // stopPolling()/close() не прервёт запрос.
+     * context.httpClient = async (input, init) => {
+     *     const timeout = AbortSignal.timeout(5000);
+     *     const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+     *     return fetch(input, { ...init, signal });
+     * };
+     * ```
      */
     public getAppContext(): AppContext {
         return this.#appContext;
@@ -1517,7 +1759,11 @@ export class Bot<
      * - тексты ответов по умолчанию (`welcome_text`, `help_text`, `empty_text`),
      * - другие настройки, не зависящие от конкретной платформы
      *
-     * @param {IAppParam} params - Параметры платформы
+     * @param {Partial<IAppParam>} params - Параметры платформы; недостающие поля остаются прежними
+     *
+     * @remarks
+     * Переданный массив `intents` **заменяет** встроенные `welcome`/`help`: либо перечислите
+     * их в своём списке, либо не передавайте `intents` вовсе.
      *
      * @example
      * ```ts
@@ -1534,7 +1780,7 @@ export class Bot<
      * ```
      * @returns {this} Текущий экземпляр Bot для цепочки вызовов
      */
-    public setPlatformParams(params: IAppParam): this {
+    public setPlatformParams(params: Partial<IAppParam>): this {
         if (params) {
             this.#appContext.setPlatformParams(params);
         }
@@ -1550,7 +1796,7 @@ export class Bot<
      * - модифицировать ответ глобально (например, добавить рекламу, кнопку "Оценить");
      * - применить кросс-функциональные правила (rate limiting, мутации текста и т.д.);
      *
-     * > 💡 **Рекомендация**: основную бизнес-логику размещайте в командах (`addCommand`) и шагах (`addStep`),
+     * > **Рекомендация:** основную бизнес-логику размещайте в командах (`addCommand`) и шагах (`addStep`),
      * > а в `action()` — только **сквозную** логику, которую не хочется дублировать.
      *
      * Стандартные интенты `welcome`, `help` и fallback-команда обрабатываются фреймворком автоматически
@@ -1562,7 +1808,7 @@ export class Bot<
      * @example
      * ```ts
      * class MyController extends BotController {
-     *   public action(intentName: string): void {
+     *   public action(intentName: string | null): void {
      *     switch (intentName) {
      *       case 'greeting':
      *         this.text = 'Привет!';
@@ -1608,24 +1854,31 @@ export class Bot<
     }
 
     /**
-     * Устанавливает контент запроса.
-     * Задаёт входящие данные запроса, которые обработает {@link run}.
-     * Не рекомендуется использовать напрямую, использовать только в крайнем случае, либо для тестов
+     * Сохраняет содержимое запроса для следующего вызова {@link run} без явного `content`.
      *
-     * @param {TBotContent} content - Контент запроса
+     * Нужен для консольных тестов (BotTest) и сценариев, где payload платформы готовится
+     * заранее. Явный второй аргумент `run()` приоритетнее сохранённого значения.
+     * Строка должна быть валидным JSON платформы: обычный текст вроде `'Привет!'` разбор
+     * не пройдёт, и `run()` завершится `BotBadRequestError`.
+     *
+     * @param content Содержимое запроса: JSON-строка или распарсенный объект
      *
      * @example
      * ```ts
-     * // Установка текстового сообщения
-     * bot.setContent('Привет!');
+     * import { Bot } from 'umbot';
      *
-     * // Установка JSON-данных
-     * bot.setContent({
-     *   request: {
-     *     command: 'привет',
-     *     original_utterance: 'Привет, мир!'
-     *   }
-     * });
+     * const bot = new Bot();
+     * // Структура объекта должна совпадать с payload выбранной платформы.
+     * const payload = {
+     *   request: { command: 'привет', original_utterance: 'Привет, мир!' },
+     *   session: { message_id: 1, user_id: 'u1' },
+     *   version: '1.0',
+     * };
+     *
+     * bot.setContent(payload);
+     *
+     * // Или исходная JSON-строка, как её присылает транспорт
+     * bot.setContent(JSON.stringify(payload));
      * ```
      */
     public setContent(content: TBotContent): void {
@@ -1676,108 +1929,201 @@ export class Bot<
         return this.#defaultPlatformDetect(uBody, headers);
     }
 
-    #initNLU(botController: BotController<TUserData, TPlatformState>): void {
-        if (this.#appContext.plugins.nlu) {
-            const nlu =
-                typeof this.#appContext.plugins.nlu === 'function'
-                    ? this.#appContext.plugins.nlu(
-                          botController.userCommand || botController.originalUserCommand || '',
-                          botController.nlu.getNluValue(),
-                          botController.appType as string,
-                          botController.requestObject,
-                      )
-                    : this.#appContext.plugins.nlu.getData(
-                          botController.userCommand || botController.originalUserCommand || '',
-                          botController.nlu.getNluValue(),
-                          botController.appType as string,
-                          botController.requestObject,
-                      );
-            botController.nlu.setNlu(nlu, true);
+    /**
+     * Обогащает `controller.nlu` данными плагина.
+     *
+     * Синхронный провайдер применяется сразу, без создания промиса.
+     * Асинхронный ожидается с пределом `nluTimeoutMs`; по таймауту отменяется
+     * через `context.signal`. Ошибка или таймаут не меняют платформенный NLU
+     * и не прерывают запрос: платформа получит обычный ответ.
+     *
+     * @param botController Контроллер запроса
+     * @returns Промис, только если провайдер вернул Promise
+     */
+    #initNLU(botController: BotController<TUserData, TPlatformState>): void | Promise<void> {
+        const plugin = this.#appContext.plugins.nlu;
+        if (!plugin) {
+            return;
         }
-    }
-
-    async #getDbAdapter(dbAdapter: IDatabaseAdapter): Promise<IDatabaseAdapter | undefined> {
-        if (this.#appContext.database.isSendConnect) {
-            return dbAdapter;
-        }
-        if (this.#appConnectStatus.isConnecting) {
-            // Ошибку подключения логирует запрос, который его начал; здесь reject
-            // означает только «базы нет», а не 500 для параллельного запроса.
-            const connected = await Promise.resolve(this.#appConnectStatus.status).catch(
-                () => false,
-            );
-            return connected ? dbAdapter : undefined;
-        }
-        if (Date.now() < this.#dbRetryAt) {
-            return undefined;
-        }
-        this.#appConnectStatus.isConnecting = true;
-        let connected = false;
+        const text = botController.userCommand || botController.originalUserCommand || '';
+        const platformNlu = botController.nlu.getNluValue();
+        const appType = botController.appType as string;
+        const request = botController.requestObject;
+        // Контекст один на запрос: `signal` создаётся лениво, а провайдеру,
+        // которому отмена не нужна, `AbortController` не выделяется.
+        const context = new NluContext();
+        let result: INlu | Promise<INlu>;
         try {
-            // Параллельные запросы ждут этот же промис: к базе они пойдут только
-            // после подключения И подготовки схемы (иначе SQL-адаптер получил бы
-            // запрос к ещё не созданной таблице).
-            const attempt = this.#connectAndPrepare(dbAdapter);
-            this.#appConnectStatus.status = attempt;
-            connected = await attempt;
-        } catch (e) {
-            this.#appContext.logError(
-                `Bot:#getDbAdapter(): Ошибка при подключении к базе данных: ${(e as Error).message}`,
-                { error: e },
-            );
-        } finally {
-            this.#appConnectStatus.isConnecting = false;
+            result =
+                typeof plugin === 'function'
+                    ? plugin(text, platformNlu, appType, request, context)
+                    : plugin.getData(text, platformNlu, appType, request, context);
+        } catch (error) {
+            this.#reportNluFailure('error', error, 0);
+            return;
         }
-        this.#appContext.database.isSendConnect = connected;
-        if (connected) {
-            this.#dbRetryAt = 0;
-            this.#dbRetryDelay = 0;
-            return dbAdapter;
+        if (!isPromise(result)) {
+            // Синхронная ветка валидируется так же, как асинхронная: мусор вместо
+            // INlu здесь ломал бы поиск команд на каждом запросе без объяснения.
+            if (result === null || typeof result !== 'object') {
+                this.#reportNluFailure('error', new Error('провайдер вернул не INlu'), 0);
+                return;
+            }
+            botController.nlu.setNlu(result as INlu, true);
+            return;
         }
-        // Пауза растёт от 5 с до 60 с, пока база недоступна.
-        this.#dbRetryDelay = Math.min(
-            this.#dbRetryDelay ? this.#dbRetryDelay * 2 : DB_RETRY_MIN_DELAY,
-            DB_RETRY_MAX_DELAY,
-        );
-        this.#dbRetryAt = Date.now() + this.#dbRetryDelay;
-        this.#appContext.logError(
-            `Bot:#getDbAdapter(): Не удалось подключиться к базе данных. Запросы обрабатываются без БД ` +
-                `(userData не загружается и не сохраняется), следующая попытка подключения — через ` +
-                `${this.#dbRetryDelay / 1000} с.`,
-        );
-        return undefined;
+        return this.#waitForNlu(botController, result as Promise<INlu>, context);
     }
 
     /**
-     * Подключается к базе и после успешного подключения готовит схему
-     * (`ensureSchema`: таблицы, индексы). Сбой подготовки схемы не отменяет
-     * подключение — ошибка пишется в лог.
-     * @param dbAdapter DB-адаптер
-     * @returns true, если подключение установлено
+     * Дожидается асинхронного NLU-провайдера с таймаутом.
+     *
+     * Промис всегда выполняется: ошибка и таймаут логируются, платформенный NLU
+     * не меняется. Поздний ответ провайдера после таймаута игнорируется,
+     * его промис получает обработчик отказа — unhandled rejection не возникает.
+     *
+     * @param botController Контроллер запроса
+     * @param pending Промис провайдера
+     * @param context Контекст вызова; по таймауту отменяет `signal`
+     * @returns Промис завершения ожидания
      */
-    async #connectAndPrepare(dbAdapter: IDatabaseAdapter): Promise<boolean> {
-        const connectResult = dbAdapter.connect();
-        const connected = isPromise(connectResult) ? await connectResult : connectResult;
-        if (connected && dbAdapter.ensureSchema) {
-            try {
-                const appTables = this.#appContext.appConfig.dbTables;
-                const prepared = dbAdapter.ensureSchema(
-                    appTables.length ? [...DB_TABLES_SCHEMA, ...appTables] : DB_TABLES_SCHEMA,
-                );
-                if (!(isPromise(prepared) ? await prepared : prepared)) {
-                    this.#appContext.logError(
-                        'Bot:#getDbAdapter(): DB-адаптер не смог подготовить схему (ensureSchema вернул false). ' +
-                            'Проверьте права пользователя БД на создание таблиц и индексов.',
-                    );
+    #waitForNlu(
+        botController: BotController<TUserData, TPlatformState>,
+        pending: Promise<INlu>,
+        context: NluContext,
+    ): Promise<void> {
+        const configured = this.#appContext.appConfig.nluTimeoutMs;
+        // Infinity/NaN для setTimeout неоднозначны (Infinity превращается в 1 мс):
+        // ненулевой предел — только конечное положительное число.
+        const timeoutMs =
+            typeof configured === 'number' && Number.isFinite(configured) && configured > 0
+                ? configured
+                : 0;
+        // Ссылки на контроллер и контекст живут в изменяемом state: реакция на
+        // pending навсегда зависшего провайдера не должна удерживать их в памяти.
+        const state: {
+            botController: BotController<TUserData, TPlatformState> | null;
+            context: NluContext | null;
+            timeoutMs: number;
+            settled: boolean;
+            timer: ReturnType<typeof setTimeout> | null;
+        } = {
+            botController,
+            context,
+            timeoutMs,
+            settled: false,
+            timer: null,
+        };
+        return new Promise<void>((resolve) => {
+            const release = (): void => {
+                state.botController = null;
+                state.context = null;
+                if (state.timer !== null) {
+                    clearTimeout(state.timer);
+                    state.timer = null;
                 }
-            } catch (e) {
-                this.#appContext.logError(
-                    `Bot:#getDbAdapter(): Ошибка при подготовке схемы базы данных: ${(e as Error).message}`,
-                    { error: e },
-                );
+            };
+            if (timeoutMs > 0) {
+                state.timer = setTimeout(() => {
+                    if (state.settled) {
+                        return;
+                    }
+                    const contextToAbort = state.context;
+                    const timeout = state.timeoutMs;
+                    state.settled = true;
+                    release();
+                    try {
+                        contextToAbort?.abort();
+                        this.#reportNluFailure('timeout', undefined, timeout);
+                    } finally {
+                        // Turn обязан завершиться, даже если логгер или abort бросили:
+                        // иначе ожидание NLU повиснет навсегда.
+                        resolve();
+                    }
+                }, timeoutMs);
+                state.timer.unref();
             }
+            pending.then(
+                (nlu) => {
+                    if (state.settled) {
+                        return;
+                    }
+                    const controller = state.botController;
+                    const timeout = state.timeoutMs;
+                    state.settled = true;
+                    release();
+                    try {
+                        if (!controller) {
+                            return;
+                        }
+                        if (nlu === null || typeof nlu !== 'object') {
+                            this.#reportNluFailure(
+                                'error',
+                                new Error('провайдер вернул не INlu'),
+                                timeout,
+                            );
+                            return;
+                        }
+                        controller.nlu.setNlu(nlu, true);
+                    } catch (error) {
+                        this.#reportNluFailure('error', error, timeout);
+                    } finally {
+                        resolve();
+                    }
+                },
+                (error: unknown) => {
+                    if (state.settled) {
+                        return;
+                    }
+                    const timeout = state.timeoutMs;
+                    state.settled = true;
+                    release();
+                    try {
+                        this.#reportNluFailure('error', error, timeout);
+                    } finally {
+                        resolve();
+                    }
+                },
+            );
+        });
+    }
+
+    /**
+     * Пишет в лог сбой NLU-провайдера, ограничивая поток сообщений:
+     * недоступный внешний сервис иначе давал бы строку на каждый запрос.
+     * Не бросает: сбой пользовательского логгера не должен ронять процесс
+     * из таймера и не должен оставлять turn в ожидании NLU.
+     *
+     * @param reason `timeout` — истёк предел ожидания, `error` — исключение провайдера
+     * @param error Исключение провайдера
+     * @param timeoutMs Предел ожидания для текста сообщения
+     */
+    #reportNluFailure(reason: 'timeout' | 'error', error: unknown, timeoutMs: number): void {
+        const now = Date.now();
+        if (now - this.#nluFailureLoggedAt < NLU_FAILURE_LOG_INTERVAL_MS) {
+            this.#nluFailureSuppressed++;
+            return;
         }
-        return connected;
+        const suppressed = this.#nluFailureSuppressed;
+        this.#nluFailureLoggedAt = now;
+        this.#nluFailureSuppressed = 0;
+        const suffix = suppressed > 0 ? ` (подавлено аналогичных сообщений: ${suppressed})` : '';
+        const reasonText =
+            reason === 'timeout'
+                ? `не ответил за ${timeoutMs} мс`
+                : `завершился ошибкой: ${error instanceof Error ? error.message : String(error)}`;
+        const text =
+            `Bot:#initNLU(): NLU-плагин ${reasonText}${suffix}. ` +
+            'Обработка продолжена с NLU платформы.';
+        try {
+            if (error === undefined) {
+                this.#appContext.logError(text);
+            } else {
+                this.#appContext.logError(text, { error });
+            }
+        } catch {
+            // Сбой логгера не должен менять результат запроса.
+        }
     }
 
     /* eslint-disable require-atomic-updates*/
@@ -1787,49 +2133,90 @@ export class Bot<
      * @param botController Контроллер запроса
      * @param userData Модель пользователя (если подключён DB-адаптер)
      * @param localStateData Состояние из локального хранилища платформы
+     * @param storageKey Ключ записи в БД (разговорная сессия, экранированная адаптером)
      * @returns `true` — пользователь новый, `false` — найден, `null` — БД не ответила
      *   (данные пользователя неизвестны, сохранять ответ этого запроса нельзя)
      */
     #initUserData(
         botController: BotController<TUserData, TPlatformState>,
-        userData?: UsersData,
+        userData?: TurnUsersData,
         localStateData?: unknown,
-    ): boolean | null | Promise<boolean | null> {
+        storageKey?: string | null,
+    ): true | Promise<boolean | null> {
         if (botController.platformOptions.usedLocalStorage) {
             botController.state = localStateData as TPlatformState;
         }
         // Метод вызывается только когда localStorage платформы не используется
         // (выключен в конфиге ИЛИ платформа его не поддерживает — чат-платформы),
         // поэтому источник userData — БД, независимо от appConfig.isLocalStorage.
-        return userData ? this.#loadUserData(botController, userData) : true;
+        if (!userData) {
+            return true;
+        }
+        const diagnostics = this.#appContext.diagnostics;
+        return diagnostics
+            ? diagnostics.run(diagnostics.host(botController), () =>
+                  this.#loadUserData(botController, userData, storageKey ?? botController.userId),
+              )
+            : this.#loadUserData(botController, userData, storageKey ?? botController.userId);
     }
 
     /**
      * Читает запись пользователя из БД (часть {@link #initUserData}).
      * @param botController Контроллер запроса
      * @param userData Модель пользователя
+     * @param storageKey Ключ записи в БД: в группах — пара «пользователь + чат»,
+     *   экранированная адаптером; настоящий `userId` контроллера не затрагивается
      * @returns `true` — пользователь новый, `false` — найден, `null` — БД не ответила
      */
     async #loadUserData(
         botController: BotController<TUserData, TPlatformState>,
-        userData: UsersData,
+        userData: TurnUsersData,
+        storageKey: string | number | null,
     ): Promise<boolean | null> {
+        if (storageKey === null || storageKey === '') {
+            return true;
+        }
         // userId уникален только в пределах платформы.
         const query = {
-            userId: botController.userId,
+            userId: storageKey,
             platform: userData.platform,
         };
         // where(), а не whereOne(): только так «не найдено» отличается от ошибки БД.
-        const res = await userData.where(query, true);
+        const db = userData.database;
+        const res = db === this.#appContext.database ? await userData.where(query, true) : null;
+        if (db !== this.#appContext.database) {
+            this.#appContext.logWarn(
+                'БД сменилась при чтении userData. Состояние запроса не будет сохранено.',
+            );
+            return null;
+        }
         if (res?.status) {
-            userData.init(this.#appContext.database.adapter?.getValue(res) ?? null);
-            botController.userData = userData.data as TUserData;
+            userData.initForTurn(db.adapter?.getValue(res) ?? null);
+            const loaded = userData.data as unknown;
+            // Повреждённая запись (битый JSON или NULL в колонке data) не должна
+            // ронять каждый следующий запрос TypeError на userData.oldIntentName.
+            if (loaded !== null && typeof loaded === 'object' && !Array.isArray(loaded)) {
+                botController.userData = loaded as TUserData;
+            } else {
+                botController.userData = {} as TUserData;
+                this.#appContext.logWarn(
+                    `Bot:run(): данные пользователя "${String(botController.userId)}" повреждены или отсутствуют — запрос обработан с пустыми userData без записи в БД.`,
+                );
+                return null;
+            }
             return false;
         }
         if (!botController.userData) {
             botController.userData = {} as TUserData;
         }
         if (res?.error) {
+            this.#appContext.diagnostics?.error(
+                this.#appContext.diagnostics.host(botController),
+                'persist',
+                res.error,
+                undefined,
+                true,
+            );
             this.#appContext.logError(
                 `Bot:run(): Не удалось загрузить данные пользователя "${String(botController.userId)}": ` +
                     'запрос обработан с пустыми userData, изменения не сохранены.',
@@ -1843,17 +2230,69 @@ export class Bot<
     }
 
     /**
+     * Ключ разговорной сессии запроса: пользователь и чат.
+     *
+     * Без БД ключ учитывает темы личного чата и резервирует префикс JSON.
+     * Для БД сохраняется формат существующих записей. Подробнее в formatSessionKey.
+     *
+     * Ключ вычисляется один раз после разбора запроса адаптером и передаётся
+     * и в очередь конкурентности, и в хранилище состояния: очередь и состояние
+     * одного разговора не могут разойтись.
+     */
+    #getSessionKey(botController: BotController<TUserData, TPlatformState>): string | null {
+        const custom = this.#appContext.appConfig.conversationKey;
+        if (custom) {
+            return custom(botController);
+        }
+        const userId = botController.userId;
+        if (userId === null || userId === undefined || userId === '') {
+            this.#warnEmptySessionKey(botController);
+            return null;
+        }
+        return formatSessionKey(
+            userId,
+            botController.chatId,
+            botController.threadId,
+            !!this.#appContext.database.adapter,
+        );
+    }
+
+    /**
+     * Предупреждает один раз на платформу, что у запроса нет ключа разговорной
+     * сессии: адаптер оставил `userId` пустым, поэтому очередь конкурентности и
+     * состояние (БД, сессия в памяти) для таких запросов не работают, а handler
+     * может записать userData, которое негде сохранить. Пустой ключ от своего
+     * `conversationKey` — намеренный и сюда не попадает.
+     * @param botController Контроллер запроса
+     */
+    #warnEmptySessionKey(botController: BotController<TUserData, TPlatformState>): void {
+        const appType = botController.appType;
+        if (!appType || this.#warnedEmptySessionKey.has(appType)) {
+            return;
+        }
+        this.#warnedEmptySessionKey.add(appType);
+        this.#appContext.logWarn(
+            `Bot:run(): у запроса платформы "${appType}" пустой userId, поэтому нет ключа разговорной ` +
+                'сессии: очередь конкурентности и состояние (БД, сессия в памяти) для него отключены, ' +
+                'userData не сохранится. Проверьте payload или setQueryData() адаптера.',
+            { platform: appType },
+        );
+    }
+
+    /**
      * Подготовка storage-состояния запроса: localStorage платформы или БД.
      *
      * Включает диагностику конфигурации (isLocalStorage без поддержки
      * платформы) с дедуплицированным предупреждением (выводится один раз
-     * на платформу) и начальную загрузку
-     * userData. Вынесено из `#runApp` для читаемости горячего метода.
+     * на платформу) и загружает userData.
      *
      * @param botController Контроллер запроса
      * @param platformClass Адаптер платформы
      * @param userData Модель пользователя (если подключён DB-адаптер)
      * @param appType Тип платформы (для дедупликации предупреждений)
+     * @param sessionKey Ключ разговорной сессии (ключ memory-сессии)
+     * @param storageKey Ключ записи в БД (`sessionKey`, экранированный адаптером);
+     *   `null`, если DB-адаптера нет
      * @returns Флаг локального хранилища, признак нового пользователя (`null` — БД не ответила) и ключ
      * сессии в памяти (`null`, если сессия в памяти не используется). Промис — только
      * если localStorage платформы или БД ответили асинхронно.
@@ -1861,9 +2300,13 @@ export class Bot<
     #initRequestState(
         botController: BotController<TUserData, TPlatformState>,
         platformClass: IPlatformAdapter,
-        userData: UsersData | undefined,
+        userData: TurnUsersData | undefined,
         appType: TAppType,
+        sessionKey: string | null,
+        storageKey: string | null,
     ): IRequestState | Promise<IRequestState> {
+        const diagnostics = this.#appContext.diagnostics;
+        diagnostics?.loading(botController);
         botController.platformOptions.usedLocalStorage =
             platformClass.isLocalStorage(botController);
         const isLocalStorage: boolean =
@@ -1877,13 +2320,10 @@ export class Bot<
             !botController.platformOptions.usedLocalStorage &&
             !this.#appContext.database.adapter
         ) {
-            const userId = botController.userId;
-            const memorySession = this.#getMemorySession(appType, userId);
-            if (memorySession && userId !== null && userId !== undefined && userId !== '') {
+            const memorySession = this.#getMemorySession(appType, botController.userId);
+            if (memorySession && sessionKey !== null && sessionKey !== '') {
                 memoryStore = memorySession;
-                // String() над строкой вернёт её же без копирования — аллокация
-                // только для числового id.
-                memoryKey = typeof userId === 'string' ? userId : String(userId);
+                memoryKey = sessionKey;
                 // Копия, а не ссылка: после переполнения лимита ожидания UserQueues
                 // параллельные запросы одного пользователя получали один и тот же
                 // объект и мутировали его одновременно. Сохранение в конце запроса
@@ -1895,16 +2335,26 @@ export class Bot<
         }
 
         if (isLocalStorage) {
-            const localStateData: unknown = platformClass.getLocalStorage(botController);
+            const localStateData: unknown = diagnostics
+                ? diagnostics.run(diagnostics.host(botController), () =>
+                      platformClass.getLocalStorage(botController),
+                  )
+                : platformClass.getLocalStorage(botController);
             if (isPromise(localStateData)) {
                 return localStateData.then((data) => {
-                    botController.userData = data as TUserData;
-                    return { isLocalStorage, isNewUser: true, memoryStore, memoryKey };
+                    botController.userData = this.#acceptLocalStateData(data, platformClass);
+                    return LOCAL_STATE;
                 });
             }
-            botController.userData = localStateData as TUserData;
+            botController.userData = this.#acceptLocalStateData(localStateData, platformClass);
+            return LOCAL_STATE;
         } else if (!memoryKey) {
-            const isNewUser = this.#initUserData(botController, userData, botController.state);
+            const isNewUser = this.#initUserData(
+                botController,
+                userData,
+                botController.state,
+                storageKey,
+            );
             if (isPromise(isNewUser)) {
                 return isNewUser.then((res) => ({
                     isLocalStorage,
@@ -1913,9 +2363,33 @@ export class Bot<
                     memoryKey,
                 }));
             }
-            return { isLocalStorage, isNewUser, memoryStore, memoryKey };
+            return NO_STORAGE;
         }
         return { isLocalStorage, isNewUser: true, memoryStore, memoryKey };
+    }
+
+    /**
+     * Принимает данные локального хранилища платформы с защитой от `null`:
+     * контракт `getLocalStorage` допускает `null` (хранилище недоступно), но
+     * разыменование `userData` на конвейере превратило бы его в TypeError
+     * и 500 на каждый запрос. Предупреждение — один раз на платформу.
+     * @param data Данные из `getLocalStorage` (значение, промис или `null`)
+     * @param platformClass Адаптер платформы
+     * @returns Данные пользователя либо пустой объект
+     */
+    #acceptLocalStateData(data: unknown, platformClass: IPlatformAdapter): TUserData {
+        if (data !== null && data !== undefined) {
+            return data as TUserData;
+        }
+        if (!this.#warnedNullLocalStorage.has(platformClass.platformName)) {
+            this.#warnedNullLocalStorage.add(platformClass.platformName);
+            this.#appContext.logWarn(
+                `Bot:run(): адаптер "${platformClass.platformName}" вернул null из getLocalStorage() ` +
+                    'при включённом isLocalStorage — userData будет пустым объектом на каждый запрос. ' +
+                    'Реализуйте getLocalStorage/setLocalStorage в адаптере или выключите isLocalStorage.',
+            );
+        }
+        return {} as TUserData;
     }
 
     /**
@@ -1977,7 +2451,7 @@ export class Bot<
             : 'без ограничения по времени';
         return (
             `${prefix} — userData хранится в памяти процесса ` +
-            `(до ${storage.maxSize} пользователей, ${ttl}). ` +
+            `(до ${storage.maxSize} разговоров, ${ttl}). ` +
             'Данные теряются при перезапуске и не разделяются между процессами ' +
             '(кластер, несколько реплик, serverless). ' +
             'Для надёжного хранения подключите DB-адаптер (FileAdapter/MongoAdapter).'
@@ -1985,103 +2459,452 @@ export class Bot<
     }
 
     /**
-     * Запуск логики приложения.
+     * Запуск логики приложения без диагностики — горячий путь запроса.
      *
-     * Единственный async-уровень конвейера запроса: вложенные шаги отдают
-     * промис только там, где действительно есть что ждать (БД, асинхронный
-     * адаптер или обработчик), — каждый лишний async-кадр стоит аллокаций
-     * на каждом запросе.
-     * @param botController - Контроллер с бизнес-логикой приложения
-     * @param platformClass - Экземпляр адаптера платформы, который будет подготавливать корректный ответ в зависимости от платформы
-     * @param appType - Тип приложения
-     * @param queueEntry - Запись очереди пользователя: освобождается по завершении запроса
+     * Единственный async-уровень конвейера в обычной ветке: вложенные шаги
+     * отдают промис только там, где действительно есть что ждать (БД,
+     * асинхронный адаптер или обработчик). Диагностика вынесена в
+     * {@link #runAppDiag}: её вызовы и проверки не должны удлинять самую частую
+     * ветку запроса.
+     *
+     * @param botController Контроллер с бизнес-логикой приложения
+     * @param platformClass Адаптер платформы запроса
+     * @param appType Тип платформы
+     * @param release Запись встроенной очереди или функция внешнего провайдера
+     * @param sessionKey Ключ разговорной сессии (ключ memory-сессии и БД)
+     * @param onCompleted Хук диагностической обёртки: вызывается после ответа
+     *   адаптера, но до освобождения очереди и счётчика close()
+     * @returns Ответ платформы
      */
-    async #runApp(
+    async #runAppCore(
         botController: BotController<TUserData, TPlatformState>,
         platformClass: IPlatformAdapter,
         appType: TAppType,
-        queueEntry: IUserQueueEntry | null,
+        release: (() => void | Promise<void>) | IUserQueueEntry | null,
+        sessionKey: string | null,
+        onCompleted?: (shouldProceed: boolean) => void,
     ): Promise<TRunResult> {
+        this.#operations.start();
+        // Хуки фиксируются на входе turn: подписка во время обработки начнёт
+        // работать со следующего запроса, а отписка не оборвёт текущий.
+        const registry = this.#turnHooks;
+        const hookRun =
+            registry === null || !registry.hasHandlers
+                ? null
+                : new TurnHookRun(registry, botController, appType, sessionKey, performance.now());
         try {
-            const dbAdapter = this.#appContext.database.adapter
-                ? await this.#getDbAdapter(this.#appContext.database.adapter)
-                : undefined;
-            let userData: UsersData | undefined;
-            if (dbAdapter) {
-                userData = new UsersData(this.#appContext);
-                botController.userId = userData.escapeString(
-                    botController.userId as string | number,
-                );
-                userData.platform = platformClass.platformName;
-            }
+            const db = this.#appContext.database;
+            const userData =
+                db.adapter &&
+                (db.isSendConnect || (await this.#appContext.databaseLifecycle.connect()))
+                    ? this.#createUserModel(db, platformClass)
+                    : undefined;
+            const storageKey = userData ? userData.escapeString(sessionKey ?? '') : null;
             const stateRes = this.#initRequestState(
                 botController,
                 platformClass,
                 userData,
                 appType,
+                sessionKey,
+                storageKey,
             );
-            const { isLocalStorage, isNewUser, memoryStore, memoryKey } = isPromise(stateRes)
-                ? await stateRes
-                : stateRes;
+            const state = isPromise(stateRes) ? await stateRes : stateRes;
 
-            truncateUserCommand(botController);
-            this.#initNLU(botController);
-            const shouldProceed =
-                this.#globalMiddlewares.length || this.#platformMiddlewares[appType]?.length
-                    ? await this.#runMiddlewares(botController, appType)
-                    : true;
-            let content: string | object;
+            const beforeHooks = hookRun?.beforeTurn();
+            if (beforeHooks) {
+                await beforeHooks;
+            }
+            const middleware = this.#prepareMiddleware(botController, platformClass, appType);
+            const middlewareResult = isPromise(middleware) ? await middleware : middleware;
+            const middlewareFailure = middlewareFailureOf(middlewareResult);
+            const shouldProceed = middlewareResult === true;
+
+            let content: string | object | undefined;
             try {
-                if (shouldProceed) {
-                    this.#setOldIntentName(botController);
-
-                    const res = botController.run();
-                    if (res) {
-                        await res;
-                    }
-
-                    // isVoice читаем с уже полученного адаптера, а не через
-                    // platforms[appType] — так нет лишнего lookup'а.
-                    if (botController.tts === null && platformClass.isVoice) {
-                        botController.tts = botController.text;
-                    }
-                }
-                // Ответ собирается всегда, даже если middleware прервал обработку:
-                // getContent() адаптера оформит выставленный middleware текст
-                // в валидный для платформы ответ.
-                const contentRes = this.#getPlatformContent(botController, platformClass);
-                content = isPromise(contentRes)
-                    ? await (contentRes as Promise<string | object>)
-                    : contentRes;
+                const executed = this.#executeTurn(
+                    botController,
+                    platformClass,
+                    shouldProceed,
+                    hookRun,
+                    middlewareFailure,
+                );
+                content = isPromise(executed)
+                    ? await (executed as Promise<string | object>)
+                    : executed;
             } finally {
-                if (memoryStore && memoryKey !== null) {
-                    this.#saveMemorySession(memoryStore, memoryKey, botController.userData);
-                } else {
-                    const saved = this.#saveUserData(
-                        botController,
-                        userData,
-                        isNewUser,
-                        isLocalStorage,
-                    );
-                    if (saved) {
-                        await saved;
-                    }
+                const persisted = this.#persistTurn(
+                    botController,
+                    appType,
+                    userData,
+                    state,
+                    storageKey,
+                    hookRun,
+                    content !== undefined,
+                );
+                if (persisted) {
+                    await persisted;
                 }
             }
+
             if (botController.platformOptions.error) {
                 this.#appContext.logError(botController.platformOptions.error);
             }
+            onCompleted?.(shouldProceed);
+            return content;
+        } finally {
+            // Контроллер общий для тестовых запросов: сбрасываем его и при ошибке,
+            // иначе следующий человек унаследует userData предыдущего.
             if (this.#$botController) {
                 this._clearState(botController);
             }
-            return content;
-        } finally {
             // Очередь освобождается до того, как вызывающий код получит ответ:
             // следующий запрос пользователя пойдёт без ожидания.
-            if (queueEntry !== null && queueEntry.owner === botController) {
-                queueEntry.owner = null;
+            if (typeof release === 'function') {
+                const released = this.#releaseTurn(release);
+                if (isPromise(released)) {
+                    await released;
+                }
+            } else if (release !== null) {
+                // Быстрый путь: владение снимается сбросом owner, без замыкания.
+                release.owner = null;
             }
+            this.#operations.finish();
         }
+    }
+
+    /**
+     * Handler и ответ адаптера с хуками стадий `afterHandler`/`afterResponse`.
+     *
+     * Ошибка handler'а или формирования ответа не теряется: хук получает её как
+     * `outcome: 'error'`, после чего исключение пробрасывается вызывающему.
+     *
+     * @param botController Контроллер запроса
+     * @param platformClass Адаптер платформы
+     * @param shouldProceed `false`, если middleware прервал обработку
+     * @param hookRun Хуки текущего turn; `null`, если их нет
+     * @param middlewareFailure Ошибка middleware, остановившая цепочку; `null` при успехе
+     * @returns Ответ платформы
+     */
+    #executeTurn(
+        botController: BotController<TUserData, TPlatformState>,
+        platformClass: IPlatformAdapter,
+        shouldProceed: boolean,
+        hookRun: TurnHookRun | null,
+        middlewareFailure: IMiddlewareFailure | null,
+    ): string | object | Promise<string | object> {
+        let handler: void | Promise<void> = undefined;
+        try {
+            if (shouldProceed) {
+                this.#setOldIntentName(botController);
+                handler = botController.run();
+            }
+        } catch (error) {
+            return throwAfter(hookRun?.failed(false, error), error);
+        }
+        if (hookRun) {
+            return this.#respondWithHooks(
+                botController,
+                platformClass,
+                shouldProceed,
+                hookRun,
+                handler,
+                middlewareFailure,
+            );
+        }
+        return handler
+            ? handler.then(() =>
+                  this.#getPlatformContent(botController, platformClass, shouldProceed),
+              )
+            : this.#getPlatformContent(botController, platformClass, shouldProceed);
+    }
+
+    /** Завершает обработку с хуками и сообщает, на какой стадии возник отказ. */
+    async #respondWithHooks(
+        botController: BotController<TUserData, TPlatformState>,
+        platformClass: IPlatformAdapter,
+        shouldProceed: boolean,
+        hookRun: TurnHookRun,
+        handler: void | Promise<void>,
+        middlewareFailure: IMiddlewareFailure | null,
+    ): Promise<string | object> {
+        let afterHandlerDone = false;
+        try {
+            if (middlewareFailure) {
+                const failedHooks = hookRun.failed(false, middlewareFailure.error);
+                if (failedHooks) {
+                    await failedHooks;
+                }
+                afterHandlerDone = true;
+            } else {
+                if (handler) {
+                    await handler;
+                }
+                const handlerHooks = hookRun.afterHandler(
+                    !shouldProceed || this.#appContext.wasCommandBlocked(botController),
+                );
+                if (handlerHooks) {
+                    await handlerHooks;
+                }
+                afterHandlerDone = true;
+            }
+            // Ответ собирается всегда, даже если middleware прервал обработку:
+            // getContent() адаптера оформит выставленный middleware текст
+            // в валидный для платформы ответ.
+            const contentRes = this.#getPlatformContent(
+                botController,
+                platformClass,
+                shouldProceed,
+            );
+            const content = isPromise(contentRes)
+                ? await (contentRes as Promise<string | object>)
+                : contentRes;
+            const responseHooks = hookRun.afterResponse(content);
+            if (responseHooks) {
+                await responseHooks;
+            }
+            return content;
+        } catch (error) {
+            // До завершения handler'а стадия afterHandler ещё не вызывалась:
+            // ошибка принадлежит ей. После — упало формирование ответа.
+            const failedHooks = hookRun.failed(afterHandlerDone, error);
+            if (failedHooks) {
+                await failedHooks;
+            }
+            throw error;
+        }
+    }
+
+    /**
+     * Сохраняет состояние запроса и вызывает `afterSave`.
+     *
+     * @param botController Контроллер запроса
+     * @param appType Тип платформы
+     * @param userData Модель пользователя при подключённой БД
+     * @param state Выбранное хранилище и результат чтения
+     * @param storageKey Ключ записи в БД
+     * @param hookRun Хуки текущего turn; `null`, если их нет
+     * @param responseReady Адаптер уже сформировал ответ
+     * @returns Промис, если запись или хук выполняются асинхронно
+     */
+    #persistTurn(
+        botController: BotController<TUserData, TPlatformState>,
+        appType: TAppType,
+        userData: TurnUsersData | undefined,
+        state: IRequestState,
+        storageKey: string | null,
+        hookRun: TurnHookRun | null,
+        responseReady: boolean,
+    ): void | Promise<void> {
+        let saved: Promise<void> | undefined;
+        try {
+            if (state.memoryStore && state.memoryKey !== null) {
+                this.#saveMemorySession(state.memoryStore, state.memoryKey, botController.userData);
+            } else if (userData) {
+                saved = this.#saveUserData(
+                    botController,
+                    userData,
+                    state,
+                    storageKey,
+                    hookRun,
+                    responseReady,
+                );
+            } else if (!state.isLocalStorage && botController.thisIntentName !== null) {
+                this.#warnNoStatePersistence(appType);
+            }
+        } catch (error) {
+            return this.#failSave(hookRun, error);
+        }
+        if (hookRun === null) {
+            return saved;
+        }
+        return saved
+            ? saved.then(
+                  () => hookRun.saved() ?? undefined,
+                  (error: unknown) => this.#failSave(hookRun, error),
+              )
+            : (hookRun.saved() ?? undefined);
+    }
+
+    /** Уведомляет afterSave об отказе и передаёт ошибку вызывающему. */
+    #failSave(hookRun: TurnHookRun | null, error: unknown): never | Promise<never> {
+        hookRun?.saveFailed(error);
+        return throwAfter(hookRun?.saved(), error);
+    }
+
+    /**
+     * Запуск запроса с диагностикой: тонкая обёртка над {@link #runAppCore}.
+     *
+     * `finish` вызывается из ядра после ответа адаптера, но до освобождения
+     * очереди и счётчика close(); `detach` выполняется после завершения ядра.
+     *
+     * @param diagnostics Включённая диагностика запроса
+     * @param botController Контроллер с бизнес-логикой приложения
+     * @param platformClass Адаптер платформы запроса
+     * @param appType Тип платформы
+     * @param release Запись встроенной очереди или функция внешнего провайдера
+     * @param sessionKey Ключ разговорной сессии (ключ memory-сессии и БД)
+     * @returns Ответ платформы
+     */
+    async #runAppDiag(
+        diagnostics: Diagnostics,
+        botController: BotController<TUserData, TPlatformState>,
+        platformClass: IPlatformAdapter,
+        appType: TAppType,
+        release: (() => void | Promise<void>) | IUserQueueEntry | null,
+        sessionKey: string | null,
+    ): Promise<TRunResult> {
+        try {
+            return await this.#runAppCore(
+                botController,
+                platformClass,
+                appType,
+                release,
+                sessionKey,
+                (shouldProceed) => diagnostics.finish(botController, shouldProceed, platformClass),
+            );
+        } finally {
+            diagnostics.detach(botController);
+        }
+    }
+
+    #createUserModel(
+        db: AppContext['database'],
+        platform: IPlatformAdapter,
+    ): TurnUsersData | undefined {
+        // Между завершением connect() и продолжением запроса адаптер могли заменить.
+        if (db !== this.#appContext.database) {
+            return undefined;
+        }
+        const model = new TurnUsersData(this.#appContext);
+        model.platform = platform.platformName;
+        return model;
+    }
+
+    /** Запускает middleware платформы и общие обработчики. */
+    #prepareMiddleware(
+        controller: BotController<TUserData, TPlatformState>,
+        platform: IPlatformAdapter,
+        appType: TAppType,
+    ): boolean | IMiddlewareFailure | Promise<boolean | IMiddlewareFailure> {
+        this.#showTypingIfConfigured(controller, platform);
+        truncateUserCommand(controller);
+        const nlu = this.#initNLU(controller);
+        if (isPromise(nlu)) {
+            // Асинхронный NLU обязан завершиться до middleware: они могут читать
+            // controller.nlu, а команды ищутся уже после них.
+            return nlu.then(() => this.#runPreparedMiddlewares(controller, appType));
+        }
+        return this.#runPreparedMiddlewares(controller, appType);
+    }
+
+    /**
+     * Запускает middleware-цепочки после NLU.
+     *
+     * Диагностический этап `middleware` стартует здесь, а не до ожидания NLU:
+     * иначе таймаут внешнего провайдера засчитывался бы как время middleware.
+     *
+     * @param controller Контроллер запроса
+     * @param appType Тип платформы
+     * @returns `true`, если handler можно запускать
+     */
+    #runPreparedMiddlewares(
+        controller: BotController<TUserData, TPlatformState>,
+        appType: TAppType,
+    ): boolean | IMiddlewareFailure | Promise<boolean | IMiddlewareFailure> {
+        const diagnostics = this.#appContext.diagnostics;
+        diagnostics?.stage(diagnostics.host(controller), 'middleware');
+        return this.#globalMiddlewares.length || this.#platformMiddlewares[appType]?.length
+            ? this.#runMiddlewares(controller, appType)
+            : true;
+    }
+
+    /**
+     * Освобождает слот очереди после запроса. Синхронная для in-memory очереди:
+     * промис возвращается только внешнему провайдеру. Ошибка логируется и не
+     * подменяет результат запроса.
+     * @param release Функция освобождения или `null`, если очередь не использовалась
+     * @returns Промис, если провайдер освобождает слот асинхронно
+     */
+    #releaseTurn(release: (() => void | Promise<void>) | null): void | Promise<void> {
+        if (release === null) {
+            return;
+        }
+        try {
+            const released = release();
+            if (isPromise(released)) {
+                return released.catch((error: unknown) => {
+                    this.#appContext.logError('Bot: очередь не смогла освободить слот разговора.', {
+                        error,
+                    });
+                });
+            }
+        } catch (error) {
+            this.#appContext.logError('Bot: очередь не смогла освободить слот разговора.', {
+                error,
+            });
+        }
+    }
+
+    /**
+     * Вход опции `autoTyping`: «печатает» показывается, когда запрос принят в
+     * обработку после получения слота очереди, до middleware и обработчика.
+     * @param controller Контроллер запроса (адрес чата заполнен адаптером)
+     * @param adapter Адаптер платформы запроса
+     */
+    #showTypingIfConfigured(controller: BotController, adapter: IPlatformAdapter): void {
+        if (this.#appContext.appConfig.autoTyping) {
+            this.#showAutoTyping(controller, adapter);
+        }
+    }
+
+    /**
+     * Показывает «печатает» для опции `autoTyping` — до middleware и бизнес-логики.
+     * Индикатор — несущественный эффект: любая ошибка пишется в лог и не влияет
+     * на обработку запроса.
+     * @param controller Контроллер запроса (адрес чата уже заполнен адаптером)
+     * @param adapter Адаптер платформы запроса
+     */
+    #showAutoTyping(controller: BotController, adapter: IPlatformAdapter): void {
+        const sendTyping = adapter.sendTyping;
+        if (!sendTyping) {
+            return;
+        }
+        const reportError = (e: unknown): void => {
+            this.#appContext.logWarn('Bot: autoTyping не смог показать «печатает».', { error: e });
+        };
+        let result: boolean | Promise<boolean>;
+        try {
+            // Без bind(): замыкание на каждый запрос не нужно, this передаём .call
+            result = sendTyping.call(adapter, controller);
+        } catch (e) {
+            reportError(e);
+            return;
+        }
+        if (result instanceof Promise) {
+            result.catch(reportError);
+        }
+    }
+
+    /**
+     * Предупреждает (один раз на платформу), когда шаг или форма использовались
+     * в запросе, а персистентности нет: ни DB-адаптера, ни localStorage платформы,
+     * ни сессии в памяти. Существующее предупреждение памяти (`#getMemorySessionWarning`)
+     * срабатывает только в ветке `isLocalStorage: true` — дефолтный конфиг молчал,
+     * и форма «не работала» без объяснения.
+     * @param appType Платформа запроса
+     */
+    #warnNoStatePersistence(appType: TAppType): void {
+        if (this.#warnedNoStatePersistence.has(appType)) {
+            return;
+        }
+        this.#warnedNoStatePersistence.add(appType);
+        this.#appContext.logWarn(
+            `Bot:run(): на платформе "${appType}" использовались шаги или формы, но хранить состояние некуда: ` +
+                'DB-адаптер не подключён, localStorage платформы недоступен, сессия в памяти не активна — ' +
+                'прогресс не сохранится между запросами. Подключите DB-адаптер (FileAdapter/MongoAdapter), ' +
+                'задайте isLocalStorage: true или оставьте сессию в памяти включённой.',
+            { platform: appType },
+        );
     }
 
     /**
@@ -2089,7 +2912,7 @@ export class Bot<
      * бот, не использующий userData, не занимает память под каждого пользователя.
      *
      * @param storage Хранилище сессий платформы текущего запроса
-     * @param key Ключ сессии — id пользователя
+     * @param key Ключ разговорной сессии (userId или userId_chatId[_threadId])
      * @param data Данные пользователя после обработки запроса
      */
     #saveMemorySession(
@@ -2109,23 +2932,27 @@ export class Bot<
     /**
      * Сохраняет данные пользователя в БД после обработки запроса.
      * Если пользователь новый — выполняется insert, иначе — update.
-     * При использовании localStorage и отсутствии DB-адаптера сохранение пропускается.
      * @param botController Контроллер с данными текущего запроса
      * @param userData Экземпляр модели для работы с данными пользователя
-     * @param isNewUser true, если пользователь новый (ещё не записан в БД); null — данные
-     *   не загрузились, и сохранение пустых userData затёрло бы или задублировало запись
-     * @param isLocalStorage true, если данные хранятся в локальном хранилище платформы
+     * @param state Результат чтения. При isNewUser=null запись пропускается.
+     * @param storageKey Ключ записи в БД (разговорная сессия, экранированная адаптером)
+     * @param hookRun Хуки текущего запроса
+     * @param responseReady Адаптер уже сформировал ответ
      * @returns Промис записи в БД; `undefined`, если сохранять нечего
      */
     #saveUserData(
         botController: BotController<TUserData, TPlatformState>,
-        userData: UsersData | undefined,
-        isNewUser: boolean | null,
-        isLocalStorage: boolean,
+        userData: TurnUsersData,
+        state: IRequestState,
+        storageKey: string | null,
+        hookRun: TurnHookRun | null,
+        responseReady: boolean,
     ): Promise<void> | undefined {
+        const { isNewUser, isLocalStorage } = state;
         if (
-            !userData ||
             isNewUser === null ||
+            storageKey === null ||
+            storageKey === '' ||
             (isLocalStorage &&
                 (!botController.state ||
                     (botController.state as unknown as object) ===
@@ -2133,7 +2960,27 @@ export class Bot<
         ) {
             return undefined;
         }
-        return this.#storeUserData(botController, userData, isNewUser);
+        const diagnostics = this.#appContext.diagnostics;
+        diagnostics?.loading(botController);
+        return diagnostics
+            ? diagnostics.run(diagnostics.host(botController), () =>
+                  this.#storeUserData(
+                      botController,
+                      userData,
+                      isNewUser,
+                      storageKey,
+                      hookRun,
+                      responseReady,
+                  ),
+              )
+            : this.#storeUserData(
+                  botController,
+                  userData,
+                  isNewUser,
+                  storageKey,
+                  hookRun,
+                  responseReady,
+              );
     }
 
     /**
@@ -2142,30 +2989,106 @@ export class Bot<
      * @param botController Контроллер с данными текущего запроса
      * @param userData Модель пользователя
      * @param isNewUser true, если пользователь новый
+     * @param storageKey Ключ записи в БД: разговорная сессия, экранированная адаптером
+     * @param hookRun Хуки текущего запроса
+     * @param responseReady Адаптер уже сформировал ответ
      */
     async #storeUserData(
         botController: BotController<TUserData, TPlatformState>,
-        userData: UsersData,
+        userData: TurnUsersData,
         isNewUser: boolean,
+        storageKey: string | null,
+        hookRun: TurnHookRun | null,
+        responseReady: boolean,
     ): Promise<void> {
-        userData.userId = botController.userId;
+        userData.userId = storageKey;
         userData.data = botController.userData;
         const userId = botController.userId;
-        if (isNewUser) {
-            await userData.save(true).catch((e) => {
-                this.#appContext.logError(
-                    `Bot:run(): Произошла ошибка при сохранении данных для нового пользователя "${userId}". Текст ошибки: ${e.message}`,
-                    { error: e },
-                );
-            });
-        } else {
-            await userData.update().catch((e) => {
-                this.#appContext.logError(
-                    `Bot:run(): Произошла ошибка при сохранении данных для пользователя: "${userId}". Текст ошибки: ${e.message}`,
-                    { error: e },
-                );
-            });
+        let error: unknown;
+        let declined = false;
+        try {
+            const saved =
+                userData.database === this.#appContext.database &&
+                (isNewUser ? await userData.save(true) : await userData.update());
+            if (saved !== false) {
+                return;
+            }
+            error = new Error(
+                userData.database === this.#appContext.database
+                    ? 'Адаптер БД вернул false при записи userData'
+                    : 'БД сменилась во время запроса. Запись userData отменена.',
+            );
+            declined = true;
+        } catch (cause) {
+            error = cause;
         }
+        this.#appContext.diagnostics?.error(
+            this.#appContext.diagnostics.host(botController),
+            'persist',
+            error,
+            undefined,
+            true,
+        );
+        this.#appContext.logError(
+            `Bot:run(): ошибка записи данных пользователя "${userId}" (${isNewUser ? 'insert' : 'update'}).`,
+            { error },
+        );
+        // При false сохраняем контракт run(). Готовый ответ вебхука подтверждаем,
+        // чтобы повторная доставка не дублировала отправку.
+        if (!declined && !(responseReady && this.#dbWebhooks.has(botController))) {
+            throw error;
+        }
+        hookRun?.saveFailed(error);
+    }
+
+    /**
+     * Переводит текст через слот `plugins.i18n` перед формированием ответа.
+     * @param botController Контроллер текущего запроса
+     */
+    #applyResponseI18n(botController: BotController<TUserData, TPlatformState>): void {
+        const i18n = this.#appContext.plugins['i18n'];
+        if (!i18n || !botController.text) {
+            return;
+        }
+        botController.text =
+            typeof i18n === 'function'
+                ? i18n(botController.text)
+                : i18n.getData(botController.text);
+    }
+
+    /**
+     * Предупреждает о запрошенной скрытости, которую платформа не умеет: контроллер
+     * выставил `platformOptions.ephemeral`, а у адаптера нет capability
+     * `sendEphemeral`. На пути синхронного ответа отказать нельзя — вебхук ждёт
+     * корректное тело, поэтому ответ уходит публично, но молчаливой деградации
+     * видимости нет: предупреждение в логе один раз на платформу за жизнь
+     * процесса. Проактивный вариант ({@link Bot.ephemeral}) в той же ситуации
+     * бросает `BotUnsupportedError` вместо отправки.
+     * @param botController Контроллер текущего запроса
+     * @param platformClass Адаптер платформы
+     */
+    #warnEphemeralUnsupported(
+        botController: BotController<TUserData, TPlatformState>,
+        platformClass: IPlatformAdapter,
+    ): void {
+        if (
+            botController.platformOptions.ephemeral !== true ||
+            typeof platformClass.sendEphemeral === 'function'
+        ) {
+            return;
+        }
+        const appType = botController.appType;
+        if (!appType || this.#warnedNoEphemeralPlatforms.has(appType)) {
+            return;
+        }
+        this.#warnedNoEphemeralPlatforms.add(appType);
+        this.#appContext.logWarn(
+            `Bot:run(): контроллер запросил скрытый ответ (platformOptions.ephemeral), но адаптер ` +
+                `платформы "${appType}" его не поддерживает (нет sendEphemeral) — ответ уйдёт ` +
+                'публично. Не передавайте через этот флаг чувствительные данные на данной платформе; ' +
+                'для проактивной отправки используйте bot.ephemeral(), который в такой ситуации ' +
+                'бросает BotUnsupportedError.',
+        );
     }
 
     #setOldIntentName(botController: BotController<TUserData, TPlatformState>): void {
@@ -2186,9 +3109,9 @@ export class Bot<
     }
 
     /**
-     * Валидация результата работы адаптера платформы
-     * @param content
-     * @param botController
+     * Валидация результата работы адаптера платформы: пустые контент/контроллер логируются предупреждением
+     * @param {object|string} content Результат адаптера (объект ответа или текст); null/undefined дают пустой ответ
+     * @param {BotController} botController Контроллер текущего запроса (платформа для лога берётся из platformOptions)
      * @private
      */
     #validateAdapterResult(
@@ -2208,10 +3131,17 @@ export class Bot<
     /**
      * Проставляет oldIntentName в userData или state и возвращает актуальный размер userData.
      *
+     * При `clearStep === false` (middleware остановил запрос, handler не выполнялся)
+     * ранее сохранённый шаг не сбрасывается: отказ middleware не должен завершать
+     * активный шаг или форму пользователя.
      * @param botController Контроллер текущего запроса
+     * @param clearStep Сбрасывать шаг, когда текущий обработчик не задал новый
      * @returns Количество значимых полей в userData
      */
-    #applyOldIntentName(botController: BotController<TUserData, TPlatformState>): number {
+    #applyOldIntentName(
+        botController: BotController<TUserData, TPlatformState>,
+        clearStep: boolean = true,
+    ): number {
         let userDataLength = keysCount(botController.userData);
         if (botController.thisIntentName !== null) {
             if (botController.state && userDataLength === 0) {
@@ -2219,6 +3149,9 @@ export class Bot<
             } else {
                 botController.userData.oldIntentName = botController.thisIntentName;
             }
+            return keysCount(botController.userData);
+        }
+        if (!clearStep) {
             return userDataLength;
         }
         // В Алисе в любом случае будет какое-то поле, так как если ничего не будет, то данные просто не обновятся.
@@ -2271,13 +3204,20 @@ export class Bot<
      * Синхронный адаптер отвечает без промиса.
      * @param botController Контроллер текущего запроса
      * @param platformClass Адаптер платформы
+     * @param clearStep Сбрасывать шаг, когда handler не выполнялся (false — middleware остановил запрос)
      * @returns Ответ платформы (или промис, если адаптер асинхронный)
      */
     #getPlatformContent(
         botController: BotController<TUserData, TPlatformState>,
         platformClass: IPlatformAdapter,
+        clearStep: boolean = true,
     ): string | object | Promise<string | object> {
-        const userDataLength = this.#applyOldIntentName(botController);
+        this.#applyResponseI18n(botController);
+        if (platformClass.isVoice && botController.tts === null) {
+            botController.tts = botController.text;
+        }
+        this.#warnEphemeralUnsupported(botController, platformClass);
+        const userDataLength = this.#applyOldIntentName(botController, clearStep);
         const stateData = this.#getStateData(botController, userDataLength);
         if (botController.isSendRating) {
             const rating = platformClass.getRatingContext(botController);
@@ -2295,7 +3235,13 @@ export class Bot<
         // Ответ адаптера дожидаемся до валидации: проверка на null должна
         // применяться к ответу, а не к промису. Заодно состояние сохраняется уже
         // после готового ответа.
-        const raw = platformClass.getContent(botController, stateData);
+        const diagnostics = this.#appContext.diagnostics;
+        diagnostics?.stage(diagnostics.host(botController), 'response');
+        const raw = diagnostics
+            ? diagnostics.run(diagnostics.host(botController), () =>
+                  platformClass.getContent(botController, stateData),
+              )
+            : platformClass.getContent(botController, stateData);
         if (isPromise(raw)) {
             return (raw as Promise<string | object>).then((r) =>
                 this.#finishPlatformContent(
@@ -2331,15 +3277,18 @@ export class Bot<
         // Пустое состояние сохранять нечего: у платформ с внешним хранилищем
         // (SmartApp) такой вызов уходил лишним HTTP-запросом на каждый ответ.
         if (botController.platformOptions.usedLocalStorage && stateData) {
-            const res = platformClass.setLocalStorage(stateData, botController);
+            const diagnostics = this.#appContext.diagnostics;
+            const res = diagnostics
+                ? diagnostics.run(diagnostics.host(botController), () =>
+                      platformClass.setLocalStorage(stateData, botController),
+                  )
+                : platformClass.setLocalStorage(stateData, botController);
             if (res) {
                 return res.then(() => content);
             }
         }
         return content;
     }
-
-    /* eslint-enable require-atomic-updates*/
 
     /**
      * Регистрирует middleware, вызываемый **до** выполнения `BotController.action()`.
@@ -2368,7 +3317,8 @@ export class Bot<
      * @example
      * // Только для Алисы
      * bot.use(T_ALISA, async (ctx, next) => {
-     *   if (!ctx.requestObject?.session?.user_id) {
+     *   const request = ctx.requestObject as { session?: { user_id?: string } } | null;
+     *   if (!request?.session?.user_id) {
      *     ctx.text = 'Некорректный запрос';
      *     ctx.isEnd = true;
      *     // next() не вызывается → action() не запускается
@@ -2390,6 +3340,7 @@ export class Bot<
      * Для функции обязательно должен быть выставлен флаг `isPlugin = true`
      * (иначе она будет принята за middleware) — проще использовать хелпер `createPlugin()`.
      * Для объекта (класса) должен быть реализован метод `init(appContext: AppContext, bot: Bot)`.
+     * При замене БД запросы, начавшие работу с прежней базой, не записывают userData в новую.
      *
      * @param plugin — Объект плагина, совместимый с `TPlugin`.
      * @returns Текущий экземпляр `Bot`.
@@ -2419,9 +3370,12 @@ export class Bot<
      * Метод поддерживает цепочку вызовов.
      */
     use(arg1: TAppType | MiddlewareFn | TPlugin, arg2?: MiddlewareFn): this {
+        const db = this.#appContext.database;
+        const info = db.databaseInfo;
         if (typeof arg1 === 'function') {
             if ((arg1 as IPluginFn).isPlugin) {
                 const fn = (arg1 as IPluginFn)(this.#appContext, this);
+                this.#appContext.databaseLifecycle.register(db, info);
                 if (fn) {
                     this.#plugins.push(fn);
                 }
@@ -2431,11 +3385,28 @@ export class Bot<
             return this;
         }
         if (typeof arg1 !== 'string') {
-            arg1.init(this.#appContext, this);
-            this.#plugins.push(arg1);
-        } else if (arg2) {
+            if (db.adapter === arg1) {
+                return this;
+            }
+            const plugin = arg1 as IPlugin;
+            if (!plugin || typeof plugin.init !== 'function') {
+                throw new TypeError(
+                    'Bot.use(): плагин должен быть объектом с методом init(appContext, bot) ' +
+                        'или функцией с флагом isPlugin = true.',
+                );
+            }
+            plugin.init(this.#appContext, this);
+            this.#appContext.databaseLifecycle.register(db, info);
+            if (arg1 !== this.#appContext.database.adapter) {
+                this.#plugins.push(plugin);
+            }
+        } else if (typeof arg2 === 'function') {
             this.#platformMiddlewares[arg1] ??= [];
             this.#platformMiddlewares[arg1].push(arg2);
+        } else {
+            throw new TypeError(
+                `Bot.use(): для платформы "${arg1}" нужно передать middleware-функцию вторым аргументом.`,
+            );
         }
         return this;
     }
@@ -2444,22 +3415,36 @@ export class Bot<
      * Выполняет middleware для текущего запроса
      * @param controller — Контроллер с данными запроса
      * @param appType — Тип платформы
+     * @returns `true`, если цепочка дошла до handler'а; при исключении — объект с ошибкой
      */
-    async #runMiddlewares(controller: BotController, appType: TAppType): Promise<boolean> {
+    async #runMiddlewares(
+        controller: BotController,
+        appType: TAppType,
+    ): Promise<boolean | IMiddlewareFailure> {
         if (appType) {
             const start = this.#appContext.usedMetric ? performance.now() : 0;
 
             let index = 0;
             let isEnd = false;
+            let failure: IMiddlewareFailure | null = null;
             try {
                 let middlewares = this.#globalMiddlewares;
-                const next = async (): Promise<void> => {
+                // Без async-кадра: промис middleware уходит вызвавшему напрямую, без лишнего
+                // промиса и микротаска. Синхронный бросок middleware превращается в отклонённый промис.
+                const next = (): Promise<void> => {
                     const mw = middlewares[index];
-                    if (mw) {
-                        index++;
-                        await mw(controller, next);
-                    } else {
+                    if (!mw) {
                         isEnd = true;
+                        return MIDDLEWARE_CHAIN_END;
+                    }
+                    index++;
+                    try {
+                        const result = mw(controller, next);
+                        // Нативный промис отдаём как есть, thenable оборачиваем:
+                        // контракт next() — настоящий Promise без лишнего промиса на пути.
+                        return result instanceof Promise ? result : Promise.resolve(result);
+                    } catch (error) {
+                        return Promise.reject(error);
                     }
                 };
                 // Запускаем цепочку
@@ -2471,17 +3456,33 @@ export class Bot<
                     await next();
                 }
             } catch (err) {
+                this.#appContext.diagnostics?.error(
+                    this.#appContext.diagnostics.host(controller),
+                    'middleware',
+                    err,
+                    undefined,
+                    true,
+                );
+                const errText =
+                    err instanceof Error ? escapeLogText(err.message) : escapeLogText(err);
                 this.#appContext.logError(
-                    `Bot:runMiddlewares: Произошла ошибка при обработке middleware. Текст ошибки: ${(err as Error).message}`,
+                    `Bot:runMiddlewares: Произошла ошибка при обработке middleware. Текст ошибки: ${errText}`,
                     {
                         error: err,
                     },
                 );
+                if (this.#appContext.appConfig.middlewareErrorMode === 'fail') {
+                    throw err;
+                }
+                failure = { error: err };
             }
             if (this.#appContext.usedMetric) {
                 this.#appContext.logMetric(EMetric.MIDDLEWARE, performance.now() - start, {
                     platform: appType,
                 });
+            }
+            if (failure) {
+                return failure;
             }
             return isEnd;
         }
@@ -2491,8 +3492,8 @@ export class Bot<
     #$botController: BotController<TUserData, TPlatformState> | null = null;
 
     /**
-     * Установка контроллера. Используется только для тестирования
-     * @param botController
+     * Установка контроллера. Используется только для тестирования: подменяет создание нового контроллера
+     * @param {BotController} botController Контроллер, который будет возвращаться вместо создания нового экземпляра
      * @protected
      */
     protected _setBotController(botController: BotController<TUserData, TPlatformState>): void {
@@ -2500,8 +3501,10 @@ export class Bot<
     }
 
     /**
-     * Получение контроллера приложения
-     * Не использовать!
+     * Контроллер, установленный через _setBotController для теста. Обычный run() его не сохраняет.
+     *
+     * В прикладном коде не используйте: контроллер доступен в `action()` и middleware.
+     * Метод помечен `@internal` и не входит в публичные декларации пакета.
      * @internal
      */
     public getBotController(): BotController<TUserData, TPlatformState> | null {
@@ -2510,27 +3513,44 @@ export class Bot<
 
     /**
      * Выполняет непосредственную обработку входящего запроса от платформы.
-     * Этот метод **не запускает HTTP-сервер** и **не обрабатывает HTTP-запросы напрямую** —
-     * он принимает уже распарсенные данные и возвращает результат обработки.
+     * Метод не запускает HTTP-сервер и не читает сокеты: он принимает уже готовый
+     * payload платформы (объект или JSON-строку) и возвращает результат обработки.
      *
-     * Обычно вызывается **внутри {@link webhookHandle}**, но может использоваться напрямую,
-     * если вы реализуете собственный обработчик запросов, тестируете логику приложения
-     * или запускаете его вне HTTP-контекста (например, из консоли или очереди сообщений).
+     * Обычно вызывается внутри {@link webhookHandle}; напрямую полезен для собственного
+     * транспорта, очередей и тестов. Если `content` не передан, берётся значение
+     * {@link Bot.setContent}; явный аргумент всегда приоритетнее сохранённого.
      *
-     * @param {TAppType | null} [appType] - Тип приложения. Если не указан, будет определен автоматически в зависимости от запроса.
-     * @param {string | object | null} [content] - Входные данные для обработки (например, текст сообщения или объект запроса).
-     * @param {TBotAuth} [auth] - Авторизационный токен
-     * @param {string} [clientIp] - IP-адрес клиента. Заполняется автоматически при обработке
-     * запроса через {@link webhookHandle}; в {@link webhookEvent} передаётся явно параметром. Доступен middleware
-     * (например, `ipFilter`) через `controller.platformOptions.clientIp`.
+     * @param {TAppType | null} [appType] Платформа запроса. `null` — определить по
+     *   зарегистрированным адаптерам; для неизвестной платформы метод завершится ошибкой
+     * @param {string | object | null} [content] Payload платформы: распарсенный объект или
+     *   JSON-строка. Обычный текст не принимается — строка обязана быть валидным JSON,
+     *   иначе `run()` бросит `BotBadRequestError`
+     * @param {TBotAuth} [auth] Авторизационный токен
+     * @param {string} [clientIp] IP-адрес клиента. Заполняется автоматически при обработке
+     *   через {@link webhookHandle}; в {@link webhookEvent} передаётся явно. Доступен middleware
+     *   (например, `ipFilter`) через `controller.platformOptions.clientIp`
      * @returns {Promise<TRunResult>} Результат обработки запроса
-     * @throws {Error} Если не удаётся определить платформу или отсутствуют данные для обработки.
+     * @throws {BotBadRequestError} Если payload пуст, не является JSON-объектом или
+     *   платформу не удалось определить
      *
      * @example
      * ```ts
-     * // Обработка запроса
-     * const result = await bot.run();
-     * console.log(result);
+     * import { Bot } from 'umbot';
+     * import { T_ALISA } from 'umbot/plugins';
+     *
+     * declare const bot: Bot;
+     * declare const rawBody: string;
+     *
+     * // Разобранный payload Алисы (структура зависит от платформы)
+     * const result = await bot.run(T_ALISA, {
+     *     meta: { client_id: 'c', locale: 'ru-RU' },
+     *     request: { command: 'привет', original_utterance: 'Привет' },
+     *     session: { message_id: 1, session_id: 's', skill_id: 'sk', user_id: 'u1', new: true },
+     *     version: '1.0',
+     * });
+     *
+     * // Исходная JSON-строка, например из очереди или serverless-события
+     * const fromQueue = await bot.run(T_ALISA, rawBody);
      * ```
      */
     public run(
@@ -2539,13 +3559,70 @@ export class Bot<
         auth: TBotAuth = null,
         clientIp?: string,
     ): Promise<TRunResult> {
+        // Новые внешние операции при закрытии отклоняются; продолжения уже
+        // принятых доставок идут через внутренний #runRequest мимо этой проверки.
+        if (this.#operations.closing) {
+            return Promise.reject(
+                new Error(
+                    'Bot закрывается: новые запросы не принимаются. close() дожидается только уже принятых операций.',
+                ),
+            );
+        }
         // Не async: собственный async-кадр run() стоил аллокаций на каждом запросе.
-        // Контракт прежний — ошибка всегда приходит отклонённым промисом.
+        // Ошибка всегда приходит отклонённым промисом.
         try {
-            return this.#runRequest(appType, content, auth, clientIp);
+            return this.#appContext.diagnostics
+                ? this.#runRequest(appType, content, auth, clientIp)
+                : this.#runTurn(appType, content, auth, clientIp);
         } catch (e) {
             return Promise.reject(e);
         }
+    }
+
+    /**
+     * Внутренний запуск принятого turn: close() дожидается разбора, очереди
+     * и выполнения. Продолжения batch не проходят проверку внешнего входа.
+     * @param appType Тип приложения
+     * @param content Входные данные запроса
+     * @param auth Авторизационный токен
+     * @param clientIp IP-адрес клиента
+     * @param onAckEarly Хук раннего подтверждения: вызывается, когда адаптер
+     *   разрешил ackEarly в setQueryData
+     * @param ingressHost Хост диагностики ingress
+     * @param onEnqueued Вызывается после разбора и постановки запроса в очередь
+     * @param webhook Запрос пришёл через обработчик доставок
+     * @returns Промис ответа платформы
+     */
+    #runRequest(
+        appType: TAppType | null,
+        content: string | object | null,
+        auth: TBotAuth,
+        clientIp: string | undefined,
+        onAckEarly?: (ack: IAckEarly) => void,
+        ingressHost?: TraceHost,
+        onEnqueued?: () => void,
+        webhook = false,
+    ): Promise<TRunResult> {
+        const diagnostics = this.#appContext.diagnostics;
+        if (!diagnostics) {
+            return this.#runTurn(
+                appType,
+                content,
+                auth,
+                clientIp,
+                onAckEarly,
+                undefined,
+                onEnqueued,
+                webhook,
+            );
+        }
+        const host = ingressHost ?? diagnostics.create(appType, 'parse');
+        if (ingressHost) {
+            diagnostics.stage(host, 'parse');
+        }
+        return diagnostics.inbound(host, () =>
+            this.#runTurn(appType, content, auth, clientIp, onAckEarly, host, onEnqueued, webhook),
+        );
     }
 
     /**
@@ -2555,13 +3632,21 @@ export class Bot<
      * @param content Входные данные запроса
      * @param auth Авторизационный токен
      * @param clientIp IP-адрес клиента
+     * @param onAckEarly Хук раннего подтверждения
+     * @param host Хост
+     * @param onEnqueued Вызывается после разбора и постановки запроса в очередь
+     * @param webhook Запрос пришёл через обработчик доставок
      * @returns Промис ответа платформы
      */
-    #runRequest(
+    #runTurn(
         appType: TAppType | null,
         content: string | object | null,
         auth: TBotAuth,
         clientIp: string | undefined,
+        onAckEarly?: (ack: IAckEarly) => void,
+        host?: TraceHost,
+        onEnqueued?: () => void,
+        webhook = false,
     ): Promise<TRunResult> {
         if (!this.#botControllerClass) {
             const errMsg =
@@ -2572,9 +3657,9 @@ export class Bot<
         // Приоритет у переданного содержимого: setContent() задан один раз (для
         // тестов), и значение _content, переживая запросы, не должно подменять
         // собой реальные вебхуки всех последующих запросов.
-        const correctContent = this.#parseContent(content || this._content);
+        const correctContent = this.#parseContent(content);
         if (!correctContent) {
-            const msg = `${appType ? `Для платформы "${appType}"` : 'Пришел не корректный запрос в котором'} передано пустое содержимое, дальнейшая обработка невозможна.`;
+            const msg = `${appType ? `Для платформы "${appType}"` : 'Пришёл некорректный запрос, в котором'} передано пустое содержимое, дальнейшая обработка невозможна.`;
             this.#appContext.logError(msg);
             throw new BotBadRequestError(msg);
         }
@@ -2583,11 +3668,20 @@ export class Bot<
         if (this.#$botController) {
             botController.setAppContext(this.#appContext);
         }
-        botController.appType = appType || this.#getAppType(correctContent);
+        if (webhook && this.#appContext.database.adapter) {
+            this.#dbWebhooks.add(botController);
+        } else if (this.#$botController) {
+            this.#dbWebhooks.delete(botController);
+        }
+        botController.appType =
+            appType && appType !== T_AUTO ? appType : this.#getAppType(correctContent);
         const platformClass = botController.appType
             ? this.#appContext.platforms[botController.appType]
             : null;
         if (platformClass) {
+            if (host) {
+                this.#appContext.diagnostics?.attach(botController, host);
+            }
             botController.userToken ??= auth;
             if (clientIp) {
                 botController.platformOptions.clientIp = clientIp;
@@ -2598,13 +3692,26 @@ export class Bot<
             this.#initApiFacade(botController, platformClass);
 
             platformClass.updateTimeStart(botController);
-            const res = platformClass.setQueryData(correctContent, botController);
+            const diagnostics = this.#appContext.diagnostics;
+            const res = diagnostics
+                ? diagnostics.run(host, () =>
+                      platformClass.setQueryData(correctContent, botController),
+                  )
+                : platformClass.setQueryData(correctContent, botController);
             if (isPromise(res)) {
-                return (res as Promise<boolean>).then((parsed) =>
-                    this.#afterQueryData(parsed, botController, platformClass),
+                return this.#operations.track(
+                    res.then((parsed) =>
+                        this.#afterQueryData(
+                            parsed,
+                            botController,
+                            platformClass,
+                            onAckEarly,
+                            onEnqueued,
+                        ),
+                    ),
                 );
             }
-            return this.#afterQueryData(res, botController, platformClass);
+            return this.#afterQueryData(res, botController, platformClass, onAckEarly, onEnqueued);
         }
         const msg =
             'Не удалось определить платформу, от которой пришел запрос. Дальнейшая обработка невозможна.';
@@ -2617,27 +3724,290 @@ export class Bot<
      * @param parsed Результат `setQueryData`: `false` — адаптер не смог разобрать запрос
      * @param botController Контроллер запроса
      * @param platformClass Адаптер платформы
+     * @param onAckEarly Хук раннего подтверждения
+     * @param onEnqueued Вызывается после постановки в очередь или ошибки до неё
      * @returns Промис ответа платформы
      */
     #afterQueryData(
         parsed: boolean,
         botController: BotController<TUserData, TPlatformState>,
         platformClass: IPlatformAdapter,
+        onAckEarly?: (ack: IAckEarly) => void,
+        onEnqueued?: () => void,
     ): Promise<TRunResult> {
-        if (!parsed) {
-            const msg =
-                (botController.platformOptions.error as string) ||
-                `Адаптер платформы "${botController.appType}" не смог разобрать запрос.`;
-            this.#appContext.logError(msg);
-            throw new BotBadRequestError(msg);
+        try {
+            if (!parsed) {
+                const msg =
+                    (botController.platformOptions.error as string) ||
+                    `Адаптер платформы "${botController.appType}" не смог разобрать запрос.`;
+                this.#appContext.logError(msg);
+                throw new BotBadRequestError(msg);
+            }
+            if (botController.platformOptions.sendInInit) {
+                return Promise.resolve(botController.platformOptions.sendInInit as TRunResult);
+            }
+            if (
+                botController.platformOptions.eventHandlersOnly &&
+                !this.#appContext.command.events.get(botController.eventType)?.length
+            ) {
+                return this.#runServiceEvent(botController);
+            }
+            // Раннее подтверждение разрешено адаптером для этого запроса — сообщаем
+            // до постановки в очередь: ожидание очереди не задерживает ack. У sendInInit
+            // приоритет: shortcut уже является ответом, подтверждать нечего.
+            if (onAckEarly && botController.platformOptions.ackEarly) {
+                onAckEarly(botController.platformOptions.ackEarly);
+            }
+            // Ключ вычисляется после setQueryData: адаптер уже заполнил chatId/threadId.
+            const diagnostics = this.#appContext.diagnostics;
+            if (diagnostics) {
+                diagnostics.stage(diagnostics.sync(botController), 'queue');
+            }
+            const sessionKey = this.#getSessionKey(botController);
+            const appType = botController.appType as string;
+            this.#turnQueueUsed = true;
+            if (sessionKey === null || sessionKey === '') {
+                if (diagnostics === null) {
+                    return this.#runAppCore(
+                        botController,
+                        platformClass,
+                        appType,
+                        null,
+                        sessionKey,
+                    );
+                }
+                return this.#runAppDiag(
+                    diagnostics,
+                    botController,
+                    platformClass,
+                    appType,
+                    null,
+                    sessionKey,
+                );
+            }
+            return this.#enqueueTurn(botController, platformClass, appType, sessionKey);
+        } finally {
+            onEnqueued?.();
         }
-        if (botController.platformOptions.sendInInit) {
-            return Promise.resolve(botController.platformOptions.sendInInit as TRunResult);
-        }
-        return this.#userQueues.run(botController, platformClass, botController.appType as string);
     }
 
-    #parseContent(content: TBotContent): TBotContent {
+    /**
+     * Служебное событие без `addEvent`: подтверждается сразу, без middleware,
+     * очереди, загрузки/сохранения userData и `getContent()`.
+     *
+     * Подписчики `onTurn` получают сокращённый turn
+     * `beforeTurn → afterHandler(skipped) → afterResponse('ok') → afterSave(skipped)`:
+     * так история сообщений видит правки (`message_edited`), а остальные
+     * служебные события не стоят обращения к БД. `beforeTurn` здесь вызывается
+     * без userData — событие не создаёт пользовательского turn'а.
+     *
+     * @param botController Контроллер служебного события
+     * @returns `'ok'` после выполнения хуков
+     */
+    async #runServiceEvent(
+        botController: BotController<TUserData, TPlatformState>,
+    ): Promise<TRunResult> {
+        const registry = this.#turnHooks;
+        if (!registry?.hasHandlers) {
+            return 'ok';
+        }
+        this.#operations.start();
+        try {
+            const hookRun = new TurnHookRun(
+                registry,
+                botController,
+                botController.appType as string,
+                this.#getSessionKey(botController),
+                performance.now(),
+            );
+            const before = hookRun.beforeTurn();
+            if (before) {
+                await before;
+            }
+            const handler = hookRun.afterHandler(true);
+            if (handler) {
+                await handler;
+            }
+            const response = hookRun.afterResponse('ok');
+            if (response) {
+                await response;
+            }
+            const saved = hookRun.saved();
+            if (saved) {
+                await saved;
+            }
+            return 'ok';
+        } finally {
+            // Служебный turn тоже принятая операция: close() должен дождаться
+            // его хуков, даже если они асинхронные.
+            this.#operations.finish();
+        }
+    }
+
+    /**
+     * Создаёт встроенную очередь с готовым раннером: замыкание одно на бота,
+     * а не на запрос.
+     * @returns In-memory очередь разговоров
+     */
+    #createDefaultQueue(): UserQueues {
+        return new UserQueues((controller, platformClass, appType, entry, sessionKey) => {
+            const botController = controller as BotController<TUserData, TPlatformState>;
+            const diagnostics = this.#appContext.diagnostics;
+            if (diagnostics === null) {
+                return this.#runAppCore(botController, platformClass, appType, entry, sessionKey);
+            }
+            return this.#runAppDiag(
+                diagnostics,
+                botController,
+                platformClass,
+                appType,
+                entry,
+                sessionKey,
+            );
+        });
+    }
+
+    /**
+     * Ставит запрос в очередь разговора. Режим и пределы считаются здесь:
+     * голосовая поправка зависит от адаптера, а очередь остаётся заменяемой.
+     * @param botController Контроллер запроса
+     * @param platformClass Адаптер платформы
+     * @param appType Тип платформы
+     * @param sessionKey Ключ разговорной сессии (непустой)
+     * @returns Промис ответа платформы
+     */
+    #enqueueTurn(
+        botController: BotController<TUserData, TPlatformState>,
+        platformClass: IPlatformAdapter,
+        appType: TAppType,
+        sessionKey: string,
+    ): Promise<TRunResult> {
+        // Свободный разговор встроенной очереди идёт напрямую, без контекста
+        // и замыканий. Занятый вернёт null — ниже общий путь с ожиданием,
+        // поэтому семантика режимов не меняется.
+        if (this.#turnQueue instanceof UserQueues) {
+            const direct = this.#turnQueue.runDirect(
+                botController,
+                platformClass,
+                appType,
+                sessionKey,
+            );
+            if (direct !== null) {
+                return direct;
+            }
+        }
+        const concurrency = this.#resolveTurnConcurrency();
+        // Срок ответа читается один раз: голосовые адаптеры возвращают константу,
+        // но повторный вызов в #getTurnWait — лишняя работа на каждом запросе.
+        const responseTimeout = platformClass.getResponseTimeout?.() ?? null;
+        const mode: TTurnConcurrencyMode = responseTimeout !== null ? 'wait' : concurrency.mode;
+        const context = new TurnQueueContext(
+            appType,
+            sessionKey,
+            mode,
+            this.#getTurnWait(platformClass, botController, responseTimeout, concurrency.maxWait),
+            concurrency.maxQueue,
+            this.#appContext,
+            platformClass,
+            this.#appContext.diagnostics?.host(botController),
+        );
+        return this.#turnQueue.run(context, (release) => {
+            const diagnostics = this.#appContext.diagnostics;
+            if (diagnostics === null) {
+                return this.#runAppCore(botController, platformClass, appType, release, sessionKey);
+            }
+            return this.#runAppDiag(
+                diagnostics,
+                botController,
+                platformClass,
+                appType,
+                release,
+                sessionKey,
+            );
+        });
+    }
+
+    /**
+     * Конфигурация turnConcurrency с проверкой значений: опечатка в режиме,
+     * неподходящее число или конфигурация не-объект не должны молча превращать
+     * строгую очередь в режим по умолчанию — неверное значение заменяется
+     * стандартным, о подмене предупреждаем один раз на объект конфигурации.
+     * Читается только для занятого разговора: свободный идёт горячим путём
+     * без разбора конфигурации.
+     * @returns Режим и пределы, пригодные для очереди
+     */
+    #resolveTurnConcurrency(): TResolvedTurnConcurrency {
+        const source: unknown = this.#appContext.appConfig.turnConcurrency;
+        const resolved = this.#turnConcurrency;
+        if (resolved !== null && resolved.source === source) {
+            return resolved;
+        }
+        const problems: string[] = [];
+        // Строку или число из JS/JSON-конфига прочитать нельзя: поля отсутствуют,
+        // поэтому действуют стандартные значения. Но подмену не скрываем.
+        const config = isTurnConcurrencyConfig(source) ? source : undefined;
+        if (source !== undefined && source !== null && config === undefined) {
+            problems.push(`turnConcurrency: ${describedConfigValue(source)}`);
+        }
+        const mode = resolveConcurrencyMode(
+            config?.mode === undefined ? 'wait' : config.mode,
+            problems,
+        );
+        const maxWait = resolveConcurrencyLimit(
+            config?.maxWait,
+            USER_QUEUE_MAX_WAIT,
+            'maxWait',
+            problems,
+            // Верхняя граница — предел таймера Node: большее значение он заменяет на 1 мс.
+            (value) => Number.isFinite(value) && value >= 0 && value <= MAX_SHUTDOWN_TIMEOUT_MS,
+        );
+        const maxQueue = resolveConcurrencyLimit(
+            config?.maxQueue,
+            USER_QUEUE_MAX_DEPTH,
+            'maxQueue',
+            problems,
+            (value) => Number.isSafeInteger(value) && value >= 0,
+        );
+        if (problems.length > 0) {
+            this.#appContext.logWarn(
+                `Bot: неверная конфигурация turnConcurrency (${problems.join(', ')}) — ` +
+                    'значение заменено стандартным. Режимы: wait, serial, drop, latest; ' +
+                    `maxWait — число миллисекунд от 0 до ${MAX_SHUTDOWN_TIMEOUT_MS}, maxQueue — целое от 0 (по умолчанию ${USER_QUEUE_MAX_WAIT} и ${USER_QUEUE_MAX_DEPTH}).`,
+            );
+        }
+        const next: TResolvedTurnConcurrency = { source, mode, maxWait, maxQueue };
+        this.#turnConcurrency = next;
+        return next;
+    }
+
+    /**
+     * Сколько запрос ждёт предыдущий запрос того же разговора (режим `'wait'`).
+     *
+     * Без срока ответа у платформы — `turnConcurrency.maxWait`. Если платформа ждёт
+     * ответ ограниченное время (`getResponseTimeout`, голосовые платформы), на ожидание
+     * уходит не больше половины оставшегося времени: вторая половина остаётся на запрос.
+     *
+     * @param adapter Адаптер платформы запроса
+     * @param controller Контроллер запроса (время начала обработки)
+     * @param responseTimeout Срок ответа платформы (`getResponseTimeout`), уже прочитанный
+     * @param configured Настроенный предел ожидания
+     * @returns Предел ожидания, мс; `0` — не ждать
+     */
+    #getTurnWait(
+        adapter: IPlatformAdapter,
+        controller: BotController,
+        responseTimeout: number | null,
+        configured: number,
+    ): number {
+        if (responseTimeout === null) {
+            return configured;
+        }
+        const remaining = responseTimeout - adapter.getProcessingTime(controller);
+        return Math.max(0, Math.min(configured, remaining / 2));
+    }
+
+    #parseContent(input: TBotContent): TBotContent {
+        const content = input ?? this._content;
         let parsed: TBotContent = content;
         if (content && typeof content === 'string') {
             try {
@@ -2659,283 +4029,79 @@ export class Bot<
     }
 
     /**
-     * Отправляет HTTP-ответ платформе с защитой от исключений пользовательского
-     * `responseCb`: колбэк может бросить синхронно или вернуть отклонённый промис
-     * (async-функция). Без защиты исключение выходит из `webhookHandle` как
-     * unhandled rejection и валит процесс бота. При сбое колбэка ответ отправляется
-     * по умолчанию.
-     */
-    #sendWebhookResponse(
-        req: IncomingMessage,
-        res: ServerResponse,
-        state: IBotResponseState,
-        responseCb?: TBotResponseCb,
-    ): void {
-        let result: unknown;
-        try {
-            result = send(req, res, state, responseCb);
-        } catch (error) {
-            this.#appContext.logError(
-                'Bot:webhookHandle(): Пользовательский responseCb выбросил исключение при отправке ответа. Ответ отправлен по умолчанию.',
-                { error },
-            );
-            this.#fallbackSend(res, state);
-            return;
-        }
-        if (
-            result &&
-            typeof result === 'object' &&
-            typeof (result as PromiseLike<unknown>).then === 'function'
-        ) {
-            (result as Promise<void>).catch((error: unknown) => {
-                this.#appContext.logError(
-                    'Bot:webhookHandle(): Пользовательский responseCb завершился ошибкой.',
-                    { error },
-                );
-                // Асинхронный колбэк, упавший ДО отправки, оставлял платформу без
-                // ответа: Telegram реплеит апдейт бесконечно. Отправляем ответ сами,
-                // если колбэк его так и не отправил (sync-бросок делает #fallbackSend).
-                if (!res.writableEnded) {
-                    this.#fallbackSend(res, state);
-                }
-            });
-        }
-    }
-
-    /**
-     * Резервная отправка ответа, когда колбэк пользователя упал до отправки.
-     * Заголовки уже могут быть отправлены частично сработавшим колбэком —
-     * тогда Node бросит ERR_HTTP_HEADERS_SENT, что здесь же и гасится.
-     */
-    #fallbackSend(res: ServerResponse, state: IBotResponseState): void {
-        try {
-            defaultSend(res, state);
-        } catch (error) {
-            this.#appContext.logWarn(
-                'Bot:webhookHandle(): Не удалось отправить ответ по умолчанию (заголовки уже отправлены).',
-                { error },
-            );
-        }
-    }
-
-    #isWebhookError(
-        req: IncomingMessage,
-        res: ServerResponse,
-        responseCb?: TBotResponseCb,
-    ): boolean {
-        if (req.method !== 'POST') {
-            this.#webhookHandleError(req, res, 400, responseCb);
-            return true;
-        }
-        const contentLength = req.headers['content-length'];
-        if (contentLength && parseInt(contentLength) > MAX_REQUEST_SIZE) {
-            this.#webhookHandleError(req, res, 413, responseCb);
-            return true;
-        }
-        return false;
-    }
-
-    #webhookHandleError(
-        req: IncomingMessage,
-        res: ServerResponse,
-        code: number,
-        responseCb?: TBotResponseCb,
-        customBody?: string,
-    ): void {
-        let body = 'Bad Request';
-        let statusCode = code;
-        switch (code) {
-            case 400:
-                body = customBody ?? 'Empty request';
-                break;
-            case 422:
-                statusCode = 400;
-                body = 'Invalid JSON';
-                break;
-            case 413:
-                body = 'Request entity too large';
-                break;
-            case 401:
-                body = 'Invalid token';
-                break;
-            case 404:
-                body = 'Not found';
-                break;
-            case 500:
-                body = 'Internal Server Error';
-                break;
-        }
-        return this.#sendWebhookResponse(
-            req,
-            res,
-            {
-                statusCode,
-                body,
-                defaultSend,
-            },
-            responseCb,
-        );
-    }
-
-    /**
-     * Обрабатывает входящий webhook-запрос от поддерживаемой платформы (Telegram, VK, Алиса и др.).
-     * Метод автоматически распознаёт платформу по заголовкам или телу запроса и делегирует обработку
-     * соответствующему адаптеру. Ответ отправляется автоматически через переданный объект `res`.
+     * Обрабатывает входящий webhook-запрос от поддерживаемой платформы (Telegram, VK,
+     * Алиса и др.): определяет платформу по заголовкам или телу, передаёт запрос адаптеру
+     * и отправляет ответ через `res`.
      *
-     * @param req - Объект входящего запроса (IncomingMessage или совместимый)
-     * @param res - Объект ответа (ServerResponse или совместимый)
-     * @param responseCb - Callback, для пользовательской обработки ответа пользователю. Стоит использовать в том случае, если есть необходимость переопределить стандартный ответ фреймворка.
-     * Если передан, ВЫ ДОЛЖНЫ вызвать res.end() самостоятельно.
-     * Без колбэка фреймворк автоматически завершит ответ через res.end().
+     * @param req Объект входящего запроса (`IncomingMessage` или совместимый)
+     * @param res Объект ответа (`ServerResponse` или совместимый)
+     * @param responseCb Пользовательская отправка ответа. Если передан, callback обязан
+     *   завершить ответ сам (`res.end()`); без callback это делает фреймворк.
      *
      * @example
      * ```ts
-     * // Использование с Express
-     * // Важно: НЕ подключайте express.json() перед обработчиком —
-     * // webhookHandle сам читает тело запроса, а парсер съест стрим.
+     * // Express: не подключайте express.json() — webhookHandle сам читает поток.
+     * // Пакет express устанавливается отдельно: npm install express.
      * import express from 'express';
+     * import { Bot } from 'umbot';
+     *
+     * const bot = new Bot();
      * const app = express();
-     *
-     * const bot = new Bot();
-     *
      * app.post('/webhook', (req, res) => bot.webhookHandle(req, res));
+     * app.listen(3000);
      * ```
-     * @example
-     * // Использование с встроенным HTTP-сервером Node.js
-     * import { createServer } from 'http';
      *
-     * const bot = new Bot();
-     * const server = createServer((req, res) => {
-     *   if (req.method === 'POST' && req.url === '/webhook') {
-     *     bot.webhookHandle(req, res);
-     *   } else {
-     *     res.statusCode = 404;
-     *     res.end();
-     *   }
-     * });
-     * server.listen(3000);
      * @example
      * ```ts
-     * // Пример с переопределением ответа
-     * import { createServer } from 'http';
+     * // Встроенный http-сервер Node.js
+     * import { createServer } from 'node:http';
+     * import { Bot } from 'umbot';
      *
      * const bot = new Bot();
      * const server = createServer((req, res) => {
-     *   if (req.method === 'POST' && req.url === '/webhook') {
-     *     // В случае если вернулся статус отличный от 200, вернет содержимое какой-то страницы.
-     *     bot.webhookHandle(req, res, (_reg: IncomingMessage, _res: ServerResponse, state: IBotResponseState) => {
-     *          if (state.statusCode === 200) {
-     *              return state.defaultSend(_res, state);
-     *          }
-     *          _res.statusCode = 200;
-     *          _res.end(...);// Какое-то содержимое страницы
-     *     });
-     *   } else {
-     *     res.statusCode = 404;
-     *     res.end();
-     *   }
+     *     if (req.method === 'POST' && req.url === '/webhook') {
+     *         bot.webhookHandle(req, res);
+     *     } else {
+     *         res.statusCode = 404;
+     *         res.end();
+     *     }
      * });
      * server.listen(3000);
+     * ```
      *
+     * @example
+     * ```ts
+     * // Свой ответ: responseCb сам завершает res.
+     * import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+     * import { Bot, type IBotResponseState } from 'umbot';
+     *
+     * const bot = new Bot();
+     * createServer((req, res) => {
+     *     if (req.method !== 'POST' || req.url !== '/webhook') {
+     *         res.statusCode = 404;
+     *         res.end();
+     *         return;
+     *     }
+     *     bot.webhookHandle(
+     *         req,
+     *         res,
+     *         (_req: IncomingMessage, response: ServerResponse, state: IBotResponseState) => {
+     *             if (state.statusCode === 200) {
+     *                 return state.defaultSend(response, state);
+     *             }
+     *             response.statusCode = 200;
+     *             response.end('Страница с ошибкой');
+     *         },
+     *     );
+     * }).listen(3000);
      * ```
      */
-    public async webhookHandle(
+    public webhookHandle(
         req: IncomingMessage,
         res: ServerResponse,
         responseCb?: TBotResponseCb,
     ): Promise<void> {
-        if (this.#isWebhookError(req, res, responseCb)) {
-            return;
-        }
-        let appType: string | null = null;
-        let delivery: IDelivery | null = null;
-        let serverError = false;
-        try {
-            if (this.#appContext.usedMetric) {
-                this.#appContext.logMetric(EMetric.START_WEBHOOK, Date.now(), {});
-            }
-            const startTimer = this.#appContext.usedMetric ? performance.now() : 0;
-            const data = await readRequestData(req);
-            const query = JSON.parse(data) as string | null;
-            if (!query) {
-                return this.#webhookHandleError(req, res, 400, responseCb);
-            }
-            const auth = getBearerToken(req.headers?.authorization);
-
-            appType = this.#getAppType(query, req.headers);
-            const platformAdapter = appType ? this.#appContext.platforms[appType] : undefined;
-            if (appType && platformAdapter) {
-                if (!platformAdapter.isCorrectQuery(data, req.headers, query)) {
-                    // В лог уходит только мета-информация: сериализация всего
-                    // req/res тащила бы в логи сырые sockets и заголовки с cookies.
-                    this.#appContext.logError(
-                        `Bot:webhookHandle(): Для платформы "${appType}", пришел запрос с неверным токеном. Дальнейшая обработка запроса остановлена.`,
-                        {
-                            method: req.method,
-                            url: req.url,
-                            // Маскируем потенциально чувствительные заголовки явно
-                            remoteAddress: req.socket?.remoteAddress,
-                            userAgent: req.headers?.['user-agent'],
-                        },
-                    );
-                    return this.#webhookHandleError(req, res, 401, responseCb);
-                }
-                const accepted = await this.#deliveryDedup.accept(platformAdapter, query, data);
-                if (accepted === false) {
-                    return this.#sendWebhookResponse(
-                        req,
-                        res,
-                        { statusCode: 200, body: 'ok', defaultSend },
-                        responseCb,
-                    );
-                }
-                delivery = accepted;
-            }
-            const result = await this.run(appType, query, auth, req.socket?.remoteAddress);
-            const statusCode = result === 'notFound' ? 404 : 200;
-            if (this.#appContext.usedMetric) {
-                this.#appContext.logMetric(EMetric.END_WEBHOOK, performance.now() - startTimer, {
-                    appType,
-                    success: statusCode === 200,
-                });
-            }
-            return this.#sendWebhookResponse(
-                req,
-                res,
-                {
-                    statusCode,
-                    body: result,
-                    defaultSend,
-                },
-                responseCb,
-            );
-        } catch (error) {
-            if (error instanceof SyntaxError) {
-                this.#appContext.logError(
-                    `Bot:webhookHandle(): Невозможно распарсить тело запроса как JSON. Убедитесь, что платформа "${appType}" отправляет корректные данные: ${error.message}`,
-                    {
-                        file: 'Bot:webhookHandle()',
-                        error,
-                    },
-                );
-                return this.#webhookHandleError(req, res, 422, responseCb);
-            }
-            if (error instanceof BotBadRequestError) {
-                // Некорректный запрос — 400, см. BotBadRequestError. Доставка считается
-                // обработанной: повтор того же запроса подтвердится 200 без обработки.
-                return this.#webhookHandleError(req, res, 400, responseCb, 'Bad Request');
-            }
-            this.#appContext.logError(
-                `Bot:webhookHandle(): Произошла ошибка при работе приложения для платформы "${appType}": ${error instanceof Error ? error.message : String(error)}`,
-                {
-                    error,
-                },
-            );
-            serverError = true;
-            return this.#webhookHandleError(req, res, 500, responseCb);
-        } finally {
-            this.#deliveryDedup.finish(delivery, !serverError);
-        }
+        return this.#webhooks.handle(req, res, responseCb);
     }
 
     /**
@@ -2952,129 +4118,70 @@ export class Bot<
      * - Приложение разворачивается как serverless-функция (Yandex Cloud Functions, AWS Lambda и т.п.),
      *   где нет нативных `IncomingMessage`/`ServerResponse` для {@link webhookHandle}.
      *
-     * @param {string | object | null} data - Тело запроса. Рекомендуется передавать сырую строку
-     *        (как она пришла от платформы), чтобы проверка подписи (HMAC) считалась от исходного тела.
+     * @param {string | Buffer | object | null} data - Тело запроса. Рекомендуется передавать сырую
+     *        строку или `Buffer` (как пришло от платформы), чтобы проверка подписи (HMAC) считалась
+     *        от исходных байтов. `Buffer` нужен, если serverless-платформа отдаёт тело в base64.
      * @param {Record<string, unknown>} [headers] - Заголовки запроса (для проверки подписи и авторизации).
      *        Регистр имён не важен: они приводятся к нижнему регистру (serverless-платформы
      *        передают заголовки как `X-Telegram-Bot-Api-Secret-Token`).
      * @param {string} [clientIp] - IP-адрес клиента (опционально, для middleware и логирования).
-     * @returns {Promise<IWebhookEventResult>} Объект с HTTP-статусом и телом ответа для возврата из cloud-функции.
+     * @param {IWebhookEventOptions} [options] - HTTP-метод и URL исходного запроса. Нужны для GET-challenge
+     *        и платформ, которые различают маршруты по URL. Для POST ingress (`handleIngress`) включается
+     *        автоматически, если его реализует хотя бы один адаптер: без опций запрос получает URL `/`.
+     *        Без `options`, если платформа распознана и её адаптер реализует `handleIngress`,
+     *        но ingress не принял запрос с URL `/`, вызов завершается ошибкой 500 — тихого
+     *        перехода в JSON-путь без проверки подписи нет. С переданными `options`
+     *        непринятый ingress запрос уходит в JSON-путь.
+     * @returns {Promise<IWebhookEventResult>} Объект с HTTP-статусом, телом и заголовками ответа
+     *          (заголовки задаёт ingress-хук, например для challenge).
+     *
+     * @remarks
+     * Ранний ack, batch и `splitDelivery` в `webhookEvent` не выполняются: после возврата ответа
+     * serverless-процесс может быть заморожен. Эти возможности доступны через {@link webhookHandle}.
+     * Передавайте тело строкой или `Buffer`: подпись ingress считается по исходным байтам, а
+     * `JSON.stringify` разобранного объекта может дать другие байты.
      *
      * @example
      * ```ts
+     * import { Bot } from 'umbot';
+     *
+     * declare const bot: Bot;
+     *
      * // Обработчик Yandex Cloud Function
      * export const handler = async (event: Record<string, unknown>) => {
      *     const requestContext = event.requestContext as { identity?: { sourceIp?: string } } | undefined;
-     *     // Третий аргумент — IP клиента (нужен middleware ipFilter)
+     *     // Третий аргумент — IP клиента (нужен middleware ipFilter).
+     *     // Четвёртый включает ingress: form-urlencoded (Slack interactions) и GET-challenge.
      *     const result = await bot.webhookEvent(
-     *         event.body as string,
+     *         event.body as string | Buffer,
      *         event.headers as Record<string, unknown>,
      *         requestContext?.identity?.sourceIp,
+     *         { method: event.httpMethod as string, url: event.url as string },
      *     );
      *     return {
      *         statusCode: result.statusCode,
-     *         headers: { 'Content-Type': 'application/json' },
+     *         // Заголовки ingress-ack (challenge) — из result.headers.
+     *         headers: { 'Content-Type': 'application/json', ...result.headers },
      *         body: typeof result.body === 'string' ? result.body : JSON.stringify(result.body),
      *     };
      * };
      * ```
      */
-    public async webhookEvent(
-        data: string | object | null,
+    public webhookEvent(
+        data: string | Buffer | object | null,
         headers: Record<string, unknown> = {},
         clientIp?: string,
+        options?: IWebhookEventOptions,
     ): Promise<IWebhookEventResult> {
-        let query: string | object | null;
-        if (typeof data === 'string') {
-            try {
-                query = JSON.parse(data) as object;
-            } catch (error) {
-                this.#appContext.logError(
-                    `Bot:webhookEvent(): Невозможно распарсить тело запроса как JSON: ${
-                        error instanceof Error ? error.message : String(error)
-                    }`,
-                    { file: 'Bot:webhookEvent()' },
-                );
-                // 400, как и webhookHandle: некорректный запрос — не ошибка сервера.
-                return { statusCode: 400, body: 'Invalid JSON' };
-            }
-        } else {
-            query = data;
-        }
-        if (!query) {
-            return { statusCode: 400, body: 'Empty request' };
-        }
-
-        // Имена HTTP-заголовков регистронезависимы. Node отдаёт их в нижнем регистре,
-        // а Yandex Cloud Functions и API Gateway — как прислал клиент
-        // (`X-Telegram-Bot-Api-Secret-Token`). Адаптеры ищут заголовки подписи
-        // в нижнем регистре, поэтому приводим имена к нему.
-        const normalizedHeaders: Record<string, unknown> = {};
-        for (const name in headers) {
-            const lowerName = name.toLowerCase();
-            // Прототипные ключи не копируем: заголовки serverless-события приходят
-            // от отправителя запроса, а присваивание по ключу __proto__ подменяло
-            // прототип объекта и подсовывало проверким адаптеров чужие значения.
-            if (
-                lowerName === '__proto__' ||
-                lowerName === 'constructor' ||
-                lowerName === 'prototype'
-            ) {
-                continue;
-            }
-            normalizedHeaders[lowerName] = headers[name];
-        }
-
-        const auth = getBearerToken(normalizedHeaders.authorization);
-
-        const appType = this.#getAppType(query, normalizedHeaders);
-        const platformAdapter = appType ? this.#appContext.platforms[appType] : undefined;
-        let delivery: IDelivery | null = null;
-        if (platformAdapter) {
-            if (!platformAdapter.isCorrectQuery(data, normalizedHeaders, query)) {
-                // Логируем только мета-информацию, не всё тело запроса.
-                this.#appContext.logError(
-                    `Bot:webhookEvent(): Для платформы "${appType}" пришёл запрос с неверным токеном. Дальнейшая обработка остановлена.`,
-                    { userAgent: normalizedHeaders['user-agent'] },
-                );
-                return { statusCode: 401, body: 'Unauthorized' };
-            }
-            const accepted = await this.#deliveryDedup.accept(
-                platformAdapter,
-                query,
-                data ?? query,
-            );
-            if (accepted === false) {
-                return { statusCode: 200, body: 'ok' };
-            }
-            delivery = accepted;
-        }
-
-        let serverError = false;
-        try {
-            const result = await this.run(appType, query, auth, clientIp);
-            return { statusCode: result === 'notFound' ? 404 : 200, body: result };
-        } catch (error) {
-            if (error instanceof BotBadRequestError) {
-                // См. webhookHandle: некорректный запрос платформы — это 400, не 500.
-                return { statusCode: 400, body: 'Bad Request' };
-            }
-            this.#appContext.logError(
-                `Bot:webhookEvent(): Произошла ошибка при обработке запроса для платформы "${appType}": ${
-                    error instanceof Error ? error.message : String(error)
-                }`,
-                { error },
-            );
-            serverError = true;
-            return { statusCode: 500, body: 'Internal Server Error' };
-        } finally {
-            this.#deliveryDedup.finish(delivery, !serverError);
-        }
+        return this.#webhooks.event(data, headers, clientIp, options);
     }
 
     /**
      * Запускает встроенный HTTP-сервер на указанном хосте и порте для приёма webhook-запросов
      * от поддерживаемых платформ. Сервер использует нативный `http.createServer`.
+     * Кроме вебхуков он отвечает на `GET /health`: `200` и JSON
+     * `{ "status": "ok", "timestamp": ... }` — маршрут подходит для балансировщика
+     * и Kubernetes-пробы. Повторный `start()` закрывает предыдущий сервер этого бота.
      *
      * Метод возвращает экземпляр `http.Server`, что позволяет, например, корректно
      * остановить сервер или добавить обработчики событий (`'listening'`, `'error'` и т.д.).
@@ -3084,22 +4191,24 @@ export class Bot<
      *
      * @see webhookHandle
      *
-     * @param {string} hostname - Имя хоста
-     * @param {number} port - Порт
-     * @param responseCb - Callback, для пользовательской обработки ответа пользователю. Стоит использовать в том случае, если есть необходимость переопределить стандартный ответ фреймворка.
+     * @param {string} [hostname='localhost'] Имя хоста
+     * @param {number} [port=3000] Порт
+     * @param responseCb Пользовательская отправка ответа; заменяет стандартный ответ фреймворка
      * @returns {Server} Экземпляр http.Server для управления сервером
+     * @throws {Error} Если начат close(): для нового запуска нужен новый Bot.
      *
      * @example
      * ```ts
-     * // Запуск встроенного сервера
-     * const bot = new Bot();
-     * bot.start('0.0.0.0', 8080);
-     *
-     * // Интеграция с Express (вместо встроенного сервера)
-     * // webhookHandle сам читает тело запроса — не подключайте express.json().
+     * // express устанавливается отдельно: npm install express.
      * import express from 'express';
      * import { Bot } from 'umbot';
      *
+     * // Запуск встроенного сервера
+     * const serverBot = new Bot();
+     * serverBot.start('0.0.0.0', 8080);
+     *
+     * // Интеграция с Express (вместо встроенного сервера)
+     * // webhookHandle сам читает тело запроса — не подключайте express.json().
      * const bot = new Bot();
      * const app = express();
      * app.post('/webhook', (req, res) => bot.webhookHandle(req, res));
@@ -3117,7 +4226,7 @@ export class Bot<
      *          return state.defaultSend(_res, state);
      *      }
      *      _res.statusCode = 200;
-     *      _res.end(...);// Какое-то содержимое страницы
+     *      _res.end('Страница с ошибкой'); // Какое-то содержимое страницы
      * });
      * ```
      */
@@ -3126,6 +4235,9 @@ export class Bot<
         port: number = 3000,
         responseCb?: TBotResponseCb,
     ): Server {
+        if (this.#operations.closing) {
+            throw new Error('Bot закрывается: запуск HTTP-сервера запрещён. Создайте новый Bot.');
+        }
         this.#webhookServer ??= new WebhookServer(
             this.#appContext,
             (req, res, cb) => this.webhookHandle(req, res, cb),
@@ -3156,8 +4268,10 @@ export class Bot<
      * @param options Параметры запуска: `platforms` — для каких платформ запустить polling
      *   (по умолчанию — все подключённые адаптеры с поддержкой polling).
      * @returns Промис, который выполняется, когда polling остановлен: {@link stopPolling},
-     *   {@link close}, сигнал SIGINT/SIGTERM или отказ всех платформ (причина — в логе).
-     *   Отклоняется, если ни один выбранный адаптер не поддерживает polling.
+     *   {@link close}, сигнал SIGINT/SIGTERM. Отклоняется, если ни один выбранный адаптер
+     *   не поддерживает polling, начат close() или все платформы не смогли получать
+     *   обновления (невалидный токен, занятый вебхук — причины в логе): полный отказ —
+     *   не штатная остановка, и `.catch()` вызывающего обязан сработать.
      *
      * @example
      * ```ts
@@ -3179,9 +4293,23 @@ export class Bot<
      * ```
      */
     public startPolling(options: IPollingOptions = {}): Promise<void> {
+        if (this.#operations.closing) {
+            return Promise.reject(
+                new Error('Bot закрывается: запуск long polling запрещён. Создайте новый Bot.'),
+            );
+        }
         this.#pollingRunner ??= new PollingRunner(
             this.#appContext,
-            (appType, update) => this.run(appType, update),
+            (appType, update, onDispatched) =>
+                this.#runRequest(
+                    appType,
+                    update,
+                    null,
+                    undefined,
+                    undefined,
+                    undefined,
+                    onDispatched,
+                ),
             () => this.#shutdownSignals.ensure(),
         );
         return this.#pollingRunner.start(options);
@@ -3205,33 +4333,51 @@ export class Bot<
         await this.#pollingRunner?.stop();
     }
 
+    /** Предел graceful shutdown в диапазоне таймера Node. */
+    #shutdownTimeoutMs(): number {
+        const configured = this.#appContext.appConfig.shutdownTimeoutMs;
+        return Number.isInteger(configured) &&
+            configured > 0 &&
+            configured <= MAX_SHUTDOWN_TIMEOUT_MS
+            ? configured
+            : DEFAULT_SHUTDOWN_TIMEOUT_MS;
+    }
+
     async #gracefulShutdown(): Promise<void> {
-        this.#appContext.log('Получен сигнал завершения. Выполняется graceful shutdown...');
+        if (this.#signalShutdownActive) {
+            return;
+        }
+        this.#signalShutdownActive = true;
+        const timeout = this.#shutdownTimeoutMs();
+        const deadline = performance.now() + timeout;
+        this.#shutdownSignals.armForceExit(timeout);
+        let cleanupCompleted = false;
 
         try {
-            await this.close();
-        } catch (err) {
-            // Если БД-адаптер или плагин не смог закрыться, это не должно блокировать выход.
-            // Иначе процесс зависнет и не ответит на SIGTERM (например, в Docker).
-            this.#appContext.logError('Ошибка при graceful shutdown (close):', {
-                error: err as Error,
-            });
+            try {
+                try {
+                    this.#appContext.log(
+                        'Получен сигнал завершения. Выполняется graceful shutdown...',
+                    );
+                } finally {
+                    await this.close();
+                }
+            } catch (error) {
+                this.#appContext.logError('Ошибка при graceful shutdown:', { error });
+            }
+            cleanupCompleted = true;
+            this.#appContext.log('Graceful shutdown завершён.');
+        } finally {
+            this.#signalShutdownActive = false;
+            // Дескрипторы зависимостей получают только оставшееся время остановки.
+            const remaining = Math.max(1, Math.ceil(deadline - performance.now()));
+            // После успешной очистки принудительный выход нужен только против чужих
+            // дескрипторов (код 0); при ошибке работа могла быть потеряна (код 1).
+            this.#shutdownSignals.armForceExit(
+                Math.min(remaining, GRACEFUL_FORCE_EXIT_TIMEOUT),
+                cleanupCompleted ? 0 : 1,
+            );
         }
-        try {
-            this.#appContext.command.clearCommands();
-            this.#appContext.command.clearSteps();
-            Text.clearCache();
-        } catch (err) {
-            this.#appContext.logError('Ошибка при graceful shutdown (cleanup):', {
-                error: err as Error,
-            });
-        }
-
-        this.#appContext.log('Graceful shutdown завершён.');
-        // Принудительный выход — только страховка на случай, если event loop продолжают
-        // держать чужие дескрипторы (плагины, БД-драйверы): при чистом цикле процесс
-        // завершится сам, не дожидаясь таймаута (таймер unref'нут).
-        this.#shutdownSignals.armForceExit(GRACEFUL_FORCE_EXIT_TIMEOUT);
     }
 
     /**
@@ -3242,7 +4388,7 @@ export class Bot<
      * а первый запрос не подключается повторно.
      *
      * @returns `true`, если подключение установлено (или уже было); `false`, если DB-адаптер
-     *   не подключён или база недоступна (причина — в логе)
+     *   не подключён, база недоступна или адаптер снят до завершения подключения.
      *
      * @example
      * ```ts
@@ -3254,18 +4400,37 @@ export class Bot<
      * await bot.close(); // закрывает и подключение к БД
      * ```
      */
-    public async connect(): Promise<boolean> {
-        const dbAdapter = this.#appContext.database.adapter;
-        return dbAdapter ? (await this.#getDbAdapter(dbAdapter)) !== undefined : false;
+    public connect(): Promise<boolean> {
+        return this.#appContext.databaseLifecycle.connect();
     }
 
     /**
      * Корректно завершает работу встроенного HTTP-сервера (если он был запущен через {@link start})
      * и long polling (если он был запущен через {@link startPolling}).
-     * Ожидает завершения всех текущих запросов, освобождает сетевые ресурсы и отменяет
-     * все активные асинхронные операции, связанные с жизненным циклом приложения.
+     * Приём новых запросов прекращается сразу; уже принятые запросы и доставки
+     * дожидаются завершения, после чего освобождаются сетевые ресурсы, плагины
+     * и соединение с БД.
      *
-     * Метод безопасен для повторного вызова.
+     * Порядок завершения:
+     * 1. флаг закрытия устанавливается синхронно — новые внешние операции
+     *    (входящие вебхуки, прямой `run()`) отклоняются сразу;
+     * 2. сервер перестаёт принимать новые соединения (синхронно);
+     * 3. останавливается long polling — обрываются запросы за обновлениями,
+     *    уже полученная пачка обрабатывается до конца;
+     * 4. дожидается принятых операций до пустого реестра: продолжения
+     *    уже принятых доставок (остаток batch, очередь разговоров, acked-запросы
+     *    с уже отправленным HTTP-ответом), включая async responseCb, завершаются до уничтожения их
+     *    зависимостей;
+     * 5. дожидается выполнения `destroy()` всех плагинов (транспорты закрывают
+     *    соединения, сохраняют позицию). Ошибка `destroy()` логируется,
+     *    но не отменяет завершение остальных. БД доступна до конца очистки плагинов;
+     * 6. очищаются memory-сессии и закрывается БД (`destroy()` DB-адаптера).
+     *
+     * Асинхронный `destroy()` плагина, который никогда не завершится, удержит и `close()`:
+     * программный вызов не ограничивает время очистки. При получении SIGTERM/SIGINT
+     * общий предел очистки задаёт `appConfig.shutdownTimeoutMs`.
+     *
+     * Метод безопасен для повторного вызова: `destroy()` каждого плагина вызывается не более одного раза.
      *
      * @returns {Promise<void>} Завершается, когда сервер остановлен и все ресурсы освобождены.
      *
@@ -3278,7 +4443,21 @@ export class Bot<
      * await bot.close();
      * ```
      */
-    public async close(): Promise<void> {
+    public close(): Promise<void> {
+        if (this.#closePromise) {
+            if (!this.#signalShutdownActive) {
+                this.#_shutdownSignals?.cancelForceExit();
+            }
+            return this.#closePromise;
+        }
+        this.#closePromise = this.#closeImpl().finally(() => this.#_shutdownSignals?.remove());
+        return this.#closePromise;
+    }
+
+    async #closeImpl(): Promise<void> {
+        // Флаг закрытия — синхронно, до любых await: входящие вебхуки и прямой
+        // run() отказываются немедленно, пока идут остановка источников и дрейн.
+        this.#operations.stopAccepting();
         // close() сервера внутри вызывает server.close() синхронно, до первого await:
         // сервер перестаёт принимать соединения сразу, даже если вызывающий не ждёт close().
         const serverClosed = this.#webhookServer?.close();
@@ -3286,10 +4465,45 @@ export class Bot<
         // Дожидаемся завершения активных запросов — иначе процесс может
         // завершиться до того, как сервер отпустит сокеты.
         await serverClosed;
-        // Удаляем обработчики сигналов
-        this.#shutdownSignals.remove();
-        // Также необходимо почистить все подключенные плагины.
-        this.clearUse();
+        // Приём новых внешних операций закрыт — реестр пополняется только
+        // продолжениями принятых (остаток batch, очередь разговоров). Дрейн до
+        // пустого: снимок текущих промисов недостаточен, продолжения добавляются
+        // позже (например, acked-запрос, чей HTTP-ответ уже отправлен, и события
+        // batch, ещё не дошедшие до своей очереди).
+        try {
+            await this.#turnQueue.drain();
+        } catch (error) {
+            // Ошибка внешней очереди не должна оставлять бота незакрытым.
+            this.#appContext.logError('Bot:close(): очередь не завершила drain.', { error });
+        }
+        await this.#operations.drain();
+        // Реестры принадлежат этому Bot — очищаем всегда, а не только при
+        // завершении процесса по сигналу. Общий кэш строк на сигнале чистит
+        // clearCommands; при программном close() другие Bot в процессе не задеваются.
+        try {
+            this.#appContext.command.clearCommands(this.#signalShutdownActive);
+            this.clearSteps();
+        } catch (error) {
+            const diagnostics = this.#appContext.diagnostics;
+            diagnostics?.error(
+                diagnostics.create(null, 'shutdown'),
+                'shutdown',
+                error,
+                undefined,
+                true,
+            );
+            this.#appContext.logError('Ошибка при graceful shutdown (cleanup):', { error });
+        }
+        await this.#appContext.ensureDiagnosticsIfCreatedFlush();
+        // Провайдеры координации освобождаются до плагинов и закрытия БД:
+        // внешняя реализация может пользоваться тем же DB-адаптером.
+        await this.#destroyCoordination();
+        this.#clearPlugins();
+        // Дожидаемся запущенных destroy: transport может закрывать сокеты и
+        // сохранять позицию — процесс не должен завершиться раньше. Ошибки
+        // уже залогированы при запуске (см. #startPluginDestroy), здесь важно
+        // дождаться каждого промиса, а не прервать ожидание по первому отказу.
+        await Promise.allSettled(this.#pendingDestroys);
         for (const session of this.#memorySessions.values()) {
             session.clear();
         }
@@ -3298,12 +4512,171 @@ export class Bot<
     }
 
     /**
+     * Освобождает ресурсы провайдеров координации. Ошибка одного провайдера
+     * не мешает закрыть второй и сам Bot.
+     */
+    async #destroyCoordination(): Promise<void> {
+        for (const provider of [this.#turnQueue, this.#webhooks]) {
+            if (provider.destroy === undefined) {
+                continue;
+            }
+            try {
+                const destroyed = provider.destroy();
+                if (isPromise(destroyed)) {
+                    await destroyed;
+                }
+            } catch (error) {
+                this.#appContext.logError(
+                    'Bot:close(): провайдер координации не освободил ресурсы.',
+                    { error },
+                );
+            }
+        }
+    }
+
+    /**
+     * Подписывает на безопасные диагностические события.
+     *
+     * События приходят, только если диагностика включена конфигурацией:
+     * `bot.setAppConfig({ diagnostics: { enabled: true } })`. Подписка сама сбор
+     * не включает; без `enabled: true` при подписке один раз пишется предупреждение
+     * в лог. Асинхронный обработчик учитывается в `close()`.
+     *
+     * @param handler Обработчик безопасного события
+     * @returns Идемпотентная функция отписки
+     *
+     * @example
+     * ```ts
+     * const off = bot.onDiagnostic((event) => console.log(event.name));
+     * // ...
+     * off();
+     * ```
+     */
+    public onDiagnostic(
+        handler: (event: ISafeDiagnosticEvent) => void | Promise<void>,
+    ): () => void {
+        return this.#appContext.ensureDiagnostics().subscribe(handler);
+    }
+
+    /**
+     * Подписывает на ошибки, не заменяя стандартную обработку ответа.
+     *
+     * Как и остальные диагностические подписки, работает при включённой диагностике
+     * (`diagnostics.enabled: true`); подписка на выключенную диагностику один раз
+     * предупреждает в лог. Отчёт содержит `safeError` — безопасное для
+     * внешних систем представление; оригинал ошибки доступен только доверенному коду.
+     *
+     * @param handler Обработчик отчёта об ошибке
+     * @returns Идемпотентная функция отписки
+     *
+     * @example
+     * ```ts
+     * const off = bot.onError((report) => console.error(report.safeError));
+     * // ...
+     * off();
+     * ```
+     */
+    public onError(handler: (report: IErrorReport) => void | Promise<void>): () => void {
+        return this.#appContext.ensureDiagnostics().onError(handler);
+    }
+
+    /**
+     * Подписывает на запросы, превысившие порог длительности.
+     *
+     * Работает при включённой диагностике (`diagnostics.enabled: true`). Порог задаёт
+     * `diagnostics.slowRequestMs` (по умолчанию 2000 мс, `0` отключает). При подписке
+     * на выключенную диагностику один раз пишется предупреждение в лог.
+     *
+     * @param handler Получатель отчёта: время, стадии и контекст запроса
+     * @returns Идемпотентная функция отписки
+     *
+     * @example
+     * ```ts
+     * const off = bot.onSlowRequest((report) => console.log(report.totalMs));
+     * // ...
+     * off();
+     * ```
+     */
+    public onSlowRequest(handler: (report: ISlowReport) => void | Promise<void>): () => void {
+        return this.#appContext.ensureDiagnostics().onSlow(handler);
+    }
+
+    /**
+     * Подписывает на стадии обработки запроса (turn).
+     *
+     * Middleware работает только до бизнес-логики: код после `await next()` не
+     * видит результат handler'а, сформированный ответ и сохранение состояния.
+     * Хуки дают явные стадии `beforeTurn`, `afterHandler`, `afterResponse` и
+     * `afterSave`, не меняя семантику `next`. Порядок стадий и гарантии каждой
+     * описаны в {@link ITurnHooks}.
+     *
+     * Хуки выполняются последовательно в порядке регистрации. Синхронный хук не
+     * создаёт промис; асинхронный дожидается завершения. Ошибка хука логируется
+     * и не влияет на ответ пользователю; медленный хук задерживает завершение
+     * turn, поэтому тяжёлую работу выносите в фон.
+     *
+     * Состав подписок фиксируется на входе turn: подписка/отписка во время
+     * обработки применяется к следующим запросам, а начатый turn завершает
+     * все стадии тем же набором.
+     *
+     * @param hooks Стадии turn; каждая необязательна
+     * @returns Идемпотентная функция отписки
+     *
+     * @example
+     * ```ts
+     * const off = bot.onTurn({
+     *     afterHandler: (ctx) => {
+     *         if (ctx.outcome === 'ok') {
+     *             console.log(`Обработано за ${ctx.durationMs.toFixed(1)} мс`);
+     *         }
+     *     },
+     * });
+     * ```
+     */
+    public onTurn(hooks: ITurnHooks): () => void {
+        const registry = (this.#turnHooks ??= new TurnHooks(this.#appContext));
+        const remove = registry.add(hooks);
+        return () => {
+            remove();
+            // Последняя отписка возвращает горячий путь к одной проверке на null.
+            if (registry.size === 0 && this.#turnHooks === registry) {
+                this.#turnHooks = null;
+            }
+        };
+    }
+
+    /**
+     * Регистрирует проверку после выбора команды, до callback и `action()`.
+     * Только `true` разрешает запуск; отказ или ошибка завершают обработку без fallback.
+     * Синхронная проверка не создаёт промис. Состав проверок фиксируется при запуске цепочки.
+     * @param handler Проверка команды; может заполнить ответ при отказе
+     * @param platform Необязательное ограничение подписки одной платформой
+     * @returns Идемпотентная отписка; `clearUse()` также удаляет все проверки
+     * @example
+     * ```ts
+     * const off = bot.beforeCommand((ctx, name) => {
+     *     if (name === 'admin' && !ctx.userData.isAdmin) {
+     *         ctx.text = 'Недостаточно прав.';
+     *         return false;
+     *     }
+     *     return true;
+     * });
+     * ```
+     */
+    public beforeCommand(handler: TBeforeCommandCb, platform?: TAppType): () => void {
+        return this.#appContext.addCommandGuard(handler, platform);
+    }
+
+    /**
      * Отправка текста пользователю
      * Этот метод используется для активных рассылок — когда голосовой навык или чат-бот инициирует диалог первым (например, уведомление).
      * Метод делегирует отправку соответствующему адаптеру платформы.
      *
-     * Если платформа не поддерживает возможность начать диалог самостоятельно, то вернется false
-     * @param userId Ид пользователя, которому нужно отправить сообщение
+     * Если платформа не умеет начинать диалог сама, вернётся `false`.
+     *
+     * Метод адресует личный диалог: тему (`threadId`) контроллера текущего запроса он не наследует.
+     * Отправка в конкретный чат или тему — {@link Bot.sendTo}.
+     * @param userId ID пользователя, которому нужно отправить сообщение
      * @param controllerOrText Текст, сообщение `{ text, tts?, buttons? }` ({@link ISendMessage}) или контроллер —
      *   для карточек, звуков и всего, что не умещается в сообщение
      * @param platform Платформа, на которую необходимо отправить запрос
@@ -3313,8 +4686,10 @@ export class Bot<
      *
      * @example
      * ```ts
+     * import { Bot } from 'umbot';
      * import { T_TELEGRAM } from 'umbot/plugins';
      *
+     * const bot = new Bot();
      * // Проактивное сообщение в Telegram (без входящего запроса)
      * const result = await bot.send('123456789', 'Привет! Это рассылка.', T_TELEGRAM);
      * if (result === false) {
@@ -3371,5 +4746,237 @@ export class Bot<
         options: IBroadcastOptions = {},
     ): Promise<IBroadcastResult> {
         return this.#outboundSender.broadcast(userIds, message, platform, options);
+    }
+
+    /**
+     * Отправка сообщения по адресу: в конкретный чат/группу/тред или в личный диалог.
+     *
+     * В отличие от {@link send}, который адресует только пользователя, метод выражает
+     * полный адрес ({@link IMessageDestination}) и возвращает {@link IMessageRef} — ссылку
+     * на доставленное сообщение, с которой работают {@link Bot.editMessage},
+     * {@link Bot.deleteMessage} и {@link Bot.replyTo}. Ref — плоский сериализуемый объект:
+     * его можно сохранить в `userData` и использовать после перезапуска.
+     *
+     * @param destinationOrController Адрес: `platform` обязательно, далее `chatId` (чат/группа),
+     *   `userId` (личный диалог) или оба; `threadId` — для тредов. Контроллер текущего
+     *   запроса тоже подходит — адрес берётся из него (чат диалога, не отправитель)
+     * @param controllerOrText Текст, сообщение `{ text, tts?, buttons? }` ({@link ISendMessage})
+     *   или контроллер — для карточек, звуков и всего, что не умещается в сообщение
+     * @param options `replyTo` — сообщение, на которое нужно ответить (адаптеры платформ
+     *   с поддержкой reply проставят цитирование)
+     * @returns Ссылка на доставленное сообщение; `null`, если адаптер не подключён,
+     *   платформа отклонила отправку (причина в логе) или адаптер не вернул идентификатор
+     *   сообщения (не реализовал `getSentMessageId`)
+     *
+     * @example
+     * ```ts
+     * // Напоминание в конкретный чат с сохранением ссылки для будущего edit
+     * const ref = await bot.sendTo(
+     *     { platform: 'telegram', chatId: reminder.chatId },
+     *     { text: 'Через час встреча', buttons: ['Перенести'] },
+     * );
+     * if (ref) {
+     *     ctx.userData.reminderRef = ref;
+     * }
+     *
+     * // Отправка в чат текущего диалога — контроллер как адрес
+     * await bot.sendTo(ctx, 'Считаю…');
+     * ```
+     */
+    public sendTo(
+        destinationOrController: IMessageDestination | BotController,
+        controllerOrText: BotController | string | ISendMessage,
+        options: ISendToOptions = {},
+    ): Promise<IMessageRef | null> {
+        return this.#outboundSender.sendTo(destinationOrController, controllerOrText, options);
+    }
+
+    /**
+     * Ответ с цитированием на ранее доставленное сообщение — сахар над
+     * {@link Bot.sendTo} с опцией `replyTo`. Поддерживается Telegram (`reply_parameters`),
+     * VK (`reply_to`/`forward`) и MAX (`link`); на платформе без нативного reply (Viber)
+     * сообщение уходит без цитирования, адаптер один раз предупреждает в лог.
+     *
+     * @param ref Ссылка на сообщение, на которое отвечаем
+     * @param controllerOrText Текст, сообщение или контроллер
+     * @returns Ссылка на доставленное сообщение (см. {@link Bot.sendTo})
+     *
+     * @example
+     * ```ts
+     * await bot.replyTo(savedRef, 'Выполнил задачу из этого сообщения');
+     * ```
+     */
+    public replyTo(
+        ref: IMessageRef,
+        controllerOrText: BotController | string | ISendMessage,
+    ): Promise<IMessageRef | null> {
+        return this.#outboundSender.replyTo(ref, controllerOrText);
+    }
+
+    /**
+     * Изменяет ранее доставленное сообщение (Telegram `editMessageText`, VK `messages.edit`,
+     * MAX edit — у адаптеров, реализовавших capability `editMessage`). Адрес берётся из
+     * {@link IMessageRef}, новое содержимое — из сообщения или контроллера.
+     *
+     * Неподдерживающая платформа получает исключение `BotUnsupportedError` —
+     * молчаливого успеха нет. `null` возвращается, когда платформа попыталась, но не смогла
+     * (отказ API, сеть) — попытка и отказ записываются в лог.
+     *
+     * @param ref Ссылка на сообщение (сохраните результат {@link Bot.sendTo} или возьмите
+     *   `controller.messageRef` для сообщения текущего запроса)
+     * @param controllerOrText Новый текст, сообщение или контроллер
+     * @returns Ссылка на изменённое сообщение; `null`, если платформа не смогла
+     *
+     * @example
+     * ```ts
+     * bot.addEvent('callback', async (ctx) => {
+     *     if (ctx.messageRef) {
+     *         await bot.editMessage(ctx.messageRef, { text: 'Готово' });
+     *     }
+     * });
+     * ```
+     */
+    public editMessage(
+        ref: IMessageRef,
+        controllerOrText: BotController | string | ISendMessage,
+    ): Promise<IMessageRef | null> {
+        return this.#outboundSender.editMessage(ref, controllerOrText);
+    }
+
+    /**
+     * Удаляет ранее доставленное сообщение (Telegram `deleteMessage`, VK `messages.delete`,
+     * MAX delete — у адаптеров, реализовавших capability `deleteMessage`).
+     *
+     * Неподдерживающая платформа получает исключение `BotUnsupportedError`.
+     *
+     * @param ref Ссылка на сообщение
+     * @returns `true`, если платформа подтвердила удаление; `false` — сообщение уже
+     *   удалено или платформа отказала
+     *
+     * @example
+     * ```ts
+     * bot.addCommand('cleanup', ['убрать'], async (_, ctx) => {
+     *     if (ctx.messageRef) {
+     *         await bot.deleteMessage(ctx.messageRef);
+     *     }
+     * });
+     * ```
+     */
+    public deleteMessage(ref: IMessageRef): Promise<boolean> {
+        return this.#outboundSender.deleteMessage(ref);
+    }
+
+    /**
+     * Отправляет сообщение, видимое только получателю, — Slack-style ephemeral
+     * (Discord interaction followup с флагом `EPHEMERAL`; Telegram с Bot API
+     * 10.2 — текст и inline-клавиатура, поле `ephemeral_message_parameters`
+     * появилось в 10.3). Операция для платформ
+     * с нативной скрытостью: адаптер реализует capability `sendEphemeral`
+     * (см. `IPlatformAdapter`). Получатель — пользователь (`userId` в приоритете
+     * адреса), чат и тред остаются контекстом канала, в котором сообщение видно
+     * только ему.
+     *
+     * Платформа без capability получает исключение `BotUnsupportedError`:
+     * скрытый ответ сознательно НЕ заменяется публичным сообщением — молчаливая
+     * деградация видимости была бы утечкой. Если публичная отправка допустима,
+     * вызовите {@link Bot.sendTo} сами.
+     *
+     * Скрытый ответ на текущий запрос (в теле вебхука) — флаг
+     * `controller.platformOptions.ephemeral = true`: его читают в `getContent`
+     * адаптеры с capability; на платформе без неё ядро предупреждает в логе,
+     * а ответ уходит публично — синхронный ответ платформе обязателен.
+     *
+     * @param destinationOrController Адрес (`platform` обязательно, далее `userId`
+     *   и/или `chatId`, `threadId` для тредов) или контроллер текущего запроса —
+     *   адрес берётся из него
+     * @param controllerOrText Текст, сообщение `{ text, tts?, buttons? }`
+     *   ({@link ISendMessage}) или контроллер
+     * @returns Ответ адаптера; `false` — платформа отклонила отправку
+     *
+     * @example
+     * ```ts
+     * // Проактивное скрытое сообщение автору запроса в общем канале
+     * await bot.ephemeral(ctx, 'Ваш секретный код: 42');
+     *
+     * // Скрытый ответ на текущий запрос (через тело вебхука)
+     * bot.addCommand('secret', ['секрет'], (_, ctx) => {
+     *     ctx.platformOptions.ephemeral = true;
+     *     ctx.text = 'Это видите только вы';
+     * });
+     * ```
+     */
+    public ephemeral(
+        destinationOrController: IMessageDestination | BotController,
+        controllerOrText: BotController | string | ISendMessage,
+    ): Promise<unknown | boolean> {
+        return this.#outboundSender.ephemeral(destinationOrController, controllerOrText);
+    }
+
+    /**
+     * Показывает индикатор «печатает» в чате (Telegram `sendChatAction`, VK
+     * `messages.setActivity`, MAX `/chats/{id}/actions` — у адаптеров, реализовавших
+     * capability `sendTyping`).
+     *
+     * Метод не бросает: `false` означает «платформа не умеет или отказала» —
+     * несущественный эффект не должен ломать ответ. Действие индикатора
+     * недолговечно (~5 с у Telegram): для долгой подготовки показывайте его
+     * периодически или используйте {@link Bot.streaming}, который обновляет
+     * индикатор сам. Чтобы ядро показывало «печатает» само на каждом запросе,
+     * включите `autoTyping` в конфигурации.
+     *
+     * @param destinationOrController Адрес (`platform` обязательно, далее `chatId`/`userId`)
+     *   или контроллер текущего запроса — адрес берётся из него
+     * @returns `true`, если платформа показала индикатор
+     *
+     * @example
+     * ```ts
+     * bot.addCommand('weather', ['погода'], async (_, ctx) => {
+     *     await bot.typing(ctx); // адрес текущего диалога
+     *     ctx.text = await weatherService.slowForecast(ctx.userId);
+     * });
+     * ```
+     */
+    public typing(destinationOrController: IMessageDestination | BotController): Promise<boolean> {
+        return this.#outboundSender.typing(destinationOrController);
+    }
+
+    /**
+     * Создаёт обновляемый ответ: один обновляемый пост + правки вместо потока
+     * отдельных сообщений. `append`/`update` копят текст в буфере, платформа
+     * видит его не чаще `updateIntervalMs` (по умолчанию 2000 мс); `finish()`
+     * доставляет последний текст и возвращает {@link IMessageRef}, если у
+     * сообщения есть ID. Если финальный текст длиннее лимита платформы и адаптер
+     * сообщает `getMessageTextLimit()`, `finish()` делит его на несколько
+     * сообщений. Потоку можно передать `AbortSignal`: после отмены новые эффекты
+     * не выполняются, «печатает» гаснет.
+     *
+     * На чат-платформе без capability `editMessage` (например, Viber) включается
+     * buffered fallback: текст копится и уходит в `finish()` одним или несколькими
+     * сообщениями по лимиту; индикатор «печатает» работает, если у адаптера есть
+     * `sendTyping`. В голосовом обработчике используйте `bot.streaming(ctx)` и
+     * дождитесь `finish()`: текст попадёт в текущий ответ, результат метода — `null`.
+     * Отказ финальной доставки `finish()` бросает `BotPlatformError`.
+     *
+     * @param destinationOrController Адрес (`platform` обязательно, далее `chatId`/`userId`)
+     *   или контроллер текущего запроса
+     * @param options Темп правок, «печатает» и сигнал отмены
+     * @returns Движок потока: `append(chunk)`, `update(text)`, `finish()`, `stop()`
+     *
+     * @example
+     * ```ts
+     * bot.addCommand('ask', ['спроси'], async (_, ctx) => {
+     *     const stream = bot.streaming(ctx); // адрес текущего диалога
+     *     for await (const chunk of llm.chat(ctx.userCommand)) {
+     *         stream.append(chunk);
+     *     }
+     *     await stream.finish();
+     * });
+     * ```
+     */
+    public streaming(
+        destinationOrController: IMessageDestination | BotController,
+        options?: IStreamingReplyOptions,
+    ): StreamingReply {
+        return this.#outboundSender.streaming(destinationOrController, options);
     }
 }

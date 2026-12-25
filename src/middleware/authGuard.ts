@@ -23,8 +23,8 @@ export interface IAuthGuardOptions {
  * Middleware для проверки прав доступа перед выполнением остальных обработчиков.
  *
  * Возвращает `deniedText`, если `check` вернул false. В противном случае вызывает `next()`.
- * Ничего не знает про конкретные платформы — `check` получает обычный `BotController` и сам решает,
- * авторизован пользователь или нет (по `userId`, `userData.role`, списку ID и т.п.).
+ * `check` получает `BotController` и проверяет права пользователя. Подлинность доставки
+ * проверяйте на входе вебхука. Для списка разрешённых пользователей учитывайте и платформу, и ID.
  *
  * @param check Асинхронная или синхронная функция, возвращающая `true`, если запрос авторизован.
  * @param options Настройки ответа при отказе.
@@ -32,9 +32,10 @@ export interface IAuthGuardOptions {
  *
  * @example
  * ```ts
- * const ADMIN_IDS = ['12345', '67890'];
+ * // Вход настроен с проверкой секрета вебхука Telegram.
+ * const telegramAdminIds = new Set(['12345', '67890']);
  * bot.use(authGuard(
- *   (ctx) => ADMIN_IDS.includes(String(ctx.userId)),
+ *   (ctx) => ctx.appType === 'telegram' && telegramAdminIds.has(String(ctx.userId)),
  *   { deniedText: 'Эта команда доступна только администраторам' }
  * ));
  * ```

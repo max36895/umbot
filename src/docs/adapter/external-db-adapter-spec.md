@@ -1,199 +1,325 @@
-# ТЗ: Внешние адаптеры баз данных для umbot
+# Публикация внешнего адаптера базы данных
 
-> **Статус:** техническое задание для сообщества / контрибьюторов.
-> **Цель:** расширить набор поддерживаемых СУБД за пределами ядра `umbot`, чтобы любой разработчик мог опубликовать свой адаптер в npm и подключить его одной строкой — без изменения исходников фреймворка.
+Адаптер уже работает в приложении: вы подключили его через `bot.use()`, прошли сценарий
+со счётом и реализовали контракт по
+[руководству](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter).
+Если адаптера ещё нет, начните с руководства: эта статья предполагает, что контракт уже
+реализован и проверен в приложении.
 
-## 1. Мотивация
+Следующий шаг — сделать его доступным другим проектам: собрать пакет
+`umbot-<db>-adapter`, проверить и опубликовать в npm. Контракт, форматы `IQuery`/`IModelRes`
+и базовая подготовка схемы описаны в руководстве — здесь они не повторяются. Эта статья
+только о том, что отличает внешний пакет: упаковка, проверка установленного пакета,
+ограничения драйверов и чек-лист перед публикацией. Почему пакет вообще нужен и что он даёт
+пользователю — разберём сначала.
 
-Из коробки `umbot` поставляет два DB-адаптера: `FileAdapter` (JSON-файл, для разработки) и `MongoAdapter` (production). Для production-нагрузок сообществу часто нужны Redis, PostgreSQL, SQLite, MySQL, DynamoDB и т.д.
+## Содержание
 
-Вместо того чтобы раздувать ядро и тянуть в `dependencies` драйверы всех СУБД, правильная модель — **внешние пакеты-адаптеры**. Фреймворк уже спроектирован под это: слой БД полностью абстрагирован интерфейсами, а подключение происходит через `bot.use()`.
+- [Зачем публиковать пакет](#зачем-публиковать-пакет)
+- [Что должно работать до упаковки](#что-должно-работать-до-упаковки)
+- [Подготовка схемы: ensureSchema](#подготовка-схемы-ensureschema)
+- [Пакет](#пакет)
+- [Проверка пакета](#проверка-пакета)
+- [Особенности драйвера](#особенности-драйвера)
+- [Чек-лист готовности](#чек-лист-готовности)
+- [Готовые адаптеры](#готовые-адаптеры)
+- [Справочник типов](#справочник-типов)
 
-Это ТЗ описывает, как написать такой внешний пакет, чтобы он корректно работал с `umbot` и был совместим с его системой метрик, жизненным циклом и типами.
+## Зачем публиковать пакет
 
-## 2. Что уже есть во фреймворке (на что опираться)
+Адаптер внутри приложения решает одну задачу: сохраняет состояние этого бота. Пакет решает
+другую: передаёт адаптер другому приложению без копирования кода. Это оправдано, когда
+несколько проектов работают с одной базой, адаптер обновляется отдельно от приложения или
+вы обещаете пользователям совместимость с диапазоном umbot.
 
-### 2.1 Базовый класс `BaseDbAdapter`
+Разработчик приложения получает одну установку вместо копирования файла, совместимость с
+версией umbot и типы. Автор — одну версию кода вместо копий в нескольких проектах.
+Пользователь бота выигрывает косвенно: состояние не пропадает, параллельные запросы не
+затирают записи, а обновление пакета не приносит вторую копию фреймворка.
 
-Экспортируется из `umbot/plugins`:
+Пакет — это продуктовый контракт. Пользователь ставит его одной командой и ожидает, что
+адаптер:
+
+- импортируется из `umbot-<db>-adapter` и имеет типы;
+- не тянет вторую копию `umbot`;
+- не теряет записи при составном ключе и параллельной записи;
+- не пишет пароли и токены в логи;
+- работает на его версии Node и umbot (`peerDependencies` пакета — проверенный диапазон,
+  например `"umbot": "^3.2.0"` — это `>=3.2.0 <4.0.0`, то есть все 3.x начиная с 3.2.0;
+  требование сверяется с npm при обновлении строки в реестре, как версии ниже);
+
+Если адаптер нужен только вашему приложению, пакет не обязателен: руководство
+заканчивается работающим адаптером. Пакет имеет смысл, когда адаптер переиспользуют, — тогда
+его можно ставить в чужой проект без сюрпризов.
+
+Ошибка в пакете дороже ошибки в приложении: её увидят все, кто его установил. Поэтому
+требования ниже — не бюрократия, а условия, при которых пакет можно ставить в чужой проект.
+
+## Что должно работать до упаковки
+
+Пакет не исправляет контракт — он его упаковывает. Если адаптер теряет составной ключ или
+возвращает `status: true` на пустом результате `selectOne()`, тесты пакета этого не заметят, а пользователь
+увидит потерю данных. Поэтому сначала пройдите сценарии руководства.
+
+| Что проверить                                                | Где описано                                                                                                                             |
+| ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Адаптер подключается через `bot.use()` и сохраняет состояние | [Проверка заготовки через бота](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter#проверка-заготовки-через-бота)         |
+| Реализованы `_select/_insert/_update/_remove/isConnected`    | [Контракт адаптера](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter#контракт-адаптера)                                 |
+| `IQuery`, `uniqueKeys`, `data` и `rules`                     | [Что модель передаёт](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter#что-модель-передаёт)                             |
+| `IModelRes`: `status`, `data`, `error`                       | [Что вернуть на чтение](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter#что-вернуть-на-чтение)                         |
+| Запись: слияние полей, `undefined`, занятый ключ, `_remove`  | [Как сохранять изменения](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter#как-сохранять-изменения)                     |
+| Правила модели и `escapeString`                              | [Правила модели](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter#правила-модели)                                       |
+| Пул соединений, `destroy`, `_query`                          | [Соединение и произвольные запросы](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter#соединение-и-произвольные-запросы) |
+| Схема, если база её требует                                  | [Подготовка таблиц и схемы](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter#подготовка-таблиц-и-схемы)                 |
+
+Сценарии, которые ловят самые дорогие ошибки, перечислены в разделе
+[«Рекомендации»](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter#рекомендации)
+руководства. Прогоните их до упаковки: в пакете они станут регрессионными тестами.
+
+## Подготовка схемы: ensureSchema
+
+Если база требует схему (PostgreSQL, MySQL, SQLite, MSSQL, YDB), адаптер реализует `ensureSchema`.
+Общие правила и короткий пример — в руководстве, раздел
+[«Подготовка схемы»](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter#подготовка-схемы):
+метод получает `IDbTableSchema`, вызывается после `connect()` и до первой операции и только
+добавляет недостающее. Здесь — детали, которые не помещаются в руководство: холодные старты,
+несколько процессов, подмножество таблиц и полная реализация для PostgreSQL.
+
+Если таблица используется как имя файла или ключ объекта, проверьте имя при подготовке схемы.
+Для операций без схемы такую проверку выполняют при первом обращении. Например, `FileAdapter`
+отклоняет весь набор с недопустимым именем до применения настроек TTL.
+
+Описание таблицы может содержать `ttl`: `field` — поле со временем, `seconds` — задержка
+после значения; `0` означает, что поле хранит момент удаления. `MongoAdapter` создаёт по
+нему TTL-индекс, `FileAdapter` удаляет строки при чтении и вставке. SQL-базе нужна периодическая
+очистка или партиционирование: `ensureSchema` не удаляет данные при старте.
+
+### Что происходит с базой
+
+| Состояние базы                                  | Действие адаптера                                                                                                              |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Таблицы нет                                     | Создать: колонки из `fields`, `PRIMARY KEY (primaryKeyName, ...uniqueKeys)` с `NOT NULL` у колонок ключа, индексы из `indexes` |
+| Таблица есть, части полей из `fields` в ней нет | Добавить только недостающие колонки (`ALTER TABLE ... ADD COLUMN`)                                                             |
+| Всё уже есть                                    | Ничего не менять                                                                                                               |
+
+Список в одном вызове — не весь рабочий сценарий. В приложении возможны параллельный старт
+нескольких процессов и вызов с подмножеством таблиц, поэтому:
+
+- **Идемпотентность.** Повторный вызов ничего не пересоздаёт (`CREATE TABLE IF NOT EXISTS`,
+  `CREATE INDEX IF NOT EXISTS`): метод выполняется в каждом новом процессе, а в serverless — на
+  каждом холодном старте.
+- **Параллельный старт.** Перед созданием таблицы сериализуйте DDL для неё и повторно проверьте
+  наличие таблицы. Если два инстанса добавляют одну колонку к существующей таблице, второй может
+  получить «колонка уже существует». Обработайте этот исход или используйте
+  `ADD COLUMN IF NOT EXISTS`, если СУБД его поддерживает.
+- **Только добавление.** Существующие колонки, ключи и индексы метод не переименовывает, не
+  удаляет и не меняет, данные не перезаписывает: он выполняется без человека при каждом старте,
+  и разрушительное DDL здесь небезопасно. Такие изменения — миграция приложения.
+- **Вызов с подмножеством таблиц.** `DbMessageHistoryStore` передаёт только свою таблицу. Такой
+  вызов не должен сбрасывать подготовленное для остальных: TTL-политики и индексы таблиц вне
+  аргумента сохраняются.
+- **Индексы существующей таблицы.** Индексы создаваемой таблицы обязательны. Добавлять
+  недостающие индексы к уже существующей таблице адаптер решает сам: в PostgreSQL это блокирует
+  запись, и делать это при старте небезопасно. `umbot-ydb-adapter` индексы добавляет,
+  `umbot-knex-adapter` — нет: новый индекс для существующей таблицы создаёт миграция.
+  `umbot-redis-adapter` схемы не требует, поэтому недостающие индексы он пересобирает по уже
+  записанным строкам.
+
+Для MongoDB подготовка сводится к индексам: коллекции появляются при записи. `MongoAdapter`
+создаёт индексы из `indexes` и TTL-индексы из `ttl`. Если у пользователя базы нет прав на
+`createIndex`, адаптер пишет предупреждение и продолжает работу — поиск будет идти без индекса,
+медленнее.
+
+### Пример для PostgreSQL
+
+Адаптер сначала читает список колонок дешёвым запросом. Новую таблицу он создаёт вместе с
+первичным ключом и индексами в одной транзакции. Если создание индекса завершится ошибкой,
+транзакция откатит и таблицу, поэтому следующий запуск повторит всё создание. Блокировка
+`pg_advisory_xact_lock` действует до конца транзакции: инстанс, получивший её, повторяет
+проверку на том же соединении и создаёт таблицу, только если она ещё отсутствует. В
+существующей таблице адаптер добавляет только недостающие колонки.
+[Транзакции node-postgres](https://node-postgres.com/features/transactions) ·
+[Блокировки PostgreSQL](https://www.postgresql.org/docs/18/functions-admin.html#FUNCTIONS-ADVISORY-LOCKS)
+
+Показаны `ensureSchema` и тип `databaseInfo`, поэтому класс объявлен `abstract`. Остальные
+обязательные методы (`_select`, `_insert`, `_update`, `_remove`, `isConnected`) опущены. Пул
+создаётся в `connect()` с таймаутами и сохраняется в `this.databaseInfo` (защищённое свойство
+`BaseDbAdapter`; оно не теряется при замене адаптера на другой).
 
 ```ts
+import { createHash } from 'node:crypto';
+import { DatabaseError, Pool } from 'pg';
+import type { PoolClient } from 'pg';
 import { BaseDbAdapter } from 'umbot/plugins';
-```
+import type { IDatabaseInfo, IDbFieldSchema, IDbTableSchema } from 'umbot';
 
-Это абстрактный класс `Base<TDbInfo extends IDatabaseInfo>` (`src/plugins/db/Base/Base.ts`), реализующий `IDatabaseAdapter`. Он уже содержит:
+/** Пул соединений: создаётся в connect() и хранится в databaseInfo. */
+interface IPgDbInfo extends IDatabaseInfo {
+    pool: Pool | null;
+}
 
-- интеграцию с `AppContext` (хранение подключения в `appContext.database`);
-- сбор метрик времени запросов (`EMetric.DB_SELECT/INSERT/UPDATE/REMOVE`) — публичные методы `select/insert/update/remove` оборачивают ваши `_select/_insert/_update/_remove`;
-- готовую логику `save()` (insert-or-update) и `selectOne()`;
-- управление жизненным циклом (`init`, `connect`, `destroy`, `close`).
+/** Список колонок дешевле DDL: метод выполняется при каждом холодном старте. */
+const SELECT_COLUMNS =
+    'SELECT column_name FROM information_schema.columns ' +
+    'WHERE table_schema = current_schema() AND table_name = $1';
 
-**Правило:** наследуйтесь от `BaseDbAdapter` и переопределяйте только методы с подчёркиванием (`_select`, `_insert`, ...). Не переопределяйте публичные `select/insert/update/remove` — иначе сломаете метрики и переподключение.
+/** Сериализация создания таблицы между инстансами, работающими с одной схемой. */
+const LOCK_TABLE_CREATION =
+    'SELECT pg_advisory_xact_lock(hashtext(current_schema()::text), hashtext($1))';
 
-### 2.2 Контракт, который нужно реализовать
+/** Идентификатор в кавычках: кавычка внутри имени не ломает запрос. */
+const quoteIdent = (name: string): string => `"${name.replaceAll('"', '""')}"`;
 
-| Метод         | Сигнатура                                                                                            | Что делает                                        |
-| ------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
-| `connect`     | `(): Promise<boolean> \| boolean`                                                                    | Установить соединение. Вернуть `true` при успехе. |
-| `isConnected` | `(): Promise<boolean> \| boolean`                                                                    | Проверить, живо ли соединение (ping).             |
-| `_select`     | `(selectData: IQuery, where: IQueryData \| null, isOne: boolean) => IModelRes \| Promise<IModelRes>` | Поиск записей.                                    |
-| `_insert`     | `(insertData: IQuery) => boolean \| Promise<boolean>`                                                | Вставка. `true`/`false`.                          |
-| `_update`     | `(updateData: IQuery) => boolean \| Promise<boolean>`                                                | Обновление. `true`/`false`.                       |
-| `_remove`     | `(removeData: IQuery) => boolean \| Promise<boolean>`                                                | Удаление. `true`/`false`.                         |
-| `destroy`     | `(): void \| Promise<void>`                                                                          | Закрыть пул/соединение при остановке.             |
-| `close`       | `(tableName: string) => void \| Promise<void>`                                                       | Освободить ресурсы конкретной таблицы.            |
+/** Тип колонки PostgreSQL по описанию поля umbot. */
+const columnType = (field: IDbFieldSchema): string =>
+    field.type === 'text' ? 'TEXT' : `VARCHAR(${field.maxLength ?? 255})`;
 
-Опционально:
+/** Код ошибки PostgreSQL «колонка уже существует». */
+const DUPLICATE_COLUMN = '42701';
 
-| Метод          | Когда переопределять                                                                                  |
-| -------------- | ----------------------------------------------------------------------------------------------------- |
-| `_query`       | Если хотите поддержать `model.query(callback)` — произвольный запрос. По умолчанию возвращает `null`. |
-| `escapeString` | Для SQL-баз **обязательно** переопределить: базовая реализация просто приводит к строке.              |
-| `ensureSchema` | Для баз со схемой (SQL) **обязательно**: создать таблицы и индексы. См. раздел ниже.                  |
-
-### Подготовка схемы: `ensureSchema`
-
-Фреймворк хранит данные в трёх таблицах — `UsersData`, `ImageTokens`, `SoundTokens`. Кто их создаёт:
-
-- **Хранилища без схемы** (`FileAdapter`, MongoDB) — сами: файл или коллекция появляются при первой записи.
-- **Базы со схемой** (PostgreSQL, MySQL, SQLite и т.д.) — **адаптер**. Без этого первый же запрос упадёт с ошибкой
-  «таблица не существует».
-
-Для этого у адаптера есть метод `ensureSchema(tables)`. Фреймворк вызывает его **после каждого успешного
-`connect()`** и **до первого запроса к базе** (параллельные запросы ждут его завершения) и передаёт описание таблиц —
-`DB_TABLES_SCHEMA` (экспортируется из `umbot`) и таблицы приложения из `appConfig.dbTables`, если они заданы
-(поэтому не рассчитывайте на фиксированный список имён): имя таблицы, первичный ключ, `uniqueKeys`, поля с типами
-(`string` с `maxLength` / `text`) и наборы полей, по которым нужны индексы. Базовая реализация ничего не делает и
-возвращает `true`.
-
-Требования:
-
-- метод идемпотентный — таблицы и индексы, которые уже есть, не пересоздаются (`CREATE TABLE IF NOT EXISTS`,
-  `CREATE INDEX IF NOT EXISTS`);
-- при сбое (нет прав на DDL) вернуть `false` или бросить исключение — фреймворк запишет ошибку в лог и продолжит работу;
-- новые колонки в будущих версиях umbot появятся в `DB_TABLES_SCHEMA` — добавляйте недостающие (`ALTER TABLE ... ADD
-COLUMN`), а не только создавайте таблицу.
-
-```ts
-import { BaseDbAdapter } from 'umbot/plugins';
-import type { IDbTableSchema } from 'umbot';
-
-class PgAdapter extends BaseDbAdapter {
+export abstract class PgAdapter extends BaseDbAdapter<IPgDbInfo> {
+    /**
+     * Создаёт недостающие таблицы и индексы, добавляет недостающие колонки.
+     * @param tables Описания таблиц от umbot
+     * @returns true, если схема готова; false, если нет пула. Ошибка DDL уйдёт фреймворку —
+     *   тот запишет её в лог и продолжит работу
+     */
     async ensureSchema(tables: readonly IDbTableSchema[]): Promise<boolean> {
+        const pool = this.databaseInfo?.pool;
+        if (!pool) {
+            return false;
+        }
         for (const table of tables) {
-            const columns = Object.entries(table.fields).map(
-                ([name, field]) =>
-                    `"${name}" ${field.type === 'text' ? 'TEXT' : `VARCHAR(${field.maxLength ?? 255})`}`,
-            );
-            await this.#pool.query(
-                `CREATE TABLE IF NOT EXISTS "${table.tableName}" (${columns.join(', ')})`,
-            );
-            for (const fields of table.indexes) {
-                const name = `umbot_${table.tableName}_${fields.join('_')}`;
-                const list = fields.map((field) => `"${field}"`).join(', ');
-                await this.#pool.query(
-                    `CREATE INDEX IF NOT EXISTS "${name}" ON "${table.tableName}" (${list})`,
-                );
+            let existing = await this.#readColumns(pool, table.tableName);
+            if (existing.size === 0) {
+                existing = await this.#createTableIfMissing(pool, table);
+            }
+            if (existing.size > 0) {
+                await this.#addMissingColumns(pool, table, existing);
             }
         }
         return true;
     }
+
+    /** Читает колонки через пул или через соединение активной транзакции. */
+    async #readColumns(db: Pool | PoolClient, tableName: string): Promise<Set<string>> {
+        const { rows } = await db.query<{ column_name: string }>(SELECT_COLUMNS, [tableName]);
+        return new Set(rows.map((row) => row.column_name));
+    }
+
+    /** Создаёт новую таблицу и индексы либо возвращает колонки уже созданной таблицы. */
+    async #createTableIfMissing(pool: Pool, table: IDbTableSchema): Promise<Set<string>> {
+        const client = await pool.connect();
+        let discard = false;
+        try {
+            await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+            await client.query(LOCK_TABLE_CREATION, [table.tableName]);
+            const existing = await this.#readColumns(client, table.tableName);
+            if (existing.size === 0) {
+                await this.#createTable(client, table);
+            }
+            await client.query('COMMIT');
+            return existing;
+        } catch (error) {
+            try {
+                await client.query('ROLLBACK');
+            } catch {
+                // После сбоя отката соединение нельзя отдавать следующей операции.
+                discard = true;
+            }
+            throw error;
+        } finally {
+            client.release(discard);
+        }
+    }
+
+    /** Новая таблица: колонки, первичный ключ и индексы. */
+    async #createTable(client: PoolClient, table: IDbTableSchema): Promise<void> {
+        const key = [table.primaryKeyName, ...table.uniqueKeys];
+        const columns = Object.entries(table.fields).map(
+            ([name, field]) =>
+                `${quoteIdent(name)} ${columnType(field)}${key.includes(name) ? ' NOT NULL' : ''}`,
+        );
+        await client.query(
+            `CREATE TABLE IF NOT EXISTS ${quoteIdent(table.tableName)} ` +
+                `(${columns.join(', ')}, PRIMARY KEY (${key.map(quoteIdent).join(', ')}))`,
+        );
+        for (const fields of table.indexes) {
+            // Индекс по префиксу ключа дублировал бы сам ключ
+            if (fields.every((field, i) => key[i] === field)) {
+                continue;
+            }
+            // Хэш сохраняет уникальность индексов при одинаковых префиксах длинных имён.
+            const hash = createHash('sha256')
+                .update(JSON.stringify([table.tableName, fields]))
+                .digest('hex')
+                .slice(0, 32);
+            const name = `umbot_${hash}`;
+            await client.query(
+                `CREATE INDEX IF NOT EXISTS ${quoteIdent(name)} ` +
+                    `ON ${quoteIdent(table.tableName)} (${fields.map(quoteIdent).join(', ')})`,
+            );
+        }
+    }
+
+    /**
+     * Существующая таблица: добавляются только колонки, которых в ней нет.
+     * Индексы не создаются: на существующей таблице это блокирует запись.
+     */
+    async #addMissingColumns(
+        pool: Pool,
+        table: IDbTableSchema,
+        existing: ReadonlySet<string>,
+    ): Promise<void> {
+        for (const [name, field] of Object.entries(table.fields)) {
+            if (existing.has(name)) {
+                continue;
+            }
+            try {
+                await pool.query(
+                    `ALTER TABLE ${quoteIdent(table.tableName)} ` +
+                        `ADD COLUMN ${quoteIdent(name)} ${columnType(field)}`,
+                );
+            } catch (error) {
+                // Параллельный старт инстансов: колонку уже добавил другой
+                if (!(error instanceof DatabaseError) || error.code !== DUPLICATE_COLUMN) {
+                    throw error;
+                }
+            }
+        }
+    }
 }
 ```
 
-`MongoAdapter` в `ensureSchema` создаёт индексы из `indexes` (коллекции MongoDB создаёт сама).
+Имена таблиц и колонок приходят из кода (встроенные `DB_TABLES_SCHEMA` и `appConfig.dbTables`),
+а не от пользователей бота. Но в DDL они вставляются только через `quoteIdent`: параметризовать
+идентификаторы нельзя. Для другой СУБД замените запрос к `information_schema` и код ошибки
+«колонка уже существует» на свои. Готовые реализации —
+[umbot-knex-adapter](https://github.com/max36895/umbot-knex-adapter) и
+[umbot-ydb-adapter](https://github.com/max36895/umbot-ydb-adapter).
 
-### 2.3 Форматы данных
+## Пакет
 
-**Вход — `IQuery`** (что фреймворк передаёт в ваши методы):
+Когда адаптер проходит сценарии, оформите его как пакет. Имена в примерах условные (`umbot-postgres-adapter`, `PostgresAdapter`); готовый SQL-адаптер — `umbot-knex-adapter` с классом `KnexAdapter`. Замените имя на свою базу.
 
-```ts
-{
-  tableName: 'UsersData',       // имя таблицы/коллекции
-  primaryKeyName: 'userId',     // первичный ключ (string | number | null)
-  query: { userId: '123', platform: 'telegram' }, // условия WHERE (может быть null)
-  uniqueKeys: ['platform'],     // поля составного ключа (опционально, с 3.1.4)
-  data: { name: 'John' },       // данные для SET/INSERT (может быть null)
-  rules: [{ name: ['name'], type: 'string', max: 50 }] // правила валидации
-}
-```
+### Имя и структура
 
-**`uniqueKeys` — составной ключ.** Если значение первичного ключа уникально только в паре с другими полями,
-модель передаёт эти поля в `uniqueKeys` и добавляет их в `query` для select/update/remove. Так устроена `UsersData`:
-`userId` уникален в пределах платформы (пользователь Telegram 42 и пользователь VK 42 — разные люди), поэтому
-запрос выглядит как `{ userId: '42', platform: 'telegram' }`, а `uniqueKeys: ['platform']`. Адаптер, который
-фильтрует по всем полям `query` (SQL `WHERE`, фильтр MongoDB), поддерживает это без изменений. Адаптер, который
-ищет запись только по `primaryKeyName` (например, по ключу объекта, как `FileAdapter`), обязан учитывать и поля
-`uniqueKeys` — иначе записи разных пользователей сольются. `FileAdapter` хранит такие строки под ключом
-`<platform>:<userId>` и сам переносит строки прежнего формата (ключ — `userId`) при первом обращении.
-
-**Условия — `IQueryData`.** Значения могут быть примитивами или объектами с операторами. Фреймворк не навязывает диалект — адаптер сам решает, как интерпретировать операторы (`$gt`, `$in` и т.д.):
-
-```ts
-{ userId: '123', platform: 'alisa' }              // равенство
-{ age: { $gt: 18 }, status: 'active' }            // операторы
-```
-
-Рекомендуемый минимум операторов: `$gt`, `$gte`, `$lt`, `$lte`, `$ne`, `$in`.
-
-**Выход `_select` — `IModelRes`:**
-
-```ts
-// успех: записи нашлись
-{ status: true, data: [{ id: 1, name: 'Alice' }] }
-// запись не найдена (пустая выборка)
-{ status: false }
-// ошибка
-{ status: false, error: 'Connection timeout' }
-```
-
-**Важно:** `status: true` — только когда данные реально есть; при отсутствии записи возвращайте
-`{ status: false }`. Так работают встроенные `FileAdapter` и `MongoAdapter`, а `Model.save()`
-решает insert-vs-update по `selectOne().status` — ложный `status: true` на пустой выборке
-сломает сохранение (update вместо insert).
-
-При сбое обязательно заполняйте `error`: по нему ядро отличает «не найдено» от «БД не ответила» и во втором
-случае не сохраняет `userData` запроса. Без `error` сбой выглядит как новый пользователь, и ядро вставит новую
-запись.
-
-**Важно:** не выбрасывайте исключения из `_select/_insert/_update/_remove`. Обрабатывайте ошибки внутри и возвращайте `status: false` / `false`.
-
-### 2.4 Публичные типы для импорта
-
-Все нужные типы доступны из корня `umbot` и `umbot/plugins`:
-
-```ts
-import {
-    BaseDbAdapter, // базовый класс
-} from 'umbot/plugins';
-
-import type {
-    IQuery, // структура запроса
-    IQueryData, // условия/данные
-    IModelRes, // результат _select
-    IDbResult, // данные результата
-    IAppDB, // опции подключения (host/user/pass/database/options)
-    IDatabaseInfo, // что хранить в appContext.database.databaseInfo
-    AppContext, // контекст приложения
-} from 'umbot';
-```
-
-## 3. Требования к внешнему пакету
-
-### 3.1 Структура пакета
+- Пакет: `umbot-<db>-adapter` (например, `umbot-postgres-adapter`).
+- Класс: `<Db>Adapter` (например, `PostgresAdapter`).
+- Тест лежит рядом с адаптером — как в каркасе `npx umbot add db`.
 
 ```
 umbot-<db>-adapter/
 ├── src/
-│   └── index.ts          # экспорт класса адаптера
-├── tests/
-│   └── adapter.test.ts   # unit-тесты (jest)
+│   ├── index.ts              # экспорт класса адаптера
+│   ├── <Db>Adapter.ts        # реализация контракта
+│   └── <Db>Adapter.test.ts   # тесты контракта
 ├── package.json
 ├── tsconfig.json
 └── README.md
 ```
 
-### 3.2 package.json
+### package.json
 
 ```json
 {
@@ -202,8 +328,11 @@ umbot-<db>-adapter/
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",
     "files": ["dist"],
+    "engines": {
+        "node": ">=20.20.2"
+    },
     "peerDependencies": {
-        "umbot": ">=3.1.0"
+        "umbot": "^3.2.0"
     },
     "dependencies": {
         "<db-driver>": "^x.y.z"
@@ -211,172 +340,217 @@ umbot-<db>-adapter/
 }
 ```
 
-Ключевые моменты:
+Ключевые требования к упаковке:
 
-- `umbot` — **peerDependency**, а не dependency. Пользователь уже имеет `umbot` в проекте; адаптер не должен ставить свою копию.
-- Драйвер конкретной СУБД (`ioredis`, `pg`, `better-sqlite3`, ...) — обычный `dependency` этого пакета. Так драйвер устанавливается только тем, кому адаптер реально нужен, и ядро `umbot` остаётся лёгким.
-- Публикуйте только `dist` (`files: ["dist"]`).
+- `umbot` — **peerDependency**, а не dependency. Пользователь уже имеет `umbot` в проекте;
+  адаптер не должен ставить вторую копию фреймворка, иначе приложение получит два независимых
+  состояния.
+- Драйвер конкретной СУБД (`ioredis`, `pg`, `better-sqlite3`, ...) — обычный `dependency` этого
+  пакета. Так драйвер устанавливается только тем, кому адаптер реально нужен, и ядро `umbot`
+  остаётся лёгким.
+- Публикуйте только `dist` (`files: ["dist"]`); `main` и `types` указывают на собранные файлы.
 
-### 3.3 Именование
+### Подключение в приложении
 
-- Пакет: `umbot-<db>-adapter` (например, `umbot-redis-adapter`, `umbot-postgres-adapter`).
-- Класс: `<Db>Adapter` (например, `RedisAdapter`, `PostgresAdapter`).
-- Поле `dbFormat`: уникальный идентификатор формата, например `'redis'`, `'postgres'`.
-
-### 3.4 Шаблон реализации
-
-```ts
-import { BaseDbAdapter } from 'umbot/plugins';
-import type { IQuery, IQueryData, IModelRes, IAppDB, IDatabaseInfo } from 'umbot';
-// import драйвера вашей БД
-
-interface IRedisDbInfo extends IDatabaseInfo {
-    client: unknown | null; // здесь храните живое подключение
-}
-
-export class RedisAdapter extends BaseDbAdapter<IRedisDbInfo> {
-    dbFormat = 'redis';
-
-    constructor(options?: IAppDB) {
-        super(options);
-    }
-
-    connect(): Promise<boolean> {
-        // 1. создать клиент из this._dbOptions (host/user/pass/database/options)
-        // 2. сохранить в this._appContext.database.databaseInfo
-        //    (базовый класс уже создал пустой объект в init(); вы заполняете его
-        //    своим клиентом/пулом — это конвенция, а не обязанность интеграции)
-        // 3. вернуть true при успехе, false при ошибке (не бросать)
-        return Promise.resolve(true);
-    }
-
-    isConnected(): boolean {
-        // ping / проверка статуса клиента
-        return Boolean(this._appContext.database.databaseInfo?.client);
-    }
-
-    async _select(
-        selectData: IQuery,
-        where: IQueryData | null,
-        isOne: boolean,
-    ): Promise<IModelRes> {
-        try {
-            // транслировать where (с операторами) в запрос вашей БД
-            const rows: Record<string, unknown>[] = [];
-            if (!rows.length) {
-                return { status: false }; // не найдено — без error
-            }
-            return { status: true, data: isOne ? rows[0] : rows };
-        } catch (e) {
-            return { status: false, error: (e as Error).message };
-        }
-    }
-
-    async _insert(insertData: IQuery): Promise<boolean> {
-        try {
-            return true;
-        } catch {
-            return false;
-        }
-    }
-
-    async _update(updateData: IQuery): Promise<boolean> {
-        try {
-            return true;
-        } catch {
-            return false;
-        }
-    }
-
-    async _remove(removeData: IQuery): Promise<boolean> {
-        try {
-            return true;
-        } catch {
-            return false;
-        }
-    }
-
-    async destroy(): Promise<void> {
-        // закрыть клиент/пул, обнулить databaseInfo
-    }
-
-    close(_tableName: string): void {
-        // освободить ресурсы таблицы (если применимо)
-    }
-}
-```
-
-### 3.5 Подключение пользователем
+Установите пакет (например, `npm i umbot umbot-knex-adapter knex pg`) и подключите его к боту.
 
 ```ts
 import { Bot } from 'umbot';
 import { TelegramAdapter } from 'umbot/plugins';
-import { RedisAdapter } from 'umbot-redis-adapter';
+import { PostgresAdapter } from 'umbot-postgres-adapter';
 
 const bot = new Bot()
     .use(new TelegramAdapter())
-    .use(new RedisAdapter({ host: 'localhost', database: 'bot_db' }))
-    .setAppConfig({/* ... */});
+    .use(new PostgresAdapter({ host: 'localhost', database: 'bot_db' }))
+    .setAppConfig({
+        // Остальные настройки приложения: команды, тексты, токены.
+    });
 ```
 
-> ⚠️ В приложении может быть активен **только один** DB-адаптер. При подключении второго `BaseDbAdapter.init()` автоматически вызовет `destroy()` у предыдущего.
+`PostgresAdapter` получает настройки в конструкторе; подключение происходит при первом запросе
+или явном `bot.connect()`. В приложении может быть активен только один адаптер БД — это
+обеспечивает контекст при регистрации через `bot.use()` или `BaseDbAdapter.init()`. Подробности — в
+[контракте адаптера](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter#контракт-адаптера).
 
-## 4. Требования к качеству
+## Проверка пакета
 
-1. **Тесты.** Покрыть `_select/_insert/_update/_remove`, `connect`, `isConnected`, `destroy`. Внешние соединения мокать (`jest.fn()` / `jest.mock()`), реальных запросов в тестах быть не должно. Ориентир — `tests/DbModel/` в репозитории `umbot`.
-2. **Обработка ошибок.** Никаких необработанных исключений из методов контракта — только `status: false` / `false`.
-3. **Тайм-ауты.** Все обращения к БД должны иметь ограниченные тайм-ауты. Не создавать незавершаемых запросов в обработчиках.
-4. **Экранирование.** Для SQL-баз переопределить `escapeString`. Не конкатенировать пользовательские значения в запрос — использовать параметризованные запросы.
-5. **Секреты.** Не логировать пароли/токены. Использовать `this._appContext.logError/logWarn` (они маскируют секреты).
-6. **TypeScript.** `strict: true`, без `any` (использовать `unknown` + сужение). JSDoc на русском для публичных методов.
-7. **README.** Быстрый старт, пример подключения, таблица поддерживаемых операторов, ограничения.
+Проверьте отдельно ключ `0`, запись без первичного ключа и обновление или удаление с пустым фильтром. Некорректный запрос не должен менять произвольную строку. После `bot.clearUse()` адаптер должен освобождать собственное соединение независимо от последующего подключения другой базы. Проверьте замену во время `connect()` и `ensureSchema()`. После `await bot.close()` не должно оставаться открытых клиентов или незавершённых записей прежней БД.
 
-## 5. Чек-лист готовности адаптера
+Если сохранение состоит из нескольких операций, проверьте смену подключения между ними.
+После повторной регистрации того же адаптера он не должен продолжать прежнюю запись в новой базе.
 
-- [ ] Наследуется от `BaseDbAdapter`, переопределены только `_`-методы.
-- [ ] `connect`/`isConnected`/`destroy`/`close` реализованы и безопасны к повторному вызову.
-- [ ] Для баз со схемой: `ensureSchema` создаёт недостающие таблицы и индексы и безопасен к повторному вызову.
-- [ ] `_update` не перезаписывает поля со значением `undefined` (незаданные поля модели): иначе частичный
-      `model.update()` стирает сохранённые данные.
-- [ ] `_insert` с занятым ключом возвращает `false` и не перезаписывает запись — как `FileAdapter`, SQL (`INSERT`) и
-      `umbot-ydb-adapter`. Если драйвер повторяет запрос после сбоя сети, повтор уже записанной строки может вернуть
-      ложный `false` — это допустимо и описывается в README адаптера; `UPSERT`, который молча заменяет чужую запись, —
-      нет.
-- [ ] `_select` возвращает `IModelRes` (`status: true` только при найденных записях; отсутствие записи — `status: false`; ошибка — `status: false` с заполненным `error`).
-- [ ] Нет исключений из методов контракта.
-- [ ] Поддержаны операторы `$gt/$gte/$lt/$lte/$ne/$in` (минимум).
-- [ ] `umbot` в peerDependencies, драйвер БД в dependencies.
-- [ ] Тесты с моками проходят, покрытие ключевых веток.
-- [ ] `npm run build` и `npm run lint` чистые.
-- [ ] README с примером подключения.
-- [ ] Учтены подводные камни из раздела 6 (`ensureSchema` в serverless, ключ в `UPDATE`, типы условий).
+Проверка пакета отличается от проверки адаптера: нужно убедиться, что он ставится,
+импортируется и ведёт себя так же, как исходники.
 
-## 6. Подводные камни
+### Тесты
 
-Выявлены при разработке `umbot-knex-adapter` и `umbot-ydb-adapter`.
+Сценарии контракта перечислены в руководстве, раздел
+[«Рекомендации»](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter#рекомендации);
+в пакете они должны остаться зелёными. Разделите тесты на два уровня:
 
-- **`ensureSchema` на каждом холодном старте.** Фреймворк вызывает метод после каждого `connect()`, а в serverless
-  (Cloud Functions) это каждый новый экземпляр функции. Сначала проверьте схему одним дешёвым запросом (например,
-  `SELECT <все колонки> FROM <таблица> LIMIT 0`) и выполняйте DDL, только если он упал.
-- **Колонки ключа приходят и в данных `UPDATE`.** `Model.update()` и `save()` убирают из `data` только
-  `primaryKeyName`, поля `uniqueKeys` (`platform` у `UsersData`) остаются и в `data`, и в `query`. Если база не
-  разрешает менять колонки первичного ключа (YDB), уберите их из `SET`.
-- **Числа в строковых условиях.** `getQueryData` превращает числовые строки в числа (`` `userId`=123 `` → `123`),
-  а `userId` хранится строкой. Строго типизированной базе нужно приводить значение к типу колонки, иначе запрос
-  упадёт на несовпадении типов.
-- **Драйвер только в ESM.** Пакет в CommonJS может подключить такой драйвер через `require()` на Node.js ≥ 20.19
-  (минимальная версия umbot): соберите его с `"module": "Node20"` (TypeScript ≥ 5.9). Jest в режиме CommonJS такие
-  модули не загружает — подменяйте драйвер фабриками `jest.mock()`.
-- **`host` и `database` в `IAppDB` обязательны.** Если база умеет подключаться по переменным окружения, примите в
-  конструкторе свой тип параметров с необязательными полями и передайте в `super()` пустые строки.
-- **Вторичные индексы.** Не все базы выбирают индекс сами (YDB использует его только при явном `VIEW`). Поиск
-  `ImageTokens`/`SoundTokens` идёт по `(platform, path)`, а не по ключу — без индекса он читает таблицу целиком.
+- **Юнит-тесты** работают с заглушкой драйвера, без реальной сети. На них проверяются ветки,
+  которые трудно получить на живой базе: отказ драйвера, занятый ключ, пустая выборка,
+  несовпадающее дополнительное условие.
+- **Интеграционные тесты** идут на изолированной тестовой базе и проверяют то, что заглушка не
+  воспроизводит: реальные типы, DDL, транзакции и поведение драйвера при повторе.
 
-## 7. Готовые и нужные адаптеры
+Каркас `npx umbot add db` генерирует тесты на `node:test`. Если вы используете Jest, драйвер
+подменяйте фабриками `jest.mock()`. Для ESM-only драйвера проверьте загрузку: на Node.js
+20.20.2+ `require(ESM)` работает, но ESM с top-level await требует динамического `import()`.
 
-| Адаптер                   | Пакет                                                                | Статус                |
-| ------------------------- | -------------------------------------------------------------------- | --------------------- |
-| PostgreSQL, MySQL, SQLite | [umbot-knex-adapter](https://github.com/max36895/umbot-knex-adapter) | готов (через Knex.js) |
-| YDB (Yandex Database)     | [umbot-ydb-adapter](https://github.com/max36895/umbot-ydb-adapter)   | готов                 |
-| Redis                     | `umbot-redis-adapter` (`ioredis`)                                    | нужен (кэш/сессии)    |
-| DynamoDB                  | `umbot-dynamodb-adapter` (`@aws-sdk/client-dynamodb`)                | низкий приоритет      |
+Тест ниже — пример регрессии, которую пакет не должен потерять. Он проверяет, что обновление
+по составному ключу не затрагивает запись другой платформы. Заготовка `CatalogDbAdapter`
+создаётся командой `npx umbot add db Catalog`; если каркас назван иначе, замените имя класса.
+
+```ts
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { IQuery } from 'umbot';
+import { CatalogDbAdapter } from './db/CatalogDbAdapter.js';
+
+/** Запрос в том виде, в каком его строит модель UsersData. */
+function users(query: IQuery['query'], data: IQuery['data'] = null): IQuery {
+    return {
+        tableName: 'UsersData',
+        primaryKeyName: 'userId',
+        uniqueKeys: ['platform'],
+        query,
+        data,
+        rules: [],
+    };
+}
+
+test('update по составному ключу не меняет запись другой платформы', async () => {
+    const db = new CatalogDbAdapter();
+    await db.insert(users(null, { userId: '42', platform: 'telegram', data: 'tg' }));
+    await db.insert(users(null, { userId: '42', platform: 'vk', data: 'vk' }));
+
+    // Условие содержит оба поля ключа: обновляется только запись VK.
+    await db.update(users({ userId: '42', platform: 'vk' }, { data: 'vk-new' }));
+
+    const tg = await db.select(users(null), { userId: '42', platform: 'telegram' }, true);
+    const vk = await db.select(users(null), { userId: '42', platform: 'vk' }, true);
+    assert.equal((tg.data as { data: string }).data, 'tg');
+    assert.equal((vk.data as { data: string }).data, 'vk-new');
+});
+```
+
+### Ошибки, тайм-ауты и секреты
+
+При сбое чтения верните `{ status: false, error }`. Базовый `save()` по этому результату
+останавливает запись. При сбое обновления или удаления верните `false`. При занятом ключе
+верните `false` из `_insert()`, чтобы базовый `save()` перечитал строку и обработал
+конкурентную вставку. При сбое вставки наследник `BaseDbAdapter` может вернуть
+`this.insertFailed(request)`, чтобы завершить `save()` без повторной выборки.
+Этот метод возвращает `false` при вызове `insert()`.
+Причина и последствия описаны в руководстве, разделы
+[«Что вернуть на чтение»](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter#что-вернуть-на-чтение)
+и [«Как сохранять изменения»](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter#как-сохранять-изменения).
+
+Все обращения к драйверу — `connect`, ping, `select/insert/update/remove` — должны иметь
+ограниченный тайм-аут. Зависший вызов держит очередь пользователя и HTTP-ответ, а `bot.close()`
+ждёт завершения принятых запросов. Настройте тайм-аут в драйвере или в параметрах пула.
+
+Не логируйте `_dbOptions`, пароли и токены. Используйте `this._appContext.logError/logWarn`:
+они пишут в лог приложения и маскируют секреты в тексте и метаданных. README, `package.json`
+и примеры не должны содержать реальных токенов — только переменные окружения.
+
+### TypeScript и README
+
+`strict: true`, без `any`: внешние данные сужайте через `unknown`. Публичные методы и типы
+пакета сопровождайте JSDoc на русском — IDE покажет его пользователю.
+
+README должен содержать быстрый старт, пример `bot.use()`, список поддерживаемых операторов,
+ограничения (поведение при занятом ключе, TTL, индексы существующих таблиц) и проверенный
+диапазон umbot.
+
+### Импорт из установленного пакета
+
+Соберите пакет (`npm run build`, затем `npm pack`) и установите полученный tgz в пустой проект.
+Импортируйте класс из имени пакета и повторите `check-db.ts` из руководства, заменив импорт
+`CatalogDbAdapter` на установленный пакет: счёт должен расти у одного пользователя и начинаться
+заново у другого. Так проверяются `main`, `types`, `files` и экспорт класса: ошибки в них не
+видны при запуске тестов из исходников. Убедитесь, что `umbot` не попал в `dependencies`
+пакета.
+
+Если проверка прошла, публикуйте пакет командой `npm publish`.
+
+## Особенности драйвера
+
+Драйверы отличаются не только синтаксисом. Ниже — ситуации, на которых спотыкались готовые
+адаптеры; проверьте их на тестовой базе, а не только на заглушках.
+
+- **`ensureSchema` на каждом холодном старте.** Фреймворк вызывает метод после каждого
+  `connect()`, а в serverless (Cloud Functions) это каждый новый экземпляр функции. Сначала
+  проверьте схему дешёвым запросом (например, `SELECT <все колонки> FROM <таблица> LIMIT 0`
+  или запрос к `information_schema`, как в примере выше) и выполняйте DDL, только если он упал.
+  Иначе каждый старт будет выполнять `CREATE TABLE` и брать блокировки.
+- **Колонки ключа приходят и в данных `UPDATE`.** `Model.update()` и `save()` убирают из `data`
+  только `primaryKeyName`, поля `uniqueKeys` (`platform` у `UsersData`) остаются и в `data`, и в
+  `query`. Если база не разрешает менять ключевые колонки (YDB), уберите их из `SET`: в `data`
+  остаются поля `uniqueKeys`, хотя в `query` они тоже входят.
+- **Числа в строковых условиях.** `getQueryData` превращает в числа только канонические
+  конечные значения без кавычек (`` `userId`=123 `` → `123`), а строки в кавычках и ведущие
+  нули остаются строками. `userId` хранится строкой, поэтому строго типизированной базе нужно
+  приводить значение к типу колонки, иначе запрос упадёт на несовпадении типов.
+- **Драйвер только в ESM.** Пакет в CommonJS может подключить такой драйвер через `require()` на
+  Node.js 20.20.2 или новее — минимальной версии, которую поддерживает umbot. Соберите его с
+  `"module": "Node20"` (TypeScript ≥ 5.9); в тестах подменяйте фабриками `jest.mock()`.
+- **`host` и `database` в `IAppDB` обязательны.** Если база умеет подключаться по переменным
+  окружения, примите в конструкторе свой тип параметров с необязательными полями и передайте в
+  `super()` пустые строки.
+- **Вторичные индексы.** Не все базы выбирают индекс сами (YDB использует его только при явном
+  `VIEW`). Поиск `ImageTokens` и `SoundTokens` идёт по `(platform, path)`, а не по ключу — без
+  индекса он читает таблицу целиком.
+
+## Чек-лист готовности
+
+- [ ] Контракт и сценарии из руководства пройдены: чтение, запись, составной ключ, пустая
+      выборка, занятый ключ.
+- [ ] Если база требует схему: `ensureSchema` создаёт недостающие таблицы, колонки и индексы
+      новых таблиц; безопасен к повторному вызову, параллельному старту и вызову с подмножеством
+      таблиц.
+- [ ] `umbot` в peerDependencies, драйвер в dependencies, `files: ["dist"]`.
+- [ ] `npm run build` и `npm run lint` чистые; `main` и `types` указывают на существующие файлы.
+- [ ] Юнит-тесты с заглушками проходят; интеграционные — на изолированной тестовой базе.
+- [ ] `check-db.ts` проходит с адаптером, импортированным из установленного пакета.
+- [ ] README: быстрый старт, операторы, ограничения, проверенный диапазон umbot.
+- [ ] В логах, README и `package.json` нет паролей и токенов.
+- [ ] Проверены сценарии из раздела [«Особенности драйвера»](#особенности-драйвера).
+
+## Готовые адаптеры
+
+`FileAdapter` и `MongoAdapter` входят в `umbot/plugins`. Внешние пакеты перечислены ниже; на их
+примере можно сверить поведение своего адаптера.
+
+| Адаптер                          | Пакет                                                                  | Статус                |
+| -------------------------------- | ---------------------------------------------------------------------- | --------------------- |
+| PostgreSQL, MySQL, SQLite, MSSQL | [umbot-knex-adapter](https://github.com/max36895/umbot-knex-adapter)   | готов (через Knex.js) |
+| YDB (Yandex Database)            | [umbot-ydb-adapter](https://github.com/max36895/umbot-ydb-adapter)     | готов                 |
+| Redis                            | [umbot-redis-adapter](https://github.com/max36895/umbot-redis-adapter) | готов                 |
+
+Другие пакеты и требования к ним — в
+[реестре экосистемы](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/ecosystem).
+
+## Справочник типов
+
+Полный контракт и форматы — в руководстве. Здесь — типы, которые чаще всего нужны при
+упаковке, схеме и тестах.
+
+```ts
+import { DB_TABLES_SCHEMA } from 'umbot'; // Встроенные описания таблиц, нужны в тестах ensureSchema
+import { BaseDbAdapter } from 'umbot/plugins';
+
+import type {
+    AppContext, // Контекст приложения: database, логгер, метрики
+    IAppDB, // Параметры подключения: host/user/pass/database/options
+    IDatabaseAdapter, // Контракт целиком, если наследование невозможно
+    IDatabaseInfo, // Тип appContext.database.databaseInfo
+    IDbFieldSchema, // Описание колонки в ensureSchema
+    IDbTableSchema, // Описание таблицы в ensureSchema
+    IModelRes, // Результат _select
+    IQuery, // Запрос, который получает адаптер
+    IQueryData, // Условие или данные записи
+    TQueryCb, // Callback для model.query()
+} from 'umbot';
+```

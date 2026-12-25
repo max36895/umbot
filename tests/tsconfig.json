@@ -1,0 +1,18 @@
+{
+    "extends": "../tsconfig.json",
+    "compilerOptions": {
+        "noEmit": true,
+        "incremental": false,
+        "rootDir": "..",
+        "types": ["node", "jest"]
+    },
+    "include": ["./**/*.ts", "./**/*.tsx"],
+    "exclude": [
+        "node_modules",
+        "./.tmp",
+        "./Core/extensibleEventsFixture",
+        "./Core/extensibleEventsFixtureTypo",
+        "./Core/turnHooksApiFixture",
+        "./Plugins/customAdapterFixture"
+    ]
+}

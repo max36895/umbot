@@ -5,7 +5,9 @@ import assert from 'node:assert/strict';
 import { BotController } from 'umbot';
 import { AlisaAdapter, T_ALISA } from 'umbot/plugins';
 import { BotTest } from 'umbot/test';
-import { {{name}} } from './{{name}}';
+// Имя middleware может совпадать с идентификаторами теста (test, assert, createBot, reply) —
+// импорт с алиасом исключает дубль объявления.
+import { {{name}} as middlewareUnderTest } from './{{name}}';
 
 /**
  * Бот с middleware и командой «привет». Платформа — Алиса: её ответ приходит телом
@@ -15,7 +17,7 @@ import { {{name}} } from './{{name}}';
 function createBot(): BotTest {
     const bot = new BotTest();
     bot.use(new AlisaAdapter());
-    bot.use({{name}}({ blockedUserIds: ['blocked'] }));
+    bot.use(middlewareUnderTest({ blockedUserIds: ['blocked'] }));
     bot.addCommand('hello', ['привет'], (_: string, ctx: BotController) => {
         ctx.text = 'Привет!';
     });

@@ -1,3 +1,7 @@
+/**
+ * Интерфейсы Viber REST Bot API: результат запроса, пользователь, сообщения и клавиатуры.
+ * @see https://developers.viber.com/docs/api/rest-bot-api/
+ */
 import { IViberButton, IViberButtonObject } from '../../Viber/interfaces/IViberPlatform';
 
 /**
@@ -37,6 +41,12 @@ export interface IViberApi {
      * 0 - успешно, 1 - ошибка
      */
     status?: number;
+
+    /**
+     * Идентификатор отправленного сообщения (`send_message`).
+     * Используется как ссылка на сообщение для `bot.sendTo()`.
+     */
+    message_token?: number | string;
 }
 
 /**

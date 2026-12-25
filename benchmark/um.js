@@ -137,8 +137,6 @@ function initUmbot() {
     }
     return bot;
 }
-debugger;
-
 function setEmptyCommand(router, count = 25) {
     for (let i = 0; i < count; i++) {
         router.addCommand(
@@ -252,7 +250,7 @@ const SCENARIOS = [
             }
         },
         getRequests: () =>
-            Array.from({ length: REQUEST_COUNT }, (_, i) => createAliceReq(`привет`)),
+            Array.from({ length: REQUEST_COUNT }, (_, _i) => createAliceReq(`привет`)),
     },
     {
         name: 'Точно совпадение',
@@ -270,7 +268,7 @@ const SCENARIOS = [
             }
         },
         getRequests: () =>
-            Array.from({ length: REQUEST_COUNT }, (_, i) => createAliceReq(`2 привет 2`)),
+            Array.from({ length: REQUEST_COUNT }, (_, _i) => createAliceReq(`2 привет 2`)),
     },
     {
         name: 'Найдена на 30 позиции',
@@ -289,7 +287,7 @@ const SCENARIOS = [
             }
         },
         getRequests: () =>
-            Array.from({ length: REQUEST_COUNT }, (_, i) => createAliceReq(`привет`)),
+            Array.from({ length: REQUEST_COUNT }, (_, _i) => createAliceReq(`привет`)),
     },
     {
         name: 'асинхронный handler',
@@ -307,7 +305,7 @@ const SCENARIOS = [
             }
         },
         getRequests: () =>
-            Array.from({ length: REQUEST_COUNT }, (_, i) => createAliceReq(`30 привет 30`)),
+            Array.from({ length: REQUEST_COUNT }, (_, _i) => createAliceReq(`30 привет 30`)),
     },
     {
         name: 'Запрос длиннее триггера',
@@ -406,13 +404,6 @@ function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function getMedian(arr) {
-    if (!arr.length) return 0;
-    const sorted = [...arr].sort((a, b) => a - b);
-    const mid = Math.floor(sorted.length / 2);
-    return sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-}
-
 function safePercent(val, base) {
     if (!isFinite(val) || !isFinite(base) || base === 0) return 0;
     return ((val - base) / base) * 100;
@@ -494,7 +485,7 @@ function printDeltaTable(results) {
         sumUmbotWarmMem = 0;
     const N = results.length;
 
-    for (const [scenarioName, cleanRes, umbotRes, yoursRes] of results) {
+    for (const [scenarioName, cleanRes, umbotRes] of results) {
         // Cold
         const coldTimeDelta = safePercent(umbotRes.cold.time, cleanRes.cold.time);
         const coldRpsDelta = safePercent(umbotRes.cold.rps, cleanRes.cold.rps);

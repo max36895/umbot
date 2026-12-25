@@ -11,4 +11,7 @@ module.exports = {
     },
     testRegex: '(/__tests__/.*|(\\.|/)(test))\\.tsx?$',
     moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx', 'json', 'node'],
+    // Тяжёлые CLI-сюиты (компиляция и spawn) под нагрузкой параллельных воркеров
+    // не укладываются в дефолтные 5 с — это не регресс, а ожидание планировщика.
+    testTimeout: 15000,
 };

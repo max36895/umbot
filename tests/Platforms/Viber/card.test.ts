@@ -1,5 +1,13 @@
-import { AppContext, BotController } from '../../../src';
+import { AppContext, BotController, type IImageType } from '../../../src';
 import { ViberCard } from '../../../src/plugins';
+
+/**
+ * Частичные изображения: cardProcessing читает только заданные поля,
+ * отсутствующие imageToken/desc остаются undefined, как и в рантайме.
+ */
+function partialImages(images: Partial<IImageType>[]): IImageType[] {
+    return images as IImageType[];
+}
 
 class TestController extends BotController {
     action(): void {
@@ -18,10 +26,10 @@ describe('Viber Card', () => {
             {
                 usedGallery: true,
                 showOne: false,
-                images: [
+                images: partialImages([
                     { imageDir: 'C:\\private\\image.jpg', title: 'Локальная' },
                     { imageDir: 'https://example.com/image.jpg', title: 'Публичная' },
-                ],
+                ]),
                 buttons: controller.buttons,
                 title: null,
                 description: null,
@@ -50,7 +58,7 @@ describe('Viber Card', () => {
             {
                 usedGallery: true,
                 showOne: false,
-                images,
+                images: partialImages(images),
                 buttons: controller.buttons,
                 title: null,
                 description: null,
@@ -73,13 +81,13 @@ describe('Viber Card', () => {
             {
                 usedGallery: false,
                 showOne: false,
-                images: [
+                images: partialImages([
                     {
                         imageDir: 'https://example.com/image.jpg',
                         title: 'Заголовок',
                         desc: 'Описание',
                     },
-                ],
+                ]),
                 buttons: controller.buttons,
                 title: null,
                 description: null,
@@ -105,7 +113,7 @@ describe('Viber Card', () => {
             {
                 usedGallery: false,
                 showOne: false,
-                images: [{ imageDir: 'https://example.com/image.jpg' }],
+                images: partialImages([{ imageDir: 'https://example.com/image.jpg' }]),
                 buttons: controller.buttons,
                 title: null,
                 description: null,
@@ -115,5 +123,33 @@ describe('Viber Card', () => {
 
         expect(result).toEqual(expect.objectContaining({ ActionType: 'none' }));
         expect((result as { Text?: string }).Text).toBeUndefined();
+    });
+
+    it('в галерее передаёт заголовок и описание карточки только первой ячейке', () => {
+        const appContext = new AppContext();
+        appContext.setLogger({ warn: () => {}, error: () => {}, log: () => {} });
+        const controller = new TestController(appContext);
+
+        const result = ViberCard.cardProcessing(
+            {
+                usedGallery: true,
+                showOne: false,
+                images: partialImages([
+                    { imageDir: 'https://example.com/1.jpg' },
+                    { imageDir: 'https://example.com/2.jpg' },
+                ]),
+                buttons: controller.buttons,
+                title: 'Каталог',
+                description: 'Список',
+            },
+            controller,
+        );
+
+        expect(Array.isArray(result)).toBe(true);
+        const cards = result as Array<{ Text?: string }>;
+        expect(cards).toHaveLength(2);
+        expect(cards[0]?.Text).toContain('Каталог');
+        expect(cards[0]?.Text).toContain('Список');
+        expect(cards[1]?.Text).toBeUndefined();
     });
 });

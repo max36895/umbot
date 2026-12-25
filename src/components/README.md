@@ -2,7 +2,13 @@
 
 ## Обзор
 
-Компоненты umbot разделяются на две основные категории:
+Команды и шаги описывают логику диалога, а компоненты — то, что видит пользователь:
+текст, кнопки, карточки, изображения, звук. Один и тот же вызов
+`controller.buttons.addBtn(...)` превращается в клавиатуру Telegram, кнопки
+Алисы или rich-media Viber; формат и лимиты применяет адаптер платформы.
+Поэтому в бизнес-логике не нужны платформенные ветки.
+
+Компоненты разделяются на две категории:
 
 1. **Системные компоненты**
     - Отвечают за корректное отображение UI элементов
@@ -25,7 +31,7 @@
 | NLU       | Обработка естественного языка          | `this.nlu`     |
 | Звуки     | Управление аудиоконтентом              | `this.sound`   |
 
-⚠️ **Важно**: Рекомендуется использовать системные компоненты только через `BotController`, а не напрямую.
+Важно: системные компоненты рекомендуется использовать через `BotController`, а не напрямую.
 
 ## Дополнительные компоненты
 
@@ -41,9 +47,10 @@
 | `SoundConstants` | Стандартные звуки платформ                | `import { SoundConstants } from 'umbot'` |
 
 ```ts
-import { getButton, getLinkButton, getImage } from 'umbot';
+import { getButton, getLinkButton, getImage, type AppContext } from 'umbot';
 
-// Создание кнопки с payload (appContext доступен из контроллера или плагина)
+declare const appContext: AppContext; // контекст текущего запроса или плагина
+// Создание кнопки с payload
 const btn = getButton(appContext, 'Нажми меня', null, { action: 'click' });
 
 // Создание кнопки-ссылки
@@ -57,7 +64,7 @@ const img = getImage(appContext, '/path/to/image.png', 'Заголовок');
 
 Компонент для удобной навигации по элементам меню и спискам.
 
-#### Основные возможности
+#### Что умеет
 
 - Постраничная навигация по элементам
 - Отслеживание выбранных элементов
@@ -89,22 +96,23 @@ const elements = [1, 2, 3, 4, 5, 6, 7, 8, 9, 0];
 const maxVisibleElements = 5;
 const nav = new Navigation(maxVisibleElements);
 
-// Первая страница. Произвольный текст ('Спасибо') — не команда навигации,
+// Первая страница. Произвольный текст ('спасибо') — не команда навигации,
 // страница не меняется.
-let showElements = nav.getPageElements(elements, 'Спасибо');
+let showElements = nav.getPageElements(elements, 'спасибо');
 console.log(showElements); // -> [1,2,3,4,5]
 
 // Переход на следующую страницу
-showElements = nav.getPageElements(elements, 'Дальше');
+showElements = nav.getPageElements(elements, 'дальше');
 console.log(showElements); // -> [6,7,8,9,0]
 
 // Возврат на предыдущую страницу
-showElements = nav.getPageElements(elements, 'Назад');
+showElements = nav.getPageElements(elements, 'назад');
 console.log(showElements); // -> [1,2,3,4,5]
 ```
 
-⚠️ Сравнение команд навигации чувствительно к регистру (без `toLowerCase`):
-передавайте текст в нижнем регистре, как `controller.userCommand`.
+Обратите внимание: сравнение команд навигации чувствительно к регистру — стандартные команды
+записаны строчными, поэтому передавайте `controller.userCommand` (адаптеры
+приводят его к нижнему регистру) или другой нормализованный текст.
 
 ##### Работа с текущей страницей
 
@@ -119,11 +127,11 @@ const nav = new Navigation(maxVisibleElements);
 nav.thisPage = 1;
 
 // Попытка перейти дальше последней страницы
-let showElements = nav.getPageElements(elements, 'Дальше');
-console.log(nav.thisPage); // -> 1 (остаемся на последней странице)
+let showElements = nav.getPageElements(elements, 'дальше');
+console.log(nav.thisPage); // -> 1 (остаёмся на последней странице)
 
 // Возврат на первую страницу
-showElements = nav.getPageElements(elements, 'Назад');
+showElements = nav.getPageElements(elements, 'назад');
 console.log(nav.thisPage); // -> 0
 ```
 
@@ -190,19 +198,20 @@ console.log(selectedElement); // -> {title: 'title 4', desc: 'desc 4'}
 | `thisPage`           | `number` | Номер текущей страницы (0-indexed) |
 | `maxVisibleElements` | `number` | Максимум элементов на странице     |
 
-## Лучшие практики
+## Что важно помнить
 
-1. **Системные компоненты**:
-    - Всегда используйте через `BotController`
-    - Не модифицируйте напрямую
-    - Следите за актуальностью состояния
-
-2. **Navigation**:
-    - Инициализируйте с оптимальным размером страницы
-    - Проверяйте границы при навигации
-    - Используйте типизацию для сложных объектов
-
-3. **Общие рекомендации**:
-    - Документируйте кастомные компоненты
-    - Следите за обработкой ошибок
-    - Используйте TypeScript для лучшей поддержки
+- **Разделяйте логику и представление.** Команда решает, что показать; компонент —
+  как это выглядит. Лимиты и форматы платформ (кнопки VK — 5 в ряду, Viber — 6×7,
+  MAX — 7/3; карточки Алисы — до 10 изображений в галерее) применяет адаптер,
+  дублировать их в обработчике не нужно.
+- **`Navigation` создавайте на каждый запрос.** В `userData` храните только
+  `thisPage`: сам объект не сериализуется и не переживает запрос.
+- **Команды навигации регистрозависимы.** Стандартные команды — `дальше`, `вперед`,
+  `назад`; передавайте `controller.userCommand` (адаптеры приводят его к нижнему
+  регистру) или другой нормализованный текст.
+- **Сначала навигация, потом подписи.** `getPageNav()` и `getPageInfo()` вызывайте
+  после `getPageElements()` или `selectedElement()`, когда `thisPage` уже обновлён.
+- **Вне контроллера нужен `appContext`.** `getButton`/`getImage` принимают его первым
+  аргументом; возьмите `controller.appContext` или `bot.getAppContext()`.
+- **Системные компоненты не заменяйте своими.** `controller.buttons`, `controller.card`,
+  `controller.nlu` и `controller.sound` уже связаны с адаптером и состоянием запроса.

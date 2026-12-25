@@ -8,6 +8,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { readEnv } from '../../cli/controllers/WebhookController';
 import { loadEnvFile } from '../../src/utils/EnvConfig';
 
 describe('EnvConfig: loadEnvFile', () => {
@@ -47,6 +48,20 @@ describe('EnvConfig: loadEnvFile', () => {
         expect(res.data?.TOKEN).toBe('abc');
     });
 
+    it.each([
+        ['"abc" # label "note"', 'abc'],
+        ["'abc # def' # comment 'more'", 'abc # def'],
+        ['`abc # def` # comment', 'abc # def'],
+        ['"a = b # literal"', 'a = b # literal'],
+        ['abc#def # inline', 'abc#def'],
+        ['"abc\\"def" # comment', 'abc\\"def'],
+        ['"" # empty', ''],
+    ])('бот и webhook одинаково читают %s', (raw, expected) => {
+        const file = writeEnv('export VK_TOKEN=' + raw);
+        expect(loadEnvFile(file).data?.VK_TOKEN).toBe(expected);
+        expect(readEnv(file).VK_TOKEN).toBe(expected);
+    });
+
     it('сохраняет # внутри кавычек', () => {
         const res = loadEnvFile(writeEnv('DB_PASSWORD="pass # word #2"'));
         expect(res.status).toBe(true);
@@ -64,6 +79,14 @@ describe('EnvConfig: loadEnvFile', () => {
         expect(res.status).toBe(true);
         expect(res.data?.KEY).toBe('value');
         expect(Object.keys(res.data ?? {}).length).toBe(1);
+    });
+
+    it('читает строки с префиксом export, как CLI и shell', () => {
+        const res = loadEnvFile(writeEnv('export TELEGRAM_TOKEN=abc\nexport=1\nexported=2\n'));
+        expect(res.status).toBe(true);
+        expect(res.data?.TELEGRAM_TOKEN).toBe('abc');
+        expect(res.data?.['export']).toBe('1');
+        expect(res.data?.['exported']).toBe('2');
     });
 
     it('возвращает ошибку для несуществующего файла', () => {

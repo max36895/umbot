@@ -4,8 +4,7 @@ const path = require('path');
 // Адрес гайда на сайте: https://www.maxim-m.ru/docs/umbot/v-3.1/guides/<путь>, где
 // <путь> — путь markdown-файла без .md и без префикса src/docs/
 // (src/docs/adapter/readme.md → guides/adapter/readme, cli/README.md → guides/cli/README).
-// Схема совпадает с prettyRelPath из server/scriptDoc.js, который раскладывает
-// собранную доку по этим адресам.
+// Та же схема используется при публикации собранной документации.
 const config = {
     baseUrl: 'https://www.maxim-m.ru/docs/umbot/',
     excludeFiles: [
@@ -14,17 +13,10 @@ const config = {
         'CHANGELOG.md',
         'CONTRIBUTING.md',
         'CODE_OF_CONDUCT.md',
-        'scr.js',
         'clean.js',
         'fix-doc.js',
         'jest.config.js',
         'eslint.config.js',
-        '.pretterrc',
-        // Отчёты аудита: не проектная документация, ссылки внутри них —
-        // цитаты находок с обрезанными примерами, валидировать их нельзя.
-        'docs-seo-ai-audit-report.md',
-        'docs-audit-report.md',
-        'prompt-doc-seo-audit.md',
     ],
     excludeDirs: [
         'node_modules',
@@ -76,7 +68,7 @@ const CONFIG_FILE_RE = /^(?:typedoc|tsconfig)[\w.-]*\.json$/i;
 // Ссылка на гайд: текущий формат (v-3.1/guides/…) и прежний — имя файла typedoc
 // (documents/umbot_v-3.1_.src_docs_GUIDE.html). Прежний переписывается на текущий.
 const GUIDE_URL_RE = /^v-\d+\.\d+\/guides\/(.+)$/;
-const LEGACY_GUIDE_URL_RE = /^documents\/(?:umbot_v-\d+\.\d+_\.)?(.+?)(?:\.html)+$/;
+// Прежний формат: documents/[umbot_v-X.Y_.]<путь>.html — разбирается строками.
 
 // Тело URL гайда до пробела, скобок, кавычек, бэктика или многоточия.
 const GUIDE_LINK_RE = new RegExp(
@@ -183,8 +175,23 @@ function urlToFilePath(url) {
         const inDocs = `src/docs/${docPath}.md`;
         return fs.existsSync(path.resolve(PROJECT_ROOT, inDocs)) ? inDocs : `${docPath}.md`;
     }
-    const legacy = urlPath.match(LEGACY_GUIDE_URL_RE);
-    return legacy ? `${legacy[1].replace(/_/g, '/')}.md` : null;
+    if (!urlPath.startsWith('documents/')) {
+        return null;
+    }
+    let legacyPath = urlPath.slice('documents/'.length);
+    if (legacyPath.startsWith('umbot_v-')) {
+        const separator = legacyPath.indexOf('_.');
+        if (separator !== -1) {
+            const version = legacyPath.slice('umbot_v-'.length, separator);
+            if (/^\d+\.\d+$/.test(version)) {
+                legacyPath = legacyPath.slice(separator + 2);
+            }
+        }
+    }
+    while (legacyPath.endsWith('.html')) {
+        legacyPath = legacyPath.slice(0, -5);
+    }
+    return legacyPath ? `${legacyPath.replace(/_/g, '/')}.md` : null;
 }
 
 /** Путь markdown-файла от корня проекта → URL гайда указанной версии. */
@@ -195,10 +202,6 @@ function filePathToUrl(filePath, version) {
     urlPath = urlPath.replace(/^\//, '');
     urlPath = urlPath.replace(/^src\/docs\//, '');
     return `${config.baseUrl}v-${version}/guides/${urlPath}`;
-}
-
-function isRelativePath(p) {
-    return p.startsWith('./') || p.startsWith('../');
 }
 
 /**
@@ -317,8 +320,9 @@ function findLinksInFile(filePath) {
         });
     }
 
-    const mdLinkRegex = /\[([^\]]+)\]\((?!https?:\/\/)([^)]+\.md(?:#[^)]*)?)\)/g;
+    const mdLinkRegex = /\[([^\]]+)]\((?!https?:\/\/)([^)]+)\)/g;
     while ((match = mdLinkRegex.exec(content)) !== null) {
+        if (!match[2].split('#')[0].endsWith('.md')) continue;
         links.push({
             type: 'path',
             value: match[2],
@@ -333,19 +337,18 @@ function findLinksInFile(filePath) {
         .map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
         .join('|');
     const codePathRegex = new RegExp(
-        '(?:`|\'|")(' + prefixPattern + '[a-zA-Z0-9_\\-\\.\\/]+\\.md)(?:`|\'|")',
+        '(?:`|\'|")((?:' + prefixPattern + ')[a-zA-Z0-9_\\-\\.\\/]+\\.md)(?:`|\'|")',
         'g',
     );
     while ((match = codePathRegex.exec(content)) !== null) {
-        if (!config.allowedPathPrefixes.includes(match[1])) {
-            links.push({
-                type: 'path',
-                value: match[1],
-                line: content.substring(0, match.index).split('\n').length,
-                // +1: match.index указывает на открывающую кавычку, а заменяется путь внутри неё.
-                index: match.index + 1,
-            });
-        }
+        // match[1] — полный путь с одним из разрешённых префиксов (./, src/, cli/…).
+        links.push({
+            type: 'path',
+            value: match[1],
+            line: content.substring(0, match.index).split('\n').length,
+            // +1: match.index указывает на открывающую кавычку, а заменяется путь внутри неё.
+            index: match.index + 1,
+        });
     }
 
     return links;

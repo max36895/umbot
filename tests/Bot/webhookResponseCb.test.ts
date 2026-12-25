@@ -53,19 +53,30 @@ function createMockReq(body: string): IncomingMessage {
     return req;
 }
 
-function createMockRes(): ServerResponse & { ends: number[]; writableEnded: boolean } {
+function createMockRes(): ServerResponse & {
+    ends: number[];
+    writableEnded: boolean;
+    headersSent: boolean;
+} {
     const res = {
         statusCode: 0,
         headersSent: false,
         writableEnded: false,
         setHeader: (): void => {},
         ends: [],
-        end(this: { ends: number[]; writableEnded: boolean }, body?: unknown): void {
+        end(
+            this: { ends: number[]; writableEnded: boolean; headersSent: boolean },
+            body?: unknown,
+        ): void {
             this.headersSent = true;
             this.writableEnded = true;
             this.ends.push(typeof body === 'string' ? body.length : -1);
         },
-    } as unknown as ServerResponse & { ends: number[]; writableEnded: boolean };
+    } as unknown as ServerResponse & {
+        ends: number[];
+        writableEnded: boolean;
+        headersSent: boolean;
+    };
     return res;
 }
 
@@ -140,6 +151,35 @@ describe('webhookHandle: исключения пользовательского
                 throw circular;
             }),
         ).resolves.toBeUndefined();
+        expect(res.statusCode).toBe(400);
+        expect(res.ends).toHaveLength(1);
+    });
+
+    it('тело уже прочитано middleware → 500 сразу, без ожидания тайм-аута', async () => {
+        const bot = createBot();
+        const res = createMockRes();
+        const req = createMockReq(alisaUpdate());
+        Object.assign(req, {
+            readableEnded: true,
+            headers: { 'content-length': String(alisaUpdate().length) },
+        });
+
+        const started = Date.now();
+        await bot.webhookHandle(req, res);
+
+        expect(res.statusCode).toBe(500);
+        expect(res.ends).toHaveLength(1);
+        expect(Date.now() - started).toBeLessThan(1000);
+    });
+
+    it('завершённый поток без тела → 400 Empty request', async () => {
+        const bot = createBot();
+        const res = createMockRes();
+        const req = createMockReq('');
+        Object.assign(req, { readableEnded: true, headers: {} });
+
+        await bot.webhookHandle(req, res);
+
         expect(res.statusCode).toBe(400);
         expect(res.ends).toHaveLength(1);
     });

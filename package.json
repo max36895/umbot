@@ -1,6 +1,6 @@
 {
     "name": "umbot",
-    "version": "3.1.8",
+    "version": "3.2.0",
     "description": "Мультиплатформенный фреймворк для создания голосовых навыков и чат-ботов с единой бизнес-логикой. Встроенная поддержка ВКонтакте, Telegram, Viber, MAX, Яндекс Алисы, Сбер Салюта (SmartApp) и Маруси. Архитектура на адаптерах позволяет подключать любые другие платформы без изменения основного кода.",
     "keywords": [
         "vk",
@@ -63,8 +63,14 @@
             "plugins": [
                 "./dist/plugins.d.ts"
             ],
+            "extPlugins": [
+                "./dist/extPlugins.d.ts"
+            ],
             "middleware": [
                 "./dist/middleware.d.ts"
+            ],
+            "validate": [
+                "./dist/validate.d.ts"
             ],
             "utils": [
                 "./dist/utils/index.d.ts"
@@ -88,6 +94,10 @@
             "types": "./dist/plugins.d.ts",
             "default": "./dist/plugins.js"
         },
+        "./extPlugins": {
+            "types": "./dist/extPlugins.d.ts",
+            "default": "./dist/extPlugins.js"
+        },
         "./middleware": {
             "types": "./dist/middleware.d.ts",
             "default": "./dist/middleware.js"
@@ -95,6 +105,10 @@
         "./utils": {
             "types": "./dist/utils/index.d.ts",
             "default": "./dist/utils/index.js"
+        },
+        "./validate": {
+            "types": "./dist/validate.d.ts",
+            "default": "./dist/validate.js"
         },
         "./test": {
             "types": "./dist/test.d.ts",
@@ -107,10 +121,11 @@
     },
     "scripts": {
         "watch": "npm run clean && tsc -watch",
-        "start": "npm run clean && tsc",
+        "start": "npm run build",
         "build": "npm run clean && tsc --declaration",
         "bt": "npm run build && npm test",
-        "deploy": "npm run build && npm publish",
+        "deploy": "npm publish",
+        "prepublishOnly": "npm run check",
         "create": "umbot",
         "clean": "node scripts/clean.js",
         "clean:tmp": "node scripts/clean-tmp.js",
@@ -120,11 +135,15 @@
         "test:coverage": "jest --coverage",
         "doc": "typedoc --excludePrivate --excludeExternals",
         "doc:fix": "node scripts/fix-doc.js",
+        "docs:verify": "node scripts/verify-docs.js && node --expose-gc ./node_modules/jest/bin/jest.js tests/Docs",
         "prettier": "prettier --write .",
+        "format:check": "prettier --check .",
         "lint": "eslint . --ext .ts,.js",
         "lint:fix": "eslint . --ext .ts,.js --fix",
-        "typecheck": "tsc --noEmit",
-        "check": "npm run doc:fix && npm run prettier && npm run typecheck && npm run lint",
+        "typecheck": "tsc --noEmit && npm run typecheck:tests",
+        "typecheck:tests": "tsc -p tests/tsconfig.json",
+        "fix": "npm run doc:fix && npm run prettier",
+        "check": "npm run build && npm run format:check && npm run typecheck && npm run lint && npm test",
         "bench": "node --expose-gc ./benchmark/command.js",
         "stress": "node --expose-gc ./benchmark/stress-test.js",
         "stress:fb": "node --expose-gc ./benchmark/fb.js",
@@ -135,11 +154,14 @@
         "comparison:logic": "node --expose-gc ./benchmark/um.js logic",
         "audit:load": "node --expose-gc ./scripts/audit-load.js",
         "compare": "node --expose-gc ./benchmark/comparison/telegram.js",
+        "compare:chat-sdk": "node --expose-gc ./benchmark/comparison/chatSdk.js",
         "compare:alisa": "node --expose-gc ./benchmark/comparison/alisa.js",
         "compare:vk": "node --expose-gc ./benchmark/comparison/vk.js",
+        "compare:vk:cloud": "node ./benchmark/comparison/vkCloud.js",
         "compare:viber": "node --expose-gc ./benchmark/comparison/viber.js",
         "compare:max": "node --expose-gc ./benchmark/comparison/max.js",
         "stress:compare": "node ./benchmark/comparison/stress.js telegram.js",
+        "stress:compare:chat-sdk": "node ./benchmark/comparison/stress.js chatSdk.js",
         "stress:compare:alisa": "node ./benchmark/comparison/stress.js alisa.js",
         "stress:compare:vk": "node ./benchmark/comparison/stress.js vk.js",
         "stress:compare:viber": "node ./benchmark/comparison/stress.js viber.js",
@@ -161,8 +183,7 @@
         "@eslint/js": "^10.0.1",
         "@types/jest": "^30.0.0",
         "@types/node": "^20.19.43",
-        "@typescript-eslint/eslint-plugin": "^8.72.1",
-        "@typescript-eslint/parser": "^8.72.1",
+        "esbuild": "0.25.12",
         "eslint": "^10.13.0",
         "eslint-config-prettier": "^10.1.8",
         "eslint-plugin-security": "^4.2.0",
@@ -172,16 +193,13 @@
         "prettier": "^3.9.10",
         "ts-jest": "^29.4.15",
         "typedoc": "^0.28.20",
+        "typescript": "6.0.3",
         "typescript-eslint": "^8.72.1"
     },
     "peerDependencies": {
-        "mongodb": "^7.7.0",
-        "typescript": ">=5.0.0"
+        "mongodb": "^7.7.0"
     },
     "peerDependenciesMeta": {
-        "typescript": {
-            "optional": true
-        },
         "mongodb": {
             "optional": true
         }

@@ -2,318 +2,240 @@
 
 [English](./README.md) | **Русский**
 
-`umbot` — это TypeScript-фреймворк для разработки голосовых навыков и чат-ботов. Он даёт единую бизнес-логику для всех
-платформ — но одинаково эффективен, даже если вы работаете только с одной.
-Поддерживаются: `Яндекс.Алиса`, `Сбер Салют (SmartApp)`, а также `Telegram`, `VK`, `MAX` и `Viber` из коробки.
-Для существующих навыков Маруси есть отдельный адаптер.
+`umbot` — TypeScript-фреймворк для чат-ботов и голосовых навыков. Логика разговора пишется один раз и подключается к
+Telegram, VK, MAX, Viber, Яндекс Алисе, Сбер Салюту или Марусе через адаптеры. Для существующих навыков Маруси есть
+встроенный адаптер.
 
-В отличие от большинства решений, требующих отдельной реализации под каждую платформу, `umbot` абстрагирует различия в
-форматах запросов и ответов, предоставляя разработчику единый, предсказуемый интерфейс. Это позволяет писать логику один
-раз — и запускать её везде.
-
-Фреймворк следует [SemVer](https://semver.org/). Breaking changes возможны только в MAJOR-версиях.
-
-[![npm version](https://badge.fury.io/js/umbot.svg)](https://badge.fury.io/js/umbot)
+[![npm version](https://badge.fury.io/js/umbot.svg)](https://www.npmjs.com/package/umbot)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Ready-blue)](https://www.typescriptlang.org/)
-[![Supported Platforms](https://img.shields.io/badge/Platforms-7+-green)](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/platform-integration)
 
-**English:** [documentation in English](https://www.maxim-m.ru/docs/umbot/en/) (machine-translated from Russian).
+[Документация на русском](https://www.maxim-m.ru/docs/umbot/) ·
+[Примеры](https://github.com/max36895/umbot/tree/main/examples) ·
+[Issues](https://github.com/max36895/umbot/issues)
 
----
+## Быстрый старт
 
-## Почему `umbot`?
+### 1. Локальная симуляция
 
-> Больше не нужно писать несколько версий одного приложения.  
-> Больше не нужно разбираться в JSON-форматах Алисы, Сбера, Маруси, Telegram, MAX и т. д.  
-> Бизнес-логика — одна. Платформа — любая.
-
-**Ключевые преимущества:**
-
-- Одна кодовая база для любой платформы. Хотите только Алису? Легко. Решите добавить Сбер Салют или Telegram — просто
-  добавьте нужный адаптер, логика остаётся.
-- В типичных сценариях (до 1 000 команд) полная обработка запроса внутри фреймворка, включая поиск и выполнение
-  команд, занимает **менее 30 мс даже в самом сложном случае (fallback)**; в большинстве случаев — единицы–десятки
-  миллисекунд. На бизнес-логику остаётся практически весь бюджет голосовых платформ: фреймворк пишет предупреждение
-  при обработке дольше 2000 мс и ошибку — дольше 2900 мс, практический ориентир — ~3 секунды (подробнее — в
-  [«Производительность и гарантии»](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/performance-and-guarantees)).
-- При первичной загрузке медиафайлов время ответа может вырасти на 200–1000 мс на файл — поэтому `umbot` рекомендует
-  заранее загружать необходимые ресурсы через класс `Preload`.
-- Безопасная обработка регулярных выражений с защитой от ReDoS из коробки
-- Встроенное состояние, кэширование медиа, кнопки, карточки — «из коробки»
-- TypeScript, CLI, автодополнение, развитое тестовое покрытие
-- Дополнительные утилиты для навигации и поиска текста, ускоряющие разработку.
-
-> **Ключевая мысль:**
-> `umbot` — это не «надстройка для мультиплатформенности», а базовый слой, который делает разработку под любую платформу
-> (даже одну) быстрее, чище и готовой к масштабированию.
-
-`umbot` предоставляет унифицированный интерфейс для работы с ответами, но при этом учитывает специфику каждой платформы:
-
-- Голосовые платформы (Алиса, Сбер Салют, Маруся) — всё, что нужно типичному навыку: текст и TTS, кнопки, карточки,
-  звуки, состояние сессии и пользователя, авторизация. Отдельные директивы Алисы (запрос геолокации, аудиоплеер,
-  события аналитики) фреймворк пока не абстрагирует — их можно добавить в своём наследнике `AlisaAdapter`.
-- Чат-боты (Telegram, VK, Viber, MAX и др.) — поддерживается только необходимый и востребованный набор функций (
-  карточки, кнопки, аудиосообщения). Специфические элементы вроде опросов или кастомных интерфейсов мессенджеров
-  исключены, так как они не имеют аналогов в голосовых платформах и редко нужны в кроссплатформенной логике.
-
-Этот подход гарантирует, что ваш навык/бот будет вести себя предсказуемо и не потребует специальных обходных путей при
-переходе между платформами.
-
-### Чем `umbot` отличается от других решений?
-
-Большинство фреймворков (например, `telegraf`, `alice-sdk` и т.д.) ориентированы **только на одну платформу**. Чтобы
-запустить приложение и в Алисе, и в Telegram, приходится:
-
-- писать **две (или больше) версии логики**,
-- поддерживать **разные форматы ответов**,
-- дублировать **обработку состояний, кнопок, медиа**
-- знать API каждой платформы.
-
-`umbot` решает эту проблему:  
-**одна бизнес-логика** для всех платформ,  
-**единый API** для кнопок, карточек, голоса и текста,  
-**автоматическая адаптация** под формат каждой платформы "под капотом".
-
-Это особенно ценно, если вы уже поддерживаете навык на Алисе и хотите быстро выйти в Сбер Салют, Telegram, MAX или
-VK — без переписывания или существенных доработок кода.
-
-Даже если вы пока разрабатываете только под одну платформу, `umbot` избавляет от boilerplate, даёт единый API для работы
-с состоянием, кнопками и медиа, а главное — не мешает, когда придёт время добавлять новые каналы.
-
-## Для кого `umbot`?
-
-`umbot` — это не просто обёртка под несколько платформ. Это архитектурное решение для проектов, где диалог инициирует
-пользователь. Оно одинаково ценно как для одной платформы, так и для десятка.
-
-Вы будете использовать `umbot`, если:
-
-- **Вы разрабатываете под одну платформу (Алиса, Сбер Салют, Telegram, VK и др.).**
-  Вы получите чистое разделение логики и транспорта, избавитесь от дублирования кода внутри проекта и заложите
-  архитектуру, которая безболезненно масштабируется, когда потребуется вторая платформа. Инструмент не усложнит — он
-  упорядочит.
-- **Вы поддерживаете несколько платформ одновременно.**
-  Вы перестанете синхронизировать изменения вручную. Новая функциональность появляется сразу везде, а поддержка разных
-  API сводится к единому интерфейсу.
-- **Вы проектируете систему с прицелом на будущее.**
-  Вы не хотите переписывать ядро, когда бизнес попросит добавить Telegram, корпоративный портал или голосового
-  ассистента. `umbot` делает расширение предсказуемым.
-- **Вы работаете в корпоративной среде с внутренними мессенджерами.**
-  Вы унифицируете разработку чат-ботов, упрощаете онбординг и переиспользование компонентов между командами.
-- **Вы цените чистоту кода и не терпите копипасту.**
-  Вы устали переносить обработчики из проекта в проект или мучительно адаптировать бизнес-логику под каждый новый API.
-  `umbot` позволяет писать ядро один раз и забыть о boilerplate.
-
----
-
-## Поддерживаемые платформы
-
-| Платформа          | Идентификатор | Что поддерживается                                                                                                    |
-| :----------------- | :------------ | :-------------------------------------------------------------------------------------------------------------------- |
-| Яндекс.Алиса       | `alisa`       | Протокол навыков: текст, TTS, кнопки, карточки, звуки, состояние, авторизация                                         |
-| Сбер Салют         | `smart_app`   | Протокол SmartApp API: текст, озвучка, кнопки, карточки, состояние                                                    |
-| Telegram           | `telegram`    | Базовый набор: текст, кнопки (inline и reply), фото и медиагруппы, голос, callback, inline-запросы, события сообщений |
-| VK                 | `vk`          | Базовый набор: текст, клавиатура, карусель, голос, callback-кнопки                                                    |
-| MAX                | `max_app`     | Базовый набор: текст, inline-клавиатура, изображения, аудио, callback, deep-link `bot_started`                        |
-| Viber              | `viber`       | Базовый набор: текст, клавиатура, rich media. Боты Viber с 2024 года создаются только на коммерческих условиях        |
-| Маруся             | `marusia`     | Протокол навыков. **VK закрыла создание новых навыков (20.12.2024)** — только для существующих                        |
-| **Ваша платформа** | `...`         | За счет адаптеров                                                                                                     |
-
-Для мессенджеров «базовый набор» — это то, что имеет смысл в общей логике для всех платформ. Специфичные возможности
-(опросы, платежи, редактирование сообщений и т. п.) фреймворк не абстрагирует, но они доступны напрямую: через
-`controller.api` и API-клиенты платформ (`TelegramRequest`, `VkRequest`, `MaxRequest`, `ViberRequest` из
-`umbot/plugins`, у каждого есть универсальный метод `call(method)`).
-
-Платформы подключаются **через вебхук**, а Telegram, VK и MAX — ещё и через **long polling**:
-`bot.startPolling()` вместо `bot.start()`, и для проверки бота на локальной машине не нужны ни HTTPS, ни туннель.
-Алисе, Марусе, SmartApp и Viber нужен вебхук (для локальной проверки — туннель вроде ngrok). Без сети логику можно
-проверить в консоли через `BotTest`. Проверку подписи вебхука Telegram и MAX включает одна команда:
-`npx umbot webhook <telegram|max> <https-url>`, а `npx umbot doctor` проверяет токены, `.env` и состояние
-вебхуков.
-
-> **Нужна своя платформа?**  
-> Создайте каркас адаптера командой `npx umbot add platform <Name>` — он сразу компилируется и проходит свой тест,
-> а места под API платформы отмечены `TODO`. Так же создаются адаптер БД (`add db`) и middleware (`add middleware`).  
-> Это позволяет интегрировать `umbot` в любую внутреннюю систему, корпоративный мессенджер или поддержать любую другую
-> платформу, например WhatsApp или WeChat.
-
----
-
-## 🧩 Экосистема
-
-Отдельные npm-пакеты, которые подключаются одной строкой через `bot.use()`. Ядро остаётся лёгким: драйверы СУБД и
-API сторонних платформ ставятся только тем, кому они нужны.
-
-| Пакет                                                                    | Назначение                                                                                            |
-| :----------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------- |
-| [umbot-knex-adapter](https://github.com/max36895/umbot-knex-adapter)     | Реляционные БД через Knex.js: PostgreSQL, MySQL/MariaDB, SQLite, MSSQL                                |
-| [umbot-ydb-adapter](https://github.com/max36895/umbot-ydb-adapter)       | YDB (Yandex Database): хранилище для навыков и ботов в Yandex Cloud Functions, таблицы создаются сами |
-| [umbot-wechat-adapter](https://github.com/max36895/umbot-wechat-adapter) | WeChat Official Account (Weixin)                                                                      |
+С Node.js 20.20.2 или новее вставьте весь блок в терминал в пустом каталоге. Локальная симуляция Telegram
+не требует аккаунта, токена или сервера.
 
 ```bash
-npm install umbot umbot-knex-adapter knex pg
+npm init -y
+npm install umbot
+node -e "
+const { BotTest } = require('umbot/test');
+const { TelegramAdapter } = require('umbot/plugins');
+
+const bot = new BotTest().use(new TelegramAdapter());
+bot.addCommand('hello', ['hello'], (_, ctx) => {
+    ctx.text = 'Hello from umbot!';
+    console.log(ctx.text);
+});
+
+bot.simulate('hello', { userId: '12345' })
+    .finally(() => bot.close())
+    .catch((error) => {
+        console.error(error);
+        process.exitCode = 1;
+    });
+"
 ```
+
+Последняя строка вывода — `Hello from umbot!`: её печатает `console.log(ctx.text)` в обработчике. Для Telegram `simulate()` возвращает `'ok'`; передайте `{ userId: '12345', withDetails: true }`, чтобы прочитать текст ответа из `details.text`. Чтобы увидеть тот же сценарий в Telegram, перейдите к проекту на TypeScript ниже.
+
+### 2. Запуск бота в Telegram
+
+Создайте тестового бота командой `/newbot` в [@BotFather](https://t.me/BotFather). Сохраните токен и ссылку на бота из ответа.
+Подробности есть в [учебнике Telegram](https://core.telegram.org/bots/tutorial#obtain-your-bot-token).
+
+CLI работает на Node.js 20.20.2 или новее, а сгенерированный проект требует Node.js 24 или новее (`engines`): сгенерируйте минимальный проект на TypeScript и установите зависимости.
+
+```bash
+npx umbot create echo --minimal
+cd echo
+npm install
+```
+
+Укажите `TELEGRAM_TOKEN` в сгенерированном `.env` в корне проекта `echo`.
+
+```dotenv
+TELEGRAM_TOKEN=paste_your_token_here
+```
+
+Сгенерированный `.gitignore` исключает `.env`, чтобы токен не попал в репозиторий.
+
+Замените содержимое `src/index.ts` кодом бота из примера.
 
 ```ts
 import { Bot } from 'umbot';
 import { TelegramAdapter } from 'umbot/plugins';
-import { KnexAdapter } from 'umbot-knex-adapter';
 
-const bot = new Bot()
-    .use(new TelegramAdapter(process.env.TELEGRAM_TOKEN))
-    .use(new KnexAdapter({ host: 'localhost', database: 'bot_db', options: { client: 'pg' } }));
+const bot = new Bot().setAppConfig({ env: './.env' }).use(new TelegramAdapter());
+
+bot.addCommand('hello', [/^\/start(?:\s|$)/, /^hello$/], (_, ctx) => {
+    ctx.text = 'Hello! Send me a message and I will repeat it.';
+});
+
+bot.addCommand('*', [], (_, ctx) => {
+    ctx.text = `You said: ${ctx.originalUserCommand ?? ''}`;
+});
+
+bot.startPolling().catch(() => {
+    console.error('Could not start polling. Check the bot configuration and logs.');
+    process.exitCode = 1;
+});
 ```
 
-Хотите написать свой адаптер? Технические задания с контрактами и чек-листами готовности:
-
-- [Адаптер платформы](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/adapter/platformAdapter)
-- [Адаптер базы данных](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/adapter/external-db-adapter-spec)
-
----
-
-## 🚀 Быстрый старт
-
-Установите фреймворк:
+Соберите и запустите бота из корня проекта `echo`.
 
 ```bash
-npm install umbot
-```
-
-Создайте и запустите проект за пять команд:
-
-```bash
-npx umbot create echo
-cd echo
-npm i
 npm run build
 npm start
 ```
 
-Поправьте файлы нужным вам образом.
-Например:
+Откройте бота и отправьте `/start` или `hello`. Бот ответит `Hello! Send me a message and I will repeat it.`
+На `Mixed Case` он ответит `You said: Mixed Case`. Чтобы остановить бота, нажмите **Ctrl+C**.
 
-```ts
-// index.ts
-import { Bot } from 'umbot';
-import { fullPlatforms } from 'umbot/plugins';
-import { EchoController } from './controller/EchoController';
+Для long polling публичный URL не нужен. Используйте тестового бота без активного вебхука и других polling-процессов.
+Настройка вебхуков и диагностика описаны в
+[руководстве по началу работы](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/getting-started).
 
-const bot = new Bot()
-    .use(fullPlatforms)
-    .setAppConfig({ json: './data', isLocalStorage: true })
-    .initBotController(EchoController);
+## Почему `umbot`?
 
-bot.start('localhost', 3000);
+Фреймворк отделяет логику разговора от форматов запросов и ответов платформ:
+
+- **Общая логика разговора.** Переиспользуйте обработчики команд на подключённых платформах.
+- **Общие компоненты ответа.** Текст, кнопки, карточки, изображения, аудио и TTS через один интерфейс.
+- **Состояние и хранение.** Данные сессии и пользователя, кеш токенов медиа и адаптеры баз данных.
+- **Инструменты TypeScript.** Типизированный API, генератор проектов, каркасы адаптеров и консольное тестирование через `BotTest`.
+- **Расширяемость.** Новый адаптер платформы или БД подключается без изменений ядра.
+- **Проверка регулярных выражений.** Встроенная защита от небезопасных шаблонов команд.
+
+Небольшие боты можно писать на callback-командах, а для больших разговоров использовать класс `BotController`.
+Подключение адаптера добавляет платформу; платформенные возможности при этом могут потребовать отдельной обработки.
+
+## Поддерживаемые платформы
+
+| Платформа          | Идентификатор | Общие возможности                                                                                         |
+| :----------------- | :------------ | :-------------------------------------------------------------------------------------------------------- |
+| Telegram           | `telegram`    | Текст, inline- и reply-клавиатуры, фото и медиагруппы, голос, callback, inline-запросы, события сообщений |
+| VK                 | `vk`          | Текст, клавиатуры, карусели, голос, callback-кнопки                                                       |
+| MAX                | `max_app`     | Текст, inline-клавиатуры, изображения, аудио, callback, deep-link `bot_started`                           |
+| Viber              | `viber`       | Текст, клавиатуры, rich media; новые боты требуют коммерческих условий                                    |
+| Яндекс.Алиса       | `alisa`       | Протокол навыков: текст, TTS, кнопки, карточки, звуки, состояние, авторизация                             |
+| Сбер Салют         | `smart_app`   | Протокол SmartApp: текст, озвучка, кнопки, карточки, состояние                                            |
+| Маруся             | `marusia`     | Протокол навыков для существующих навыков; регистрация новых навыков закрыта                              |
+| **Ваша платформа** | `...`         | Реализуйте адаптер платформы                                                                              |
+
+Telegram, VK и MAX поддерживают и вебхуки, и long polling. Остальные встроенные адаптеры используют вебхуки.
+Для вебхук-приложений используйте `bot.start()` вместо `bot.startPolling()`.
+Способ проверки вебхуков зависит от платформы. Яндекс Алиса и Сбер Салют (SmartApp) присылают вебхуки без подписи.
+Перед запуском бота с доступом к приватным данным или привилегированным действиям прочитайте
+[настройку вебхука](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/configuration).
+Логику разговора можно проверить без сети через `BotTest`.
+
+Для отправки медиа и ответов на callback используйте `controller.api` на поддерживаемых платформах.
+`bot.editMessage()` работает в Telegram, VK и MAX. Опросы, платежи и другие платформенные
+операции — через API-клиенты платформ, например `TelegramRequest`, `VkRequest`,
+`MaxRequest` и `ViberRequest` из `umbot/plugins`. Каждый клиент также предоставляет общий метод `call(method)`.
+Некоторые директивы голосовых платформ требуют расширения соответствующего адаптера.
+
+См. [интеграцию платформ](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration)
+для поддерживаемых событий, настройки и ограничений.
+
+## Экосистема
+
+Расширения подключаются через `bot.use()`.
+
+| Пакет                                                                      | Назначение                                                                                 |
+| :------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------- |
+| [umbot-knex-adapter](https://github.com/max36895/umbot-knex-adapter)       | Реляционные БД через Knex.js: PostgreSQL, MySQL/MariaDB, SQLite, MSSQL                     |
+| [umbot-ydb-adapter](https://github.com/max36895/umbot-ydb-adapter)         | YDB (Yandex Database): хранилище для навыков и ботов, в том числе в Yandex Cloud Functions |
+| [umbot-redis-adapter](https://github.com/max36895/umbot-redis-adapter)     | Redis: общее состояние пользователей и токены медиа для нескольких экземпляров бота        |
+| [umbot-wechat-adapter](https://github.com/max36895/umbot-wechat-adapter)   | WeChat Official Account (Weixin)                                                           |
+| [umbot-slack-adapter](https://github.com/max36895/umbot-slack-adapter)     | Адаптер платформы Slack                                                                    |
+| [umbot-discord-adapter](https://github.com/max36895/umbot-discord-adapter) | Discord: Gateway и Interactions, кнопки, карточки-embed, файлы                             |
+
+Перед установкой проверьте наличие пакета в npm и его совместимость с umbot. Примеры установки и пакеты координации
+для нескольких экземпляров бота собраны в [реестре расширений](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/ecosystem).
+
+## Инструменты разработчика
+
+CLI генерирует проекты и каркасы расширений:
+
+```bash
+npx umbot add platform MyPlatform
+npx umbot add db MyDatabase
+npx umbot add middleware myMiddleware
 ```
 
-```ts
-// EchoController.ts
-import { BotController, WELCOME_INTENT_NAME } from 'umbot';
-
-export class EchoController extends BotController {
-    public action(intentName: string | null): void {
-        if (intentName === WELCOME_INTENT_NAME) {
-            this.text = 'Привет! Я повторяю за вами.';
-        } else {
-            this.text = `Вы сказали: ${this.userCommand}`;
-        }
-    }
-}
-```
-
-Протестируйте приложение, и в случае необходимости опубликуйте его.
-
-👉 [Подробное руководство по запуску](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/getting-started)
-
-## Производительность
-
-В стресс-тестах на стандартном оборудовании (AMD Ryzen 5 5600G, Windows 10) фреймворк при 1003 командах показывает:
-
-- **Пропускная способность (реалистичный сценарий)** — **68 000 RPS**  
-  (эмуляция полного цикла: входящий запрос → нормализация → логика → ответ)
-- **Последовательная пропускная способность (ядро)** — **~80 000 RPS**  
-  (максимальная скорость одного потока)
-- **Под непрерывным потоком** (1000 команд, 200 запросов in-flight) — **580 000–760 000 RPS**, в 28–3 000 раз
-  больше, чем у grammy, telegraf, vk-io, viber-bot, max-bot-api и yandex-dialogs-sdk в том же стенде
-  ([BENCHMARKS](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/BENCHMARKS))
-
-**Важно:**
-
-- Тесты проводились без сетевых вызовов и операций с базами данных, поэтому цифры показывают потенциал ядра фреймворка.
-- В реальном проекте итоговый RPS будет определяться внешними факторами (сеть, БД, логика приложения).
-- На реальном сервере (2 ядра / 4 ГБ RAM) с фоновой нагрузкой фреймворк показывает **16 000+ RPS** — подробнее
-  в [Производительность и гарантии](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/performance-and-guarantees).
-
-Длительное тестирование (48 часов) не выявило утечек памяти или снижения производительности: средняя пропускная
-способность в последовательном сценарии осталась на уровне **~67 000 RPS**, а потребление памяти стабильно.
-
-## 📚 Документация
-
-Подробная документация доступна в следующих разделах:
-
-- [Быстрый старт](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/getting-started) - Подробное
-  описание, для быстрого старта проекта
-- [Подробная инструкция по созданию приложений](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/GUIDE)
-- [Рецепты](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/recipes) - Готовые решения типовых задач
-- [API Reference](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/api-reference) - Подробное
-  описание всех классов, методов и интерфейсов
-- [Поддерживаемые платформы](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/platform-integration) -
-  Руководство по интеграции с различными платформами
-- [Конфигурация и безопасность](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/configuration)
-- [Кастомизация HTTP-клиента](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/http-client)
-- [Производительность и гарантии](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/performance-and-guarantees)
-- [Тестирование](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/testing)
-- [Развертывание](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/deployment)
-- [Middleware](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/middleware)
-- [FAQ](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/FAQ)
-
-### Полезные ссылки
-
-- 📚 [Официальная документация](https://www.maxim-m.ru/docs/umbot/)
-- 📢 [Telegram канал](https://t.me/joinchat/AAAAAFM8AcuniLTwBLuNsw)
-- 💬 [Telegram группа](https://t.me/mm_universal_bot)
-- 📦 [npm package](https://www.npmjs.com/package/umbot)
-- [Создание навыка "Я никогда не"](https://www.maxim-m.ru/article/sozdanie-navyika-ya-nikogda-ne)
-- [Примеры проектов](https://github.com/max36895/umbot/tree/main/examples)
-- [Список изменений](https://github.com/max36895/umbot/blob/main/CHANGELOG.md)
-- [Миграция с umbot 2.x на 3.0](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/migration-2x-to-3x)
-
-## 🛠 Инструменты разработчика
-
-- [CLI](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/cli/README) команды
+Сгенерированные адаптеры платформ компилируются и включают тест. Чтобы реализовать API платформы или базы данных,
+см. [контракт адаптера платформы](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter)
+и [контракт адаптера базы данных](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/external-db-adapter-spec).
+Созданные CLI проекты требуют Node.js 24 (`engines`); сам фреймворк поддерживает Node.js 20.20.2 или новее.
+CLI также предоставляет `doctor` для диагностики токенов и вебхуков и `webhook` для настройки Telegram и MAX.
+См. [справочник CLI](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/cli/README).
 
 ### Визуальный редактор (Umbot Flow)
 
-[Umbot Flow](https://flow.maxim-m.ru) — визуальный редактор для создания ботов на фреймворке umbot. Собирайте логику на
-холсте, экспортируйте JSON-конфигурацию и генерируйте TypeScript-проект через CLI.
+[Umbot Flow](https://flow.maxim-m.ru) позволяет собрать разговор на холсте и экспортировать JSON-файл.
+Откройте **Проверить и экспортировать**, скачайте файл и скопируйте CLI-команду из диалога. Запустите её в папке со скачанным
+файлом. Для экспорта с именем `flow.json` сначала проверьте сценарий, затем сгенерируйте проект:
 
-**Цепочка:**
-
+```bash
+npx umbot validate flow.json
+npx umbot create from-flow flow.json --output ./my-bot
 ```
-Визуальный редактор → JSON-конфигурация → npx umbot create from-flow → TypeScript-проект → Ваш сервер
-```
 
-**Быстрый старт с редактором:**
+Имя файла зависит от названия проекта; если оно отличается от `flow.json`, используйте фактическое имя скачанного файла.
 
-1. Откройте [редактор](https://flow.maxim-m.ru) в браузере
-2. Соберите логику бота на холсте
-3. Экспортируйте JSON-конфигурацию → скачайте `flow.json`
-4. Выполните:
-    ```bash
-    npx umbot create from-flow flow.json --output ./my-bot
-    ```
-5. Готовый проект в папке `my-bot`
+Добавьте `--usecloud`, чтобы сгенерировать проект для Yandex Cloud Functions. Его `npm run deploy` собирает обработчик
+и umbot в один JavaScript-файл перед загрузкой.
+При файловом хранилище (по умолчанию) генерация завершается предупреждением в консоли и комментарием в
+`src/index.ts`: используйте внешнюю БД, чтобы сохранять данные пользователей и шаги диалога между экземплярами функции.
 
-[Описание JSON-формата](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/json-format) — полная
-спецификация всех типов узлов, связей и правил генерации кода.
+См. [формат flow](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/json-format) для типов узлов и правил генерации.
 
-## 📝 Лицензия
+## Производительность
 
-MIT License. См. [LICENSE](./LICENSE) для деталей.
+Замеры и методика описаны в [BENCHMARKS](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/BENCHMARKS) и
+[производительность и гарантии](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/performance-and-guarantees).
+Базовые замеры не включают сетевые вызовы и операции с БД. Реальная пропускная способность приложения зависит от этих
+сервисов и ваших обработчиков; результаты замеров не являются гарантией пропускной способности развёрнутого бота.
 
-## 🤝 Поддержка
+## Документация
 
-Если у вас есть вопросы или предложения:
+Руководства на английском переведены с русского машиной. Сгенерированные страницы API по-прежнему содержат русские
+JSDoc-комментарии. Английский README поддерживается отдельно.
 
-- 📧 Email: maximco36895@yandex.ru
-- 🐛 [Issues на GitHub](https://github.com/max36895/umbot/issues)
+- [Быстрый старт](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/getting-started)
+- [Руководство](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/GUIDE)
+- [Рецепты](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/recipes)
+- [API Reference](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference)
+- [Интеграция платформ](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration)
+- [Конфигурация и безопасность](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/configuration)
+- [HTTP-клиент](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/http-client)
+- [Middleware](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware)
+- [Тестирование](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing)
+- [Развёртывание](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment)
+- [Диагностика](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/diagnostics)
+- [История сообщений](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/message-history)
+- [LLM-коннектор](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/llm)
+- [Производительность и гарантии](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/performance-and-guarantees)
+- [FAQ](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/FAQ)
+- [Миграция с 2.x на 3.x](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/migration-2x-to-3x)
+- [Переход с Telegraf, grammY, vk-io, yandex-dialogs-sdk](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/migration-from-frameworks)
+- [Список изменений (русский)](https://github.com/max36895/umbot/blob/main/CHANGELOG.md)
+
+[Документация на английском](https://www.maxim-m.ru/docs/umbot/en/) также доступна.
+
+## Лицензия и поддержка
+
+[MIT](./LICENSE).
+
+Вопросы и предложения: [GitHub Issues](https://github.com/max36895/umbot/issues) или
+[maximco36895@yandex.ru](mailto:maximco36895@yandex.ru).
+[Telegram-группа](https://t.me/mm_universal_bot) и
+[канал](https://t.me/joinchat/AAAAAFM8AcuniLTwBLuNsw) — преимущественно на русском.

@@ -1,5 +1,7 @@
-import { IModelRes, IQuery, IQueryData } from 'umbot';
-import { BaseDbAdapter } from 'umbot/plugins';
+import { IDbTableSchema, IModelRes, IQuery, IQueryData } from 'umbot';
+// Алиас нужен, чтобы каркас с именем Base компилировался: иначе
+// сгенерированный класс BaseDbAdapter совпал бы с импортом.
+import { BaseDbAdapter as DbAdapterBase } from 'umbot/plugins';
 
 /** Запись таблицы. */
 type TRow = Record<string, unknown>;
@@ -12,7 +14,7 @@ type TRow = Record<string, unknown>;
  * не меняя смысла ответов (что и когда возвращать, описано в JSDoc каждого метода).
  * Тесты рядом проверяют этот смысл: пока они зелёные, фреймворк работает с адаптером правильно.
  *
- * Контракт и форматы данных: https://www.maxim-m.ru/docs/umbot/v-3.1/guides/adapter/dbAdapter
+ * Контракт и форматы данных: https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter
  *
  * @example
  * ```ts
@@ -21,16 +23,37 @@ type TRow = Record<string, unknown>;
  * bot.use(new {{Name}}DbAdapter({ host: process.env.DB_HOST, database: process.env.DB_NAME }));
  * ```
  */
-export class {{Name}}DbAdapter extends BaseDbAdapter {
+export class {{Name}}DbAdapter extends DbAdapterBase {
     /** Таблица → ключ записи → запись. TODO: замените на подключение к базе. */
     #tables = new Map<string, Map<string, TRow>>();
 
     /**
-     * Подключается к базе. Вызывается фреймворком при старте и при переподключении.
+     * Подключается к базе. Фреймворк вызывает метод лениво — при первом обращении к базе:
+     * на первом запросе после запуска или в `bot.connect()`. После неудачи подключение
+     * повторяется на следующих запросах с растущей паузой.
      * @returns true, если подключение установлено
      */
     connect(): Promise<boolean> | boolean {
         // TODO: создайте пул соединений; параметры подключения — в this._dbOptions.
+        return true;
+    }
+
+    /**
+     * Готовит хранилище под таблицы: фреймворк вызывает метод после подключения и передаёт
+     * описания встроенных таблиц и таблиц из `appConfig.dbTables`.
+     *
+     * Памяти процесса схема не нужна, поэтому метод ничего не делает. Для базы со схемой (SQL, YDB)
+     * создайте здесь недостающее: таблицы, колонки в существующих таблицах, индексы. Существующее
+     * метод не меняет — переименование, удаление и смену ключа выполняют миграцией приложения.
+     * Пример для PostgreSQL: https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/external-db-adapter-spec
+     *
+     * @param _tables Описания таблиц: имя, первичный ключ, поля, индексы
+     * @returns true, если схема готова; false — фреймворк запишет ошибку в лог и продолжит работу
+     */
+    ensureSchema(_tables: readonly IDbTableSchema[]): boolean {
+        // TODO: для базы со схемой выполните DDL по описаниям таблиц (CREATE TABLE IF NOT EXISTS,
+        // ALTER TABLE ... ADD COLUMN, CREATE INDEX IF NOT EXISTS) так, чтобы повторный вызов
+        // и вызов с частью таблиц ничего не ломали.
         return true;
     }
 
@@ -70,16 +93,15 @@ export class {{Name}}DbAdapter extends BaseDbAdapter {
      */
     _insert(insertData: IQuery): boolean {
         if (!insertData.data) {
-            return false;
+            return this.insertFailed(insertData);
         }
         const key = this.#getRowKey(insertData, insertData.data);
         if (key === null) {
-            return false;
+            return this.insertFailed(insertData);
         }
         const table = this.#getTable(insertData.tableName);
         if (table.has(key)) {
-            // Запись уже есть: молчаливая перезапись затрёт чужие данные — отклоняем.
-            // Для изменения записи вызывайте update() (модели так и делают через save()).
+            // Подтверждённый конфликт позволяет save() обработать конкурентную вставку.
             this._appContext?.logWarn(
                 `{{Name}}DbAdapter: запись с ключом "${key}" в таблице "${insertData.tableName}" уже есть — вставка отклонена.`,
             );

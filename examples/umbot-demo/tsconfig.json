@@ -13,6 +13,7 @@
         "forceConsistentCasingInFileNames": true,
         "noFallthroughCasesInSwitch": true,
         "resolveJsonModule": true,
+        "rootDir": "src",
         "outDir": "dist",
         "types": ["node", "jest"]
     },

@@ -1,112 +1,86 @@
 # Миграция с umbot 2.x на 3.0
 
-Версия 3.0.0 — это крупное обновление с фокусом на модульность, гибкость и современные стандарты. Мы перешли на
-плагинную архитектуру, обновили требования к среде выполнения и упростили расширение функционала.
-
-Версия 2.x.x находится в фазе поддержки: принимаются только исправления критических ошибок.
+В 3.0 платформы и базы данных стали подключаемыми адаптерами, а запуск приложения изменился:
+`run()` больше не принимает класс контроллера. Поэтому миграция — это не только замена импортов,
+но и перенос регистрации платформ и хранилища. Пройдите по шагам ниже, затем проверьте ответы и
+сохранение `userData` на каждой платформе, которую использует приложение. Примеры с пометкой
+«Раньше» показывают синтаксис 2.x и нужны только для сравнения.
 
 ## Что изменилось в 3.0
 
-1. **Плагинная архитектура** — работа с платформами теперь вынесена в отдельные плагины. Это позволяет гибко подключать
-   только нужные интеграции и расширять функциональность через сторонние модули (например, валидацию запросов или
-   ограничение частоты команд)
-2. **Кастомный RegExp** — с версии 2.2.0 фреймворк из коробки стал поддерживать работу re2.
-   Однако вы можете подключить свою реализацию регулярных выражений.
-3. **Поддержка активных рассылок** — добавлен метод `send` для отправки сообщений пользователям без входящего запроса.
-4. **Кастомный NLU-провайдер** — добавлена гибкость в использовании приложения через `appContext.plugins.nlu`.
-5. **Поддержка внешнего i18n** — позволяет создавать приложения с локализацией через `appContext.plugins.i18n`.
-6. **Обновление зависимостей** — минимальная версия Node.js стала 20.19. У версии 18 закончилась официальная поддержка.
-7. **Оптимизация поиска по regex** — текущая реализация использует группировку и кэширование RegExp. Для дополнительной оптимизации при большом количестве команд с регулярными выражениями рекомендуется использовать `re2` и `setCustomCommandResolver`.
-8. **Шаги через `addStep`** — шаг, привязанный к имени предыдущего интента (`controller.oldIntentName`) или к интенту
-   из NLU, обрабатывается без перебора списка команд: поиск идёт напрямую по реестру шагов.
-9. **Асинхронные обработчики** — обработчики команд теперь могут быть асинхронными (async/await).
-10. **Переопределение ответа webhook** — в метод `webhookHandle` добавлен 3-й callback-аргумент для переопределения ответа. Метод `run` дополнительно принимает `auth` (3-й аргумент) и `clientIp` (4-й аргумент).
+- Платформы вынесены в адаптеры и подключаются через `bot.use()`. Можно держать только нужные
+  интеграции и добавлять свои.
+- Регулярные выражения стали настраиваемыми: с 2.2.x поддерживается re2, а свою реализацию можно
+  подключить через слот `regExp`.
+- Добавлен `send` для активных рассылок без входящего запроса.
+- NLU-провайдер и переводы подключаются через `appContext.plugins.nlu` и
+  `appContext.plugins.i18n`.
+- Минимальная версия Node.js — 20.20.2 (`engines` в `package.json`); поддержка Node.js 18
+  закончилась.
+- Поиск по regex использует группировку и кэширование. При большом числе команд с регулярными
+  выражениями помогает re2 и `setCustomCommandResolver`.
+- Шаг, привязанный к предыдущему интенту (`controller.oldIntentName`) или к интенту из NLU,
+  ищется напрямую по реестру шагов, без перебора всех команд.
+- Обработчики команд могут быть асинхронными.
+- У `webhookHandle` появился третий callback-аргумент для переопределения ответа; `run`
+  принимает `auth` (третий аргумент) и `clientIp` (четвёртый).
 
-## Инструкция по переходу на новую реализацию
+## Платформы: от встроенной логики к адаптерам
 
-### Работа с Bot
+В 2.x работа с платформами была зашита в ядро. В 3.0 приложение должно явно зарегистрировать
+адаптеры. Это делается тремя способами в зависимости от того, сколько платформ нужно.
 
-#### Работа с платформами
-
-До версии 3.0, вся работа с платформами была заложена в логику самого фреймворка. В версии 3.0 мы перешли на архитектуру
-на основе адаптеров, поэтому для корректной работы приложения, необходимо перейти на новую механику работы. Сделать это
-можно следующими способами:
-
-1. Передать метод, который зарегистрирует все платформы
-
-    ```ts
-    import { fullPlatforms } from 'umbot/plugins';
-    import { Bot } from 'umbot';
-
-    const bot = new Bot();
-    bot.use(fullPlatforms); // Подключаем все платформы
-    ```
-
-2. Передать адаптер платформы
-
-    ```ts
-    import { AlisaAdapter, MarusiaAdapter } from 'umbot/plugins';
-    import { Bot } from 'umbot';
-
-    const bot = new Bot();
-    bot.use(new AlisaAdapter()); // Подключаем платформу для Алисы
-    bot.use(new MarusiaAdapter()); // Подключаем платформу для Маруси
-    ```
-
-Адаптеры можно комбинировать — например, одновременно подключить Алису и Telegram-бота.
-
-Список всех доступных "из коробки" адаптеров:
+Все платформы сразу:
 
 ```ts
-import { adapters } from 'umbot/plugins';
+import { Bot } from 'umbot';
+import { fullPlatforms } from 'umbot/plugins';
+
+const bot = new Bot();
+bot.use(fullPlatforms); // подключает все доступные платформы
 ```
 
-Также можно подключить либо голосовые платформы, либо платформы для чат-ботов, для этого есть соответствующие методы:
-
-- voicePlatforms - Регистрация только голосовых платформ
-- botPlatforms - Регистрация только чат ботов
-
-#### Работа со звуками и звуковыми эффектами
-
-Для единого и понятного формата, все звуки и звуковые эффекты были перенесены в SoundConstants. Данный подход позволяет
-создавать различные звуковые эффекты, без завязки на платформу.
-Как это работало раньше
+Только голосовые или только чат-платформы:
 
 ```ts
-import { AlisaSound } from 'umbot';
+import { Bot } from 'umbot';
+import { botPlatforms, voicePlatforms } from 'umbot/plugins';
 
-botController.tts = `${AlisaSound.S_AUDIO_GAME_WIN} `.repeat(i).trim();
+const voiceBot = new Bot().use(voicePlatforms); // Алиса, Маруся, SmartApp
+const chatBot = new Bot().use(botPlatforms); // Telegram, VK, MAX, Viber
 ```
 
-Как работает сейчас
+Конкретные адаптеры — когда нужны не все платформы или разные токены:
 
 ```ts
-import { SoundConstants } from 'umbot';
+import { Bot } from 'umbot';
+import { AlisaAdapter, MarusiaAdapter } from 'umbot/plugins';
 
-botController.tts = `${SoundConstants.S_AUDIO_GAME_WIN} `.repeat(i).trim();
+const bot = new Bot();
+bot.use(new AlisaAdapter()); // платформа Алисы
+bot.use(new MarusiaAdapter()); // платформа Маруси
 ```
 
-Далее фреймворк обращается к адаптеру, и сам адаптер приводит текст к корректному виду. Поведение зависит от платформы:
-у голосовых платформ (Алиса, Маруся) не поддерживаемые эффекты заменяются или удаляются из `tts`, а чат-платформы
-(Telegram, VK и др.) собирают аудио отдельным механизмом — через SpeechKit и отправку аудиофайлов.
+Адаптеры можно комбинировать: например, одновременно подключить Алису и Telegram-бота. Список
+всех доступных «из коробки» адаптеров — в экспорте `adapters` из `umbot/plugins`.
 
-#### Изменения в запуске приложения
+## Запуск приложения и контроллер
 
-> В 3.x сигнатура `run()` изменилась: `run(appType, content, auth, clientIp)` — первым аргументом передаётся тип
-> платформы, а не класс контроллера. Класс контроллера задаётся один раз через `initBotController` (или конструктор
-> `Bot`).
+В 3.x сигнатура `run()` изменилась: `run(appType, content, auth, clientIp)`. Первым аргументом
+передаётся тип платформы, а не класс контроллера. Класс контроллера задаётся один раз через
+`initBotController` (или конструктор `Bot`).
 
-Раньше
+Раньше (2.x):
 
 ```ts
 import { Bot, Alisa, T_ALISA } from 'umbot';
 
 const bot = new Bot(T_ALISA);
-const botClass = new Alisa(bot._appContext);
-bot.run(botClass, T_ALISA);
+const controller = new Alisa(bot._appContext);
+bot.run(controller, T_ALISA);
 ```
 
-сейчас
+Сейчас:
 
 ```ts
 import { Bot } from 'umbot';
@@ -115,7 +89,7 @@ import { AlisaAdapter, T_ALISA } from 'umbot/plugins';
 const bot = new Bot(T_ALISA);
 bot.use(new AlisaAdapter());
 // content обязателен: без него (или без предварительного setContent) run() бросит ошибку.
-// Payload должен быть валидным запросом Алисы: без version/session адаптер не опознает платформу
+// Payload должен быть валидным запросом Алисы: без version/session адаптер не опознает платформу.
 bot.run(
     T_ALISA,
     JSON.stringify({
@@ -123,73 +97,72 @@ bot.run(
         session: { message_id: 0, session_id: 'local', skill_id: 'local_test', user_id: 'user-1' },
         request: { command: 'привет', original_utterance: 'привет', type: 'SimpleUtterance' },
     }),
-);
+).catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});
 ```
 
-#### Работа с базой данных
+## Звуки: `SoundConstants` вместо платформенных классов
 
-Начиная с версии 3.0, из коробки, в фреймворке нет подключения к базе данных по умолчанию, из-за чего необходимо
-самостоятельно подключить необходимый адаптер для работы.
-Сделать это можно следующим образом:
+Звуки и звуковые эффекты перенесены в `SoundConstants`. Это единый формат: приложение задаёт
+эффект, не привязываясь к платформе, а адаптер приводит его к своему виду. У голосовых платформ
+(Алиса, Маруся) неподдерживаемые эффекты заменяются или удаляются из `tts`; чат-платформы
+(Telegram, VK и другие) собирают аудио отдельным механизмом — через SpeechKit и отправку
+аудиофайлов.
+
+Раньше (2.x):
+
+```ts
+import { AlisaSound } from 'umbot';
+
+controller.tts = `${AlisaSound.S_AUDIO_GAME_WIN} `.repeat(i).trim();
+```
+
+Сейчас:
+
+```ts
+import { SoundConstants } from 'umbot';
+
+controller.tts = `${SoundConstants.S_AUDIO_GAME_WIN} `.repeat(i).trim();
+```
+
+## База данных
+
+В 3.0 встроенного подключения к базе нет: адаптер нужно подключить явно. Для локального файла
+подходит `FileAdapter`, для MongoDB — `MongoAdapter`. Параметры соединения берите из окружения:
+`DB_HOST` и `DB_NAME`, а при аутентификации — `DB_USER` и `DB_PASSWORD`.
 
 ```ts
 import { Bot } from 'umbot';
-import { FileAdapter, MongoAdapter } from 'umbot/plugins';
+import { MongoAdapter } from 'umbot/plugins';
 
-const bot = new Bot();
-bot.use(new FileAdapter()); // Подключаем файловую бд
-bot.use(
-    new MongoAdapter({
-        host: process.env.DB_HOST ?? 'mongodb://localhost:27017',
-        user: process.env.DB_USER,
-        pass: process.env.DB_PASSWORD,
-        database: process.env.DB_NAME ?? 'umbot',
-    }),
-); // Подключаем MongoDb
+const bot = new Bot().setAppConfig({ env: '.env' }).use(new MongoAdapter());
 ```
 
-Также появилась возможность указать свой собственный адаптер для работы с базой данных.
+Одновременно может быть активен только один адаптер базы данных: если подключить второй, будет
+использован последний. Свой адаптер пишется от `BaseDbAdapter` — контракт и пример описаны в
+[руководстве по адаптерам БД](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/dbAdapter).
 
-⚠️ Важно: одновременно можно использовать только один адаптер базы данных. Если зарегистрировано несколько — будет
-использован последний.
-
-Метод `bot.run()` больше не принимает класс платформы в качестве первого аргумента — все платформы теперь регистрируются
-через `bot.use()`.
-Раньше
+Раньше (2.x) своё подключение наследовалось от `DbControllerModel` и подключалось так:
 
 ```ts
-import { Bot, Alisa, T_ALISA } from 'umbot';
-
-const bot = new Bot();
-bot.run(Alisa, T_ALISA, content);
+bot.use(new DbConnect());
 ```
 
-Сейчас
+Сейчас класс наследуется от `BaseDbAdapter` из `umbot/plugins`, реализует операции драйвера и
+подключается тем же `bot.use()`. Демонстрационный пример лежит в
+`examples/skills/userDbConnect` этого репозитория.
 
-```ts
-import { Bot } from 'umbot';
-import { T_ALISA, AlisaAdapter } from 'umbot/plugins';
+## Своя платформа
 
-const bot = new Bot();
-bot.use(new AlisaAdapter());
-bot.run(T_ALISA, content);
-```
+В 2.x своя платформа наследовалась от `TemplateTypeModel`, и подключить можно было только одну
+такую платформу. В 3.0 адаптер наследуется от `BasePlatformAdapter` из `umbot/plugins`, а
+подключается через `bot.use()`; своих платформ можно зарегистрировать сколько нужно. Контракт
+описан в [руководстве по адаптеру платформы](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter),
+готовый пример — в `examples/skills/UserApp`.
 
-##### Указание своей платформы
-
-До версии 3.0 способ указания своей платформы был неудобен по следующим причинам:
-
-1. Не совсем понятно как именно указывать и как должна работать логика платформы.
-2. Можно было указать только 1 кастомную платформу
-
-После перехода на адаптеры, подобных проблем удалось избежать. Сама документация по указанию своей платформы улучшена и
-стала понятнее. Также можно создать множество своих платформ и подключить их.
-
-Старый способ задания платформы выглядит следующим образом:
-
-1. Необходимо наследоваться от `TemplateTypeModel`, определяя нужные методы.
-2. Передать класс в само приложение
-   Код подключения выглядел следующим образом:
+Раньше (2.x):
 
 ```ts
 import { BotTest, IBotTestParams } from 'umbot/test';
@@ -204,10 +177,6 @@ bot.setAppConfig(skillStorageConfig());
 bot.setPlatformParams(skillDefaultParam());
 bot.initBotController(UserAppController);
 
-//bot.run(userApp);
-/**
- * Отображаем ответ навыка и хранилище в консоли.
- */
 const params: IBotTestParams = {
     isShowResult: true,
     isShowStorage: false,
@@ -218,12 +187,7 @@ const params: IBotTestParams = {
 bot.test(params);
 ```
 
-В новой версии, необходимо также наследоваться от базового класса, но только не от `TemplateTypeModel`, а от
-`BasePlatformAdapter`, который
-находится в `umbot/plugins`. Далее, согласно документации определить необходимые методы, после чего подключить созданный
-адаптер к приложению через `bot.use`.
-Демо пример можно посмотреть в `examples/skills/UserApp` этого репозитория.
-Итоговый код получается следующий:
+Сейчас:
 
 ```ts
 import { BotTest, IBotTestParams } from 'umbot/test';
@@ -232,31 +196,39 @@ import skillDefaultParam from '../../config/skillDefaultParam';
 import { UserAppController } from './controller/UserAppController';
 import { UserAdapter } from './UserTemplate/Adapter/UserAdapter';
 
-const bot = new BotTest();
-bot.use(new UserAdapter()); // Подключаем пользовательский адаптер для платформы
-bot.setAppConfig(skillStorageConfig());
-bot.setPlatformParams(skillDefaultParam());
-bot.initBotController(UserAppController);
+async function main(): Promise<void> {
+    const bot = new BotTest();
+    bot.use(new UserAdapter()); // платформа больше не передаётся через userBotClass
+    bot.setAppConfig(skillStorageConfig());
+    bot.setPlatformParams(skillDefaultParam());
+    bot.initBotController(UserAppController);
 
-//bot.run();
-/**
- * Отображаем ответ навыка и хранилище в консоли.
- */
-const params: IBotTestParams = {
-    isShowResult: true,
-    isShowStorage: false,
-    isShowTime: true,
-};
-bot.test(params);
+    const params: IBotTestParams = {
+        isShowResult: true,
+        isShowStorage: false,
+        isShowTime: true,
+    };
+    try {
+        await bot.test(params);
+    } finally {
+        await bot.close();
+    }
+}
+
+main().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});
 ```
 
-##### Указание своего подключения к базе данных
+## Проверка после миграции
 
-До версии 3.0
-
-1. Наследуемся от `DbControllerModel` определяя все нужные методы.
-2. Подключаем через `bot.use(new DbConnect())`
-
-В новой версии необходимо наследоваться от `BaseDbAdapter`, который находится в `umbot/plugins`. Далее, согласно
-документации определить необходимые методы, после чего подключить созданный адаптер к приложению через `bot.use`.
-Демо пример можно посмотреть в `examples/skills/userDbConnect` этого репозитория.
+1. Приложение запускается без ошибок «не удалось определить платформу» — адаптеры подключены.
+2. `run()`/`webhookEvent()` получают валидный payload платформы; проверьте ключевые сценарии,
+   а не дословное совпадение ответов.
+3. `userData` читаются и сохраняются: подключённый адаптер БД видит прежние записи. В 3.0–3.1 ключ
+   личного диалога не изменился; в 3.2 групповой ключ стал `userId_chatId[_threadId]`, поэтому
+   групповые шаги и счётчики начинаются заново (см. «Миграция с 3.1.x» в CHANGELOG).
+4. Звуки и TTS на голосовых платформах звучат как раньше, на чат-платформах уходят через
+   SpeechKit.
+5. Своя платформа отвечает через новый адаптер, свои запросы к БД идут через `BaseDbAdapter`.

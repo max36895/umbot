@@ -2,14 +2,26 @@
  * Автоматы Ахо–Корасик для поиска команд по подстрокам.
  *
  * Бор хранится в плоских типизированных массивах (CSR): дети узла — отрезок
- * массивов кодов и узлов, отсортированный по коду (бинарный поиск). Поиск не
- * аллоцирует, память — порядка 20 байт на узел. Модуль внутренний: используется
- * планом поиска CommandReg и не входит в публичный API.
+ * массивов кодов и узлов, отсортированный по коду (бинарный поиск), а переходы
+ * из корня — таблица по коду символа: автомат возвращается в корень на каждом
+ * символе, с которым не начался шаблон. Поиск не аллоцирует, память — порядка
+ * 20 байт на узел и несколько КБ на таблицу переходов из корня. Модуль
+ * внутренний: используется планом поиска CommandReg и не входит в публичный API.
  */
 import { foldCode } from './RegexPrefilter';
 
 /** Нет значения (нет позиции / нет узла). */
 const NONE = 0x7fffffff;
+
+/** На короткой строке обход дешевле, чем поиск следующего корневого символа. */
+const MIN_TEXT_LENGTH_FOR_ROOT_SKIP = 128;
+/**
+ * На коротком отрезке пропуск не окупается: indexOf или exec регулярки сам
+ * проходит текст, поэтому до порога дешевле обходить символы подряд.
+ */
+const MIN_ROOT_SKIP = 24;
+/** Сколько неокупающихся пропусков допускается, прежде чем текст обходится подряд. */
+const MAX_SHORT_ROOT_SKIPS = 8;
 
 /**
  * Бор с суффиксными ссылками.
@@ -19,12 +31,48 @@ interface ITrie {
     childCount: Int32Array;
     childCode: Uint16Array;
     childNode: Int32Array;
+    /**
+     * Переходы из корня: rootPage — номер страницы для старшего байта кода
+     * (-1 — таких корневых символов нет), в странице 256 узлов по младшему байту
+     * (-1 — ребра нет).
+     */
+    rootPage: Int32Array;
+    rootNode: Int32Array;
     /** Суффиксная ссылка узла */
     fail: Int32Array;
     /** Узлы в порядке обхода в ширину (корень первым): родитель раньше потомков */
     order: Int32Array;
     /** Номера строк, оканчивающихся в узле */
     terminal: number[][];
+}
+
+/**
+ * Таблица переходов из корня: для каждого встречающегося старшего байта кода —
+ * страница из 256 узлов по младшему байту.
+ * @param codes Коды корневых рёбер (первые `count`)
+ * @param nodes Узлы корневых рёбер
+ * @param count Число корневых рёбер
+ * @returns Страницы; -1 — ребра нет
+ */
+function buildRootTable(
+    codes: Uint16Array,
+    nodes: Int32Array,
+    count: number,
+): Pick<ITrie, 'rootPage' | 'rootNode'> {
+    const page = new Int32Array(256).fill(-1);
+    let pageCount = 0;
+    for (let k = 0; k < count; k++) {
+        const high = (codes[k] as number) >>> 8;
+        if (page[high] === -1) {
+            page[high] = pageCount++;
+        }
+    }
+    const node = new Int32Array(pageCount << 8).fill(-1);
+    for (let k = 0; k < count; k++) {
+        const code = codes[k] as number;
+        node[((page[code >>> 8] as number) << 8) + (code & 255)] = nodes[k] as number;
+    }
+    return { rootPage: page, rootNode: node };
 }
 
 /**
@@ -73,11 +121,15 @@ function buildTrie(patterns: readonly string[]): ITrie {
             e++;
         }
     }
+    // Корневые рёбра упакованы первыми: у корня childStart равен 0.
+    const { rootPage, rootNode } = buildRootTable(childCode, childNode, childCount[0] as number);
     const trie: ITrie = {
         childStart,
         childCount,
         childCode,
         childNode,
+        rootPage,
+        rootNode,
         fail: new Int32Array(n),
         order: new Int32Array(n),
         terminal,
@@ -127,6 +179,17 @@ function child(trie: ITrie, node: number, code: number): number {
 }
 
 /**
+ * Переход из корня по коду символа.
+ * @param trie Бор
+ * @param code Код символа
+ * @returns Номер узла-ребёнка или -1
+ */
+function rootStep(trie: ITrie, code: number): number {
+    const page = trie.rootPage[code >>> 8] as number;
+    return page < 0 ? -1 : (trie.rootNode[(page << 8) + (code & 255)] as number);
+}
+
+/**
  * Переход автомата: ребёнок по коду либо переход по ссылкам неудач.
  * @param trie Бор
  * @param node Текущий узел
@@ -136,7 +199,7 @@ function child(trie: ITrie, node: number, code: number): number {
 function step(trie: ITrie, node: number, code: number): number {
     let current = node;
     for (;;) {
-        const next = child(trie, current, code);
+        const next = current === 0 ? rootStep(trie, code) : child(trie, current, code);
         if (next >= 0) {
             return next;
         }
@@ -148,6 +211,22 @@ function step(trie: ITrie, node: number, code: number): number {
 }
 
 /**
+ * Класс корневых символов: находит в тексте позицию, с которой может начаться
+ * совпадение. Коды задаются escape-последовательностями, чтобы служебные
+ * символы класса и суррогаты попадали в него как есть.
+ * @param codes Коды корневых рёбер (первые `count`)
+ * @param count Число корневых рёбер
+ * @returns Регулярка с флагом g: начало поиска задаётся через lastIndex
+ */
+function buildRootClass(codes: Uint16Array, count: number): RegExp {
+    let source = '[';
+    for (let k = 0; k < count; k++) {
+        source += `\\u${(codes[k] as number).toString(16).padStart(4, '0')}`;
+    }
+    return new RegExp(`${source}]`, 'g');
+}
+
+/**
  * Индекс строковых слотов команд: какая из команд, зарегистрированных раньше
  * остальных, содержит свой слот в тексте как подстроку. O(длина текста)
  * вместо перебора всех команд.
@@ -156,13 +235,33 @@ export class LiteralIndex {
     readonly #trie: ITrie;
     /** Минимальная позиция среди строк, оканчивающихся в узле или его суффиксах */
     readonly #best: Int32Array;
+    readonly #firstPosition: number;
+    /**
+     * Чем в тексте ищется следующий корневой символ: строка из одного символа
+     * (indexOf), регулярка-класс или null, когда корневых символов нет.
+     */
+    readonly #rootFinder: string | RegExp | null;
 
     /**
      * @param patterns Слоты: `[подстрока, позиция команды в снимке]`
      */
     constructor(patterns: readonly [string, number][]) {
-        this.#trie = buildTrie(patterns.map((p) => p[0]));
-        const { order, fail, terminal } = this.#trie;
+        let first = NONE;
+        this.#trie = buildTrie(
+            patterns.map(([slot, position]) => {
+                first = Math.min(first, position);
+                return slot;
+            }),
+        );
+        this.#firstPosition = first;
+        const { childCode, childCount, order, fail, terminal } = this.#trie;
+        const rootCount = childCount[0] as number;
+        this.#rootFinder =
+            rootCount === 1
+                ? String.fromCharCode(childCode[0] as number)
+                : rootCount > 1
+                  ? buildRootClass(childCode, rootCount)
+                  : null;
         this.#best = new Int32Array(order.length).fill(NONE);
         // Обход в ширину: минимум суффикса (fail) уже посчитан. Цепочка ссылок
         // заканчивается в корне, поэтому пустой слот («» — входит в любой текст)
@@ -183,15 +282,80 @@ export class LiteralIndex {
      * @returns Позиция в снимке команд или -1, если совпадений нет
      */
     firstMatch(text: string): number {
+        const result = this.#best[0] as number;
+        if (result === this.#firstPosition) {
+            return result === NONE ? -1 : result;
+        }
+        if (text.length >= MIN_TEXT_LENGTH_FOR_ROOT_SKIP && this.#rootFinder !== null) {
+            return this.#scanWithRootSkip(text, result);
+        }
+        return this.#scan(text, 0, result);
+    }
+
+    /** Обычный обход с позиции, на которой автомат находится в корне. */
+    #scan(text: string, start: number, initialPosition: number): number {
         const trie = this.#trie;
         const best = this.#best;
-        let result = best[0] as number;
+        const first = this.#firstPosition;
+        let result = initialPosition;
         let node = 0;
-        for (let i = 0; i < text.length; i++) {
+        for (let i = start; i < text.length; i++) {
             node = step(trie, node, text.charCodeAt(i));
-            const b = best[node] as number;
-            if (b < result) {
-                result = b;
+            const position = best[node] as number;
+            if (position < result) {
+                if (position === first) {
+                    return position;
+                }
+                result = position;
+            }
+        }
+        return result === NONE ? -1 : result;
+    }
+
+    /** Позиция ближайшего корневого символа не раньше `from` или -1. */
+    #findRoot(text: string, from: number): number {
+        const finder = this.#rootFinder;
+        if (typeof finder === 'string') {
+            return text.indexOf(finder, from);
+        }
+        if (finder === null) {
+            return -1;
+        }
+        // lastIndex задаётся перед каждым поиском, поэтому состояние регулярки между запросами не важно.
+        finder.lastIndex = from;
+        const match = finder.exec(text);
+        return match === null ? -1 : match.index;
+    }
+
+    /**
+     * Обход с пропусками: в корне совпадение может начаться только с корневого
+     * символа, поэтому отрезок до него ищется нативно, без прохода по символам.
+     */
+    #scanWithRootSkip(text: string, initialPosition: number): number {
+        const trie = this.#trie;
+        const best = this.#best;
+        const first = this.#firstPosition;
+        let result = initialPosition;
+        let node = 0;
+        let shortSkips = 0;
+        for (let i = 0; i < text.length; i++) {
+            if (node === 0) {
+                const next = this.#findRoot(text, i);
+                if (next === -1) {
+                    break;
+                }
+                if (next - i < MIN_ROOT_SKIP && ++shortSkips === MAX_SHORT_ROOT_SKIPS) {
+                    return this.#scan(text, i, result);
+                }
+                i = next;
+            }
+            node = step(trie, node, text.charCodeAt(i));
+            const position = best[node] as number;
+            if (position < result) {
+                if (position === first) {
+                    return position;
+                }
+                result = position;
             }
         }
         return result === NONE ? -1 : result;

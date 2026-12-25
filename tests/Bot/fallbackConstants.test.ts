@@ -8,6 +8,9 @@
  * захватывал их в модуль-левел `const`, из-за чего fallback, welcome и help
  * молча не работали при стандартном импорте `from 'umbot'`.
  *
+ * Здесь проверяется fallback (главный признак undefined-константы); welcome/help
+ * покрыты в defaultController.test.ts, который импортирует корень так же.
+ *
  * ВАЖНО: этот файл намеренно импортирует из корневого `'../../src'` ПЕРВЫМ —
  * именно такой порядок загрузки у реального пользователя. Если снова появится
  * захват `undefined` из недоинициализированного барреля, тест упадёт.
@@ -41,7 +44,7 @@ function getContent(query: string, count = 0): string {
     });
 }
 
-describe('Константы fallback/welcome/help при импорте из корня', () => {
+describe('Константы при импорте из корня (циклическая зависимость)', () => {
     let bot: Bot;
 
     beforeEach(() => {
@@ -56,10 +59,6 @@ describe('Константы fallback/welcome/help при импорте из к
         bot.clearCommands();
     });
 
-    it('FALLBACK_COMMAND равен "*" (не undefined из-за цикла)', () => {
-        expect(FALLBACK_COMMAND).toBe('*');
-    });
-
     it('fallback-команда срабатывает на нераспознанный ввод', async () => {
         bot.addCommand('hello', ['привет'], (_, ctx) => {
             ctx.text = 'HI';
@@ -71,22 +70,6 @@ describe('Константы fallback/welcome/help при импорте из к
         // count=5 → не новая сессия, пустая команда → должен сработать fallback
         const res = (await bot.run(T_ALISA, getContent('абракадабра', 5))) as IAlisaWebhookResponse;
         expect(res.response?.text).toBe('MY_FALLBACK_HANDLER');
-    });
-
-    it('welcome_text из platformParams срабатывает на новой сессии', async () => {
-        bot.setPlatformParams({ welcome_text: 'MY_WELCOME' });
-        // НЕ регистрируем fallback — проверяем чистый welcome из конфига
-
-        // count=0 → новая сессия → должен сработать welcome
-        const res = (await bot.run(T_ALISA, getContent('', 0))) as IAlisaWebhookResponse;
-        expect(res.response?.text).toBe('MY_WELCOME');
-    });
-
-    it('help_text из platformParams срабатывает на команде "помощь"', async () => {
-        bot.setPlatformParams({ help_text: 'MY_HELP' });
-
-        const res = (await bot.run(T_ALISA, getContent('помощь', 5))) as IAlisaWebhookResponse;
-        expect(res.response?.text).toBe('MY_HELP');
     });
 
     it('обычная команда продолжает работать', async () => {

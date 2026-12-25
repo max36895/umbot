@@ -1,7 +1,8 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const { readEnv } = require(path.join(__dirname, 'WebhookController.js'));
+const { resolveProjectEnv } = require(path.join(__dirname, 'WebhookController.js'));
+const { KNOWN_ENV_NAMES } = require(path.join(__dirname, '..', 'envTemplate.js'));
 const { utils } = require(path.join(__dirname, '..', 'utils.js'));
 
 /** Таймаут одного запроса к API платформы, мс. */
@@ -9,6 +10,16 @@ const REQUEST_TIMEOUT = 10_000;
 
 /** Метки строк отчёта. */
 const MARK = { ok: '✓', warn: '⚠', error: '✗', info: 'ℹ' };
+
+/**
+ * Делает текст из ответа платформы безопасным для терминала: экранирует
+ * управляющие символы, маскирует секреты в query и ограничивает длину.
+ * @param {unknown} value Текст строки отчёта
+ * @returns {string} Однострочный безопасный текст
+ */
+function sanitizeReportText(value) {
+    return utils.sanitizeCliText(value);
+}
 
 /**
  * Выполняет запрос к API платформы и разбирает JSON-ответ. Не бросает исключений:
@@ -240,29 +251,190 @@ const PLATFORMS = [
 ];
 
 /**
- * Сравнивает версию Node.js с требованием вида `>=20.19.0`.
+ * Разбирает версию `major[.minor[.patch]]` (допускаются префикс `v` и суффикс prerelease).
+ * @param {string} value Строка версии
+ * @returns {[number, number, number] | null} Компоненты версии или null
+ */
+function parseVersion(value) {
+    let text = String(value || '').trim();
+    if (text.startsWith('v')) {
+        text = text.slice(1);
+    }
+    const suffix = text.search(/[-+]/);
+    if (suffix >= 0) {
+        text = text.slice(0, suffix);
+    }
+    const parts = text.split('.');
+    if (parts.length < 1 || parts.length > 3 || parts.some((part) => !/^\d+$/.test(part))) {
+        return null;
+    }
+    const numbers = parts.map(Number);
+    return [numbers[0] ?? 0, numbers[1] ?? 0, numbers[2] ?? 0];
+}
+
+/**
+ * Сравнивает две версии по компонентам major/minor/patch.
+ * @param {[number, number, number]} left Версия слева
+ * @param {[number, number, number]} right Версия справа
+ * @returns {number} -1, 0 или 1
+ */
+function compareVersions(left, right) {
+    for (let i = 0; i < 3; i++) {
+        if (left[i] !== right[i]) {
+            return left[i] > right[i] ? 1 : -1;
+        }
+    }
+    return 0;
+}
+
+/**
+ * Проверяет одно ограничение (`>=20`, `^20.19.0`, `~20.19`).
+ * @param {[number, number, number]} have Текущая версия
+ * @param {string} token Одно ограничение
+ * @returns {boolean | null} Результат или null, если ограничение не разобрано
+ */
+function checkComparator(have, token) {
+    const text = String(token || '').trim();
+    const operators = ['>=', '<=', '>', '<', '=', '^', '~'];
+    let operator = '';
+    let rest = text;
+    for (const candidate of operators) {
+        if (text.startsWith(candidate)) {
+            operator = candidate;
+            rest = text.slice(candidate.length).trim();
+            break;
+        }
+    }
+    if (rest.startsWith('v')) {
+        rest = rest.slice(1);
+    }
+    const suffix = rest.search(/[-+]/);
+    if (suffix >= 0) {
+        const versionPart = rest.slice(0, suffix);
+        if (versionPart.split('.').length !== 3) {
+            return null;
+        }
+        rest = versionPart;
+    }
+    const parts = rest.split('.');
+    if (parts.length < 1 || parts.length > 3 || parts.some((part) => !/^\d+$/.test(part))) {
+        return null;
+    }
+    const major = Number(parts[0]);
+    const hasMinor = parts.length > 1;
+    const hasPatch = parts.length > 2;
+    const minor = hasMinor ? Number(parts[1]) : 0;
+    const patch = hasPatch ? Number(parts[2]) : 0;
+    const base = [major, minor, patch];
+    const cmp = compareVersions(have, base);
+    const nextBoundary = hasMinor ? [major, minor + 1, 0] : [major + 1, 0, 0];
+    switch (operator) {
+        case '>=':
+            return cmp >= 0;
+        case '>':
+            // `>20` в semver — начиная со следующей мажорной версии, не с 20.0.1.
+            return hasPatch ? cmp > 0 : compareVersions(have, nextBoundary) >= 0;
+        case '<=':
+            // `<=20` включает весь минор 20.x, то есть строго меньше 21.0.0.
+            return hasPatch ? cmp <= 0 : compareVersions(have, nextBoundary) < 0;
+        case '<':
+            return cmp < 0;
+        case '^': {
+            if (cmp < 0) {
+                return false;
+            }
+            let upper;
+            if (major > 0 || !hasMinor) {
+                upper = [major + 1, 0, 0];
+            } else if (minor > 0 || !hasPatch) {
+                upper = [0, minor + 1, 0];
+            } else {
+                upper = [0, 0, patch + 1];
+            }
+            return compareVersions(have, upper) < 0;
+        }
+        case '~': {
+            if (cmp < 0) {
+                return false;
+            }
+            return compareVersions(have, nextBoundary) < 0;
+        }
+        default: {
+            if (!hasMinor) {
+                return compareVersions(have, [major, 0, 0]) >= 0 && have[0] === major;
+            }
+            if (!hasPatch) {
+                return (
+                    compareVersions(have, [major, minor, 0]) >= 0 &&
+                    have[0] === major &&
+                    have[1] === minor
+                );
+            }
+            return cmp === 0;
+        }
+    }
+}
+
+/**
+ * Проверяет требование `engines.node` (`>=20.19.0`, `^20`, `>=20 <24`, альтернативы `||`).
+ * @param {string} version Текущая версия (`process.versions.node`)
+ * @param {string} requirement Требование из `engines.node`
+ * @returns {boolean | null} Результат или null, если требование не разобрано
+ */
+function checkRequirement(version, requirement) {
+    const text = String(requirement || '').trim();
+    if (!text) {
+        return true;
+    }
+    const have = parseVersion(version);
+    if (!have) {
+        return null;
+    }
+    const alternatives = text
+        .split('||')
+        .map((part) => part.trim())
+        .filter(Boolean);
+    let parsedAny = false;
+    let hadUnparsed = false;
+    for (const alternative of alternatives) {
+        let alternativeOk = true;
+        let alternativeParsed = true;
+        const tokens = alternative.split(/\s+/);
+        for (let i = 0; i < tokens.length; i++) {
+            let token = tokens[i];
+            // В semver допускается пробел между оператором и версией: `>= 20.19.0`.
+            if (/^(>=|<=|>|<|=|\^|~)$/.test(token) && tokens[i + 1] !== undefined) {
+                token += tokens[++i];
+            }
+            const result = checkComparator(have, token);
+            if (result === null) {
+                alternativeParsed = false;
+                break;
+            }
+            if (!result) {
+                alternativeOk = false;
+            }
+        }
+        if (!alternativeParsed) {
+            hadUnparsed = true;
+            continue;
+        }
+        parsedAny = true;
+        if (alternativeOk) {
+            return true;
+        }
+    }
+    return hadUnparsed || !parsedAny ? null : false;
+}
+
+/**
+ * Сравнивает версию Node.js с требованием вида `>=20.19.0`, `^20.19.0` или `>=20 <24`.
  * @param {string} version Текущая версия (`process.versions.node`)
  * @param {string} requirement Требование из `engines.node`
  * @returns {boolean} true, если версия подходит (или требование не разобрано)
  */
 function satisfiesMinVersion(version, requirement) {
-    const text = String(requirement || '').trim();
-    if (!text.startsWith('>=')) {
-        return true;
-    }
-    const need = text.slice(2).trim().split('.').map(Number);
-    if (need.length > 3 || need.some((part) => !Number.isInteger(part))) {
-        return true;
-    }
-    const have = String(version).split('.').map(Number);
-    for (let i = 0; i < 3; i++) {
-        const a = have[i] || 0;
-        const b = need[i] || 0;
-        if (a !== b) {
-            return a > b;
-        }
-    }
-    return true;
+    return checkRequirement(version, requirement) !== false;
 }
 
 /** Проверка .env в .gitignore — общий хелпер cli/utils.js. */
@@ -292,16 +464,55 @@ async function runDoctor({
     const report = (mark, text, indent = '  ') => {
         if (mark === 'error') counters.errors++;
         if (mark === 'warn') counters.warnings++;
-        print(`${indent}${MARK[mark]} ${text}`);
+        print(`${indent}${MARK[mark]} ${sanitizeReportText(text)}`);
     };
 
     print('Окружение');
-    const engines = require(path.join(__dirname, '..', '..', 'package.json')).engines || {};
+    const cliEngines = require(path.join(__dirname, '..', '..', 'package.json')).engines || {};
+    const requirements = [];
+    if (cliEngines.node) {
+        requirements.push({ owner: 'umbot', requirement: cliEngines.node });
+    }
+    const projectPackage = path.join(cwd, 'package.json');
+    if (fs.existsSync(projectPackage)) {
+        try {
+            const projectEngines = JSON.parse(fs.readFileSync(projectPackage, 'utf8')).engines;
+            if (projectEngines && typeof projectEngines.node === 'string') {
+                requirements.unshift({ owner: 'проект', requirement: projectEngines.node });
+            }
+        } catch {
+            report(
+                'warn',
+                'не удалось прочитать package.json проекта — проверка Node по требованиям umbot',
+            );
+        }
+    }
     const nodeVersion = process.versions.node;
-    if (satisfiesMinVersion(nodeVersion, engines.node)) {
-        report('ok', `Node.js ${nodeVersion}`);
-    } else {
-        report('error', `Node.js ${nodeVersion}, а umbot требует ${engines.node}`);
+    const failedRequirements = [];
+    const unresolvedRequirements = [];
+    for (const requirement of requirements) {
+        const result = checkRequirement(nodeVersion, requirement.requirement);
+        if (result === false) {
+            failedRequirements.push(requirement);
+        } else if (result === null) {
+            unresolvedRequirements.push(requirement);
+        }
+    }
+    for (const { owner, requirement } of failedRequirements) {
+        report('error', `Node.js ${nodeVersion}, а ${owner} требует ${requirement}`);
+    }
+    for (const { owner, requirement } of unresolvedRequirements) {
+        report(
+            'warn',
+            `Node.js ${nodeVersion}: требование ${owner} «${requirement}» не разобрано — проверьте его вручную`,
+        );
+    }
+    if (failedRequirements.length === 0) {
+        if (requirements.length === 0) {
+            report('warn', 'требование к версии Node.js не задано ни в проекте, ни в umbot');
+        } else if (unresolvedRequirements.length === 0) {
+            report('ok', `Node.js ${nodeVersion}`);
+        }
     }
 
     const installed = path.join(cwd, 'node_modules', 'umbot', 'package.json');
@@ -311,19 +522,30 @@ async function runDoctor({
         report('warn', 'umbot не найден в node_modules — выполните npm install');
     }
 
-    const resolvedEnv = envPath ? path.resolve(envPath) : path.join(cwd, '.env');
+    const resolvedEnv = envPath ? path.resolve(cwd, envPath) : path.join(cwd, '.env');
     const hasEnv = fs.existsSync(resolvedEnv);
     if (hasEnv) {
         report('ok', `.env найден (${path.relative(cwd, resolvedEnv) || '.env'})`);
-        if (!isEnvIgnored(cwd)) {
-            report('error', '.env не указан в .gitignore — токены попадут в git');
+        if (!isEnvIgnored(resolvedEnv, cwd)) {
+            const envLabel = path.relative(cwd, resolvedEnv) || '.env';
+            report('error', `${envLabel} не указан в .gitignore — токены попадут в git`);
         }
     } else {
         report('warn', '.env не найден — создайте его: npx umbot add env');
     }
 
-    const fileEnv = readEnv(resolvedEnv);
-    const env = (name) => fileEnv[name] || process.env[name] || '';
+    const { env: fileEnv, fromFile } = resolveProjectEnv(resolvedEnv);
+    const env = (name) => fileEnv[name] || '';
+    if (fromFile) {
+        const ignored = KNOWN_ENV_NAMES.filter((name) => !fileEnv[name] && process.env[name]);
+        if (ignored.length) {
+            const envLabel = path.relative(cwd, resolvedEnv) || '.env';
+            report(
+                'warn',
+                `Переменные окружения ${ignored.join(', ')} не будут прочитаны: найден ${envLabel}, он единственный источник. Перенесите значения в файл или задайте env: 'local'.`,
+            );
+        }
+    }
 
     print('');
     print('Платформы');

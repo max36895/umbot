@@ -68,6 +68,48 @@ describe('MongoAdapter: санитизация NoSQL-инъекций', () => {
             data: {},
         }) as unknown as IQuery;
 
+    it('не передаёт драйверу пустые условия записи и строки без ключа', async () => {
+        for (const query of [null, {}, { userId: undefined }]) {
+            const request = { ...queryOf({}), query, data: { name: 'new' } };
+            expect(await adapter._update(request)).toBe(false);
+            expect(await adapter._remove(request)).toBe(false);
+            expect(await adapter._insert({ ...request, data: query })).toBe(false);
+        }
+        expect((await adapter._select(queryOf({}), { 'user.$ne': 'x' }, true)).status).toBe(false);
+        expect(collectionCalls).toEqual([]);
+        expect(await adapter._insert({ ...queryOf({}), data: { userId: 0 } })).toBe(true);
+    });
+
+    it.each(['ключ уже занят', 'дубликат при вставке', 'ошибка вставки'] as const)(
+        'save учитывает причину отказа MongoDB: %s',
+        async (cause) => {
+            const row = { userId: '42', age: 30 };
+            const findOne = jest.fn().mockResolvedValue(row);
+            const insertOne = jest.fn();
+            const updateOne = jest.fn().mockResolvedValue({ modifiedCount: 1 });
+            if (cause !== 'ключ уже занят') {
+                findOne.mockResolvedValueOnce(null);
+                const error = new Error('Вставка отклонена');
+                insertOne.mockRejectedValue(
+                    cause === 'дубликат при вставке'
+                        ? Object.assign(error, { code: 11_000 })
+                        : error,
+                );
+            }
+            collections.UsersData = { findOne, insertOne, updateOne };
+
+            const saved = await adapter.save(
+                { ...queryOf({ userId: '42' }), data: { age: 31 } },
+                true,
+            );
+
+            const recovered = cause !== 'ошибка вставки';
+            expect(saved).toBe(recovered);
+            expect(findOne).toHaveBeenCalledTimes(recovered ? 2 : 1);
+            expect(updateOne).toHaveBeenCalledTimes(recovered ? 1 : 0);
+        },
+    );
+
     describe('запрещено (NoSQL-инъекция)', () => {
         it('_select отвергает $where в where до обращения к коллекции', async () => {
             const res = await adapter._select(

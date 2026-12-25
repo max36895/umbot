@@ -1,6 +1,7 @@
 'use strict';
 const path = require('node:path');
 const fs = require('node:fs');
+const utils = require(path.join(__dirname, '..', 'utils.js')).utils;
 
 const TEMPLATE_DIR = path.join(__dirname, '..', 'template', 'scaffold');
 
@@ -15,49 +16,87 @@ const BUILT_IN_PLATFORMS = new Set([
     'max_app',
 ]);
 
-/** Слова, которыми нельзя назвать функцию middleware или класс. */
+/** Слова и имена, которыми нельзя называть функцию middleware или класс. */
 const RESERVED_WORDS = new Set([
+    'abstract',
+    'accessor',
+    'any',
+    'arguments',
+    'as',
+    'asserts',
+    'async',
     'await',
+    'bigint',
+    'boolean',
     'break',
     'case',
     'catch',
     'class',
     'const',
+    'constructor',
     'continue',
     'debugger',
+    'declare',
     'default',
     'delete',
     'do',
     'else',
     'enum',
+    'eval',
     'export',
     'extends',
     'false',
     'finally',
     'for',
+    'from',
     'function',
+    'get',
+    'globalThis',
     'if',
     'implements',
     'import',
     'in',
+    'infer',
     'instanceof',
     'interface',
+    'intrinsic',
+    'is',
+    'keyof',
     'let',
+    'module',
+    'namespace',
+    'never',
     'new',
     'null',
+    'number',
+    'object',
+    'of',
+    'out',
+    'override',
     'package',
     'private',
     'protected',
     'public',
+    'readonly',
+    'require',
     'return',
+    'satisfies',
+    'set',
     'static',
+    'string',
     'super',
     'switch',
+    'symbol',
     'this',
     'throw',
     'true',
     'try',
+    'type',
     'typeof',
+    'undefined',
+    'unique',
+    'unknown',
+    'using',
     'var',
     'void',
     'while',
@@ -92,11 +131,14 @@ function parseName(rawName, suffixes) {
     for (const suffix of suffixes) {
         if (Name.length > suffix.length && Name.endsWith(suffix)) {
             Name = Name.slice(0, -suffix.length);
+            if (parts.at(-1).toLowerCase() === suffix.toLowerCase()) parts.pop();
+            else if (parts.at(-1).endsWith(suffix))
+                parts[parts.length - 1] = parts.at(-1).slice(0, -suffix.length);
             break;
         }
     }
     const name = Name[0].toLowerCase() + Name.slice(1);
-    if (RESERVED_WORDS.has(name)) {
+    if (RESERVED_WORDS.has(name) || RESERVED_WORDS.has(Name)) {
         throw new Error(`Имя «${name}» — зарезервированное слово JavaScript, выберите другое.`);
     }
     const platformName = parts.length > 1 ? parts.join('_').toLowerCase() : Name.toLowerCase();
@@ -192,7 +234,14 @@ function addScaffold(kind, rawName, options = {}) {
         [path.join(targetDir, `${moduleName}.test.ts`), `${config.template}.test.ts.text`],
     ];
     const toRelative = (file) => path.relative(cwd, file).split(path.sep).join('/');
-    const existing = targets.filter(([file]) => fs.existsSync(file));
+    const existing = targets.filter(([file]) => {
+        utils.assertSafeTarget(cwd, file);
+        const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+        if (stat && !stat.isFile()) {
+            throw new Error(`Путь "${toRelative(file)}" должен указывать на обычный файл.`);
+        }
+        return stat !== undefined;
+    });
     if (existing.length && !options.force) {
         throw new Error(
             `Файл уже существует: ${existing.map(([file]) => toRelative(file)).join(', ')}. ` +
@@ -208,11 +257,12 @@ function addScaffold(kind, rawName, options = {}) {
         );
     }
 
-    fs.mkdirSync(targetDir, { recursive: true });
-    for (const [file, template] of targets) {
-        const content = fs.readFileSync(path.join(TEMPLATE_DIR, template), 'utf8');
-        fs.writeFileSync(file, render(content, names));
-    }
+    const files = targets.map(([file, template]) => ({
+        file,
+        content: render(fs.readFileSync(path.join(TEMPLATE_DIR, template), 'utf8'), names),
+    }));
+    utils.ensureDir(cwd, targetDir);
+    writeScaffoldFiles(cwd, targetDir, files, options.force);
     const testFile = `dist/${config.dir}/${moduleName}.test.js`;
     return {
         files: targets.map(([file]) => toRelative(file)),
@@ -220,6 +270,97 @@ function addScaffold(kind, rawName, options = {}) {
         testCommand: `npm run build && node --test ${testFile}`,
         warnings,
     };
+}
+
+/**
+ * Готовит оба шаблона и резервные копии до изменения файлов проекта.
+ * @param {string} cwd Корень проекта
+ * @param {string} targetDir Каталог каркаса
+ * @param {{file: string, content: string}[]} files Путь и содержимое каждого шаблона
+ * @param {boolean} [force] Разрешение на перезапись
+ */
+function writeScaffoldFiles(cwd, targetDir, files, force) {
+    const stage = utils.createStagingDirectory(targetDir, '.umbot-scaffold-');
+    const entries = files.map(({ file, content }, index) => ({
+        file,
+        content,
+        staged: `${index}.new`,
+        backup: `${index}.old`,
+        replace: false,
+    }));
+    const written = [];
+    let keepBackups = false;
+    try {
+        for (const entry of entries) {
+            utils.assertSafeTarget(cwd, entry.file);
+            const stat = force ? fs.lstatSync(entry.file, { throwIfNoEntry: false }) : undefined;
+            const staged = path.join(stage, entry.staged);
+            if (stat) {
+                if (!stat.isFile()) {
+                    throw new Error(`Путь "${entry.file}" должен указывать на обычный файл.`);
+                }
+                fs.accessSync(entry.file, fs.constants.W_OK);
+                fs.copyFileSync(
+                    entry.file,
+                    path.join(stage, entry.backup),
+                    fs.constants.COPYFILE_EXCL,
+                );
+                entry.replace = true;
+            }
+            fs.writeFileSync(staged, entry.content, { flag: 'wx' });
+            if (stat && process.platform !== 'win32') {
+                fs.chmodSync(staged, stat.mode & 0o777);
+            }
+        }
+        for (const entry of entries) {
+            utils.assertSafeTarget(cwd, entry.file);
+            const staged = path.join(stage, entry.staged);
+            if (entry.replace) {
+                const original = fs.readFileSync(path.join(stage, entry.backup));
+                if (!original.equals(fs.readFileSync(entry.file))) {
+                    throw new Error(`Файл "${entry.file}" изменился. Повторите команду.`);
+                }
+                fs.renameSync(staged, entry.file);
+            } else {
+                fs.copyFileSync(staged, entry.file, fs.constants.COPYFILE_EXCL);
+            }
+            written.push(entry);
+        }
+    } catch (error) {
+        const failed = [];
+        for (const entry of written.reverse()) {
+            try {
+                utils.assertSafeTarget(cwd, entry.file);
+                if (fs.readFileSync(entry.file, 'utf8') !== entry.content) {
+                    failed.push(new Error(`Файл "${entry.file}" изменился.`));
+                    continue;
+                }
+                if (entry.replace) {
+                    fs.renameSync(path.join(stage, entry.backup), entry.file);
+                } else {
+                    fs.unlinkSync(entry.file);
+                }
+            } catch (cleanupError) {
+                failed.push(cleanupError);
+            }
+        }
+        if (failed.length) {
+            keepBackups = true;
+            throw new AggregateError(
+                failed,
+                `Не удалось отменить запись каркаса. Временные файлы сохранены в "${stage}". ${failed.map((err) => err.message).join(' ')}`,
+                { cause: error },
+            );
+        }
+        throw error;
+    } finally {
+        if (!keepBackups) {
+            utils.removeStagingDirectory(
+                stage,
+                entries.flatMap(({ staged, backup }) => [staged, backup]),
+            );
+        }
+    }
 }
 
 /**
@@ -234,11 +375,15 @@ function runAddScaffold(kind, argv) {
     const rawName = argv.slice(4).find((arg) => !arg.startsWith('--'));
     try {
         const res = addScaffold(kind, rawName, { force: argv.includes('--force') });
-        console.log(`Созданы файлы:\n${res.files.map((file) => `  ${file}`).join('\n')}`);
+        console.log(
+            `Созданы файлы / Files created:\n${res.files.map((file) => `  ${file}`).join('\n')}`,
+        );
         res.warnings.forEach((warning) => console.warn(warning));
-        console.log(`\nПодключите в src/index.ts:\n\n${res.hint}\n`);
-        console.log(`Проверить:\n  ${res.testCommand}`);
-        console.log('Места, которые нужно заполнить под свою задачу, отмечены комментарием TODO.');
+        console.log(`\nПодключите в src/index.ts / Connect in src/index.ts:\n\n${res.hint}\n`);
+        console.log(`Проверить / Verify:\n  ${res.testCommand}`);
+        console.log(
+            'Места, которые нужно заполнить под свою задачу, отмечены комментарием TODO. / Places to fill in for your task are marked with a TODO comment.',
+        );
         return true;
     } catch (e) {
         console.error(e.message);

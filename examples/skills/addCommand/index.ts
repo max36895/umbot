@@ -24,7 +24,10 @@ bot.addCommand('list', ['список', 'галер'], (_, botController) => {
     botController.card.button.addBtn('Текст в footer');
 });
 // Добавляем команду для обработки сохранения
-bot.addCommand('save', ['сохрани', 'save'], () => {
+bot.addCommand('save', ['сохрани', 'save'], (userCommand, bController) => {
+    // Пишем в userData (FileAdapter подключён выше): в консоли видно,
+    // что данные действительно сохраняются.
+    bController.userData.saved = userCommand;
     return 'Сохранил!';
 });
 
@@ -33,7 +36,7 @@ bot.addCommand('reg', [/^\d+$/], (userCommand, bController) => {
 });
 
 // Добавляем команду для выхода
-bot.addCommand('exit', ['пока'], (_, bController) => {
+bot.addCommand('exit', [/^пока$/], (_, bController) => {
     bController.isEnd = true;
     bController.text = 'Пока, пока!';
 });
@@ -48,4 +51,7 @@ bot.addCommand(
     true,
 );
 
-bot.test();
+bot.test().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});

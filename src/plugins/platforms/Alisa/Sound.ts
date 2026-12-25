@@ -1,10 +1,19 @@
 /**
  * Обработка звуков Алисы: стандартные звуки, `<speaker>` и TTS-эффекты в тексте озвучки.
  */
-import { ISoundInfo, ISound, BotController, SoundConstants, IEffect } from '../../../index';
-import { getSoundToken, defaultSoundProcessing, cacheMediaToken } from '../Base/utils';
+import { SoundConstants } from '../../../components/sound/index';
+import { IEffect, ISound } from '../../../components/sound/interfaces/index';
+import { BotController } from '../../../controller/BotController';
+import { ISoundInfo } from '../../../core/interfaces/IBot';
+import {
+    getSoundToken,
+    defaultSoundProcessing,
+    cacheMediaToken,
+    prepareVoiceSoundInfo,
+} from '../Base/utils';
 import { T_ALISA } from './constants';
 import { YandexSoundRequest } from '../API';
+import { resolveUploadFile } from '../Base/uploadFile';
 
 /**
  * Массив стандартных звуков Алисы
@@ -317,12 +326,18 @@ export async function getSoundInDB(
     path: string,
 ): Promise<string | null> {
     return getSoundToken(path, T_ALISA, controller, async (model) => {
+        const uploadFile = await resolveUploadFile(controller, path, {
+            fallbackName: 'sound.mp3',
+        });
+        if (!uploadFile) {
+            return null;
+        }
         const yandexApi = new YandexSoundRequest(
             controller.appContext.appConfig.tokens[T_ALISA]?.token,
             controller.platformOptions.appId,
             controller.appContext,
         );
-        const res = await yandexApi.downloadSoundFile(path);
+        const res = await yandexApi.downloadSoundFile(uploadFile);
         if (res?.id) {
             model.soundToken = res.id;
             await cacheMediaToken(model, controller);
@@ -332,11 +347,31 @@ export async function getSoundInDB(
     });
 }
 
+/* eslint-disable no-redeclare -- TS-перегрузки сохраняют синхронный API без контроллера */
 /**
- * Получение корректного ответа для озвучивания запроса пользователю Алисы
+ * Получение корректного ответа для озвучивания запроса пользователю Алисы.
+ * Без контроллера работает синхронно и только со стандартными звуками.
  * @param soundInfo Информация необходимая для обработки аудио
  * @returns Строка TTS с подставленными тегами стандартных звуков и эффектов Алисы
  */
-export function soundProcessing(soundInfo: ISoundInfo): string {
-    return defaultSoundProcessing(soundInfo, STANDARD_SOUNDS, STANDARD_EFFECTS);
+export function soundProcessing(soundInfo: ISoundInfo): string;
+/**
+ * Получение корректного ответа для озвучивания запроса пользователю Алисы.
+ * С контроллером загружает собственные звуки-файлы и возвращает промис.
+ * @param soundInfo Информация необходимая для обработки аудио
+ * @param controller Контроллер приложения для загрузки собственных звуков
+ * @returns Промис со строкой TTS и тегами звуков/эффектов Алисы
+ */
+export function soundProcessing(soundInfo: ISoundInfo, controller: BotController): Promise<string>;
+export function soundProcessing(
+    soundInfo: ISoundInfo,
+    controller?: BotController,
+): string | Promise<string> {
+    if (!controller) {
+        return defaultSoundProcessing(soundInfo, STANDARD_SOUNDS, STANDARD_EFFECTS);
+    }
+    return prepareVoiceSoundInfo(soundInfo, controller, getSoundInDB).then((prepared) =>
+        defaultSoundProcessing(prepared, STANDARD_SOUNDS, STANDARD_EFFECTS),
+    );
 }
+/* eslint-enable no-redeclare */

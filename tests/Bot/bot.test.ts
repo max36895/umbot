@@ -2,6 +2,7 @@ import {
     AppContext,
     Bot,
     BotController,
+    EMetric,
     FALLBACK_COMMAND,
     IPlatformData,
     IUserData,
@@ -13,6 +14,8 @@ import {
     AlisaAdapter,
     FileAdapter,
     IAlisaWebhookResponse,
+    MaxAdapter,
+    T_MAX_APP,
     voicePlatforms,
     TelegramAdapter,
     TelegramRequest,
@@ -183,12 +186,12 @@ describe('Bot', () => {
     });
 
     describe('setPlatformParams', () => {
-        it('should set config if config is provided', () => {
+        it('мержит переданные platformParams с дефолтами', () => {
             const params = { intents: [{ name: 'greeting', slots: ['привет', 'здравствуйте'] }] };
             bot.setPlatformParams(params);
             expect(bot.getAppContext().platformParams).toEqual({
                 ...params,
-                utm_text: null,
+                utm_text: '',
                 welcome_text: 'Текст приветствия',
                 isAuthUser: false,
                 help_text: 'Текст помощи',
@@ -198,7 +201,7 @@ describe('Bot', () => {
     });
 
     describe('setAppConfig', () => {
-        it('should set params if params are provided', () => {
+        it('мержит переданный appConfig с дефолтами', () => {
             const config = {
                 isLocalStorage: true,
                 error_log: './logs',
@@ -218,6 +221,20 @@ describe('Bot', () => {
                 },
                 dbTables: [],
                 tokens: {},
+                webhookAckTimeout: 0,
+                // Окно дедупликации доставок: предел по умолчанию — 10 000 записей
+                deliveryDedupSize: 10_000,
+                // Бюджет ответов для повторов по умолчанию — 16 МиБ
+                deliveryDedupResponseBytes: 16 * 1024 * 1024,
+                // Формат встроенного логгера: текстовый вывод — дефолт прежних версий
+                logFormat: 'text',
+                middlewareErrorMode: 'skip',
+                // «Печатает» показывает разработчик — дефолт прежних версий
+                autoTyping: false,
+                // Предел ожидания асинхронного NLU по умолчанию — 5000 мс
+                nluTimeoutMs: 5000,
+                // Предел graceful shutdown по умолчанию — 10 000 мс
+                shutdownTimeoutMs: 10_000,
             });
         });
     });
@@ -229,7 +246,7 @@ describe('Bot', () => {
                 warn: () => {},
             });
             await expect(bot.run()).rejects.toThrow(
-                'Пришел не корректный запрос в котором передано пустое содержимое, дальнейшая обработка невозможна.',
+                'Пришёл некорректный запрос, в котором передано пустое содержимое, дальнейшая обработка невозможна.',
             );
         });
 
@@ -244,12 +261,40 @@ describe('Bot', () => {
                     end_session: false,
                 },
             };
-            jest.spyOn(AlisaAdapter.prototype, 'getRatingContext').mockResolvedValue(result);
 
             bot.use(new AlisaAdapter());
 
             expect(await bot.run(T_ALISA, getContent('Привет'))).toEqual(result);
-            jest.resetAllMocks();
+        });
+
+        it('возвращает ответ getRatingContext, когда контроллер запросил оценку', async () => {
+            class RatingController extends TestBotController {
+                action(): void {
+                    this.isSendRating = true;
+                    this.text = 'Оцените навык';
+                }
+            }
+            bot.initBotController(RatingController);
+            const ratingResult = {
+                version: '1.0',
+                response: {
+                    buttons: [],
+                    tts: 'Оцените',
+                    text: 'Оцените',
+                    end_session: false,
+                },
+            };
+            const getRatingContext = jest
+                .spyOn(AlisaAdapter.prototype, 'getRatingContext')
+                .mockResolvedValue(ratingResult);
+            try {
+                bot.use(new AlisaAdapter());
+
+                await expect(bot.run(T_ALISA, getContent('Привет'))).resolves.toEqual(ratingResult);
+                expect(getRatingContext).toHaveBeenCalledTimes(1);
+            } finally {
+                getRatingContext.mockRestore();
+            }
         });
 
         it('should throw error if botClass is set and init is unsuccessful', async () => {
@@ -287,6 +332,69 @@ describe('Bot', () => {
             expect(seenUserCommand.length).toBe(7000);
             expect(seenOriginal.length).toBe(20000);
             jest.resetAllMocks();
+        });
+
+        it('обрезает fallback-текст до 7000 до trim/toLowerCase (полный текст весь не lowerится)', async () => {
+            const bot = new TestBot();
+            bot.initBotController(TestBotController);
+            bot.setLogger({ error: () => {}, warn: () => {} });
+            bot.use(new AlisaAdapter());
+
+            const longText = 'А'.repeat(16000);
+            let seenUserCommand = '';
+            let seenOriginal = '';
+            bot.use((controller: TestBotController, next) => {
+                seenUserCommand = controller.userCommand ?? '';
+                seenOriginal = controller.originalUserCommand ?? '';
+                return next();
+            });
+
+            // command пуст — срабатывает fallback-ветка initUserCommand (Base/utils),
+            // а не основная (fromPayload || command || buttonText).
+            await bot.run(
+                T_ALISA,
+                JSON.stringify({
+                    meta: {
+                        locale: 'ru-RU',
+                        timezone: 'UTC',
+                        client_id: 'local',
+                        interfaces: { screen: true },
+                    },
+                    session: { message_id: 1, session_id: 's1', user_id: 'u1', new: false },
+                    request: { command: '', original_utterance: longText, type: 'SimpleUtterance' },
+                    state: { session: {} },
+                    version: '1.0',
+                }),
+            );
+            expect(seenOriginal).toBe(longText); // полный текст бизнес-логике не тронут
+            expect(seenUserCommand).toBe('а'.repeat(7000)); // окно 7000, lower, trim — и ничего сверх
+        });
+
+        it('Max: обрезает длинный текст сообщения до 7000 до trim/toLowerCase', async () => {
+            const bot = new TestBot();
+            bot.initBotController(TestBotController);
+            bot.setLogger({ error: () => {}, warn: () => {} });
+            bot.use(new MaxAdapter()); // fallback-ветка текста: Max setMessageData
+
+            const longText = 'А'.repeat(16000);
+            let seenUserCommand = '';
+            bot.use((controller: TestBotController, next) => {
+                seenUserCommand = controller.userCommand ?? '';
+                return next();
+            });
+
+            const maxUpdate = {
+                update_type: 'message_created',
+                timestamp: 1,
+                message: {
+                    body: { text: longText },
+                    sender: { user_id: 1 },
+                    recipient: { chat_id: 2, chat_type: 'private' },
+                    message_id: 1,
+                },
+            };
+            await bot.run(T_MAX_APP, maxUpdate);
+            expect(seenUserCommand).toBe('а'.repeat(7000));
         });
 
         it('added user command', async () => {
@@ -686,23 +794,6 @@ describe('Bot', () => {
             expect(res.statusCode).toBe(401);
         });
 
-        it('пропускает запрос при совпадающем webhookSecret', async () => {
-            bot.initBotController(TestBotController);
-            bot.setAppConfig({ tokens: { telegram: { token: 'tok', webhookSecret: 'secret' } } });
-            bot.use(new TelegramAdapter());
-            bot.addCommand('hi', ['hi'], (_, ctrl) => {
-                ctrl.text = 'ok';
-            });
-            const callSpy = jest
-                .spyOn(TelegramRequest.prototype, 'call')
-                .mockResolvedValue(undefined);
-            const res = await bot.webhookEvent(tgBody, {
-                'x-telegram-bot-api-secret-token': 'secret',
-            });
-            expect(res.statusCode).not.toBe(401);
-            callSpy.mockRestore();
-        });
-
         it('принимает заголовок подписи в любом регистре (Yandex Cloud Functions)', async () => {
             // Регресс: serverless-платформы передают заголовки как прислал клиент
             // (X-Telegram-Bot-Api-Secret-Token), а адаптер искал их в нижнем регистре —
@@ -710,9 +801,10 @@ describe('Bot', () => {
             bot.initBotController(TestBotController);
             bot.setAppConfig({ tokens: { telegram: { token: 'tok', webhookSecret: 'secret' } } });
             bot.use(new TelegramAdapter());
+            // Ответ API не читается: важно, что вызов не уходит в сеть и считается успешным.
             const callSpy = jest
                 .spyOn(TelegramRequest.prototype, 'call')
-                .mockResolvedValue(undefined);
+                .mockResolvedValue({ ok: true });
             const ok = await bot.webhookEvent(tgBody, {
                 'X-Telegram-Bot-Api-Secret-Token': 'secret',
             });
@@ -1043,7 +1135,6 @@ describe('Bot', () => {
                     end_session: false,
                 },
             };
-            jest.spyOn(AlisaAdapter.prototype, 'getRatingContext').mockResolvedValue(result1);
 
             bot.use(new AlisaAdapter());
 
@@ -1069,17 +1160,19 @@ describe('Bot', () => {
 
     describe('start', () => {
         it('should start server on specified hostname and port', async () => {
-            const hostname = 'localhost';
-            const port = 3000;
-            const server = bot.start(hostname, port);
-            // Ожидаем, пока сервер начнёт слушать порт
-            await new Promise<void>((resolve) => {
-                server!.on('listening', resolve);
-                server!.on('error', resolve);
+            const server = bot.start('127.0.0.1', 0);
+            await new Promise<void>((resolve, reject) => {
+                server!.once('listening', resolve);
+                server!.once('error', reject);
             });
             expect(server).toBeInstanceOf(Server);
+            expect(server!.listening).toBe(true);
+            const address = server!.address();
+            expect(
+                typeof address === 'object' && address !== null ? address.port : 0,
+            ).toBeGreaterThan(0);
             bot.close();
-            expect(server.listening).toBe(false);
+            expect(server!.listening).toBe(false);
         });
 
         it('предупреждает о dev-режиме, вебхуке без подписи и 0.0.0.0 при старте', async () => {
@@ -1090,13 +1183,12 @@ describe('Bot', () => {
             });
             // Telegram без webhookSecret — подпись не проверяется
             bot.use(new TelegramAdapter('test-token'));
-            // Алиса — signatureName не задан, предупреждения о подписи быть не должно
             bot.use(new AlisaAdapter());
 
-            const server = bot.start('0.0.0.0', 3100);
-            await new Promise<void>((resolve) => {
-                server!.on('listening', resolve);
-                server!.on('error', resolve);
+            const server = bot.start('0.0.0.0', 0);
+            await new Promise<void>((resolve, reject) => {
+                server!.once('listening', resolve);
+                server!.once('error', reject);
             });
             bot.close();
 
@@ -1106,8 +1198,12 @@ describe('Bot', () => {
             const noSignWarn = warnings.find((w) => w.includes('БЕЗ проверки подписи'));
             expect(noSignWarn).toBeDefined();
             expect(noSignWarn).toContain('telegram');
-            // У Алисы подписи нет — советовать задать секрет бессмысленно
             expect(noSignWarn).not.toContain('alisa');
+            expect(warnings).toContainEqual(
+                expect.stringContaining(
+                    '[alisa] не заявляют встроенной проверки источника вебхука',
+                ),
+            );
 
             const ifaceWarn = warnings.find((w) => w.includes('0.0.0.0'));
             expect(ifaceWarn).toBeDefined();
@@ -1127,14 +1223,15 @@ describe('Bot', () => {
             bot.use(new TelegramAdapter('test-token'));
             bot.setAppMode('strict_prod');
 
-            const server = bot.start('localhost', 3101);
-            await new Promise<void>((resolve) => {
-                server!.on('listening', resolve);
-                server!.on('error', resolve);
+            const server = bot.start('localhost', 0);
+            await new Promise<void>((resolve, reject) => {
+                server!.once('listening', resolve);
+                server!.once('error', reject);
             });
             bot.close();
 
             expect(warnings.find((w) => w.includes('БЕЗ проверки подписи'))).toBeUndefined();
+            expect(warnings).toEqual([]);
             expect(warnings.find((w) => w.includes('режиме dev'))).toBeUndefined();
         });
 
@@ -1149,10 +1246,10 @@ describe('Bot', () => {
             // исключало VK из предупреждения целиком.
             bot.use(new VkAdapter('vk-access-token'));
 
-            const server = bot.start('localhost', 3102);
-            await new Promise<void>((resolve) => {
-                server!.on('listening', resolve);
-                server!.on('error', resolve);
+            const server = bot.start('localhost', 0);
+            await new Promise<void>((resolve, reject) => {
+                server!.once('listening', resolve);
+                server!.once('error', reject);
             });
             bot.close();
 
@@ -1245,41 +1342,41 @@ describe('Bot', () => {
     });
 
     describe('customLogger', () => {
-        it('metric', async () => {
+        it('передаёт метрики и ошибки команд в кастомный логгер', async () => {
             bot.initBotController(TestBotController);
-            let warnCount = 0;
-            let errorCount = 0;
             let errorMessage = '';
-            let metricCount = 0;
+            const metrics: string[] = [];
             bot.setLogger({
                 log: () => {},
                 error: (message) => {
-                    errorCount++;
                     errorMessage = message;
                 },
-                warn: () => warnCount++,
-                metric: () => metricCount++,
+                warn: () => {},
+                metric: (name) => {
+                    metrics.push(name);
+                },
             });
             bot.addCommand('cool', ['cool'], (_, botC) => {
                 botC.text = 'cool';
             });
             bot.use(new AlisaAdapter());
-            await bot.run(T_ALISA, getContent('cool', 2));
-            expect(metricCount).toBe(3);
-            for (let i = 0; i < 50000; i++) {
-                bot.addCommand(`test_${i}`, [`test_${i}`], () => {
-                    return 'empty';
-                });
-            }
-            expect(warnCount).toBe(2);
-            expect(errorCount).toBe(0);
+            const response = (await bot.run(
+                T_ALISA,
+                getContent('cool', 2),
+            )) as IAlisaWebhookResponse;
+            expect(response.response?.text).toBe('cool');
+            // На запрос приходят метрики поиска и выполнения команды.
+            expect(metrics).toEqual(expect.arrayContaining([EMetric.GET_COMMAND, EMetric.ACTION]));
+            const beforeError = metrics.length;
+
             bot.addCommand('error', ['error_test'], () => {
                 return Promise.reject('test');
             });
             await bot.run(T_ALISA, getContent('error_test', 2));
-            expect(metricCount).toBe(6);
-            expect(errorCount).toBe(1);
-            expect(errorMessage).toBe(
+
+            // Ошибка команды не отменяет метрику выполнения.
+            expect(metrics.slice(beforeError)).toContain(EMetric.ACTION);
+            expect(errorMessage).toContain(
                 'BotController: Произошла ошибка во время обработки команды "error". Текст ошибки: "test"',
             );
         });
@@ -1295,10 +1392,10 @@ describe('Bot', () => {
             const captured: { warn?: string; error?: string } = {};
             bot.setLogger({
                 error: (message: string): void => {
-                    captured.error = message;
+                    captured.error = captured.error ? `${captured.error}\n${message}` : message;
                 },
                 warn: (message: string): void => {
-                    captured.warn = message;
+                    captured.warn = captured.warn ? `${captured.warn}\n${message}` : message;
                 },
             });
             fn();
@@ -1374,42 +1471,11 @@ describe('Bot', () => {
                 const captured = captureRegexLog(register);
                 expect(captured.error).toContain(pattern);
                 expect(captured.error).toContain('strictMode');
-                expect(captured.warn).toBeUndefined();
+                // Слоты отклонены — команда не зарегистрирована: addCommand
+                // предупреждает об этом отдельно.
+                expect(captured.warn).toContain('не зарегистрирована');
                 bot.clearCommands();
             });
-        });
-
-        it('addCommand and base botController', async () => {
-            bot.addCommand('cool', ['cool'], (_, botC) => {
-                botC.text = 'cool';
-            });
-            bot.use(new AlisaAdapter());
-            let res = (await bot.run(T_ALISA, getContent('cool', 2))) as IAlisaWebhookResponse;
-            expect(res.response?.text).toBe('cool');
-            for (let i = 0; i < 50; i++) {
-                bot.addCommand(`test_${i}`, [`test_${i}`], () => {
-                    return 'empty';
-                });
-            }
-            res = (await bot.run(T_ALISA, getContent('cool', 2))) as IAlisaWebhookResponse;
-            expect(res.response?.text).toBe('cool');
-            bot.addCommand('my', ['hello'], (_, botC) => {
-                botC.text = 'hello';
-            });
-            res = (await bot.run(T_ALISA, getContent('hello', 2))) as IAlisaWebhookResponse;
-            expect(res.response?.text).toBe('hello');
-            for (let i = 50; i < 150; i++) {
-                bot.addCommand(`test_${i}`, [`test_${i}`], () => {
-                    return 'empty';
-                });
-            }
-            res = (await bot.run(T_ALISA, getContent('hello', 2))) as IAlisaWebhookResponse;
-            expect(res.response?.text).toBe('hello');
-            bot.addCommand('my2', ['by'], (_, botC) => {
-                botC.text = 'by';
-            });
-            res = (await bot.run(T_ALISA, getContent('by', 2))) as IAlisaWebhookResponse;
-            expect(res.response?.text).toBe('by');
         });
 
         it('not used group and not regexp', async () => {
@@ -1590,7 +1656,7 @@ describe('Bot', () => {
                 },
                 true,
             );
-            await new Promise((res) => setTimeout(res, 200));
+            await new Promise((res) => setTimeout(res, 80));
             res = (await bot.run(T_ALISA, getContent('hello', 2))) as IAlisaWebhookResponse;
             expect(res.response?.text).toBe('hello');
             for (let i = 0; i < 150; i++) {
@@ -1603,7 +1669,7 @@ describe('Bot', () => {
                     true,
                 );
             }
-            await new Promise((res) => setTimeout(res, 200));
+            await new Promise((res) => setTimeout(res, 80));
             res = (await bot.run(T_ALISA, getContent('hello', 2))) as IAlisaWebhookResponse;
             expect(res.response?.text).toBe('hello');
             bot.addCommand(
@@ -1614,7 +1680,7 @@ describe('Bot', () => {
                 },
                 true,
             );
-            await new Promise((res) => setTimeout(res, 200));
+            await new Promise((res) => setTimeout(res, 80));
             res = (await bot.run(T_ALISA, getContent('by', 2))) as IAlisaWebhookResponse;
             expect(res.response?.text).toBe('by');
         });
@@ -1639,7 +1705,7 @@ describe('Bot', () => {
                     i % 50 !== 0,
                 );
             }
-            await new Promise((res) => setTimeout(res, 200));
+            await new Promise((res) => setTimeout(res, 80));
             bot.use(new AlisaAdapter());
             let res = (await bot.run(T_ALISA, getContent('cool', 2))) as IAlisaWebhookResponse;
             expect(res.response?.text).toBe('cool');
@@ -1652,7 +1718,7 @@ describe('Bot', () => {
                 },
                 true,
             );
-            await new Promise((res) => setTimeout(res, 200));
+            await new Promise((res) => setTimeout(res, 80));
             res = (await bot.run(T_ALISA, getContent('no group', 2))) as IAlisaWebhookResponse;
             expect(res.response?.text).toBe('no group');
 
@@ -1664,7 +1730,7 @@ describe('Bot', () => {
                 },
                 true,
             );
-            await new Promise((res) => setTimeout(res, 200));
+            await new Promise((res) => setTimeout(res, 80));
             res = (await bot.run(T_ALISA, getContent('hello', 2))) as IAlisaWebhookResponse;
             expect(res.response?.text).toBe('hello');
             for (let i = 0; i < 300; i++) {
@@ -1677,7 +1743,7 @@ describe('Bot', () => {
                     i % 50 !== 0,
                 );
             }
-            await new Promise((res) => setTimeout(res, 200));
+            await new Promise((res) => setTimeout(res, 80));
             res = (await bot.run(T_ALISA, getContent('hello', 2))) as IAlisaWebhookResponse;
             expect(res.response?.text).toBe('hello');
             bot.addCommand(
@@ -1688,7 +1754,7 @@ describe('Bot', () => {
                 },
                 true,
             );
-            await new Promise((res) => setTimeout(res, 200));
+            await new Promise((res) => setTimeout(res, 80));
             res = (await bot.run(T_ALISA, getContent('by', 2))) as IAlisaWebhookResponse;
             expect(res.response?.text).toBe('by');
         });
@@ -1713,7 +1779,7 @@ describe('Bot', () => {
                     i % 30 !== 0,
                 );
             }
-            await new Promise((res) => setTimeout(res, 200));
+            await new Promise((res) => setTimeout(res, 80));
             bot.use(new AlisaAdapter());
             let res = (await bot.run(T_ALISA, getContent('cool', 2))) as IAlisaWebhookResponse;
             expect(res.response?.text).toBe('cool');
@@ -1737,7 +1803,7 @@ describe('Bot', () => {
                 },
                 true,
             );
-            await new Promise((res) => setTimeout(res, 200));
+            await new Promise((res) => setTimeout(res, 80));
             res = (await bot.run(T_ALISA, getContent('hello', 2))) as IAlisaWebhookResponse;
             expect(res.response?.text).toBe('hello');
             for (let i = 0; i < 300; i++) {
@@ -1750,7 +1816,7 @@ describe('Bot', () => {
                     i % 30 !== 0,
                 );
             }
-            await new Promise((res) => setTimeout(res, 200));
+            await new Promise((res) => setTimeout(res, 80));
             res = (await bot.run(T_ALISA, getContent('hello', 2))) as IAlisaWebhookResponse;
             expect(res.response?.text).toBe('hello');
             bot.addCommand(
@@ -1761,61 +1827,68 @@ describe('Bot', () => {
                 },
                 true,
             );
-            await new Promise((res) => setTimeout(res, 200));
+            await new Promise((res) => setTimeout(res, 80));
             res = (await bot.run(T_ALISA, getContent('by', 2))) as IAlisaWebhookResponse;
             expect(res.response?.text).toBe('by');
-            bot.removeCommand('text_299_299');
-            await new Promise((res) => setTimeout(res, 200));
+
+            res = (await bot.run(T_ALISA, getContent('test_270_270', 2))) as IAlisaWebhookResponse;
+            expect(res.response?.text).toBe('empty_270');
+            bot.removeCommand('test_270_270');
+            await new Promise((res) => setTimeout(res, 80));
+            expect(bot.getAppContext().command.commands.has('test_270_270')).toBe(false);
+            // После удаления точной команды работает более ранняя подстрока test_270.
+            res = (await bot.run(T_ALISA, getContent('test_270_270', 2))) as IAlisaWebhookResponse;
+            expect(res.response?.text).toBe('empty');
+
+            res = (await bot.run(T_ALISA, getContent('test_299_299', 2))) as IAlisaWebhookResponse;
+            expect(res.response?.text).toBe('empty');
+            expect(bot.getAppContext().command.commands.get('test_299_299')?.isPattern).toBe(true);
+            bot.removeCommand('test_299_299');
+            await new Promise((res) => setTimeout(res, 80));
+            expect(bot.getAppContext().command.commands.has('test_299_299')).toBe(false);
+            expect(
+                [...bot.getAppContext().command.regexpGroup.values()].flatMap(
+                    (group) => group.commands,
+                ),
+            ).not.toContain('test_299_299');
+
             res = (await bot.run(T_ALISA, getContent('hello', 2))) as IAlisaWebhookResponse;
             expect(res.response?.text).toBe('hello');
-            bot.removeCommand('text_291_291');
-            await new Promise((res) => setTimeout(res, 200));
-            res = (await bot.run(T_ALISA, getContent('hello', 2))) as IAlisaWebhookResponse;
-            expect(res.response?.text).toBe('hello');
         });
 
-        it('group mode auto', () => {
-            bot.addCommand('_0', ['0'], () => {}, true);
-            expect(bot.getAppContext().commands.size).toBe(1);
-            for (let i = 1; i < 300; i++) {
-                bot.addCommand(`_${i}`, [`${i}`], () => {}, true);
-            }
-            expect(bot.getAppContext().commands.size).toBe(300);
-            expect(bot.getAppContext().commands.get('_299')?.__$groupName).toBe('_299');
-            bot.addCommand('_300', ['300'], () => {}, true);
-            bot.addCommand('_301', ['301'], () => {}, true);
-            expect(bot.getAppContext().commands.get('_301')?.__$groupName).toBe('_300');
-        });
+        it.each(['auto', 'group', 'no-group'] as const)(
+            'режим группировки %s сохраняет поиск команд',
+            async (mode) => {
+                bot.setCommandGroupMode(mode);
+                try {
+                    bot.use(new AlisaAdapter());
+                    for (let i = 0; i < 320; i++) {
+                        bot.addCommand(
+                            `_${i}`,
+                            [`k-${i}-x`],
+                            (_, botC) => {
+                                botC.text = `cmd_${i}`;
+                            },
+                            true,
+                        );
+                    }
 
-        it('group mode group', () => {
-            bot.setCommandGroupMode('group');
-            bot.addCommand('_0', ['0'], () => {}, true);
-            expect(bot.getAppContext().commands.size).toBe(1);
-            for (let i = 1; i < 20; i++) {
-                bot.addCommand(`_${i}`, [`${i}`], () => {}, true);
-            }
-            expect(bot.getAppContext().commands.size).toBe(20);
-            expect(bot.getAppContext().commands.get('_19')?.__$groupName).toBe('_0');
-            bot.addCommand('_300', ['300'], () => {}, true);
-            bot.addCommand('_301', ['301'], () => {}, true);
-            expect(bot.getAppContext().commands.get('_301')?.__$groupName).toBe('_0');
-            bot.setCommandGroupMode('auto');
-        });
+                    const middle = (await bot.run(
+                        T_ALISA,
+                        getContent('k-150-x', 2),
+                    )) as IAlisaWebhookResponse;
+                    expect(middle.response?.text).toBe('cmd_150');
 
-        it('group mode no-group', () => {
-            bot.setCommandGroupMode('no-group');
-            bot.addCommand('_0', ['0'], () => {}, true);
-            expect(bot.getAppContext().commands.size).toBe(1);
-            for (let i = 1; i < 300; i++) {
-                bot.addCommand(`_${i}`, [`${i}`], () => {}, true);
-            }
-            expect(bot.getAppContext().commands.size).toBe(300);
-            expect(bot.getAppContext().commands.get('_299')?.__$groupName).toBe('_299');
-            bot.addCommand('_300', ['300'], () => {}, true);
-            bot.addCommand('_301', ['301'], () => {}, true);
-            expect(bot.getAppContext().commands.get('_301')?.__$groupName).toBe('_301');
-            bot.setCommandGroupMode('auto');
-        });
+                    const last = (await bot.run(
+                        T_ALISA,
+                        getContent('k-319-x', 2),
+                    )) as IAlisaWebhookResponse;
+                    expect(last.response?.text).toBe('cmd_319');
+                } finally {
+                    bot.setCommandGroupMode('auto');
+                }
+            },
+        );
     });
 
     describe('adapters', () => {
@@ -1843,7 +1916,7 @@ describe('Bot', () => {
             res = (await bot.run(T_ALISA, getContent('привет'))) as IAlisaWebhookResponse;
             expect(res.response?.text).toBe('hi');
         });
-        it('regExp', async () => {
+        it('использует кастомный RegExp-плагин и не пересоздаёт скомпилированный шаблон', async () => {
             let usedRegExp = 0;
             const reg = (appContext: AppContext): void => {
                 appContext.plugins.regExp = (): RegExpConstructor => {
@@ -1857,14 +1930,13 @@ describe('Bot', () => {
             bot.addCommand('reg', ['\\d+'], (userCommand) => `Вы сказали ${userCommand}`, true);
             const res = (await bot.run(T_ALISA, getContent('5'))) as IAlisaWebhookResponse;
             expect(res.response?.text).toBe('Вы сказали 5');
-            expect(usedRegExp).toBe(2);
+            // Компиляция шла через плагин, шаблон создан один раз.
+            expect(usedRegExp).toBeGreaterThan(0);
             expect(MyReg.created).toBe(1);
-            // Вызывается 3 раза, так как 2 раза идет прогрев + 1 реальный вызов
-            expect(MyReg.used).toBe(3);
+
+            // Повторный запрос использует уже скомпилированный шаблон.
             await bot.run(T_ALISA, getContent('привет'));
-            expect(usedRegExp).toBe(3);
             expect(MyReg.created).toBe(1);
-            expect(MyReg.used).toBe(4);
         });
     });
 

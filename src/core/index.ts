@@ -7,6 +7,7 @@
  * - Контекст приложения, в котором хранится вся настройка
  */
 export type {
+    IAckEarly,
     IAddFormField,
     IAddFormOptions,
     IBotResponse,
@@ -18,18 +19,28 @@ export type {
     IDatabaseAdapter,
     IDatabaseInfo,
     IDbResult,
+    IIngressAck,
+    IIngressRequest,
+    IIngressResult,
     IMenu,
     IMenuButton,
     IMenuOptions,
     IMenuScreen,
+    IMessageDestination,
+    IMessageRef,
     IPlatform,
     IPlatformAdapter,
+    IPlatformOperationOutcome,
     IPlugin,
     IPluginFn,
     IPollingOptions,
     ISendButton,
     ISendMessage,
+    ISendToOptions,
     ISoundInfo,
+    ISplitDeliveryResult,
+    ITurnConcurrency,
+    IWebhookRefusal,
     TActionData,
     TBotAuth,
     TBotContent,
@@ -43,8 +54,24 @@ export type {
     TPluginFnResult,
     TRunResult,
     TSoundProcessing,
+    TTurnConcurrencyMode,
+    TValidateCb,
+    TFormValidatorName,
+    TParseCb,
 } from './interfaces/IBot';
 export type { ILogger, TLoggerCb } from './interfaces/ILogger';
+export type { TBeforeCommandCb } from './interfaces/ICommandGuard';
+export type {
+    IAfterHandlerContext,
+    IAfterResponseContext,
+    IAfterSaveContext,
+    IBeforeTurnContext,
+    ITurnHookContextBase,
+    ITurnHooks,
+    TTurnHookContext,
+    TTurnOutcome,
+    TTurnStage,
+} from './interfaces/ITurnHooks';
 export { EMetric } from './interfaces/IAppContext';
 export type {
     AnyPluginData,
@@ -54,6 +81,7 @@ export type {
     IAppParam,
     IAppPlugin,
     IAppPluginFn,
+    INluProviderContext,
     IDir,
     ITokenPlatform,
     TAppMode,
@@ -62,8 +90,20 @@ export type {
     TAppType,
     THttpClient,
 } from './interfaces/IAppContext';
+export type {
+    ICoordinationProviders,
+    IDeliveryDedup,
+    IDeliveryHandle,
+    IDeliveryResponse,
+    IDuplicateDelivery,
+    ITurnQueue,
+    ITurnQueueContext,
+    TDeliveryAcceptance,
+    TTurnTask,
+} from './interfaces/ICoordination';
 export { Bot } from './Bot';
 export type {
+    IWebhookEventOptions,
     IWebhookEventResult,
     MiddlewareFn,
     MiddlewareNext,
@@ -79,7 +119,7 @@ export {
     WELCOME_INTENT_SLOTS,
 } from './constants';
 export { ALL_EVENT_TYPES, isEventType } from './events';
-export type { TEventType } from './events';
+export type { IEventTypeRegistry, TEventType, TStandardEventType } from './events';
 export {
     CommandReg,
     type ICommandParam,
@@ -97,3 +137,19 @@ export {
     type IMemorySessionConfig,
 } from './utils/MemorySessionStorage';
 export { createPlugin } from './plugin';
+export { BotBadRequestError, BotUnsupportedError, BotPlatformError } from './utils/errors';
+export type { IBotPlatformErrorOptions, TBotPlatformErrorKind } from './utils/errors';
+export { StreamingReply } from './utils/StreamingReply';
+export type { IStreamingReplyOptions } from './utils/StreamingReply';
+
+export type {
+    IDiagnosticsConfig,
+    IRequestDiagnostics,
+    IErrorReport,
+    ISlowReport,
+    ISafeDiagnosticEvent,
+    TDiagnosticEventName,
+    TDiagnosticStage,
+    TDiagnosticOutcome,
+    TDiagnosticErrorKind,
+} from './utils/diagnostics/types';

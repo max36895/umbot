@@ -1,9 +1,9 @@
 global.fetch = jest.fn();
 
 jest.mock('../../src/utils/standard/util', () => ({
-    ...jest.requireActual('../../src/utils'),
+    ...jest.requireActual('../../src/utils/standard/util'),
     isFile: jest.fn().mockReturnValue(true),
-    fread: jest.fn().mockReturnValue({ data: new Uint8Array([1, 2, 3]) }),
+    fread: jest.fn().mockReturnValue({ success: true, data: new Uint8Array([1, 2, 3]) }),
 }));
 jest.mock('fs', () => ({
     ...jest.requireActual('fs'),
@@ -28,8 +28,52 @@ describe('TelegramRequest', () => {
             token: '123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11',
         };
         telegram = new TelegramRequest(appContext);
-        (global.fetch as jest.Mock).mockClear();
+        (global.fetch as jest.Mock).mockReset();
         appContext.logError = jest.fn(); // для проверки логирования
+    });
+
+    it('убирает разметку при обрезке подписи, исходные параметры остаются прежними', async () => {
+        const params = { caption: '<b>' + 'a'.repeat(1100) + '</b>', parse_mode: 'HTML' as const };
+        const url = 'https://example.com/media';
+        const mock = global.fetch as jest.Mock;
+        const sends: Array<() => Promise<unknown>> = [
+            (): Promise<unknown> => telegram.sendPhoto(1, url, params.caption, params),
+            (): Promise<unknown> => telegram.sendDocument(1, url, params),
+            (): Promise<unknown> => telegram.sendVideo(1, url, params),
+            (): Promise<unknown> => telegram.sendAudio(1, url, params),
+        ];
+        for (const send of sends) {
+            mock.mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true }) });
+            await send();
+            const body = JSON.parse(mock.mock.calls.at(-1)[1].body);
+            expect(body.caption).toHaveLength(1024);
+            expect(body.caption).not.toContain('<b>');
+            expect(body.parse_mode).toBeUndefined();
+        }
+        expect(params.parse_mode).toBe('HTML');
+    });
+
+    it('отказ без токена не оставляет вложения, ok=false даёт ошибку API', async () => {
+        telegram.token = null;
+        await telegram.sendPhoto(1, 'https://example.com/p.jpg');
+        telegram.initToken('test');
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({ ok: false, error_code: 403 }),
+        });
+        expect(await telegram.call('getMe')).toBeNull();
+        expect((global.fetch as jest.Mock).mock.calls[0][1].body).toBeUndefined();
+        expect(telegram.getPlatformError()?.platform).toBe('telegram');
+    });
+
+    it('повторяет HTTP 429 с одним Retry-After', async () => {
+        (global.fetch as jest.Mock)
+            .mockResolvedValueOnce(
+                new Response('busy', { status: 429, headers: { 'Retry-After': '0' } }),
+            )
+            .mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true }) });
+        expect(await telegram.call('getMe')).toEqual({ ok: true });
+        expect(global.fetch).toHaveBeenCalledTimes(2);
     });
 
     // === Базовая отправка сообщения ===
@@ -119,19 +163,23 @@ describe('TelegramRequest', () => {
     });
 
     it('should send document', async () => {
+        const mockResponse = { ok: true, result: { message_id: 55 } };
         (global.fetch as jest.Mock).mockResolvedValueOnce({
             ok: true,
-            json: async () => ({ ok: true, result: {} }),
+            json: async () => mockResponse,
         });
 
-        await telegram.sendDocument(12345, 'doc.pdf');
+        const result = await telegram.sendDocument(12345, 'doc.pdf');
 
-        expect(global.fetch).toHaveBeenCalledWith(
-            expect.stringContaining('sendDocument'),
-            expect.objectContaining({
-                body: expect.any(FormData),
-            }),
-        );
+        expect(result).toEqual(mockResponse);
+        const [url, options] = (global.fetch as jest.Mock).mock.calls[0] as [string, RequestInit];
+        expect(url).toContain('sendDocument');
+        const formData = options.body as FormData;
+        expect(formData).toBeInstanceOf(FormData);
+        expect(formData.get('chat_id')).toBe('12345');
+        const document = formData.get('document');
+        expect(document).toBeInstanceOf(Blob);
+        expect((document as File).name).toBe('doc.pdf');
     });
 
     it('should send audio', async () => {
@@ -172,7 +220,7 @@ describe('TelegramRequest', () => {
 
         const body = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body as string) as {
             question: string;
-            options: Array<{ text: string }>;
+            options: string;
         };
         expect(body.question).toHaveLength(300);
         const options = JSON.parse(body.options);
@@ -311,7 +359,7 @@ describe('TelegramRequest', () => {
     });
 
     it('should return null if no token provided', async () => {
-        appContext.appConfig.tokens.telegram = { token: undefined };
+        appContext.appConfig.tokens.telegram = {};
         const localTelegram = new TelegramRequest(appContext);
         const result = await localTelegram.sendMessage(12345, 'Hi');
         expect(result).toBeNull();
@@ -319,8 +367,16 @@ describe('TelegramRequest', () => {
     });
 
     // === Проверка URL ===
-    it('should construct correct API URL', () => {
-        const url = telegram['_getUrl']();
-        expect(url).toBe('https://api.telegram.org/bot123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11/');
+    it('строит URL метода с токеном из конфигурации', async () => {
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({ ok: true, result: { message_id: 1 } }),
+        });
+
+        await telegram.sendMessage(12345, 'Hi');
+
+        expect((global.fetch as jest.Mock).mock.calls[0][0]).toBe(
+            'https://api.telegram.org/bot123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11/sendMessage',
+        );
     });
 });

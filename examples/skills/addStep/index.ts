@@ -17,6 +17,12 @@ bot.addCommand('start_step', ['начать'], (_, botController) => {
 
 // Обрабатываем начальный шаг
 bot.addStep('step_1', (botController) => {
+    // Пока шаг активен, команды не ищутся — глобальный «пока» проверяем здесь.
+    if (botController.userCommand === 'пока') {
+        botController.text = 'Пока, пока!';
+        botController.isEnd = true;
+        return;
+    }
     if (Text.isSayTrue(botController.userCommand || '')) {
         botController.text = 'Назови себя';
         botController.thisIntentName = 'step_2';
@@ -28,7 +34,7 @@ bot.addStep('step_1', (botController) => {
 });
 // Обрабатываем шаг для выхода
 bot.addStep('step_exit', (botController) => {
-    if (Text.isSayTrue(botController.userCommand || '')) {
+    if (Text.isSayTrue(botController.userCommand || '') || botController.userCommand === 'пока') {
         botController.text = 'Пока, пока!!!';
         botController.isEnd = true;
     } else {
@@ -39,11 +45,20 @@ bot.addStep('step_exit', (botController) => {
 });
 // Обрабатываем 2 шаг
 bot.addStep('step_2', (botController) => {
-    botController.text = `Приятно с тобой познакомиться, ${botController.userCommand}`;
+    // Пока шаг активен, команды не ищутся: глобальный «пока» проверяем здесь.
+    if (botController.userCommand === 'пока') {
+        botController.text = 'Пока, пока!';
+        botController.isEnd = true;
+        return;
+    }
+    // userCommand приходит нормализованным (нижний регистр), originalUserCommand
+    // сохраняет исходный текст — для имени пользователя берём его.
+    const name = botController.originalUserCommand || botController.userCommand || '';
+    botController.text = `Приятно с тобой познакомиться, ${name}`;
 });
 
 // Добавляем команду для выхода
-bot.addCommand('exit', ['пока'], (_, bController) => {
+bot.addCommand('exit', [/^пока$/], (_, bController) => {
     bController.isEnd = true;
     bController.text = 'Пока, пока!';
 });
@@ -62,4 +77,7 @@ bot.test({
     isShowResult: true,
     isShowTime: true,
     isShowStorage: true,
+}).catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
 });

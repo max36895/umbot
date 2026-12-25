@@ -1,17 +1,10 @@
-import {
-    AppContext,
-    EMetric,
-    IAppDB,
-    IDatabaseAdapter,
-    IDatabaseInfo,
-    IDbResult,
-    IModelRes,
-    TQueryCb,
-    IQueryData,
-    IQuery,
-    isPromise,
-    IDbTableSchema,
-} from '../../../index';
+import { AppContext } from '../../../core/AppContext';
+import { EMetric, IAppDB } from '../../../core/interfaces/IAppContext';
+import { IDatabaseAdapter, IDatabaseInfo, IDbResult } from '../../../core/interfaces/IBot';
+import { IQuery, IQueryData, ownedDbQueries } from '../../../models/db/QueryData';
+import { IDbTableSchema } from '../../../models/db/schema';
+import { IModelRes, TQueryCb } from '../../../models/interface/IModel';
+import { isPromise } from '../../../utils/isPromise';
 import { BasePlugin } from '../../Base';
 
 /**
@@ -50,6 +43,19 @@ export abstract class Base<TDbInfo extends IDatabaseInfo = IDatabaseInfo>
      * Дополнительные опции для работы базы данных
      */
     protected _dbOptions?: IAppDB;
+    // Ссылка принадлежит экземпляру: асинхронный destroy читает свой кэш
+    // даже после clearUse или подключения другого адаптера к тому же боту.
+    #database = this._appContext.database;
+    readonly #failedInserts = new WeakSet<IQuery>();
+
+    /** Состояние подключения этого адаптера. */
+    protected get databaseInfo(): TDbInfo | undefined {
+        return this.#database.databaseInfo;
+    }
+
+    protected set databaseInfo(value: TDbInfo | undefined) {
+        this.#database.databaseInfo = value as TDbInfo;
+    }
 
     /**
      * Конструктор для адаптера базы данных
@@ -73,20 +79,18 @@ export abstract class Base<TDbInfo extends IDatabaseInfo = IDatabaseInfo>
      */
     init(appContext: AppContext<unknown>): void {
         this._appContext = appContext as AppContext<TDbInfo>;
-        if (appContext.database.adapter) {
-            appContext.database.adapter.destroy()?.catch((e) => {
-                appContext.logError(
-                    `Произошла ошибка при уничтожении предыдущего адаптера! Текст ошибки: ${e.message}`,
-                    {
-                        error: e,
-                    },
-                );
-            });
+        const previous = appContext.database.adapter;
+        if (previous === this) {
+            return;
         }
-        appContext.database = {
+        if (previous) {
+            appContext.databaseLifecycle.detach();
+        }
+        this.#database = this._appContext.database = {
             adapter: this,
             databaseInfo: {} as TDbInfo,
         };
+        appContext.databaseLifecycle.register();
     }
 
     /**
@@ -98,24 +102,30 @@ export abstract class Base<TDbInfo extends IDatabaseInfo = IDatabaseInfo>
     }
 
     /**
-     * Подготавливает хранилище под встроенные таблицы umbot (см. `DB_TABLES_SCHEMA`).
-     * Фреймворк вызывает метод после каждого успешного `connect()`, до первого запроса.
+     * Подготавливает хранилище под таблицы umbot: встроенные (`DB_TABLES_SCHEMA`) и
+     * таблицы приложения (`appConfig.dbTables`). Фреймворк вызывает метод один раз после
+     * каждого успешного `connect()`, до первого запроса.
      *
      * Базовая реализация ничего не делает — так работают хранилища без схемы.
-     * Переопределите метод, если базе нужны таблицы или индексы: создайте
-     * недостающее («CREATE TABLE IF NOT EXISTS», createIndex) — повторный вызов
-     * не должен ничего ломать.
+     * Переопределите метод, если базе нужны таблицы или индексы: создайте недостающее —
+     * таблицы, колонки в существующих таблицах, индексы. Повторный вызов не должен ничего
+     * ломать. Существующие колонки, ключи и индексы метод не переименовывает, не удаляет
+     * и не меняет: такие изменения выполняет миграция приложения.
      *
-     * @param _tables Описание встроенных таблиц
+     * @param _tables Описания таблиц: имя, первичный ключ, поля, индексы
      * @returns true, если схема готова; false — фреймворк запишет ошибку в лог
      *   и продолжит работу
      *
      * @example
      * ```ts
+     * // Полная реализация для PostgreSQL — в спецификации внешних адаптеров,
+     * // раздел «Подготовка схемы» (src/docs/adapter/external-db-adapter-spec.md)
      * class PgAdapter extends BaseDbAdapter {
      *     async ensureSchema(tables: readonly IDbTableSchema[]): Promise<boolean> {
      *         for (const table of tables) {
-     *             await this.#pool.query(`CREATE TABLE IF NOT EXISTS "${table.tableName}" (...)`);
+     *             await this.#createTable(table); // CREATE TABLE IF NOT EXISTS
+     *             await this.#addMissingColumns(table); // ALTER TABLE ... ADD COLUMN
+     *             await this.#createIndexes(table); // CREATE INDEX IF NOT EXISTS
      *         }
      *         return true;
      *     }
@@ -190,6 +200,31 @@ export abstract class Base<TDbInfo extends IDatabaseInfo = IDatabaseInfo>
      * @returns boolean | Promise<boolean> — true при успешной вставке, иначе false
      */
     public abstract _insert(insertData: IQuery): boolean | Promise<boolean>;
+
+    /**
+     * Отклоняет вставку из-за сбоя или неверных данных. Базовый `save()` завершит операцию.
+     * При занятом ключе верните `false`: `save()` перечитает запись и попробует обновление.
+     * @param request Запрос, полученный в `_insert`.
+     * @returns `false` для вызывающего `insert()`.
+     * @example
+     * ```ts
+     * import type { IQuery } from 'umbot';
+     * import { BaseDbAdapter } from 'umbot/plugins';
+     *
+     * abstract class CatalogAdapter extends BaseDbAdapter {
+     *     protected abstract insertRow(request: IQuery): 'inserted' | 'conflict' | 'failed';
+     *
+     *     _insert(request: IQuery): boolean {
+     *         const result = this.insertRow(request);
+     *         return result === 'failed' ? this.insertFailed(request) : result === 'inserted';
+     *     }
+     * }
+     * ```
+     */
+    protected insertFailed(request: IQuery): false {
+        this.#failedInserts.add(request);
+        return false;
+    }
 
     /**
      * Выполняет UPDATE-запрос.
@@ -341,42 +376,46 @@ export abstract class Base<TDbInfo extends IDatabaseInfo = IDatabaseInfo>
 
     /**
      * Сохраняет запись: вставляет новую или обновляет существующую.
-     * Логика:
-     * - Если `isNew === true` → перед insert ключи условия мержатся в данные
-     *   (saveData.data = {...data, ...query}) и вызывается `insert`
-     * - Иначе → сначала делается `selectOne` по `saveData.query`,
-     *   и если запись найдена — вызывается `update`, иначе — `insert`
-     *   (тоже с мерджем ключей условия в данные)
+     * Для новой записи сразу пробует вставку. Для существующей сначала читает строку.
+     * При отказе вставки перечитывает строку и обновляет её, если она существует.
+     * После `insertFailed()` повторное чтение и обновление пропускаются.
      *
      * @param saveData Данные для запроса. Включает как запрос, так и сами данные
      * @param isNew Флаг, говорящий о том, что точно происходит добавление новой записи
-     * @returns true при успешном сохранении, иначе false
+     * @returns true при успешном сохранении. При ошибке чтения или смене БД возвращает false.
      */
     public async save(saveData: IQuery, isNew: boolean): Promise<boolean> {
-        if (isNew) {
-            saveData.data = { ...saveData.data, ...saveData.query };
-            const inserted = await this.insert(saveData);
-            if (inserted) {
-                return true;
+        const db = this.#database;
+        const request = { ...saveData };
+        if (!isNew) {
+            const select = await this.selectOne(request, request.query);
+            if (select?.error !== undefined || db !== this._appContext.database) {
+                return false;
             }
-            // Гонка двух первых запросов одного пользователя: оба увидели отсутствие
-            // записи и оба вызвали insert, вставка одного отклонена по занятому ключу.
-            // Повторяем update — иначе правки второго запроса теряются молча.
-            return await this.update(saveData);
-        }
-        const select = await this.selectOne(saveData, saveData.query);
-        if (select?.status) {
-            return await this.update(saveData);
-        } else {
-            saveData.data = { ...saveData.data, ...saveData.query };
-            const inserted = await this.insert(saveData);
-            if (inserted) {
-                return true;
+            if (select?.status) {
+                return this.update(request);
             }
-            // Гонка select→insert: запись создал параллельный запрос между selectOne
-            // и insert. Повторяем update (upsert-семантика) вместо тихой потери правок.
-            return await this.update(saveData);
         }
+        request.data = { ...request.data, ...request.query };
+        if (ownedDbQueries.has(saveData)) {
+            ownedDbQueries.add(request);
+        }
+        if (await this.insert(request)) {
+            return true;
+        }
+        if (
+            this.#failedInserts.delete(request) ||
+            !request.query ||
+            db !== this._appContext.database
+        ) {
+            return false;
+        }
+        // Старые адаптеры возвращают false и при конфликте, и при сбое вставки.
+        const existing = await this.selectOne(request, request.query);
+        if (!existing?.status || existing.error !== undefined || db !== this._appContext.database) {
+            return false;
+        }
+        return this.update(request);
     }
 
     /**

@@ -15,7 +15,12 @@ export class StandardController extends BotController {
         super();
     }
 
-    public action(intentName: string): void {
+    public action(intentName: string, isCommand: boolean, isStep: boolean): void {
+        // Команды из index.ts (например, "что сохранено") уже сформировали
+        // ответ: не перетираем его веткой default.
+        if (isCommand || isStep) {
+            return;
+        }
         switch (intentName) {
             case WELCOME_INTENT_NAME:
                 this.text = 'Привет';
@@ -37,6 +42,15 @@ export class StandardController extends BotController {
                 this.card.addImage('565656/78878', 'Элемент с картинкой"', 'Описание изображения');
                 this.card.addImage(null, 'Элемент без изображения', 'Описание изображения');
                 this.card.button.addBtn('Текст в footer');
+                break;
+
+            case 'save':
+                this.text = 'Сохранено! Проверьте командой "что сохранено".';
+                // Данные нужно мержить, а не перезаписывать: адаптер БД хранит
+                // ссылку на объект userData и сохраняет его в конце запроса.
+                Object.assign(this.userData, {
+                    saved: this.userCommand,
+                });
                 break;
 
             case 'by':

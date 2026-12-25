@@ -44,9 +44,21 @@ const ATOM_WORD: [number, number][] = [
     [95, 95],
     [97, 122],
 ];
+/**
+ * Пробельные символы `\s` по спецификации ECMAScript: включая неразрывный
+ * пробел и юникодные пробелы — `\s` и `\u00a0` пересекаются.
+ */
 const ATOM_SPACE: [number, number][] = [
     [9, 13],
     [32, 32],
+    [0xa0, 0xa0],
+    [0x1680, 0x1680],
+    [0x2000, 0x200a],
+    [0x2028, 0x2029],
+    [0x202f, 0x202f],
+    [0x205f, 0x205f],
+    [0x3000, 0x3000],
+    [0xfeff, 0xfeff],
 ];
 
 /**
@@ -69,17 +81,125 @@ function atomsOverlap(a: TPatternAtom, b: TPatternAtom): boolean {
 }
 
 /**
- * Якорные escape-последовательности: совпадают с пустой строкой, не потребляют символы.
+ * Диапазон кодов символов в другом регистре: для `[a-z]` даёт `[A-Z]` и наоборот.
+ * Неоднозначные (многокодовые) преобразования пропускаются — исходный диапазон
+ * уже входит в проверку.
+ * @param range Исходный диапазон
+ * @param upper В верхний регистр
+ * @returns Диапазон или null
  */
-const ZERO_WIDTH_ESCAPES = new Set(['b', 'B', 'A', 'Z', 'z', 'G', 'k']);
+function mapRangeCase(range: [number, number], upper: boolean): [number, number] | null {
+    const loChar = String.fromCodePoint(range[0]);
+    const hiChar = String.fromCodePoint(range[1]);
+    const lo = upper ? loChar.toUpperCase() : loChar.toLowerCase();
+    const hi = upper ? hiChar.toUpperCase() : hiChar.toLowerCase();
+    if (lo.length !== 1 || hi.length !== 1) {
+        return null;
+    }
+    let first = lo.codePointAt(0) as number;
+    let last = hi.codePointAt(0) as number;
+    if (first > last) {
+        [first, last] = [last, first];
+    }
+    return [first, last];
+}
 
 /**
- * Разбирает escape-последовательность в позиции i (`\` — pattern[i]).
- * Возвращает атом и индекс следующего символа; null — только для zero-width
- * якорей (`\b`, `\A`, `\Z` и т.п.). Backreference `\1`–`\9` возвращает
- * как атом с признаком isBackreference.
+ * Расширяет диапазоны вариантами в другом регистре: при флаге `i`
+ * `a+` и `A+` — это один и тот же класс.
+ * @param ranges Исходные диапазоны
+ * @param ignoreCase Учитывать регистр
+ * @returns Диапазоны для анализа пересечений
  */
-function parseEscapeAtom(pattern: string, i: number): TParsedAtom | null {
+function expandCaseRanges(ranges: [number, number][], ignoreCase: boolean): [number, number][] {
+    if (!ignoreCase) {
+        return ranges;
+    }
+    const expanded = [...ranges];
+    for (const range of ranges) {
+        for (const upper of [true, false]) {
+            const mapped = mapRangeCase(range, upper);
+            if (mapped && (mapped[0] !== range[0] || mapped[1] !== range[1])) {
+                expanded.push(mapped);
+            }
+        }
+    }
+    return expanded;
+}
+
+/**
+ * Атом-класс с учётом регистронезависимого поиска.
+ * @param ranges Диапазоны класса
+ * @param ignoreCase Учитывать регистр
+ * @returns Атом класса
+ */
+function classAtom(ranges: [number, number][], ignoreCase: boolean): TPatternAtom {
+    return { t: 'class', ranges: expandCaseRanges(ranges, ignoreCase) };
+}
+
+/**
+ * Якорные escape-последовательности: совпадают с пустой строкой, не потребляют символы.
+ * `\k<name>` — consuming backreference, обрабатывается отдельно в {@link parseEscapeAtom}.
+ */
+const ZERO_WIDTH_ESCAPES = new Set(['b', 'B', 'A', 'Z', 'z', 'G']);
+
+/** Управляющие литералы JavaScript-регулярок: `\n`, `\t` и т.п. — один кодпоинт. */
+const CONTROL_ESCAPES: Readonly<Record<string, number>> = {
+    t: 0x09,
+    n: 0x0a,
+    v: 0x0b,
+    f: 0x0c,
+    r: 0x0d,
+};
+
+/**
+ * Декодирует `\xNN`, `\uNNNN` и `\u{...}` в кодпоинт.
+ * @param pattern Разбираемый паттерн
+ * @param i Индекс обратного слэша
+ * @returns Кодпоинт и позиция после escape либо null, если escape не разобран
+ */
+function decodeHexEscape(pattern: string, i: number): { code: number; next: number } | null {
+    const hex = (start: number, length: number): { code: number; next: number } | null => {
+        const text = pattern.slice(start, start + length);
+        if (text.length !== length || !/^[0-9a-fA-F]+$/.test(text)) {
+            return null;
+        }
+        const code = parseInt(text, 16);
+        return code <= 0x10ffff ? { code, next: start + length } : null;
+    };
+    if (pattern[i + 1] === 'x') {
+        return hex(i + 2, 2);
+    }
+    if (pattern[i + 1] !== 'u') {
+        return null;
+    }
+    if (pattern[i + 2] === '{') {
+        const close = pattern.indexOf('}', i + 3);
+        if (close === -1) {
+            return null;
+        }
+        const text = pattern.slice(i + 3, close);
+        if (!/^[0-9a-fA-F]{1,6}$/.test(text)) {
+            return null;
+        }
+        const code = parseInt(text, 16);
+        return code <= 0x10ffff ? { code, next: close + 1 } : null;
+    }
+    return hex(i + 2, 4);
+}
+
+/**
+ * Разбирает backreference: `\1`–`\9` и `\k<name>`.
+ * @param pattern Разбираемый паттерн
+ * @param i Позиция обратного слэша
+ * @param ignoreCase Учитывать флаг `i`
+ * @returns Атом backreference, литерал `k` или `undefined`, если это не backreference
+ */
+function parseBackreferenceEscape(
+    pattern: string,
+    i: number,
+    ignoreCase: boolean,
+): TParsedAtom | null | undefined {
     const esc = pattern[i + 1];
     if (/[1-9]/.test(esc ?? '')) {
         // Backreference \1..\9 — повтор ранее захваченной группы: амбивалентная
@@ -91,33 +211,124 @@ function parseEscapeAtom(pattern: string, i: number): TParsedAtom | null {
             isBackreference: true,
         };
     }
-    switch (esc) {
-        case 'w':
-            return { atom: { t: 'class', ranges: ATOM_WORD }, next: i + 2 };
-        case 'd':
-            return { atom: { t: 'class', ranges: ATOM_DIGIT }, next: i + 2 };
-        case 's':
-            return { atom: { t: 'class', ranges: ATOM_SPACE }, next: i + 2 };
-        case 'W':
-        case 'D':
-        case 'S':
-            return { atom: { t: 'neg' }, next: i + 2 };
-        case undefined:
-            return null;
-        case 'p':
-        case 'P':
-            // \p{L} — класс юникодных свойств; консервативно «почти всё»
-            return { atom: { t: 'neg' }, next: skipUnicodeProperty(pattern, i + 2) };
-        default: {
-            if (ZERO_WIDTH_ESCAPES.has(esc)) {
-                // \b, \B, \A, \Z, \G, \k — якоря/backreferences: ширины не имеют
-                return null;
-            }
-            // Экранированный литерал: \. \! \\ \n \u1234 — диапазон из одного символа
-            const code = esc.codePointAt(0) as number;
-            return { atom: { t: 'class', ranges: [[code, code]] }, next: i + 2 };
+    if (esc !== 'k') {
+        return undefined;
+    }
+    // \k<name> — именованная backreference с амбивалентной длиной, как \1.
+    if (pattern[i + 2] === '<') {
+        const close = pattern.indexOf('>', i + 3);
+        if (close > i + 3) {
+            return {
+                atom: { t: 'group', body: '' },
+                next: close + 1,
+                isBackreference: true,
+            };
         }
     }
+    // В не-unicode режиме \k без валидного имени — литерал k.
+    return { atom: classAtom([[0x6b, 0x6b]], ignoreCase), next: i + 2 };
+}
+
+/**
+ * Разбирает escape с одним кодпоинтом: `\cX`, `\0`, `\xNN`, `\uNNNN`, `\n` и т.п.
+ * @param pattern Разбираемый паттерн
+ * @param i Позиция обратного слэша
+ * @param esc Символ после обратного слэша
+ * @param ignoreCase Учитывать флаг `i`
+ * @returns Атом или `undefined`, если escape не из этой группы
+ */
+function parseCodeEscape(
+    pattern: string,
+    i: number,
+    esc: string,
+    ignoreCase: boolean,
+): TParsedAtom | undefined {
+    if (esc === 'c') {
+        // \cA..\cZ — управляющий символ (код буквы по модулю 32), а не «c» + буква.
+        const letter = pattern[i + 2];
+        if (letter && /[a-zA-Z]/.test(letter)) {
+            const code = letter.toUpperCase().charCodeAt(0) % 32;
+            return { atom: classAtom([[code, code]], ignoreCase), next: i + 3 };
+        }
+        // Некорректный \c в не-unicode режиме — консервативно «почти всё».
+        return { atom: { t: 'neg' }, next: i + 2 };
+    }
+    if (esc === '0') {
+        // \0 без цифры — NUL; восьмеричные записи \01.. — консервативно «почти всё».
+        if (/[0-9]/.test(pattern[i + 2] ?? '')) {
+            let next = i + 2;
+            while (next < pattern.length && next < i + 5 && /[0-7]/.test(pattern[next] ?? '')) {
+                next++;
+            }
+            return { atom: { t: 'neg' }, next };
+        }
+        return { atom: classAtom([[0, 0]], ignoreCase), next: i + 2 };
+    }
+    const decoded = decodeHexEscape(pattern, i);
+    if (decoded) {
+        // \x41 и \u0041 — литерал «A»: без декодирования соседство с классом
+        // проверялось бы по буквам «x»/«u» и опасный шаблон проходил бы.
+        return {
+            atom: classAtom([[decoded.code, decoded.code]], ignoreCase),
+            next: decoded.next,
+        };
+    }
+    const control = CONTROL_ESCAPES[esc];
+    if (control !== undefined) {
+        // \n, \t, \r, \f, \v — управляющий символ, а не буква n/t/r/f/v.
+        return { atom: classAtom([[control, control]], ignoreCase), next: i + 2 };
+    }
+    return undefined;
+}
+
+/** Классы `\w`/`\d`/`\s` как диапазоны. */
+const CLASS_RANGE_ESCAPES: Readonly<Record<string, [number, number][]>> = {
+    w: ATOM_WORD,
+    d: ATOM_DIGIT,
+    s: ATOM_SPACE,
+};
+/** Негативные классы `\W`/`\D`/`\S` — «почти всё». */
+const CLASS_NEG_ESCAPES = new Set(['W', 'D', 'S']);
+/** Юникодные свойства `\p`/`\P` — «почти всё». */
+const UNICODE_PROPERTY_ESCAPES = new Set(['p', 'P']);
+
+/**
+ * Разбирает escape-последовательность в позиции i (`\` — pattern[i]).
+ * Возвращает атом и индекс следующего символа; null — только для zero-width
+ * якорей (`\b`, `\A`, `\Z` и т.п.). Backreference `\1`–`\9` и `\k<name>`
+ * возвращаются как атом с признаком isBackreference.
+ */
+function parseEscapeAtom(pattern: string, i: number, ignoreCase: boolean): TParsedAtom | null {
+    const esc = pattern[i + 1];
+    if (esc === undefined) {
+        return null;
+    }
+    const backreference = parseBackreferenceEscape(pattern, i, ignoreCase);
+    if (backreference !== undefined) {
+        return backreference;
+    }
+    const codeEscape = parseCodeEscape(pattern, i, esc, ignoreCase);
+    if (codeEscape !== undefined) {
+        return codeEscape;
+    }
+    if (ZERO_WIDTH_ESCAPES.has(esc)) {
+        // \b, \B, \A, \Z, \G — якоря нулевой ширины.
+        return null;
+    }
+    const classRanges = CLASS_RANGE_ESCAPES[esc];
+    if (classRanges) {
+        return { atom: classAtom(classRanges, ignoreCase), next: i + 2 };
+    }
+    if (CLASS_NEG_ESCAPES.has(esc)) {
+        return { atom: { t: 'neg' }, next: i + 2 };
+    }
+    if (UNICODE_PROPERTY_ESCAPES.has(esc)) {
+        // \p{L} — класс юникодных свойств; консервативно «почти всё»
+        return { atom: { t: 'neg' }, next: skipUnicodeProperty(pattern, i + 2) };
+    }
+    // Экранированный литерал: \. \! \\ и т.п. — диапазон из одного символа
+    const code = esc.codePointAt(0) as number;
+    return { atom: classAtom([[code, code]], ignoreCase), next: i + 2 };
 }
 
 /**
@@ -126,15 +337,15 @@ function parseEscapeAtom(pattern: string, i: number): TParsedAtom | null {
  * Для группы `(...)` дополнительно возвращается её тело (innerBody) —
  * для рекурсивного анализа лестниц квантификаторов внутри.
  */
-function parseAtom(pattern: string, i: number): TParsedAtom | null {
+function parseAtom(pattern: string, i: number, ignoreCase: boolean): TParsedAtom | null {
     // charAt за пределами строки даёт '', все проверки ниже устойчивы к этому
     // (noUncheckedIndexedAccess: индексный доступ к строке даёт undefined).
     const ch = pattern.charAt(i);
     if (ch === '\\') {
-        return parseEscapeAtom(pattern, i);
+        return parseEscapeAtom(pattern, i, ignoreCase);
     }
     if (ch === '[') {
-        return parseCharClass(pattern, i);
+        return parseCharClass(pattern, i, ignoreCase);
     }
     if (ch === '(') {
         // Группа — потребляющий «атом» с непрозрачным телом: консервативно
@@ -148,6 +359,11 @@ function parseAtom(pattern: string, i: number): TParsedAtom | null {
             innerBody: pattern.slice(i + 1, close - 1),
         };
     }
+    if (ch === '.') {
+        // Точка — любой символ: для пересечения классов это neg, иначе
+        // `a+a{2,5}.{1,}` ошибочно считался бы цепочкой без пересечений.
+        return { atom: { t: 'neg' }, next: i + 1 };
+    }
     if (
         ch === ')' ||
         ch === '|' ||
@@ -156,13 +372,14 @@ function parseAtom(pattern: string, i: number): TParsedAtom | null {
         ch === '+' ||
         ch === '?' ||
         ch === '^' ||
-        ch === '$' ||
-        /\s/.test(ch)
+        ch === '$'
     ) {
         return null;
     }
+    // Пробельный символ — обычный литерал регулярки (` + +` — цепочка пробелов);
+    // исключать его из атомов нельзя.
     const code = ch.codePointAt(0) ?? 0;
-    return { atom: { t: 'class', ranges: [[code, code]] }, next: i + 1 };
+    return { atom: classAtom([[code, code]], ignoreCase), next: i + 1 };
 }
 
 /**
@@ -206,18 +423,124 @@ function charCode(ch: string): number {
 }
 
 /**
- * Добавляет в ranges атом-диапазон для экранированного символа класса (`\n`, `\.` и т.п.).
+ * Результат разбора одного элемента символьного класса.
+ * `neg` — непрозрачный escape (`\W`, `\p{...}`, некорректный `\c`), класс
+ * консервативно считается пересекающимся со всем.
  */
-function pushEscapeRange(ranges: [number, number][], esc: string): void {
-    ranges.push([charCode(esc), charCode(esc)]);
+type TClassUnit =
+    | { kind: 'code'; code: number; next: number }
+    | { kind: 'ranges'; ranges: [number, number][]; next: number }
+    | { kind: 'neg'; next: number };
+
+/**
+ * Классы и юникодные свойства внутри `[...]`: диапазоны или консервативный `neg`.
+ * @param pattern Разбираемый паттерн
+ * @param i Позиция обратного слэша
+ * @param esc Символ после обратного слэша
+ * @returns Элемент класса или `undefined`
+ */
+function decodeClassEscapeKind(pattern: string, i: number, esc: string): TClassUnit | undefined {
+    const ranges = CLASS_RANGE_ESCAPES[esc];
+    if (ranges) {
+        return { kind: 'ranges', ranges, next: i + 2 };
+    }
+    if (CLASS_NEG_ESCAPES.has(esc)) {
+        return { kind: 'neg', next: i + 2 };
+    }
+    if (UNICODE_PROPERTY_ESCAPES.has(esc)) {
+        return { kind: 'neg', next: skipUnicodeProperty(pattern, i + 2) };
+    }
+    return undefined;
+}
+
+/**
+ * Управляющие escape внутри `[...]`: `\cX`, `\0` и `\b` (backspace).
+ * @param pattern Разбираемый паттерн
+ * @param i Позиция обратного слэша
+ * @param esc Символ после обратного слэша
+ * @returns Элемент класса или `undefined`
+ */
+function decodeClassControlEscape(pattern: string, i: number, esc: string): TClassUnit | undefined {
+    if (esc === 'c') {
+        const letter = pattern.charAt(i + 2);
+        if (letter && /[a-zA-Z]/.test(letter)) {
+            return {
+                kind: 'code',
+                code: letter.toUpperCase().charCodeAt(0) % 32,
+                next: i + 3,
+            };
+        }
+        return { kind: 'neg', next: i + 2 };
+    }
+    if (esc === '0') {
+        // \0 без цифры — NUL; восьмеричные записи \01.. — консервативно «почти всё».
+        if (/[0-9]/.test(pattern.charAt(i + 2))) {
+            let next = i + 2;
+            while (next < pattern.length && next < i + 5 && /[0-7]/.test(pattern.charAt(next))) {
+                next++;
+            }
+            return { kind: 'neg', next };
+        }
+        return { kind: 'code', code: 0, next: i + 2 };
+    }
+    if (esc === 'b') {
+        // Внутри класса \b — backspace (0x08), а не граница слова.
+        return { kind: 'code', code: 0x08, next: i + 2 };
+    }
+    return undefined;
+}
+
+/**
+ * Декодирует один элемент внутри `[...]`: символ или escape-последовательность.
+ * Управляющие и hex-escape (`\n`, `\x0a`, `\cJ`, `\0`) дают один код — иначе
+ * `[\n]` и `[\x0a]` считались бы разными классами при идентичном матчинге.
+ * @param pattern Разбираемый паттерн
+ * @param i Позиция в классе
+ * @returns Элемент класса и позиция после него
+ */
+function decodeClassUnit(pattern: string, i: number): TClassUnit | null {
+    const ch = pattern.charAt(i);
+    if (ch === '') {
+        return null;
+    }
+    if (ch !== '\\') {
+        const code = pattern.codePointAt(i) ?? 0;
+        return { kind: 'code', code, next: i + (code > 0xffff ? 2 : 1) };
+    }
+    const esc = pattern.charAt(i + 1);
+    if (esc === '') {
+        return null;
+    }
+    const kind = decodeClassEscapeKind(pattern, i, esc);
+    if (kind) {
+        return kind;
+    }
+    const controlUnit = decodeClassControlEscape(pattern, i, esc);
+    if (controlUnit) {
+        return controlUnit;
+    }
+    const decoded = decodeHexEscape(pattern, i);
+    if (decoded) {
+        return { kind: 'code', code: decoded.code, next: decoded.next };
+    }
+    const control = CONTROL_ESCAPES[esc];
+    if (control !== undefined) {
+        return { kind: 'code', code: control, next: i + 2 };
+    }
+    return { kind: 'code', code: charCode(esc), next: i + 2 };
 }
 
 /**
  * Разбирает символьный класс `[a-z\d]` (включая `[^...]`) в набор диапазонов.
+ * @param pattern Разбираемый паттерн
+ * @param start Позиция `[`
+ * @param ignoreCase Учитывать флаг `i`
+ * @returns Атом класса и позиция после `]`
  */
 function parseCharClass(
     pattern: string,
     start: number,
+    ignoreCase: boolean,
 ): { atom: TPatternAtom; next: number } | null {
     let i = start + 1;
     let negated = false;
@@ -226,39 +549,37 @@ function parseCharClass(
         i++;
     }
     const ranges: [number, number][] = [];
-    let first = true;
-    while (i < pattern.length && (pattern.charAt(i) !== ']' || first)) {
-        first = false;
-        const ch = pattern.charAt(i);
-        if (ch === '\\') {
-            const esc = pattern.charAt(i + 1);
-            if (esc === 'w') {
-                ranges.push(...ATOM_WORD);
-            } else if (esc === 'd') {
-                ranges.push(...ATOM_DIGIT);
-            } else if (esc === 's') {
-                ranges.push(...ATOM_SPACE);
-            } else if (esc === 'W' || esc === 'D' || esc === 'S') {
-                return { atom: { t: 'neg' }, next: endOfClass(pattern, i) };
-            } else if (esc !== '') {
-                pushEscapeRange(ranges, esc);
+    while (i < pattern.length && pattern.charAt(i) !== ']') {
+        const left = decodeClassUnit(pattern, i);
+        if (!left) {
+            return null;
+        }
+        if (left.kind === 'neg') {
+            return { atom: { t: 'neg' }, next: endOfClass(pattern, left.next) };
+        }
+        if (left.kind === 'ranges') {
+            ranges.push(...left.ranges);
+            i = left.next;
+            continue;
+        }
+        // Диапазон a-z, включая экранированные концы: [\x61-\x7a] === [a-z].
+        const nextChar = pattern.charAt(left.next);
+        const afterDash = pattern.charAt(left.next + 1);
+        if (nextChar === '-' && afterDash !== ']' && afterDash !== '') {
+            const right = decodeClassUnit(pattern, left.next + 1);
+            if (!right) {
+                return null;
             }
-            i += 2;
+            if (right.kind !== 'code') {
+                // [a-\d] и подобные: конец диапазона — класс, весь класс непрозрачен.
+                return { atom: { t: 'neg' }, next: endOfClass(pattern, right.next) };
+            }
+            ranges.push([left.code, right.code]);
+            i = right.next;
             continue;
         }
-        // Диапазон a-z (кодпоинты соседних символов)
-        if (
-            pattern.charAt(i + 1) === '-' &&
-            pattern.charAt(i + 2) !== ']' &&
-            pattern.charAt(i + 2) !== '' &&
-            pattern.charAt(i + 2) !== '\\'
-        ) {
-            ranges.push([charCode(ch), charCode(pattern.charAt(i + 2))]);
-            i += 3;
-            continue;
-        }
-        ranges.push([charCode(ch), charCode(ch)]);
-        i++;
+        ranges.push([left.code, left.code]);
+        i = left.next;
     }
     if (pattern[i] !== ']') {
         return null; // некорректный класс — ранний new RegExp всё равно выбросит ошибку
@@ -266,7 +587,7 @@ function parseCharClass(
     if (negated) {
         return { atom: { t: 'neg' }, next: i + 1 };
     }
-    return { atom: { t: 'class', ranges }, next: i + 1 };
+    return { atom: classAtom(ranges, ignoreCase), next: i + 1 };
 }
 
 /**
@@ -300,6 +621,12 @@ interface IChainScan {
     dangerous: boolean;
     tailRun: number;
     tailAtom: TPatternAtom | null;
+    /**
+     * В хвостовой цепочке есть неограниченный повтор. Только такая цепочка
+     * масштабируется вместе с длиной входа: цепочка из `{1,2}`-интервалов
+     * потребляет фиксированное число символов и перебора не даёт.
+     */
+    tailHasUnbounded: boolean;
 }
 
 /**
@@ -375,6 +702,122 @@ function isQuantifiedBackreference(pattern: string, i: number): boolean {
 }
 
 /**
+ * Приводит атом к точному односимвольному классу для проверки соседства.
+ * Группы, neg-классы и прочие непрозрачные атомы точного набора не дают:
+ * консервативное «пересекается со всем» здесь дало бы ложные срабатывания.
+ * @param atom Проверяемый атом
+ * @returns Класс символов или null
+ */
+function precisePatternAtom(atom: TPatternAtom): TPatternAtom | null {
+    return atom.t === 'class' ? atom : null;
+}
+
+/** Группа-просмотр вперёд/назад: её тело не потребляет символы. */
+function isLookaroundGroup(body: string): boolean {
+    return (
+        body[0] === '?' &&
+        (body[1] === '=' ||
+            body[1] === '!' ||
+            (body[1] === '<' && (body[2] === '=' || body[2] === '!')))
+    );
+}
+
+/**
+ * Делит тело группы по верхнеуровневым `|`, не трогая классы и вложенные группы.
+ * @param body Тело группы
+ * @param start Позиция после префикса группы
+ * @returns Ветви альтернативы или null, если скобки/класс не закрыты
+ */
+function splitTopLevelBranches(body: string, start: number): string[] | null {
+    const branches: string[] = [];
+    let branchStart = start;
+    let depth = 0;
+    let inClass = false;
+    for (let i = start; i <= body.length; i++) {
+        const ch = body[i];
+        if (ch === '\\') {
+            i++;
+            continue;
+        }
+        if (inClass) {
+            if (ch === ']') {
+                inClass = false;
+            }
+            continue;
+        }
+        if (ch === '[') {
+            inClass = true;
+            continue;
+        }
+        if (ch === '(') {
+            depth++;
+            continue;
+        }
+        if (ch === ')') {
+            depth--;
+            continue;
+        }
+        if ((ch === '|' && depth === 0) || i === body.length) {
+            branches.push(body.slice(branchStart, i));
+            branchStart = i + 1;
+        }
+    }
+    return inClass || depth !== 0 ? null : branches;
+}
+
+/** Разбирает ветвь как ровно один литерал или символьный класс. */
+function singleCharBranch(branch: string, ignoreCase: boolean): TPatternAtom | null {
+    if (!branch) {
+        return null;
+    }
+    const parsed = parseAtom(branch, 0, ignoreCase);
+    if (!parsed || parsed.next !== branch.length) {
+        return null;
+    }
+    return precisePatternAtom(parsed.atom);
+}
+
+/**
+ * Набор символов тела группы, если тело — один литерал/класс или их простая
+ * альтернатива. Нужен для детекта `(a)*a(a)*`: без него группа непрозрачна
+ * и повтор вокруг литерала не виден.
+ * @param body Тело группы без внешних скобок
+ * @param ignoreCase Учитывать флаг `i`
+ * @returns Класс символов или null, если тело сложнее одного атома
+ */
+function groupSingleCharAtom(body: string, ignoreCase: boolean): TPatternAtom | null {
+    if (isLookaroundGroup(body)) {
+        return null;
+    }
+    const branches = splitTopLevelBranches(body, skipGroupPrefix(body));
+    if (!branches) {
+        return null;
+    }
+    const atoms: TPatternAtom[] = [];
+    for (const branch of branches) {
+        const atom = singleCharBranch(branch, ignoreCase);
+        if (!atom) {
+            return null;
+        }
+        atoms.push(atom);
+    }
+    if (atoms.length === 0) {
+        return null;
+    }
+    if (atoms.length === 1) {
+        return atoms[0] ?? null;
+    }
+    const ranges: [number, number][] = [];
+    for (const atom of atoms) {
+        if (atom.t !== 'class') {
+            return null;
+        }
+        ranges.push(...atom.ranges);
+    }
+    return { t: 'class', ranges };
+}
+
+/**
  * Детектит «лестницу» из квантифицированных атомов с пересекающимися классами:
  * `.*.*.*!`, `x+x+y`, `\w*\w*\w*!`, в том числе замаскированную обёрткой в
  * группу: `(?:a*a*)c`, `.*(?:.*.*)!`, `(?:.*)(?:.*)(?:.*)x`, и backref-хвосты
@@ -384,39 +827,46 @@ function isQuantifiedBackreference(pattern: string, i: number): boolean {
  * Соседние квантификаторы по пересекающимся классам без разделителя между ними
  * дают перебор всех разбиений строки: на неудачном входе это блокировка
  * event loop на минуты. При этом:
- * - цепочка из 2 + потребляющий хвост опасна всегда (`.*.*!`, `x+x+y`);
- * - цепочка из 3+ БЕЗ хвоста опасна только с последующим якорем `$`/`\Z`/`\z`
- *   (`\w+\w+\w+$`), а без якоря V8 завершает early-exit (`.*.*.*` — 0 мс)
- *   и блокировать её незачем: цепочка «запоминается» (chain3) и детонирует
- *   только встретив конец-строчный якорь;
+ * - цепочка из 2+ без хвоста и без якоря конца строки не блокирует поток:
+ *   V8 завершает early-exit (`.*.*.*` — 0 мс), поэтому опасность фиксируется
+ *   только при хвосте или конце-строчном якоре `$`/`\Z`/`\z` (`a+a+$`,
+ *   `\w+\w+\w+$`);
  * - цепочка с непересекающимися классами (`[a-z]+[0-9]+x`) безопасна — точки
  *   разбиения принуждены литералами;
- * - ограниченные интервалы (`{n}`, `{n,m}`, `?`) не порождают перебора и цепочку рвут.
+ * - фиксированные интервалы (`{n}`, `?`) цепочку рвут: они потребляют
+ *   ограниченное число символов. Переменный `{n,m}` (m > n) участвует в цепочке
+ *   только рядом с неограниченным повтором — сам по себе он не масштабируется
+ *   с длиной входа;
+ * - «повтор — литерал — повтор» (`(a)*a(a)*`) опасен, даже если литерал не
+ *   квантифицирован: он тоже входит в класс обоих повторов и даёт лишние
+ *   точки разбиения.
  */
-function scanQuantifierChain(pattern: string, depth: number): IChainScan {
+function scanQuantifierChain(pattern: string, depth: number, ignoreCase: boolean): IChainScan {
     if (depth > 5) {
         // Реальные команды глубже 5 уровней вложенности не заходят;
         // отдельный лимит вложенности есть в isRegexLikelySafe.
-        return { dangerous: false, tailRun: 0, tailAtom: null };
+        return { dangerous: false, tailRun: 0, tailAtom: null, tailHasUnbounded: false };
     }
-    let run = 0;
-    let prevAtom: TPatternAtom | null = null;
-    let chain3 = false; // цепочка 3+ без хвоста — опасна только с последующим $
+    const state: IChainState = {
+        run: 0,
+        runHasUnbounded: false,
+        prevAtom: null,
+        prevPreciseAtom: null,
+        gapLiteral: null,
+    };
     let i = 0;
     while (i < pattern.length) {
-        const parsed = parseAtom(pattern, i);
+        const parsed = parseAtom(pattern, i, ignoreCase);
         if (!parsed) {
-            // Якорь конца строки детонирует отложенную цепочку 3+:
-            // `\w+\w+\w+$` перебирает все разбиения до конца текста.
-            if (chain3 && isEndTextAnchor(pattern, i)) {
-                return { dangerous: true, tailRun: 0, tailAtom: null };
+            // Якорь конца строки детонирует цепочку с неограниченным повтором:
+            // `a+a+$` и `\w+\w+\w+$` перебирают все разбиения до конца текста.
+            if (state.run >= 2 && state.runHasUnbounded && isEndTextAnchor(pattern, i)) {
+                return dangerousChain();
             }
-            // Не атом: квантификатор без атома, якорь, `|`, `)`, пробел-разделитель.
-            // Пробел и альтернатива принуждают точку разбиения — цепочка рвётся.
+            // Не атом: квантификатор без атома, якорь, `|`, `)`. Альтернатива
+            // и границы группы принуждают точку разбиения — цепочка рвётся.
             i++;
-            run = 0;
-            prevAtom = null;
-            chain3 = false;
+            resetChain(state);
             continue;
         }
         i = parsed.next;
@@ -424,75 +874,185 @@ function scanQuantifierChain(pattern: string, depth: number): IChainScan {
         // (`([a-z]+)[^]*\1z` — \1 повторяет группу амбивалентной длины и
         // завершает перебор разбиений) и квантифицированный сам по себе
         // (`(\w+)z\1{2,}` — квадратичный бэктрекинг, см. isQuantifiedBackreference).
-        if (parsed.isBackreference && (run >= 1 || isQuantifiedBackreference(pattern, i))) {
-            return { dangerous: true, tailRun: 0, tailAtom: null };
+        if (parsed.isBackreference && (state.run >= 1 || isQuantifiedBackreference(pattern, i))) {
+            return dangerousChain();
         }
         // Тело группы анализируем рекурсивно: лестница внутри `(?:a*a*)`
         // невидима, если парсить группу как один непрозрачный атом. Хвост
         // цепочки (tailRun) склеивается с внешними атомами — именно так
         // ловится `(?:a*a*)c`: пара внутри группы + хвост снаружи.
-        let groupTailRun = 0;
-        let groupTailAtom: TPatternAtom | null = null;
+        const context: IAtomContext = {
+            atom: parsed.atom,
+            preciseAtom:
+                parsed.innerBody !== undefined
+                    ? groupSingleCharAtom(parsed.innerBody, ignoreCase)
+                    : precisePatternAtom(parsed.atom),
+            groupTailRun: 0,
+            groupTailAtom: null,
+            groupTailHasUnbounded: false,
+        };
         if (parsed.innerBody !== undefined) {
-            const inner = scanQuantifierChain(parsed.innerBody, depth + 1);
+            const inner = scanQuantifierChain(parsed.innerBody, depth + 1, ignoreCase);
             if (inner.dangerous) {
-                return { dangerous: true, tailRun: 0, tailAtom: null };
+                return dangerousChain();
             }
-            groupTailRun = inner.tailRun;
-            groupTailAtom = inner.tailAtom;
+            context.groupTailRun = inner.tailRun;
+            context.groupTailAtom = inner.tailAtom;
+            context.groupTailHasUnbounded = inner.tailHasUnbounded;
         }
-        const quant = readQuantifier(pattern, i);
+        const quantStart = i;
+        const quant = readQuantifier(pattern, quantStart);
         i = quant.next;
         if (quant.isQuantified) {
-            if (!quant.isUnbounded) {
-                // Ограниченный интервал не порождает перебора — цепочка рвётся
-                run = 0;
-                prevAtom = null;
-                chain3 = false;
-                continue;
+            if (
+                consumeQuantifiedAtom(state, context, quant, getIntervalBounds(pattern, quantStart))
+            ) {
+                return dangerousChain();
             }
-            if (prevAtom && atomsOverlap(prevAtom, parsed.atom)) {
-                run++;
-            } else {
-                run = 1;
-            }
-            // Незаквантифицированная группа несёт хвост цепочки изнутри;
-            // для квантифицированной группы внутренняя цепочка умножается
-            // внешним повтором — складываем один раз.
-            if (groupTailRun > 0) {
-                run += groupTailRun;
-            }
-            prevAtom = parsed.atom;
-            if (run >= 3) {
-                chain3 = true;
-            }
-        } else if (run + groupTailRun >= 2) {
-            // Атом без квантификатора — «хвост», который может несовпасть и
-            // запустить перебор разбиений. Цепочка может быть набрана и из
-            // внешних атомов, и из хвоста внутри незаквантифицированной группы:
-            // `(?:.*)(?:.*)x` — по одному `.*` в каждой группе + внешний хвост.
-            return { dangerous: true, tailRun: 0, tailAtom: null };
-        } else {
-            chain3 = false;
-            if (groupTailRun > 0) {
-                // Группа с одиночной цепочкой внутри + внешний атом без
-                // квантификатора: хвост группы «перезапускает» внешнюю цепочку
-                run = groupTailRun;
-                prevAtom = groupTailAtom ?? parsed.atom;
-            } else {
-                run = 0;
-                prevAtom = null;
-            }
+        } else if (consumePlainAtom(state, context)) {
+            return dangerousChain();
         }
     }
-    return { dangerous: false, tailRun: run, tailAtom: prevAtom };
+    return {
+        dangerous: false,
+        tailRun: state.run,
+        tailAtom: state.prevAtom,
+        tailHasUnbounded: state.runHasUnbounded,
+    };
+}
+
+/** Накопительное состояние разбора цепочки квантификаторов. */
+interface IChainState {
+    run: number;
+    runHasUnbounded: boolean;
+    prevAtom: TPatternAtom | null;
+    prevPreciseAtom: TPatternAtom | null;
+    gapLiteral: TPatternAtom | null;
+}
+
+/** Разобранный атом и хвост его группы, общий для обработчиков цепочки. */
+interface IAtomContext {
+    atom: TPatternAtom;
+    preciseAtom: TPatternAtom | null;
+    groupTailRun: number;
+    groupTailAtom: TPatternAtom | null;
+    groupTailHasUnbounded: boolean;
+}
+
+/** Результат «цепочка опасна»: единая форма для всех ранних выходов. */
+function dangerousChain(): IChainScan {
+    return { dangerous: true, tailRun: 0, tailAtom: null, tailHasUnbounded: false };
+}
+
+/** Сбрасывает цепочку; gap сохраняется, если литерал остаётся разделителем. */
+function resetChain(state: IChainState, gap: TPatternAtom | null = null): void {
+    state.run = 0;
+    state.runHasUnbounded = false;
+    state.prevAtom = null;
+    state.prevPreciseAtom = null;
+    state.gapLiteral = gap;
+}
+
+/**
+ * Обрабатывает квантифицированный атом.
+ * @param state Накопленное состояние цепочки
+ * @param context Атом и хвост его группы
+ * @param quant Прочитанный квантификатор
+ * @param bounds Границы интервала или null
+ * @returns true, если найдена опасная конструкция
+ */
+function consumeQuantifiedAtom(
+    state: IChainState,
+    context: IAtomContext,
+    quant: IQuantifierInfo,
+    bounds: { min: number; max: number } | null,
+): boolean {
+    const isVariableInterval = bounds !== null && bounds.max > bounds.min && bounds.max >= 2;
+    if (!quant.isUnbounded && !isVariableInterval) {
+        // Фиксированный интервал не масштабируется с длиной входа.
+        resetChain(state);
+        return false;
+    }
+    // Литерал между двумя неограниченными повторами: обе стороны
+    // претендуют на один и тот же символ — перебор разбиений.
+    if (
+        state.gapLiteral !== null &&
+        quant.isUnbounded &&
+        context.preciseAtom !== null &&
+        atomsOverlap(state.gapLiteral, context.preciseAtom)
+    ) {
+        return true;
+    }
+    if (state.prevAtom && atomsOverlap(state.prevAtom, context.atom)) {
+        state.run++;
+        state.runHasUnbounded = state.runHasUnbounded || quant.isUnbounded;
+    } else {
+        state.run = 1;
+        state.runHasUnbounded = quant.isUnbounded;
+    }
+    // Незаквантифицированная группа несёт хвост цепочки изнутри;
+    // для квантифицированной группы внутренняя цепочка умножается
+    // внешним повтором — складываем один раз.
+    if (context.groupTailRun > 0) {
+        state.run += context.groupTailRun;
+        state.runHasUnbounded = state.runHasUnbounded || context.groupTailHasUnbounded;
+    }
+    state.prevAtom = context.atom;
+    state.prevPreciseAtom = context.preciseAtom;
+    state.gapLiteral = null;
+    return false;
+}
+
+/**
+ * Обрабатывает атом без квантификатора: он может стать разделителем между
+ * двумя повторами или «хвостом», запускающим перебор разбиений.
+ * @param state Накопленное состояние цепочки
+ * @param context Атом и хвост его группы
+ * @returns true, если цепочка опасна
+ */
+function consumePlainAtom(state: IChainState, context: IAtomContext): boolean {
+    const nextGap =
+        state.runHasUnbounded &&
+        state.prevPreciseAtom !== null &&
+        context.preciseAtom !== null &&
+        atomsOverlap(state.prevPreciseAtom, context.preciseAtom)
+            ? context.preciseAtom
+            : null;
+    if (
+        state.run + context.groupTailRun >= 2 &&
+        (state.runHasUnbounded || context.groupTailHasUnbounded)
+    ) {
+        // Атом без квантификатора — «хвост», который может несовпасть и
+        // запустить перебор разбиений. Цепочка может быть набрана и из
+        // внешних атомов, и из хвоста внутри незаквантифицированной группы:
+        // `(?:.*)(?:.*)x` — по одному `.*` в каждой группе + внешний хвост.
+        return true;
+    }
+    if (context.groupTailRun > 0) {
+        // Группа с одиночной цепочкой внутри + внешний атом без
+        // квантификатора: хвост группы «перезапускает» внешнюю цепочку
+        state.run = context.groupTailRun;
+        state.runHasUnbounded = context.groupTailHasUnbounded;
+        state.prevAtom = context.groupTailAtom ?? context.atom;
+        state.prevPreciseAtom = context.groupTailAtom ?? context.preciseAtom;
+    } else {
+        state.run = 0;
+        state.runHasUnbounded = false;
+        state.prevAtom = null;
+        state.prevPreciseAtom = null;
+    }
+    state.gapLiteral = nextGap;
+    return false;
 }
 
 /**
  * Публичная обёртка: опасен ли паттерн по правилам квантификаторных лестниц.
+ * @param pattern Паттерн
+ * @param ignoreCase Учитывать флаг `i` (регистр символов в классах)
+ * @returns true, если найдена опасная цепочка
  */
-function hasSequentialQuantifierChain(pattern: string): boolean {
-    return scanQuantifierChain(pattern, 0).dangerous;
+function hasSequentialQuantifierChain(pattern: string, ignoreCase: boolean): boolean {
+    return scanQuantifierChain(pattern, 0, ignoreCase).dangerous;
 }
 
 /**
@@ -1066,12 +1626,13 @@ function hasIntervalQuantifier(body: string): boolean {
  *
  * @param {string} pattern - Регулярное выражение для проверки (при isRegex=true — source уже скомпилированного RegExp)
  * @param {boolean} isRegex - Если true, pattern — source уже скомпилированного RegExp (пропуск проверки компиляции)
+ * @param {string} [flags] - Флаги выражения: при `i` `a+` и `A+` считаются одним классом
  * @returns {boolean} true если выражение вероятно безопасно, false если обнаружена потенциальная уязвимость
  */
-export function isRegexLikelySafe(pattern: string, isRegex: boolean): boolean {
+export function isRegexLikelySafe(pattern: string, isRegex: boolean, flags?: string): boolean {
     try {
         if (!isRegex) {
-            new RegExp(pattern);
+            new RegExp(pattern, flags);
         }
         // 1. Защита от слишком длинных шаблонов (DoS через размер)
         if (pattern.length > 1000) {
@@ -1087,7 +1648,8 @@ export function isRegexLikelySafe(pattern: string, isRegex: boolean): boolean {
 
         // Лестница квантифицированных атомов с пересекающимися классами:
         // .*.*.*x, x+x+y, \w*\w*\w*! — источник n²–n³ бэктрекинга без групп
-        if (hasSequentialQuantifierChain(pattern)) {
+        const ignoreCase = typeof flags === 'string' && flags.includes('i');
+        if (hasSequentialQuantifierChain(pattern, ignoreCase)) {
             return false;
         }
 

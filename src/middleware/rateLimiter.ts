@@ -6,9 +6,9 @@ declare module '../controller/BotController' {
     interface IPlatformOptions {
         /**
          * Флаг, который выставляется middleware `rateLimiter()` перед выбросом
-         * исключения о переполнении очереди. Позволяет вызывающему коду
-         * (например, в responseCb) понять, что запрос отклонён по перегрузке,
-         * а не упал из-за ошибки в бизнес-логике.
+         * исключения о переполнении очереди. Позволяет middleware и обработчику
+         * запроса понять, что запрос отклонён по перегрузке, а не упал из-за
+         * ошибки в бизнес-логике. В responseCb контроллер не передаётся.
          */
         rateLimitOverflow?: boolean;
     }
@@ -48,6 +48,8 @@ interface PlatformState {
      * уже отклонены, а новый запрос того же ключа создаёт отдельную запись.
      */
     dead: boolean;
+    /** Причина остановки записи: вытеснение или destroyRateLimiter */
+    deadReason: 'evicted' | 'destroyed' | null;
     /** Платформа записи */
     platform: string;
     /** Ключ счётчика внутри платформы (userId или результат getKey) */
@@ -56,6 +58,10 @@ interface PlatformState {
     prev: PlatformState | null;
     /** Запись, активная позже */
     next: PlatformState | null;
+    /** Таймер ожидания окна очереди; ref'd, пока в очереди есть задачи */
+    waitTimer: ReturnType<typeof setTimeout> | null;
+    /** Разрешает ожидание таймера при вытеснении или уничтожении записи */
+    waitResolve: (() => void) | null;
 }
 
 /**
@@ -76,7 +82,8 @@ interface IStateStore {
 }
 
 /**
- * Максимальное число записей инстанса. При достижении лимита вытесняется самая старая неактивная запись (см. getOrCreateState).
+ * Максимальное число записей инстанса. При достижении лимита вытесняется самая старая
+ * неактивная запись, а если таких нет — самая старая любая (см. findOldestState/getOrCreateState).
  */
 const MAX_STATE_MAP_SIZE = 10000;
 
@@ -145,6 +152,134 @@ function removeState(store: IStateStore, st: PlatformState): void {
 }
 const limiterInstances = new Set<IRateLimiterInstance>();
 
+/** Текст ошибки отклонения задачи вытесненной записи. */
+const EVICTION_ERROR = 'rateLimiter: eviction due to overflow';
+
+/**
+ * Пауза перед следующим окном лимита. Таймер остаётся ref'd: пока в очереди
+ * есть задачи, процесс не должен завершиться, не выполнив ожидающие запросы.
+ * @param st Запись пользователя
+ * @param ms Время ожидания, мс
+ * @returns Промис завершения паузы
+ */
+function waitQueue(st: PlatformState, ms: number): Promise<void> {
+    return new Promise((resolve) => {
+        const done = (): void => {
+            st.waitTimer = null;
+            st.waitResolve = null;
+            resolve();
+        };
+        st.waitResolve = done;
+        st.waitTimer = setTimeout(done, ms);
+    });
+}
+
+/**
+ * Снимает ожидание активной очереди при вытеснении или уничтожении записи,
+ * чтобы мёртвая запись не удерживала процесс ref-таймером.
+ * @param st Запись пользователя
+ */
+function cancelQueueWait(st: PlatformState): void {
+    if (st.waitTimer !== null) {
+        clearTimeout(st.waitTimer);
+        st.waitTimer = null;
+    }
+    const resolve = st.waitResolve;
+    st.waitResolve = null;
+    resolve?.();
+}
+
+/**
+ * Отклоняет элементы очереди начиная с индекса `from`. Ошибка пользовательского
+ * обработчика `reject` не должна ломать цикл отклонения остальных задач.
+ * @param items Массив или очередь задач
+ * @param from Первый индекс для отклонения
+ * @param error Причина отказа
+ */
+function rejectItems(items: readonly QueueItem[], from: number, error: Error): void {
+    for (let i = from; i < items.length; i++) {
+        const item = items[i];
+        if (!item) {
+            continue;
+        }
+        try {
+            item.reject(error);
+        } catch {
+            // По контракту rejected-promise не должен ронять обработку очереди.
+        }
+    }
+}
+
+/**
+ * Исполняет пачку запросов из очереди в пределах лимита окна.
+ * Необработанный остаток пачки отклоняется в finally, чтобы вызывающий не завис.
+ * @param store Хранилище состояний
+ * @param st Запись пользователя
+ * @param batch Задачи, взятые из очереди
+ * @param limit Лимит запросов за секунду
+ * @param appContext Контекст для логирования ошибок
+ */
+async function processBatch(
+    store: IStateStore,
+    st: PlatformState,
+    batch: QueueItem[],
+    limit: number,
+    appContext: AppContext,
+): Promise<void> {
+    let nextIndex = 0;
+    try {
+        for (let i = 0; i < batch.length; i++) {
+            const item = batch[i];
+            if (!item) {
+                nextIndex = i + 1;
+                continue;
+            }
+            if (st.dead) {
+                break;
+            }
+            // Свежие запросы, приходящие параллельно с пачкой, занимают тот же
+            // счётчик. Без проверки за окно исполнялось до limit задач из пачки +
+            // до limit свежих — реальный rps вдвое превышал лимит платформы.
+            if (st.count >= limit) {
+                st.queue.unshift(...batch.slice(i));
+                nextIndex = batch.length;
+                break;
+            }
+            st.count++;
+            nextIndex = i + 1;
+            try {
+                await item.task();
+            } catch (err) {
+                appContext.logError(
+                    `rateLimited - произошла ошибка при обработке. Ошибка: ${(err as Error).message}`,
+                    { err },
+                );
+            }
+            touch(store, st);
+            if (st.queue.length > 0) {
+                // -1 для подстраховки
+                await waitQueue(st, Math.ceil(1000 / limit) - 1);
+            }
+        }
+    } finally {
+        // Задачи, уже вынутые в локальную пачку, не видны evictEntry.
+        // При вытеснении или исключении они обязаны получить reject.
+        if (nextIndex < batch.length) {
+            rejectItems(
+                batch,
+                nextIndex,
+                new Error(
+                    st.dead
+                        ? st.deadReason === 'destroyed'
+                            ? 'Rate limiter destroyed'
+                            : EVICTION_ERROR
+                        : 'rateLimiter: queue processing interrupted',
+                ),
+            );
+        }
+    }
+}
+
 async function processQueue(
     store: IStateStore,
     st: PlatformState,
@@ -155,69 +290,27 @@ async function processQueue(
         while (st.queue.length > 0 && !st.dead) {
             const now = Date.now();
             const timePassed = now - st.lastReset;
-
             // Если текущая секунда ещё не закончилась, ждём её окончания
             if (timePassed < 1000) {
-                await new Promise((r) => setTimeout(r, 1000 - timePassed).unref());
+                await waitQueue(st, 1000 - timePassed);
             }
             if (st.dead) {
                 return;
             }
-
             st.count = 0;
-
             st.lastReset = Date.now();
-
-            // Счётчик только что обнулён, поэтому в этом окне доступен весь лимит.
-            // Берём из очереди потенциальную пачку.
+            // Счётчик только что обнулён: в этом окне доступен весь лимит.
             const batch = st.queue.splice(0, Math.min(limit, st.queue.length));
-
-            for (let i = 0; i < batch.length; i++) {
-                const item = batch[i];
-                if (!item || st.dead) {
-                    break;
-                }
-                // Свежие запросы, приходящие параллельно с пачкой, занимают тот же
-                // счётчик (st.count < limit в обработчике middleware). Без проверки
-                // здесь за одно окно исполнялось до limit задач из пачки + до limit
-                // свежих запросов — реальный rps вдвое превышал лимит платформы.
-                if (st.count >= limit) {
-                    st.queue.unshift(...batch.slice(i));
-                    break;
-                }
-
-                st.count++;
-                try {
-                    await item.task();
-                } catch (err) {
-                    // Ошибка уже обработана в reject, но логируем на всякий случай
-                    appContext.logError(
-                        `rateLimited - произошла ошибка при обработке. Ошибка: ${(err as Error).message}`,
-                        { err },
-                    );
-                }
-
-                // Обновляем время активности после выполнения задачи
-                touch(store, st);
-
-                // Равномерная задержка между запросами внутри пачки
-                if (st.queue.length > 0) {
-                    // -1 для подстраховки
-                    await new Promise((r) => setTimeout(r, Math.ceil(1000 / limit) - 1).unref());
-                }
-            }
+            await processBatch(store, st, batch, limit, appContext);
         }
     } finally {
         // Обновляем lastActivity после завершения обработки очереди
         touch(store, st);
 
-        // Критически важная проверка: за время пока мы выходили из цикла
-        // (между последней итерацией while и этим finally) в очередь могли
-        // подкинуть новые задачи. Если это произошло — перезапускаем обработку,
-        // не сбрасывая флаг processing. Это закрывает race condition,
-        // из-за которого Promise мог навсегда зависнуть в очереди.
-        // Для вытесненной (dead) записи перезапуск запрещён: её очередь больше
-        // никем не обслуживается, а новый запрос того же ключа создал отдельную запись.
+        // Критически важная проверка: за время выхода из цикла в очередь могли
+        // подкинуть новые задачи. Перезапускаем обработку, не сбрасывая флаг
+        // processing, иначе Promise мог навсегда зависнуть в очереди.
+        // Для вытесненной (dead) записи перезапуск запрещён.
         if (!st.dead && st.queue.length > 0) {
             processQueue(store, st, limit, appContext).catch((e) => {
                 appContext.logError(
@@ -226,50 +319,45 @@ async function processQueue(
                 );
             });
         } else if (st.queue.length === 0 || st.dead) {
-            // Очередь пуста (или запись вытеснена) — безопасно сбрасываем флаг
             st.processing = false;
         }
     }
 }
 
 function startCleanupFn(
-    cInterval: ReturnType<typeof setInterval> | null = null,
     store: IStateStore,
     inactivityTimeout: number,
-): ReturnType<typeof setInterval> | null {
-    let cleanupInterval = cInterval;
-    if (!cleanupInterval) {
-        cleanupInterval = setInterval(
-            () => {
-                const now = Date.now();
-                // Список упорядочен по lastActivity: дальше первой свежей записи
-                // все записи свежее — обход останавливается на ней.
-                let st = store.head;
-                while (st && now - st.lastActivity > inactivityTimeout) {
-                    const next = st.next;
-                    if (st.queue.length === 0 && !st.processing) {
-                        removeState(store, st);
-                    }
-                    st = next;
+): ReturnType<typeof setInterval> {
+    return setInterval(
+        () => {
+            const now = Date.now();
+            // Список упорядочен по lastActivity: дальше первой свежей записи
+            // все записи свежее — обход останавливается на ней.
+            let st = store.head;
+            while (st && now - st.lastActivity > inactivityTimeout) {
+                const next = st.next;
+                if (st.queue.length === 0 && !st.processing) {
+                    removeState(store, st);
                 }
-            },
-            Math.min(inactivityTimeout / 2, 30000),
-        ).unref();
-    }
-    return cleanupInterval;
+                st = next;
+            }
+        },
+        Math.min(inactivityTimeout / 2, 30000),
+    ).unref();
 }
 
 /**
  * Ищет самую старую неактивную запись (LRU): обход с головы списка давности,
  * записи с очередью или идущей обработкой пропускаются.
  *
- * Важно: число записей ограничено MAX_STATE_MAP_SIZE (10 000), а ключ — пара
- * {platform}:{userId}. На платформах без подписи вебхука (Алиса/Маруся) userId
- * контролируется отправителем: при хранилище, целиком заполненном атакующими
- * ключами, вытесняется самая старая запись — в том числе легитимный
- * пользователь (его queued-промисы отклоняются RateLimitQueueOverflowError).
- * Это осознанный trade-off против unbounded-памяти; альтернатива — внешний
- * лимитер (Redis) для мультисерверных конфигураций.
+ * Важно: число записей ограничено MAX_STATE_MAP_SIZE (10 000), ключ — `platform:userId`.
+ * На платформах без подписи вебхука (Алиса/Маруся) userId контролируется
+ * отправителем: при хранилище, целиком заполненном атакующими ключами,
+ * вытесняется самая старая запись — в том числе легитимного пользователя.
+ * Его ожидающие промисы отклоняются обычной `Error` (`rateLimiter: eviction due to overflow`),
+ * а флаг `rateLimitOverflow` при вытеснении не выставляется.
+ * Это осознанный компромисс против неограниченного роста памяти; альтернатива —
+ * внешний лимитер (Redis) для мультисерверных конфигураций.
  *
  * @param store Хранилище состояний
  * @returns Запись для вытеснения или null, если хранилище пусто
@@ -297,13 +385,11 @@ function evictEntry(store: IStateStore, old: PlatformState): void {
     // Помечаем запись мёртвой ДО отклонения промисов: иначе работающий
     // processQueue продолжил бы исполнять задачи уже вытесненной записи.
     old.dead = true;
-    for (const item of old.queue) {
-        try {
-            item.reject(new Error('rateLimiter: eviction due to overflow'));
-        } catch {
-            // игнорируем — по политике
-        }
-    }
+    old.deadReason = 'evicted';
+    const queue = old.queue;
+    old.queue = [];
+    rejectItems(queue, 0, new Error(EVICTION_ERROR));
+    cancelQueueWait(old);
     removeState(store, old);
 }
 
@@ -340,10 +426,13 @@ function getOrCreateState(store: IStateStore, platform: string, key: string): Pl
             count: 0,
             lastActivity: now,
             dead: false,
+            deadReason: null,
             platform,
             key,
             prev: null,
             next: null,
+            waitTimer: null,
+            waitResolve: null,
         };
         map.set(key, st);
         store.size++;
@@ -371,7 +460,8 @@ function getOrCreateState(store: IStateStore, platform: string, key: string): Pl
  *   исключение {@link RateLimitQueueOverflowError}, а в `ctx.platformOptions.rateLimitOverflow`
  *   выставляется флаг: исключение перехватывается ядром как «обработка прервана» (платформа
  *   получит 200), поэтому флаг — способ понять, что запрос отклонён из-за перегрузки.
- * - Запросы в очереди выполняются с равномерной задержкой (⌈1000/limit⌉ − 1 мс), чтобы не превышать лимит.
+ * - Если после задачи в очереди остались ожидающие запросы, выдерживается пауза
+ *   ⌈1000/limit⌉ − 1 мс; запросы одной пачки (до limit) выполняются подряд.
  * - Неактивные записи (без запросов дольше `inactivityTimeout`) автоматически удаляются из памяти.
  *
  * **Важные особенности:**
@@ -379,11 +469,13 @@ function getOrCreateState(store: IStateStore, platform: string, key: string): Pl
  *   ограничение нужно реализовывать непосредственно в адаптерах платформ.
  * - Счётчик ведётся отдельно для каждой пары `{platform}:{userId}`, то есть ограничивается
  *   частота запросов **одного пользователя**, а не суммарная нагрузка на бота.
- * - Запрос, попавший в очередь, задерживается минимум на секунду. У платформ есть свой
- *   тайм-аут на ответ вебхука (у Алисы — около 2.9 секунд, MAX_TIME_REQUEST), поэтому включайте
- *   middleware осознанно: при срабатывании лимита платформа может не дождаться ответа.
+ * - Запрос, попавший в очередь, ждёт окончания текущего секундного окна — от 0 до 1 с,
+ *   а при длинной очереди несколько окон. У платформ есть свой тайм-аут на ответ вебхука
+ *   (у Алисы — около 4,5 секунды, внутренний порог `MAX_TIME_REQUEST` — 3,9 с), поэтому включайте middleware осознанно:
+ *   при срабатывании лимита платформа может не дождаться ответа.
  * - Функцию необходимо **вызвать** при подключении: `bot.use(rateLimiter())`.
- * - Все внутренние таймеры используют `unref()`, поэтому не блокируют завершение процесса.
+ * - Таймеры ожидания очереди удерживают процесс, пока есть невыполненные запросы; служебный
+ *   таймер очистки использует `unref()` и не блокирует выход процесса в простое.
  *
  * @param maxQueueSize - Максимальное количество ожидающих запросов в очереди для одного ключа (по умолчанию 100).
  *                       При превышении очередь перестаёт принимать новые запросы и выбрасывается исключение.
@@ -393,12 +485,18 @@ function getOrCreateState(store: IStateStore, platform: string, key: string): Pl
  *                 без подписи вебхука (Алиса, Маруся, SmartApp) и без заданного секрета `userId`
  *                 задаёт отправитель: меняя его, атакующий обходит лимит на пользователя. Ключ
  *                 `ctx => ctx.appType ?? ''` ограничивает суммарную нагрузку на платформу.
+ * @param limit - Явный лимит запросов в секунду, перекрывающий `limit` адаптера платформы.
+ *                Нужен для платформ, у которых адаптер не задаёт исходящий лимит API
+ *                (Алиса, Маруся, SmartApp): без него middleware такие запросы не ограничивает.
+ *                `0`, `null` или отрицательное значение отключают ограничение.
  * @returns Middleware-функцию для использования в `bot.use()`.
  *
  * @example
  * ```ts
+ * import { Bot } from 'umbot';
  * import { rateLimiter } from 'umbot/middleware';
  *
+ * const bot = new Bot();
  * // Подключаем middleware с параметрами по умолчанию
  * bot.use(rateLimiter());
  *
@@ -407,10 +505,14 @@ function getOrCreateState(store: IStateStore, platform: string, key: string): Pl
  *
  * // Общий лимит на платформу, а не на пользователя
  * bot.use(rateLimiter(100, 60000, (ctx) => ctx.appType ?? ''));
+ *
+ * // Явный лимит для платформы, у адаптера которой нет своего limit
+ * bot.use(rateLimiter(100, 60000, (ctx) => ctx.appType ?? '', 30));
  * ```
  *
  * @remarks
- * Чтобы лимит заработал для вашей платформы, добавьте в соответствующий адаптер публичное поле `limit`:
+ * Чтобы лимит заработал для вашей платформы, добавьте в соответствующий адаптер публичное поле `limit`
+ * или передайте его четвёртым аргументом:
  * ```ts
  * export class TelegramAdapter extends BasePlatformAdapter {
  *   public limit = 30;
@@ -422,6 +524,7 @@ export function rateLimiter(
     maxQueueSize = 100,
     inactivityTimeout = 60000,
     getKey?: (ctx: BotController) => string,
+    limit?: number | null,
 ): (ctx: BotController, next: MiddlewareNext) => Promise<void> {
     const store: IStateStore = { byPlatform: new Map(), size: 0, head: null, tail: null };
     const instance: IRateLimiterInstance = {
@@ -429,7 +532,7 @@ export function rateLimiter(
         cleanupInterval: null,
     };
     limiterInstances.add(instance);
-    instance.cleanupInterval = startCleanupFn(instance.cleanupInterval, store, inactivityTimeout);
+    instance.cleanupInterval = startCleanupFn(store, inactivityTimeout);
 
     return async (ctx: BotController, next: MiddlewareNext) => {
         const platform = ctx.appType;
@@ -439,8 +542,9 @@ export function rateLimiter(
             return next();
         }
 
-        const limit = ctx.appContext.platforms[platform]?.limit;
-        if (!limit) {
+        const effectiveLimit =
+            limit !== undefined ? limit : ctx.appContext.platforms[platform]?.limit;
+        if (!effectiveLimit || effectiveLimit <= 0) {
             return next();
         }
 
@@ -451,7 +555,7 @@ export function rateLimiter(
             st.count = 0;
             st.lastReset = now;
         }
-        if (st.count < limit) {
+        if (st.count < effectiveLimit) {
             st.count++;
             return next();
         }
@@ -484,7 +588,7 @@ export function rateLimiter(
             // Запускаем обработчик очереди, если он ещё не запущен
             if (!st.processing) {
                 st.processing = true;
-                processQueue(store, st, limit, ctx.appContext).catch((e) => {
+                processQueue(store, st, effectiveLimit, ctx.appContext).catch((e) => {
                     ctx.appContext.logError(
                         `rateLimiter: Произошла ошибка при обработке очереди: ${e.message}`,
                         { error: e },
@@ -503,17 +607,19 @@ function rejectDestroyed(state: PlatformState): void {
     // Помечаем запись мёртвой, чтобы работающий processQueue не исполнял
     // задачи уничтоженного лимитера.
     state.dead = true;
-    while (state.queue.length > 0) {
-        const item = state.queue.shift();
-        if (item) {
-            item.reject(new Error('Rate limiter destroyed'));
-        }
-    }
+    state.deadReason = 'destroyed';
+    const queue = state.queue;
+    state.queue = [];
+    rejectItems(queue, 0, new Error('Rate limiter destroyed'));
+    cancelQueueWait(state);
 }
 
 /**
- * Очищает все ресурсы всех созданных инстансов rateLimiter: интервалы очистки и карты состояний.
- * Используйте при завершении приложения или hot-reload для предотвращения утечек памяти.
+ * Очищает все ресурсы всех созданных инстансов rateLimiter: интервалы очистки,
+ * таймеры ожидания очереди и карты состояний.
+ * Нужен для hot-reload и тестов: останавливает таймеры и отклоняет ожидающие промисы.
+ * При обычном завершении процесса вызывать не обязательно: таймер ожидания живёт
+ * только пока в очереди есть запросы, а интервал очистки использует unref().
  *
  * @example
  * ```ts

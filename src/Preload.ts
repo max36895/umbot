@@ -3,7 +3,7 @@
  *
  * Позволяет заранее получить и закэшировать токены медиафайлов, чтобы при ответе пользователю
  * не тратить время на загрузку. Особенно полезно для платформ с жёсткими тайм-аутами
- * (Алиса, Маруся, Сбер SmartApp), где практический лимит ответа — ~3 секунды (фреймворк пишет предупреждение после 2 с обработки и ошибку после 2,9 с).
+ * (Алиса, Маруся, Сбер SmartApp), где платформы ждут ответ 4,5–7 секунд, а внутренний порог ошибки umbot — 3,9 секунды (предупреждение — после 2,5 с обработки).
  *
  * **Важно:** Для Telegram токен можно получить только отправив файл конкретному пользователю.
  * Используйте опцию `telegramUseId` в методах `loadImages` / `loadSounds`.
@@ -28,6 +28,7 @@ import {
     VkCard,
     TelegramCard,
     MaxCard,
+    MaxSound,
     AlisaSound,
     MarusiaSound,
     TelegramSound,
@@ -55,6 +56,7 @@ interface ISoundMap {
     [T_ALISA]: typeof AlisaSound;
     [T_MARUSIA]: typeof MarusiaSound;
     [T_VK]: typeof VkSound;
+    [T_MAX_APP]: typeof MaxSound;
     [T_TELEGRAM]: typeof TelegramSound;
 }
 
@@ -62,6 +64,7 @@ const SOUND_MAP: ISoundMap = {
     [T_ALISA]: AlisaSound,
     [T_MARUSIA]: MarusiaSound,
     [T_VK]: VkSound,
+    [T_MAX_APP]: MaxSound,
     [T_TELEGRAM]: TelegramSound,
 };
 
@@ -71,7 +74,7 @@ interface IPlatformMap {
     [T_VK]: 'vk';
     [T_TELEGRAM]: 'telegram';
     [T_VIBER]: 'viber';
-    [T_MAX_APP]: 'max';
+    [T_MAX_APP]: 'max_app';
 }
 
 const PLATFORMS: IPlatformMap = {
@@ -80,7 +83,7 @@ const PLATFORMS: IPlatformMap = {
     [T_VK]: 'vk',
     [T_TELEGRAM]: 'telegram',
     [T_VIBER]: 'viber',
-    [T_MAX_APP]: 'max',
+    [T_MAX_APP]: 'max_app',
 };
 
 /**
@@ -144,7 +147,6 @@ export interface IOptions {
  */
 export class Preload {
     private _appContext: AppContext | undefined;
-    private readonly _controller: BotController;
 
     /**
      * Создает экземпляр класса Preload.
@@ -153,7 +155,6 @@ export class Preload {
      *                                   Может быть установлен позже через `setAppContext`.
      */
     constructor(appContext?: AppContext) {
-        this._controller = new BaseBotController(appContext as AppContext);
         this.setAppContext(appContext);
     }
 
@@ -164,7 +165,6 @@ export class Preload {
      */
     public setAppContext(appContext?: AppContext): void {
         this._appContext = appContext;
-        this._controller.setAppContext(appContext as AppContext);
     }
 
     /**
@@ -232,6 +232,8 @@ export class Preload {
                 return T_MARUSIA;
             case T_VK:
                 return T_VK;
+            case T_MAX_APP:
+                return T_MAX_APP;
             case T_TELEGRAM:
                 return T_TELEGRAM;
         }
@@ -239,8 +241,31 @@ export class Preload {
     }
 
     /**
-     * Проверяет, можно ли работать с ресурсами Алисы, и передаёт skill_id
-     * в контроллер предзагрузки (его читают процессоры карточек и звуков Алисы).
+     * Создаёт отдельный контроллер на операцию загрузки.
+     * Общий экземпляр перетирал бы userId/appId при параллельных загрузках
+     * разных платформ (например, Telegram userId попадал в VK peer_id).
+     * @param platform Платформа операции
+     * @param alisaSkillId skill_id Алисы
+     * @param telegramUseId Пользователь Telegram для отправки файла
+     * @returns Контроллер с собственными platformOptions
+     */
+    private _createUploadController(
+        platform: TAppType,
+        alisaSkillId: string | null,
+        telegramUseId?: string | number,
+    ): BotController {
+        const controller = new BaseBotController(this._appContext as AppContext);
+        if (platform === T_ALISA && alisaSkillId) {
+            controller.platformOptions.appId = alisaSkillId;
+        }
+        if (platform === T_TELEGRAM && telegramUseId !== undefined) {
+            controller.userId = telegramUseId;
+        }
+        return controller;
+    }
+
+    /**
+     * Проверяет, можно ли работать с ресурсами Алисы, и возвращает её skill_id.
      *
      * @param opts Опции предзагрузки
      * @returns skill_id навыка либо `null`, если он не передан (с предупреждением)
@@ -254,7 +279,6 @@ export class Preload {
             );
             return null;
         }
-        this._controller.platformOptions.appId = skillId;
         return skillId;
     }
 
@@ -289,8 +313,9 @@ export class Preload {
      * @param {TAppType[]} [platforms] - Массив типов платформ для фильтрации. Если не указан, обрабатываются все доступные.
      * @param opts - Дополнительные опции. Для Алисы обязателен `alisaSkillId` — без него Алиса пропускается.
      * @returns {Promise<boolean>[]} Массив промисов. Промис разрешается `true`, если процедура завершилась
-     *                              без исключения (включая случай, когда записи нет или платформа не поддерживает
-     *                              удаление — удаление реализовано только для Алисы и Маруси), и `false` при ошибке.
+     *                              успешно (включая отсутствие записи), и `false` при отказе API или ошибке удаления.
+     *                              Для платформ, не поддерживающих удаление (поддерживают только Алиса и Маруся),
+     *                              промис в массив не создаётся.
      *
      * @example
      * ```ts
@@ -311,10 +336,14 @@ export class Preload {
             this._getPlatforms(platforms),
             opts,
         );
+        // Удаление реализовано только для голосовых платформ с API ресурсов.
+        const deletionPlatforms = allowedPlatforms.filter(
+            (platform) => platform === T_ALISA || platform === T_MARUSIA,
+        );
         const promises: Promise<boolean>[] = [];
-        if (allowedPlatforms.length && this._appContext) {
+        if (deletionPlatforms.length && this._appContext) {
             images.forEach((image) => {
-                allowedPlatforms.forEach((platform) => {
+                deletionPlatforms.forEach((platform) => {
                     const type = this._getImageType(platform);
                     if (type !== undefined) {
                         const removePromise = (async (): Promise<boolean> => {
@@ -332,36 +361,31 @@ export class Preload {
                                     platform: type,
                                 });
                                 if (tokenRecord && imageTokensModel.imageToken) {
-                                    let apiRequest;
-                                    let req;
-                                    if (platform === T_ALISA || platform === T_MARUSIA) {
-                                        if (platform === T_ALISA) {
-                                            apiRequest = new YandexImageRequest(
-                                                null,
-                                                alisaSkillId,
-                                                this._appContext as AppContext,
-                                            );
-                                            req = await apiRequest.deleteImage(
-                                                imageTokensModel.imageToken,
-                                            );
-                                        } else {
-                                            apiRequest = new MarusiaRequest(
-                                                this._appContext as AppContext,
-                                            );
-                                            req = await apiRequest.marusiaDeletePicture(
-                                                imageTokensModel.imageToken,
-                                            );
-                                        }
-                                        if (req) {
-                                            await imageTokensModel.remove();
-                                        }
+                                    if (platform === T_ALISA) {
+                                        const apiRequest = new YandexImageRequest(
+                                            null,
+                                            alisaSkillId,
+                                            this._appContext as AppContext,
+                                        );
+                                        const req = await apiRequest.deleteImage(
+                                            imageTokensModel.imageToken,
+                                        );
+                                        return !!req && (await imageTokensModel.remove());
+                                    } else {
+                                        const apiRequest = new MarusiaRequest(
+                                            this._appContext as AppContext,
+                                        );
+                                        const req = await apiRequest.marusiaDeletePicture(
+                                            imageTokensModel.imageToken,
+                                        );
+                                        return !!req && (await imageTokensModel.remove());
                                     }
                                 }
                                 return true;
                             } catch (error) {
                                 this._appContext?.logError(
                                     `Ошибка при удалении изображения "${image}" на платформе ${platform}:`,
-                                    error as Record<string, unknown>,
+                                    { error },
                                 );
                                 return false;
                             }
@@ -385,8 +409,9 @@ export class Preload {
      * @param {TAppType[]} [platforms] - Массив типов платформ для фильтрации. Если не указан, обрабатываются все доступные.
      * @param opts - Дополнительные опции. Для Алисы обязателен `alisaSkillId` — без него Алиса пропускается.
      * @returns {Promise<boolean>[]} Массив промисов. Промис разрешается `true`, если процедура завершилась
-     *                              без исключения (включая случай, когда записи нет или платформа не поддерживает
-     *                              удаление — удаление реализовано только для Алисы и Маруси), и `false` при ошибке.
+     *                              успешно (включая отсутствие записи), и `false` при отказе API или ошибке удаления.
+     *                              Для платформ, не поддерживающих удаление (поддерживают только Алиса и Маруся),
+     *                              промис в массив не создаётся.
      */
     public removeSounds(
         sounds: string[],
@@ -397,10 +422,13 @@ export class Preload {
             this._getPlatforms(platforms),
             opts,
         );
+        const deletionPlatforms = allowedPlatforms.filter(
+            (platform) => platform === T_ALISA || platform === T_MARUSIA,
+        );
         const promises: Promise<boolean>[] = [];
-        if (allowedPlatforms.length && this._appContext) {
+        if (deletionPlatforms.length && this._appContext) {
             sounds.forEach((sound) => {
-                allowedPlatforms.forEach((platform) => {
+                deletionPlatforms.forEach((platform) => {
                     const type = this._getSoundType(platform);
                     if (type !== undefined) {
                         const removePromise = (async (): Promise<boolean> => {
@@ -415,36 +443,31 @@ export class Preload {
                                     platform: type,
                                 });
                                 if (tokenRecord && soundTokensModel.soundToken) {
-                                    let apiRequest;
-                                    let req;
-                                    if (platform === T_ALISA || platform === T_MARUSIA) {
-                                        if (platform === T_ALISA) {
-                                            apiRequest = new YandexSoundRequest(
-                                                null,
-                                                alisaSkillId,
-                                                this._appContext as AppContext,
-                                            );
-                                            req = await apiRequest.deleteSound(
-                                                soundTokensModel.soundToken,
-                                            );
-                                        } else {
-                                            apiRequest = new MarusiaRequest(
-                                                this._appContext as AppContext,
-                                            );
-                                            req = await apiRequest.marusiaDeleteAudio(
-                                                soundTokensModel.soundToken,
-                                            );
-                                        }
-                                        if (req) {
-                                            await soundTokensModel.remove();
-                                        }
+                                    if (platform === T_ALISA) {
+                                        const apiRequest = new YandexSoundRequest(
+                                            null,
+                                            alisaSkillId,
+                                            this._appContext as AppContext,
+                                        );
+                                        const req = await apiRequest.deleteSound(
+                                            soundTokensModel.soundToken,
+                                        );
+                                        return !!req && (await soundTokensModel.remove());
+                                    } else {
+                                        const apiRequest = new MarusiaRequest(
+                                            this._appContext as AppContext,
+                                        );
+                                        const req = await apiRequest.marusiaDeleteAudio(
+                                            soundTokensModel.soundToken,
+                                        );
+                                        return !!req && (await soundTokensModel.remove());
                                     }
                                 }
                                 return true;
                             } catch (error) {
                                 this._appContext?.logError(
                                     `Ошибка при удалении звука "${sound}" на платформе ${platform}:`,
-                                    error as Record<string, unknown>,
+                                    { error },
                                 );
                                 return false;
                             }
@@ -466,7 +489,7 @@ export class Preload {
      *
      * @param {string[]} images - Массив путей к файлам изображений для загрузки.
      * @param {TAppType[]} [platforms] - Массив типов платформ для фильтрации. Если не указан, обрабатываются все доступные.
-     * @param opts - Дополнительные опции для загрузки: `telegramUseId` — в Telegram токен не получить без отправки файла пользователю, файл уйдёт указанному пользователю; `alisaSkillId` — обязателен для Алисы (без него Алиса пропускается).
+     * @param opts - Дополнительные опции для загрузки: `telegramUseId` — в Telegram токен не получить без отправки файла пользователю, при отсутствии токена в кэше файл уйдёт указанному пользователю; `alisaSkillId` — обязателен для Алисы (без него Алиса пропускается).
      * @returns {Promise<string | null>[]} Массив промисов, каждый из которых разрешается токеном изображения
      *                                        или `null` в случае ошибки загрузки. Для неподдерживаемых платформ
      *                                        промис в массив не попадает вовсе.
@@ -476,33 +499,33 @@ export class Preload {
         platforms?: TAppType[],
         opts?: IOptions,
     ): Promise<string | null>[] {
-        const { platforms: allowedPlatforms } = this._filterAlisa(
+        const { platforms: allowedPlatforms, alisaSkillId } = this._filterAlisa(
             this._getPlatforms(platforms),
             opts,
         );
         const promises: Promise<string | null>[] = [];
         if (allowedPlatforms.length && this._appContext) {
-            // Создаем один экземпляр ImageTokens и переиспользуем его
-            const imageToken = new ImageTokens(this._appContext);
             images.forEach((image) => {
                 allowedPlatforms.forEach((platform) => {
                     const type = this._getImageType(platform);
                     // Проверяем, что тип определен перед установкой
                     if (type !== undefined) {
-                        imageToken.path = image;
-                        imageToken.platform = type;
+                        const controller = this._createUploadController(
+                            platform,
+                            alisaSkillId,
+                            opts?.telegramUseId,
+                        );
                         if (type === T_TELEGRAM) {
                             if (opts?.telegramUseId) {
-                                this._controller.userId = opts.telegramUseId;
                                 promises.push(
-                                    TelegramCard.getImageInDB(this._controller, image, ''),
+                                    TelegramCard.getImageInDB(controller, image, '', null, false),
                                 );
                             }
                         } else {
                             // Добавляем промис в массив
                             promises.push(
                                 IMAGE_MAP[type as keyof IImageMap].getImageInDB(
-                                    this._controller,
+                                    controller,
                                     image,
                                     '',
                                 ),
@@ -523,7 +546,7 @@ export class Preload {
      *
      * @param {string[]} sounds - Массив путей к файлам звуков для загрузки.
      * @param {TAppType[]} [platforms] - Массив типов платформ для фильтрации. Если не указан, обрабатываются все доступные.
-     * @param opts - Дополнительные опции для загрузки: `telegramUseId` — в Telegram токен не получить без отправки файла пользователю, файл уйдёт указанному пользователю; `alisaSkillId` — обязателен для Алисы (без него Алиса пропускается).
+     * @param opts - Дополнительные опции для загрузки: `telegramUseId` — в Telegram токен не получить без отправки файла пользователю, при отсутствии токена в кэше файл уйдёт указанному пользователю; `alisaSkillId` — обязателен для Алисы (без него Алиса пропускается).
      * @returns {Promise<string | null>[]} Массив промисов, каждый из которых разрешается токеном звука
      *                                        или `null` в случае ошибки загрузки. Для неподдерживаемых платформ
      *                                        промис в массив не попадает вовсе.
@@ -533,33 +556,30 @@ export class Preload {
         platforms?: TAppType[],
         opts?: IOptions,
     ): Promise<string | null>[] {
-        const { platforms: allowedPlatforms } = this._filterAlisa(
+        const { platforms: allowedPlatforms, alisaSkillId } = this._filterAlisa(
             this._getPlatforms(platforms),
             opts,
         );
         const promises: Promise<string | null>[] = [];
         if (allowedPlatforms.length && this._appContext) {
-            // Создаем один экземпляр SoundTokens и переиспользуем его
-            const soundToken = new SoundTokens(this._appContext);
             sounds.forEach((sound) => {
                 allowedPlatforms.forEach((platform) => {
                     const type = this._getSoundType(platform);
                     // Проверяем, что тип определен перед установкой
                     if (type !== undefined) {
-                        soundToken.path = sound;
-                        soundToken.platform = type;
+                        const controller = this._createUploadController(
+                            platform,
+                            alisaSkillId,
+                            opts?.telegramUseId,
+                        );
                         if (type === T_TELEGRAM) {
                             if (opts?.telegramUseId) {
-                                this._controller.userId = opts.telegramUseId;
-                                promises.push(TelegramSound.getSoundInDB(this._controller, sound));
+                                promises.push(TelegramSound.getSoundInDB(controller, sound, false));
                             }
                         } else {
                             // Добавляем промис в массив
                             promises.push(
-                                SOUND_MAP[type as keyof ISoundMap].getSoundInDB(
-                                    this._controller,
-                                    sound,
-                                ),
+                                SOUND_MAP[type as keyof ISoundMap].getSoundInDB(controller, sound),
                             );
                         }
                     }

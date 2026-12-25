@@ -9,28 +9,33 @@ import {
     INluThisUser,
 } from './interfaces/INlu';
 import { Text } from '../../utils';
+import { localDate, parseDateTime, parseDate, parseTime } from './utils/dateParse';
 
 /**
  * @class Nlu
- * Класс для работы с результатами NLU платформы и извлечения контактов из текста.
+ * Читает результаты NLU платформы и разбирает текст: ФИО, контакты, даты и числа.
  *
- * Основные возможности:
  * - Чтение ФИО, дат, времени, геолокации и чисел из сущностей NLU (entities),
- *   заполненных платформой; собственных парсеров у класса нет
+ *   заполненных платформой; у этих геттеров собственных парсеров нет, а статические
+ *   getDate/getTime/getDateTime/getPhone/getEMail/getLink разбирают текст сами
  * - Распознавание встроенных интентов (согласие, отказ, помощь)
  * - Поиск контактной информации (email, телефоны, ссылки)
  * - Кэширование результатов для оптимизации производительности
  *
  * Платформенные ограничения (геттеры getFio/getGeo/getDateTime/getNumber читают
  * только `nlu.entities`, заполненные платформой):
- * - Алиса: заполняет все сущности и интенты
- * - Маруся: ограниченная поддержка геолокации
+ * - Алиса: передаёт сущности и интенты из `request.nlu` платформы
+ * - Маруся: передаёт `request.nlu` как есть; набор сущностей зависит от платформы
  * - VK, Telegram, Viber, Max: адаптеры заполняют только thisUser (см. getUserName());
- *   сущности и интенты на этих платформах пустые — getFio()/getGeo()/getDateTime()/
- *   getNumber() вернут status=false. Для поиска по произвольному тексту
- *   используйте статические методы Nlu.getPhone()/Nlu.getEMail()/Nlu.getLink()
+ * - SmartApp: передаёт `entities` и `tokens` из payload, но интентов нет —
+ *   `getIntent()` всегда null. Формат `entities` не совпадает с `INluFIO`/`INluGeo`,
+ *   поэтому getFio()/getGeo()/getDateTime()/getNumber() вернут status=false.
+ *   Для поиска по произвольному тексту используйте статические методы
+ *   Nlu.getPhone()/getEMail()/getLink()
  *
- * Поддерживаемые форматы:
+ * Примеры форматов, которые может распознать NLU платформы и передать в entities
+ * (не гарантируются всеми платформами; класс только читает готовые значения,
+ * статические getDate/getTime/getDateTime поддерживают лишь шаблоны из своего JSDoc):
  *
  * 1. Даты и время:
  * - Абсолютные даты: "1 января 2024", "01.01.2024"
@@ -54,13 +59,21 @@ import { Text } from '../../utils';
  * 4. Контактная информация:
  * - Email: "user@example.com"
  * - Телефоны: "+7 (999) 123-45-67", "8-800-555-35-35"
- * - Ссылки: "http://localhost.ru", "www.site.ru"
+ * - Ссылки (только со схемой http:// или https://): "http://localhost.ru", "https://site.ru"
  *
  * @example
  * ```ts
  * import { Nlu } from 'umbot';
  *
  * const nlu = new Nlu();
+ * // Новый Nlu пуст: без setNlu()/ctx.nlu getFio/getGeo/getDateTime вернут status=false.
+ * nlu.setNlu({
+ *   entities: [
+ *     { type: Nlu.T_FIO, value: { first_name: 'Иван', last_name: 'Иванов' } },
+ *     { type: Nlu.T_GEO, value: { city: 'Москва', country: 'Россия' } },
+ *     { type: Nlu.T_DATETIME, value: { year: 2026, month: 12, day: 27, hour: 14, minute: 30 } }
+ *   ]
+ * });
  *
  * // Извлечение имени
  * const fio = nlu.getFio();
@@ -111,6 +124,8 @@ import { Text } from '../../utils';
  *   console.log('Ссылка:', links.result[0]);
  * }
  * ```
+ *
+ * @group Ответ пользователю
  */
 export class Nlu {
     /**
@@ -163,7 +178,9 @@ export class Nlu {
 
     /**
      * Регулярное выражение для поиска email адресов.
-     * Поддерживает стандартный формат email.
+     * Квантификаторы ограничены лимитами RFC 5321: локальная часть — 64 символа,
+     * домен — 255, TLD — 63. Без верхних границ откат на строке из символов
+     * класса квадратичен и блокирует event loop.
      *
      * @example
      * ```ts
@@ -173,11 +190,16 @@ export class Nlu {
      * // user-name@domain.com
      * ```
      */
-    private static readonly EMAIL_REGEX = /\b[\w._+-]+@[\w._+-]+\.[a-zA-Z]{2,}\b/gi;
+    private static readonly EMAIL_REGEX = /\b[\w._+-]{1,64}@[\w._+-]{1,255}\.[a-zA-Z]{2,63}\b/gi;
 
     /**
      * Регулярное выражение для поиска телефонных номеров.
      * Поддерживает различные форматы записи номеров.
+     *
+     * Верхняя граница квантификаторов обязательна: класс `[\d\-() ]` пересекается
+     * со следующим атомом `\d`, поэтому без границы (`{4,}`) откат на строке из
+     * «телефонных» символов квадратичен и блокирует поток. Реальный номер вместе
+     * с форматированием короче 21 символа, граница результат поиска не меняет.
      *
      * @example
      * ```ts
@@ -187,7 +209,7 @@ export class Nlu {
      * // 89991234567
      * ```
      */
-    private static readonly PHONE_REGEX = /([\d\-() ]{4,}\d)|((?:\+|\d)[\d\-() ]{9,}\d)/gimu;
+    private static readonly PHONE_REGEX = /([\d\-() ]{4,20}\d)|((?:\+|\d)[\d\-() ]{9,20}\d)/gimu;
 
     /**
      * Регулярное выражение для поиска URL-ссылок.
@@ -467,7 +489,12 @@ export class Nlu {
         let data: (object | number)[] | null = null;
         if (Array.isArray(this.#nlu.entities)) {
             this.#nlu.entities.forEach((entity) => {
-                if (entity.type !== undefined && entity.type === type) {
+                // Платформенные entities приходят извне: null/примитив в массиве
+                // не должен ронять чтение NLU TypeError.
+                if (!entity || typeof entity !== 'object') {
+                    return;
+                }
+                if (entity.type !== undefined && entity.type === type && entity.value != null) {
                     data ??= [];
                     data.push(entity.value);
                 }
@@ -504,7 +531,7 @@ export class Nlu {
      * ```ts
      * const fio = nlu.getFio();
      * if (fio.status) {
-     *     const person = fio.result?.[0];
+     *     const person = fio.result[0];
      *     console.log('Имя:', person?.first_name);
      *     console.log('Фамилия:', person?.last_name);
      *     console.log('Отчество:', person?.patronymic_name);
@@ -513,11 +540,7 @@ export class Nlu {
      */
     public getFio(): INluResult<INluFIO[]> {
         const fio = this.#getData<INluFIO>(Nlu.T_FIO);
-        const status = !!fio;
-        return {
-            status,
-            result: fio,
-        };
+        return Nlu.#getNluResult(!!fio, fio) as INluResult<INluFIO[]>;
     }
 
     /**
@@ -529,7 +552,7 @@ export class Nlu {
      * ```ts
      * const geo = nlu.getGeo();
      * if (geo.status) {
-     *     const location = geo.result?.[0];
+     *     const location = geo.result[0];
      *     console.log('Страна:', location?.country);
      *     console.log('Город:', location?.city);
      *     console.log('Улица:', location?.street);
@@ -540,11 +563,7 @@ export class Nlu {
      */
     public getGeo(): INluResult<INluGeo[]> {
         const geo = this.#getData<INluGeo>(Nlu.T_GEO);
-        const status = !!geo;
-        return {
-            status,
-            result: geo,
-        };
+        return Nlu.#getNluResult(!!geo, geo) as INluResult<INluGeo[]>;
     }
 
     /**
@@ -556,7 +575,7 @@ export class Nlu {
      * ```ts
      * const dateTime = nlu.getDateTime();
      * if (dateTime.status) {
-     *     const dt = dateTime.result?.[0];
+     *     const dt = dateTime.result[0];
      *     if (dt?.year) console.log('Год:', dt.year);
      *     if (dt?.month) console.log('Месяц:', dt.month);
      *     if (dt?.day) console.log('День:', dt.day);
@@ -568,11 +587,7 @@ export class Nlu {
      */
     public getDateTime(): INluResult<INluDateTime[]> {
         const dateTime = this.#getData<INluDateTime>(Nlu.T_DATETIME);
-        const status = !!dateTime;
-        return {
-            status,
-            result: dateTime,
-        };
+        return Nlu.#getNluResult(!!dateTime, dateTime) as INluResult<INluDateTime[]>;
     }
 
     /**
@@ -584,7 +599,7 @@ export class Nlu {
      * ```ts
      * const number = nlu.getNumber();
      * if (number.status) {
-     *     const value = number.result?.[0];
+     *     const value = number.result[0];
      *     console.log('Число:', value);
      *     // Проверка типа числа
      *     if (value !== undefined && Number.isInteger(value)) {
@@ -597,15 +612,12 @@ export class Nlu {
      */
     public getNumber(): INluResult<number[]> {
         const number = this.#getData<number>(Nlu.T_NUMBER);
-        const status = !!number;
-        return {
-            status,
-            result: number,
-        };
+        return Nlu.#getNluResult(!!number, number) as INluResult<number[]>;
     }
 
     /**
-     * Проверяет наличие интента согласия в тексте.
+     * Проверяет интент согласия в nlu.intents; если интента нет и передан текст,
+     * дополнительно проверяет текст через Text.isSayTrue.
      *
      * Если интент YANDEX.CONFIRM не найден в NLU и передан текст,
      * он дополнительно проверяется через Text.isSayTrue («да», «конечно» и т.п.).
@@ -724,17 +736,27 @@ export class Nlu {
      */
     public getIntent(intentName: string): INluIntent | null {
         const intents: INluIntents | null = this.getIntents();
-        if (intents) {
+        if (intents && Object.hasOwn(intents, intentName)) {
             return intents[intentName] || null;
         }
         return null;
+    }
+
+    static #getNluResult<T>(status: boolean, data: T): INluResult<T> {
+        if (status) {
+            return {
+                status: true,
+                result: data,
+            };
+        }
+        return { status: false };
     }
 
     /**
      * Извлекает ссылки из текста.
      *
      * @param {string} query - Текст для поиска
-     * @returns {INluResult<string[] | null>} Результат поиска ссылок
+     * @returns {INluResult<string[]>} Результат поиска ссылок; при status=false поля result нет
      * @example
      * ```ts
      * const links = Nlu.getLink('Посетите http://localhost');
@@ -745,7 +767,7 @@ export class Nlu {
      * }
      * ```
      */
-    public static getLink(query: string): INluResult<string[] | null> {
+    public static getLink(query: string): INluResult<string[]> {
         const matches: string[] = [];
         for (const m of query.matchAll(Nlu.LINK_REGEX)) {
             const link = m[0];
@@ -758,17 +780,14 @@ export class Nlu {
                 matches.push(link.slice(0, end));
             }
         }
-        return {
-            status: matches.length > 0,
-            result: matches.length ? matches : null,
-        };
+        return Nlu.#getNluResult(matches.length > 0, matches);
     }
 
     /**
      * Извлекает телефонные номера из текста.
      *
      * @param {string} query - Текст для поиска
-     * @returns {INluResult<string[] | null>} Результат поиска телефонов
+     * @returns {INluResult<string[]>} Результат поиска телефонов
      * @example
      * ```ts
      * const phones = Nlu.getPhone('Позвоните по номеру +7 (999) 123-45-67 или 8-800-555-35-35');
@@ -779,22 +798,26 @@ export class Nlu {
      * }
      * ```
      */
-    public static getPhone(query: string): INluResult<string[] | null> {
+    public static getPhone(query: string): INluResult<string[]> {
         const matches: string[] = [];
         for (const m of query.matchAll(Nlu.PHONE_REGEX)) {
-            matches.push(m[0]);
+            const value = m[0].trim();
+            const digits = value.replace(/\D/g, '').length;
+            // Тот же шаблон ловит даты (`12-05-2024`) и короткие числа (`в 2026`);
+            // телефон — не меньше 5 цифр и не дата из трёх групп.
+            if (digits < 5 || /^(?:\d{2}[- ]\d{2}[- ]\d{4}|\d{4}[- ]\d{2}[- ]\d{2})$/.test(value)) {
+                continue;
+            }
+            matches.push(value);
         }
-        return {
-            status: matches.length > 0,
-            result: matches.length ? matches : null,
-        };
+        return Nlu.#getNluResult(matches.length > 0, matches);
     }
 
     /**
      * Извлекает email адреса из текста.
      *
      * @param {string} query - Текст для поиска
-     * @returns {INluResult<string[] | null>} Результат поиска email
+     * @returns {INluResult<string[]>} Результат поиска email
      * @example
      * ```ts
      * const emails = Nlu.getEMail('Напишите на email@example.com или support@test.ru');
@@ -805,14 +828,79 @@ export class Nlu {
      * }
      * ```
      */
-    public static getEMail(query: string): INluResult<string[] | null> {
+    public static getEMail(query: string): INluResult<string[]> {
+        // Без '@' совпадения невозможны: не запускаем регулярку на длинном тексте.
+        if (!query.includes('@')) {
+            return Nlu.#getNluResult(false, []);
+        }
         const matches: string[] = [];
         for (const m of query.matchAll(Nlu.EMAIL_REGEX)) {
             matches.push(m[0]);
         }
-        return {
-            status: matches.length > 0,
-            result: matches.length ? matches : null,
-        };
+        return Nlu.#getNluResult(matches.length > 0, matches);
+    }
+
+    /**
+     * Извлекает дату из текста: «27 декабря», «27.12», «27.12.2026», «2026-12-27»,
+     * «сегодня», «завтра». Без года берётся ближайшая такая дата не раньше сегодня.
+     *
+     * @param query Текст пользователя
+     * @param today «Сегодняшняя» дата YYYY-MM-DD; по умолчанию — локальная дата
+     *   процесса. Задайте свою, если сервер живёт в другой таймзоне, чем пользователь
+     * @returns Результат поиска: дата YYYY-MM-DD или статус «не найдено»
+     *
+     * @example
+     * ```ts
+     * const date = Nlu.getDate('27 декабря');
+     * if (date.status) {
+     *     console.log('Дата:', date.result); // '2026-12-27' или следующий год, если дата уже прошла
+     * }
+     * ```
+     */
+    public static getDate(query: string, today?: string): INluResult<string> {
+        const date = parseDate(query, today ?? localDate());
+        return Nlu.#getNluResult(!!date, date as string);
+    }
+
+    /**
+     * Извлекает время в конце текста: «19:00», «в 19:00», «с 09.30», «в 9».
+     * Часы и минуты дополняются нулём.
+     *
+     * @param query Текст пользователя
+     * @returns Результат поиска: время HH:MM или статус «не найдено»
+     *
+     * @example
+     * ```ts
+     * const time = Nlu.getTime('в 19:00');
+     * if (time.status) {
+     *     console.log('Время:', time.result); // '19:00'
+     * }
+     * ```
+     */
+    public static getTime(query: string): INluResult<string> {
+        const time = parseTime(query);
+        return Nlu.#getNluResult(!!time, time as string);
+    }
+
+    /**
+     * Извлекает дату со временем: «14 марта 19:00», «14.03 19:00», «сегодня в 22:00»,
+     * «завтра 9:00». Без даты подразумевается сегодня.
+     *
+     * @param query Текст пользователя
+     * @param today «Сегодняшняя» дата YYYY-MM-DD; по умолчанию — локальная дата
+     *   процесса. Задайте свою, если сервер живёт в другой таймзоне, чем пользователь
+     * @returns Результат поиска: дата и время YYYY-MM-DDTHH:MM или статус «не найдено»
+     *
+     * @example
+     * ```ts
+     * const dt = Nlu.getDateTime('завтра в 19:00');
+     * if (dt.status) {
+     *     console.log('Когда:', dt.result); // '2026-11-18T19:00'
+     * }
+     * ```
+     */
+    public static getDateTime(query: string, today?: string): INluResult<string> {
+        const dateTime = parseDateTime(query, today ?? localDate());
+        return Nlu.#getNluResult(!!dateTime, dateTime as string);
     }
 }

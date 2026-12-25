@@ -7,7 +7,9 @@ import {
     IYandexRequestDownloadSoundsRequest,
     IYandexSoundsCheckOutPlaceRequest,
 } from './interfaces';
-import { AppContext, Request } from '../../../index';
+import { Request } from '../../../api/request/Request';
+import { AppContext } from '../../../core/AppContext';
+import { encodePathSegment } from '../Base/utils';
 import path from 'path';
 
 const ALLOWED_AUDIO_EXT = ['.mp3', '.ogg', '.opus', '.wav', '.m4a', '.aac'];
@@ -59,7 +61,7 @@ export class YandexSoundRequest extends YandexRequest {
      * @returns {string}
      */
     #getSoundsUrl(): string {
-        return `${STANDARD_URL}skills/${encodeURIComponent(this.skillId ?? '')}/sounds`;
+        return `${STANDARD_URL}skills/${encodePathSegment(this.skillId)}/sounds`;
     }
 
     /**
@@ -82,7 +84,8 @@ export class YandexSoundRequest extends YandexRequest {
 
     /**
      * Загрузка аудиофайла с сервера
-     * @param soundDir Путь к аудиофайлу на сервере
+     * @param soundDir Путь к локальному аудиофайлу или уже прочитанный `File`;
+     *   URL скачивается выше (в `getSoundInDB` через `resolveUploadFile`)
      * @returns {Promise<IYandexRequestDownloadSound | null>} Информация о загруженном аудиофайле:
      * - id: уникальный идентификатор файла
      * - skillId: идентификатор навыка
@@ -91,9 +94,12 @@ export class YandexSoundRequest extends YandexRequest {
      * - createdAt: дата и время загрузки
      * - isProcessed: статус обработки файла
      */
-    public async downloadSoundFile(soundDir: string): Promise<IYandexRequestDownloadSound | null> {
+    public async downloadSoundFile(
+        soundDir: string | File,
+    ): Promise<IYandexRequestDownloadSound | null> {
         if (this.skillId) {
-            const ext = path.extname(soundDir).toLowerCase();
+            const fileName = typeof soundDir === 'string' ? soundDir : soundDir.name;
+            const ext = path.extname(fileName.split(/[?#]/)[0] || fileName).toLowerCase();
             if (!ALLOWED_AUDIO_EXT.includes(ext)) {
                 this._log(
                     `downloadSoundFile() Недопустимый тип файла: ${ext}. Ожидаются аудиофайлы.`,
@@ -102,7 +108,14 @@ export class YandexSoundRequest extends YandexRequest {
             }
             this._request.url = this.#getSoundsUrl();
             this._request.header = Request.HEADER_FORM_DATA;
-            this._request.attach = soundDir;
+            if (typeof soundDir === 'string') {
+                this._request.attach = soundDir;
+            } else {
+                this._request.attach = null;
+                const formData = new FormData();
+                formData.append('file', soundDir);
+                this._request.post = formData;
+            }
             const query = await this.call<IYandexRequestDownloadSoundRequest>();
             if (query?.sound?.id === undefined) {
                 this._log(`downloadSoundFile() Не удалось загрузить аудио по пути "${soundDir}".`);
@@ -140,7 +153,7 @@ export class YandexSoundRequest extends YandexRequest {
     public async deleteSound(soundId: string): Promise<string | null> {
         if (this.skillId) {
             if (soundId) {
-                this._request.url = `${this.#getSoundsUrl()}/${soundId}`;
+                this._request.url = `${this.#getSoundsUrl()}/${encodePathSegment(soundId)}`;
                 this._request.customRequest = 'DELETE';
                 const query = await this.call<IYandexRemoveRequest>();
                 this._request.customRequest = null;
@@ -175,7 +188,9 @@ export class YandexSoundRequest extends YandexRequest {
                         this._log(`deleteSounds() Ошибка при удалении аудио "${sound.id}": ${e}`);
                         success = false;
                     }
-                    await new Promise((resolve) => setTimeout(resolve, 200).unref());
+                    // Пауза ожидается внутри deleteSounds: без unref, иначе
+                    // скрипт завершится после первого удаления.
+                    await new Promise((resolve) => setTimeout(resolve, 200));
                 }
                 return success;
             } else {

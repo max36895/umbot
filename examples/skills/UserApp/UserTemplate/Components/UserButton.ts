@@ -28,7 +28,9 @@ export function buttonProcessing(buttons: IButtonType[]): IButton[] | null {
         if (button.title) {
             const object: IButton = {
                 text: Text.resize(button.title, 64),
-                type: button.hide ? 'button' : 'link',
+                // Ссылку определяет url, а не hide: hide лишь скрывает кнопку
+                // после нажатия и у обычных кнопок тоже бывает true.
+                type: button.url ? 'link' : 'button',
             };
             if (button.url) {
                 object.url = button.url;

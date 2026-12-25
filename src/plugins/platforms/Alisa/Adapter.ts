@@ -1,7 +1,19 @@
-import { Text, BotController, AppContext, IButtonType, INlu } from '../../../index';
+import { IButtonType } from '../../../components/button/Button';
+import { INlu } from '../../../components/nlu/interfaces/INlu';
+import { BotController } from '../../../controller/BotController';
+import { AppContext } from '../../../core/AppContext';
+import { Text } from '../../../utils/standard/Text';
+import { isPromise } from '../../../utils/isPromise';
 import type { TEventType } from '../../../core/events';
-import { keysCount } from '../../../utils';
 import { BasePlatform, EMPTY_QUERY_ERROR } from '../Base/Base';
+import {
+    initUserCommand,
+    hasAnyNluKey,
+    tryParse,
+    verifyPlainSecret,
+    isNonEmptyStateObject,
+} from '../Base/utils';
+import { stateWithinLimit } from '../Base/stateSize';
 import { buttonProcessing } from './Button';
 import { cardProcessing } from './Card';
 import { soundProcessing } from './Sound';
@@ -21,6 +33,15 @@ import { T_ALISA, VERSION, ALISA_STATE_MAX_BYTES } from './constants';
 
 const ALISA_TTS_MAX_LENGTH = 1024;
 const ALISA_TTS_TAG_REGEXP = /<speaker\b[^>]*>|sil\s*<\[\d+\]>/gi;
+
+/**
+ * Допустимый объект состояния (не массив и не null) для fallback при пустых `{}`.
+ * @param value Значение из state
+ * @returns true для объекта состояния
+ */
+function isStateObject(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 /**
  * Обрезает произносимый текст Алисы, не считая служебные звуковые теги.
@@ -43,15 +64,14 @@ function resizeAlisaTts(tts: string | null): string {
         const plain = tts.slice(cursor, match.index);
         const remaining = ALISA_TTS_MAX_LENGTH - visibleLength;
         if (plain.length > remaining) {
-            return result + plain.slice(0, remaining);
+            return result + Text.resize(plain, remaining, false);
         }
         result += plain + match[0];
         visibleLength += plain.length;
         cursor = match.index + match[0].length;
     }
-    return result + tts.slice(cursor, cursor + ALISA_TTS_MAX_LENGTH - visibleLength);
+    return result + Text.resize(tts.slice(cursor), ALISA_TTS_MAX_LENGTH - visibleLength, false);
 }
-import { initUserCommand, hasAnyNluKey } from '../Base/utils';
 
 interface IState {
     user_state_update: object;
@@ -60,25 +80,19 @@ interface IState {
 }
 
 /**
- * Адаптер, обеспечивающий полную поддержку платформы Яндекс.Диалоги (Алиса). Позволяет разрабатывать навыки для Алисы на TypeScript с использованием всего функционала платформы: от обработки голосовых запросов до работы с карточками и кнопками.
+ * Адаптер Яндекс.Диалогов (Алиса): принимает вебхук, заполняет `BotController`
+ * и формирует ответ платформы.
  *
- * Подключение адаптера не требует изменения существующей бизнес-логики: после интеграции все команды и обработчики, написанные для umbot, автоматически становятся доступны для Алисы.
- * Единый интерфейс позволяет одновременно использовать одну бизнес-логику для нескольких платформ (Telegram, VK, Алиса и др.) без дублирования кода.
+ * Поддерживает голос и текст, состояние user/application/session, карточки,
+ * кнопки, TTS-эффекты и health-check (`ping` → `pong`).
  *
- * Этот адаптер автоматически обрабатывает входящие вебхуки от Алисы,
- * преобразует их в унифицированный формат фреймворка и формирует ответ,
- * совместимый с требованиями платформы. Подключается одной строкой и
- * не мешает работе других адаптеров (например, для Telegram или VK).
+ * Настройка:
+ * - токен (`ALISA_TOKEN` или конструктор) нужен для загрузки изображений и звуков;
+ * - вебхук: `bot.start()` и публичный HTTPS-URL в консоли Яндекс.Диалогов;
+ * - `alisa_skill_id` — ожидаемый `session.skill_id`: запросы с другим значением
+ *   отклоняются. Это не подпись: payload контролирует отправитель.
  *
- * Поддерживает:
- * - голосовые и текстовые запросы;
- * - сохранение состояния (user/application/session);
- * - карточки, кнопки, TTS-эффекты;
- * - health-check (`ping` → `pong`);
- *
- * Подключается как любой другой адаптер: `bot.use(new AlisaAdapter(token))`.
- * Несколько адаптеров могут работать одновременно — система сама выберет подходящий
- * на основе заголовков и структуры входящего запроса.
+ * Для загрузки медиа вне запроса используйте `Preload` с опцией `alisaSkillId`.
  * @example
  * ```ts
  * // Простейший навык для Алисы, который отвечает на приветствие
@@ -91,7 +105,7 @@ interface IState {
  *         ctx.text = 'Привет! Я твой первый навык для Алисы';
  *     });
  *
- * bot.start('localhost', 3000);
+ * bot.start('0.0.0.0', 3000); // снаружи — HTTPS-URL, указанный в консоли Яндекс.Диалогов
  * ```
  *
  * @see {@link https://yandex.ru/dev/dialogs/alice/doc/protocol-docpage/ | Протокол Яндекс.Диалогов}
@@ -152,23 +166,32 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
             this.appContext?.logWarn(`AlisaAdapter.isPlatformOnQuery(): ${EMPTY_QUERY_ERROR}`);
             return false;
         }
+        // Событие привязки аккаунта приходит без session/request — тот же
+        // признак, по которому его разбирает setQueryData.
+        if (query.account_linking_complete_event && !query.session && !query.request) {
+            const clientId = query.meta?.client_id;
+            return !(typeof clientId === 'string' && clientId.includes('MailRu'));
+        }
         if (query.request && query.version && query.session) {
-            const clientId = query.meta?.client_id ?? '';
-            if (clientId.includes('yandex.searchplugin')) {
-                return true;
-            } else if (clientId.includes('MailRu')) {
-                return false;
-            } else if (query.session.application?.application_id) {
-                return (
-                    query.session.application?.application_id !==
-                    query.session.application?.application_id.toLowerCase()
-                );
-            } else {
-                this.appContext?.logWarn(
-                    'AlisaAdapter.isPlatformOnQuery(): Не удалось однозначно определить платформу (Алиса/Маруся). Используется fallback на Алису.',
-                );
-                return true;
+            // Поля meta/session приходят от отправителя без подписи: нестроковое
+            // значение не повод падать с TypeError (та же защита — в MarusiaAdapter).
+            const clientId = query.meta?.client_id;
+            if (typeof clientId === 'string') {
+                if (clientId.includes('yandex.searchplugin')) {
+                    return true;
+                }
+                if (clientId.includes('MailRu')) {
+                    return false;
+                }
             }
+            const applicationId = query.session.application?.application_id;
+            if (typeof applicationId === 'string' && applicationId) {
+                return applicationId !== applicationId.toLowerCase();
+            }
+            this.appContext?.logWarn(
+                'AlisaAdapter.isPlatformOnQuery(): Не удалось однозначно определить платформу (Алиса/Маруся). Используется fallback на Алису.',
+            );
+            return true;
         }
         return false;
     }
@@ -194,8 +217,19 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
         if (typeof expected !== 'string' || expected === '') {
             return true;
         }
-        const body = (parsedQuery ?? query) as IAlisaWebhookRequest;
-        return typeof body === 'object' && body !== null && body.session?.skill_id === expected;
+        const body = (parsedQuery ?? tryParse(query)) as IAlisaWebhookRequest;
+        if (typeof body !== 'object' || body === null) {
+            return false;
+        }
+        // В событии привязки аккаунта нет session.skill_id — при включённом
+        // фильтре навыка проверить событие невозможно, поэтому он отклоняется.
+        if (body.account_linking_complete_event && !body.session && !body.request) {
+            this.appContext?.logWarn(
+                'AlisaAdapter.isCorrectQuery(): событие привязки аккаунта не содержит session.skill_id и отклонено при включённой проверке alisa_skill_id.',
+            );
+            return false;
+        }
+        return verifyPlainSecret(expected, body.session?.skill_id);
     }
 
     /**
@@ -220,7 +254,10 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
             if (this.appContext.platformParams.isAuthUser && session.user?.user_id !== undefined) {
                 controller.userId = session.user.user_id;
                 controller.platformOptions.isState = true;
-                controller.userToken = session.user.access_token || null;
+                // Явный auth, переданный в Bot.run(), приоритетнее токена из payload.
+                if (controller.userToken === null) {
+                    controller.userToken = session.user.access_token || null;
+                }
             } else {
                 if (session.application?.application_id === undefined) {
                     // '' вместо undefined: запрос без обоих id не попадает в один
@@ -239,22 +276,52 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
      * @param controller Контроллер приложения
      * @param state Объект состояния из запроса
      */
-    #setState(controller: BotController, state: IAlisaRequestState): void {
-        const populatedStates = [state.user, state.application, state.session].filter(Boolean);
-        if (populatedStates.length > 1 && !this.#warnedMultipleStates) {
+    #setState(controller: BotController, state: IAlisaRequestState | null | undefined): void {
+        if (!state || typeof state !== 'object') {
+            return;
+        }
+        const { user, application, session } = state;
+        const hasUser = isNonEmptyStateObject(user);
+        const hasApplication = isNonEmptyStateObject(application);
+        const hasSession = isNonEmptyStateObject(session);
+        const multipleStates = hasUser
+            ? hasApplication || hasSession
+            : hasApplication && hasSession;
+        if (multipleStates && !this.#warnedMultipleStates) {
             this.#warnedMultipleStates = true;
             this.appContext?.logWarn(
                 'AlisaAdapter.setQueryData(): запрос содержит несколько хранилищ state; выбран наиболее приоритетный доступный уровень user → application → session.',
             );
         }
-        if (state.user) {
-            controller.state = state.user;
+        if (hasUser) {
+            controller.state = user;
             controller.platformOptions.stateName = 'user_state_update';
-        } else if (state.application) {
-            controller.state = state.application;
+            return;
+        }
+        if (hasApplication) {
+            controller.state = application;
             controller.platformOptions.stateName = 'application_state';
-        } else if (state.session) {
-            controller.state = state.session;
+            return;
+        }
+        if (hasSession) {
+            controller.state = session;
+            controller.platformOptions.stateName = 'session_state';
+            return;
+        }
+        // Пустые {} приходят в каждом каноническом payload; сохраняем прежний
+        // приоритет, чтобы платформа знала выбранный stateName для локального хранения.
+        if (isStateObject(user)) {
+            controller.state = user;
+            controller.platformOptions.stateName = 'user_state_update';
+            return;
+        }
+        if (isStateObject(application)) {
+            controller.state = application;
+            controller.platformOptions.stateName = 'application_state';
+            return;
+        }
+        if (isStateObject(session)) {
+            controller.state = session;
             controller.platformOptions.stateName = 'session_state';
         }
     }
@@ -277,6 +344,7 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
     setQueryData(query: IAlisaWebhookRequest, controller: BotController): boolean {
         if (this.appContext) {
             if (query) {
+                controller.requestObject = query;
                 if (query.account_linking_complete_event && !query.session && !query.request) {
                     controller.eventType = 'auth';
                     controller.userEvents = {
@@ -292,7 +360,6 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
                     return false;
                 }
 
-                controller.requestObject = query;
                 this.#initUserCommand(query.request, controller);
                 this.#setUserId(controller, query.session);
                 // Пустой nlu не записываем (см. hasAnyNluKey в Base/utils).
@@ -341,61 +408,86 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
      * Формирует ответ для пользователя.
      * Собирает текст, TTS, карточки и кнопки в единый объект ответа
      * @param controller Контроллер приложения
-     * @returns {Promise<IAlisaResponse>} Объект ответа для Алисы
+     * @returns {IAlisaResponse | Promise<IAlisaResponse>} Объект ответа для Алисы;
+     *   промис — только с карточкой, для которой загружается image_id
      */
-    protected async _getResponse(controller: BotController): Promise<IAlisaResponse> {
+    protected _getResponse(controller: BotController): IAlisaResponse | Promise<IAlisaResponse> {
+        if (controller.text.length > 1024) {
+            this.appContext?.logWarn(
+                'AlisaAdapter._getResponse(): текст превышает лимит 1024 символа и будет сокращён.',
+            );
+        }
         const resizedText = Text.resize(controller.text, 1024);
-        // Голосовой кейс: tts ссылочно равен text (Bot подставляет controller.tts = controller.text
-        // для голосовых платформ). Теги <speaker> отсутствуют по определению — это тот же
-        // обработанный text без разметки, поэтому regex-скан resizeAlisaTts даст ту же строку.
-        // Строгие === и длина-чек безопасны: строка-ссылка одна, а короткий text
-        // никогда не мог содержать невлезающий тег.
+        // Если строки совпадают и целиком входят в ответ, отдельный разбор TTS не нужен.
         const tts =
             controller.tts === controller.text && controller.text.length <= ALISA_TTS_MAX_LENGTH
                 ? resizedText
                 : resizeAlisaTts(controller.tts);
         const response: IAlisaResponse = {
             text: resizedText,
-            // `<speaker>` и `sil <[...]>` не входят в лимит 1024 у Алисы. Обычная
-            // Text.resize считала их и могла разрезать тег посередине.
             tts: tts,
             end_session: controller.isEnd,
         };
         if (controller.isScreen) {
             if (controller.isCardInit() && controller.card.images.length) {
-                // cardProcessing асинхронный (загрузка image_id в Яндекс), и сбой
-                // слоя БД/API не должен ронять весь ответ в 500. Деградируем:
-                // ответ уходит без карточки, ошибка — в лог.
-                try {
-                    response.card = <IAlisaItemsList | IAlisaBigImage>(
-                        await controller.card.getCards(cardProcessing, controller)
-                    );
-                } catch (e) {
-                    this.appContext?.logError(
-                        `AlisaAdapter.getContent(): ошибка формирования карточки, ответ отправлен без неё. Текст ошибки: "${e instanceof Error ? e.message : String(e)}"`,
-                        { error: e },
-                    );
-                }
-                if (!response.card) {
-                    // exactOptionalPropertyTypes: отсутствие карточки в ответе —
-                    // это отсутствие поля, а не undefined-значение.
-                    delete response.card;
-                }
+                // Карточка грузит image_id в Яндекс — ждать нужно только здесь.
+                return this.#responseWithCard(controller, response);
             }
-            if (controller.isButtonsInit()) {
-                const fn = (buttons: IButtonType[]): IAlisaButton[] | null => {
-                    return buttonProcessing(buttons, false, this.appContext) as IAlisaButton[];
-                };
-                response.buttons = controller.buttons.getButtons(fn);
-            } else {
-                response.buttons = [];
-            }
+            response.buttons = this.#screenButtons(controller);
         }
+        this.#warnIfEmpty(response);
+        return response;
+    }
+
+    /** Кнопки для устройства с экраном; без кнопок адаптер возвращает пустой массив. */
+    #screenButtons(controller: BotController): IAlisaButton[] | null {
+        if (!controller.isButtonsInit()) {
+            return [];
+        }
+        const fn = (buttons: IButtonType[]): IAlisaButton[] | null => {
+            return buttonProcessing(buttons, false, this.appContext) as IAlisaButton[];
+        };
+        return controller.buttons.getButtons(fn);
+    }
+
+    /** Предупреждает, если в ответе пусты и text, и tts. */
+    #warnIfEmpty(response: IAlisaResponse): void {
         if (!response.text && !response.tts) {
             this.appContext?.logWarn(
                 'AlisaAdapter._getResponse(): text и tts пусты. Ответ сохранён без подстановки; такой вариант находится вне документированного контракта Алисы.',
             );
         }
+    }
+
+    /**
+     * Дорабатывает ответ после загрузки карточки. cardProcessing асинхронный
+     * (загрузка image_id в Яндекс), и сбой слоя БД/API не должен ронять весь
+     * ответ в 500. Деградируем: ответ уходит без карточки, ошибка — в лог.
+     * @param controller Контроллер приложения
+     * @param response Ответ без карточки и кнопок
+     * @returns {Promise<IAlisaResponse>} Готовый объект ответа
+     */
+    async #responseWithCard(
+        controller: BotController,
+        response: IAlisaResponse,
+    ): Promise<IAlisaResponse> {
+        try {
+            response.card = <IAlisaItemsList | IAlisaBigImage>(
+                await controller.card.getCards(cardProcessing, controller)
+            );
+        } catch (e) {
+            this.appContext?.logError(
+                `AlisaAdapter.getContent(): ошибка формирования карточки, ответ отправлен без неё. Текст ошибки: "${e instanceof Error ? e.message : String(e)}"`,
+                { error: e },
+            );
+        }
+        if (!response.card) {
+            // exactOptionalPropertyTypes: отсутствие карточки в ответе —
+            // это отсутствие поля, а не undefined-значение.
+            delete response.card;
+        }
+        response.buttons = this.#screenButtons(controller);
+        this.#warnIfEmpty(response);
         return response;
     }
 
@@ -404,20 +496,51 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
      * директивы авторизации и выбранное state-хранилище (с проверкой лимита байт).
      * @param controller Контроллер приложения
      * @param stateData Состояние для сохранения (user/application/session)
-     * @returns {Promise<IAlisaWebhookResponse>} Готовый ответ для webhook Алисы
+     * @returns {IAlisaWebhookResponse | Promise<IAlisaWebhookResponse>} Готовый ответ для webhook Алисы;
+     *   промис — только когда обрабатывается звук или загружается карточка
      */
-    async getContent(
+    getContent(
         controller: BotController,
         stateData?: Record<string, unknown> | null,
-    ): Promise<IAlisaWebhookResponse> {
+    ): IAlisaWebhookResponse | Promise<IAlisaWebhookResponse> {
         const result: IAlisaWebhookResponse = {
             version: VERSION,
         };
-        const resTts = this._initTTS(controller);
-        if (resTts) {
-            await resTts;
+        const tts = this._initTTS(controller);
+        if (tts) {
+            // Обработка звука меняет tts, поэтому ответ собирается после неё.
+            return this.#contentAfterSound(tts, controller, result, stateData);
         }
-        result.response = await this._getResponse(controller);
+        const response = this._getResponse(controller);
+        return isPromise(response)
+            ? response.then((ready) => this.#completeContent(controller, result, ready, stateData))
+            : this.#completeContent(controller, result, response, stateData);
+    }
+
+    /** Ждёт обработку звука и только потом собирает ответ. */
+    async #contentAfterSound(
+        sound: Promise<void>,
+        controller: BotController,
+        result: IAlisaWebhookResponse,
+        stateData?: Record<string, unknown> | null,
+    ): Promise<IAlisaWebhookResponse> {
+        await sound;
+        return this.#completeContent(
+            controller,
+            result,
+            await this._getResponse(controller),
+            stateData,
+        );
+    }
+
+    /** Дополняет готовый response директивами авторизации и состоянием хранилища. */
+    #completeContent(
+        controller: BotController,
+        result: IAlisaWebhookResponse,
+        response: IAlisaResponse,
+        stateData?: Record<string, unknown> | null,
+    ): IAlisaWebhookResponse {
+        result.response = response;
         if (controller.isAuth && controller.userToken === null) {
             result.response.directives = { start_account_linking: {} };
         }
@@ -429,13 +552,14 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
             // Для session_state отсутствие поля = сброс стейта (документация Яндекса:
             // «Стейт сессии перестанет храниться, если в ответе навыка не вернуть
             // свойство session_state»). Поэтому пустой объект ВСЕГДА отправляем как {}:
-            // форма ответа не меняется. Но лимит для него не проверяем — {} весит
-            // 2 байта, а JSON.stringify + Buffer.byteLength на каждый ответ
-            // заметны в горячем пути.
-            if (keysCount(stateData) === 0) {
-                result[controller.platformOptions.stateName as keyof IState] = {};
-            } else {
-                try {
+            // форма ответа не меняется.
+            // Оценка читает поля состояния, как и сериализация, поэтому ошибка чтения
+            // (геттер, прокси) обрабатывается здесь же: state не уходит, ответ уходит.
+            try {
+                if (stateWithinLimit(stateData, ALISA_STATE_MAX_BYTES)) {
+                    result[controller.platformOptions.stateName as keyof IState] = stateData;
+                } else {
+                    // Оценка не доказала, что состояние помещается: проверяется точный размер.
                     const stateJson = JSON.stringify(stateData);
                     const stateBytes = Buffer.byteLength(stateJson, 'utf8');
                     if (stateBytes <= ALISA_STATE_MAX_BYTES) {
@@ -447,12 +571,12 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
                                 `(${ALISA_STATE_MAX_BYTES} байт). Поле не будет отправлено.`,
                         );
                     }
-                } catch (error) {
-                    this.appContext?.logError(
-                        `AlisaAdapter.getContent(): state "${controller.platformOptions.stateName}" не сериализуется и не будет отправлен.`,
-                        { error },
-                    );
                 }
+            } catch (error) {
+                this.appContext?.logError(
+                    `AlisaAdapter.getContent(): state "${controller.platformOptions.stateName}" не сериализуется и не будет отправлен.`,
+                    { error },
+                );
             }
         }
         this._timeLimitLog(controller);
@@ -539,9 +663,12 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
                 original_utterance: query,
                 type: 'SimpleUtterance',
             },
-            state: {
-                session: state,
-            },
+            state:
+                state &&
+                typeof state === 'object' &&
+                ('session' in state || 'user' in state || 'application' in state)
+                    ? state
+                    : { session: state },
             version: '1.0',
         };
     }

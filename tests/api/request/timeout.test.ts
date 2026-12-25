@@ -5,12 +5,10 @@
  * ограниченный таймаут. Зависший upstream (Telegram API/VK API/...) не должен вешать
  * обработку webhook'а пользователя на неопределённое время.
  *
- * Реализация: `Request.#run` использует `AbortSignal.timeout(this.maxTimeQuery)`
- * (Request.ts:211). Здесь проверяем:
- *  - что AbortSignal реально создаётся и передаётся в httpClient;
- *  - что сигнал имеет `aborted === true` после истечения таймаута;
- *  - что можно переопределить `maxTimeQuery`;
- *  - что при `maxTimeQuery = null` сигнал не создаётся (opt-out).
+ * Реализация: `Request.#run` использует `AbortSignal.timeout(this.maxTimeQuery)`.
+ * Здесь проверяем, что по истечении срока `send()` действительно завершается
+ * отказом (а не зависает), сигнал имеет причину `TimeoutError`, срок можно
+ * переопределить, а при `maxTimeQuery = null` сигнал не создаётся.
  */
 import { AppContext, Request } from '../../../src';
 
@@ -22,12 +20,29 @@ function makeContext(httpClient: jest.Mock): AppContext {
     return ctx;
 }
 
+/** HTTP-клиент, ведущий себя как fetch: отклоняет запрос, когда его сигнал абортится. */
+function makeAbortableClient(
+    onSignal: (signal: AbortSignal) => void,
+): jest.Mock<Promise<Response>, [string, RequestInit]> {
+    return jest.fn((_url: string, options: RequestInit) => {
+        const signal = options.signal as AbortSignal;
+        onSignal(signal);
+        return new Promise<Response>((_resolve, reject) => {
+            if (signal?.aborted) {
+                reject(signal.reason);
+                return;
+            }
+            signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+    });
+}
+
 describe('Request: AbortSignal-таймаут', () => {
     afterEach(() => {
         jest.restoreAllMocks();
     });
 
-    it('по умолчанию maxTimeQuery = 2000 мс (не бесконечный)', () => {
+    it('по умолчанию задан конечный maxTimeQuery = 2000 мс', () => {
         const ctx = makeContext(jest.fn());
         const req = new Request(ctx);
         expect(req.maxTimeQuery).toBe(2000);
@@ -50,33 +65,29 @@ describe('Request: AbortSignal-таймаут', () => {
         expect(options.signal).toBeInstanceOf(AbortSignal);
     });
 
-    it('AbortSignal срабатывает по истечении maxTimeQuery', async () => {
+    it('по истечении maxTimeQuery send завершается отказом с TimeoutError, а не зависает', async () => {
         let capturedSignal: AbortSignal | undefined;
-        const httpClient = jest.fn().mockImplementation((_url: string, options: RequestInit) => {
-            capturedSignal = options.signal as AbortSignal;
-            // Симулируем «зависший» upstream, не reject'им сам
-            return new Promise(() => {
-                /* never resolves; abort must come from outside */
-            });
+        const httpClient = makeAbortableClient((signal) => {
+            capturedSignal = signal;
         });
         const ctx = makeContext(httpClient);
         const req = new Request(ctx);
         req.maxTimeQuery = 50; // 50 мс — тест не должен ждать 2 секунды
         req.url = 'https://example.com/slow';
 
-        // Запускаем send, но не ждём завершения (оно выйдет по abort)
-        const pending = req.send();
-
-        // Ждём срабатывания AbortSignal
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        const result = await req.send<unknown>();
 
         expect(capturedSignal).toBeDefined();
         expect(capturedSignal!.aborted).toBe(true);
         expect(capturedSignal!.reason).toBeInstanceOf(DOMException);
         expect((capturedSignal!.reason as DOMException).name).toBe('TimeoutError');
-
-        // Прибираем pending promise без утечек
-        pending.catch(() => undefined);
+        expect(result.status).toBe(false);
+        expect(result.data).toBeNull();
+        const errText =
+            typeof result.err === 'string'
+                ? result.err
+                : `${result.err?.name ?? ''}: ${result.err?.message ?? ''}`;
+        expect(errText).toContain('TimeoutError');
     });
 
     it('при maxTimeQuery = null сигнал НЕ устанавливается (opt-out, код это поддерживает)', async () => {
@@ -95,22 +106,25 @@ describe('Request: AbortSignal-таймаут', () => {
         expect(options.signal).toBeUndefined();
     });
 
-    it('maxTimeQuery кастомизируется: разные значения попадают в сигнал', async () => {
-        // Шпионируем AbortSignal.timeout, чтобы проверить переданное значение
-        const timeoutSpy = jest.spyOn(AbortSignal, 'timeout');
-
-        const httpClient = jest.fn().mockResolvedValue({
-            ok: true,
-            json: async () => ({}),
+    it('maxTimeQuery задаёт собственный срок: 30 мс вместо дефолтных 2000', async () => {
+        let capturedSignal: AbortSignal | undefined;
+        const httpClient = makeAbortableClient((signal) => {
+            capturedSignal = signal;
         });
         const ctx = makeContext(httpClient);
         const req = new Request(ctx);
         req.url = 'https://example.com/api';
-        req.maxTimeQuery = 7500;
+        req.maxTimeQuery = 30;
 
-        await req.send();
+        const started = Date.now();
+        const result = await req.send<unknown>();
+        const elapsed = Date.now() - started;
 
-        expect(timeoutSpy).toHaveBeenCalledWith(7500);
+        expect(capturedSignal?.aborted).toBe(true);
+        expect((capturedSignal?.reason as DOMException).name).toBe('TimeoutError');
+        expect(result.status).toBe(false);
+        // При дефолтных 2000 мс запрос не завершился бы за полсекунды.
+        expect(elapsed).toBeLessThan(500);
     });
 
     it('send возвращает status:false если httpClient бросил AbortError', async () => {
@@ -123,12 +137,7 @@ describe('Request: AbortSignal-таймаут', () => {
         const result = await req.send<unknown>();
 
         expect(result.status).toBe(false);
-        // Нормализация в Request.#run (3.1.0): не-Error исключение превращается
-        // в строку. В песочнице Jest DOMException не проходит `instanceof Error`
-        // (кросс-контекстный instanceof), поэтому err приходит строкой; в чистом
-        // Node DOMException — наследник Error и остаётся объектом. Контракт
-        // IRequestSend.err допускает оба варианта: `Error | string`.
-        expect([abortErr, String(abortErr)]).toContain(result.err);
+        expect(String(result.err)).toContain('AbortError');
         expect(result.data).toBeNull();
     });
 });

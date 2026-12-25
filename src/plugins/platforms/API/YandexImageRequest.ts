@@ -7,7 +7,9 @@ import {
     IYandexRequestDownloadImageRequest,
     IYandexRequestDownloadImagesRequest,
 } from './interfaces';
-import { AppContext, Request } from '../../../index';
+import { Request } from '../../../api/request/Request';
+import { AppContext } from '../../../core/AppContext';
+import { encodePathSegment } from '../Base/utils';
 import path from 'path';
 
 /**
@@ -61,7 +63,7 @@ export class YandexImageRequest extends YandexRequest {
      * @returns {string}
      */
     #getImagesUrl(): string {
-        return STANDARD_URL + `skills/${encodeURIComponent(this.skillId ?? '')}/images`;
+        return STANDARD_URL + `skills/${encodePathSegment(this.skillId)}/images`;
     }
 
     /**
@@ -170,7 +172,7 @@ export class YandexImageRequest extends YandexRequest {
     public async deleteImage(imageId: string): Promise<string | null> {
         if (this.skillId) {
             if (imageId) {
-                this._request.url = `${this.#getImagesUrl()}/${imageId}`;
+                this._request.url = `${this.#getImagesUrl()}/${encodePathSegment(imageId)}`;
                 this._request.customRequest = 'DELETE';
                 const query = await this.call<IYandexRemoveRequest>();
                 this._request.customRequest = null;
@@ -207,7 +209,9 @@ export class YandexImageRequest extends YandexRequest {
                         );
                         success = false;
                     }
-                    await new Promise((resolve) => setTimeout(resolve, 200).unref());
+                    // Пауза ожидается внутри deleteImages: без unref, иначе
+                    // скрипт завершится после первого удаления.
+                    await new Promise((resolve) => setTimeout(resolve, 200));
                 }
                 return success;
             } else {

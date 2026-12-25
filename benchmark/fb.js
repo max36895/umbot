@@ -1,15 +1,17 @@
 // fallback.js
 // Запуск: node --expose-gc fb.js
 // Бенчмарк для проверки скорости обработки fallback команд.
+// Реплики готовятся до замера: в RPS только обработка, без генерации и сериализации запроса.
 
-const { Bot, unlink } = require('../dist/index');
-const { fullPlatforms, FileAdapter, T_ALISA } = require('../dist/plugins');
+const { Bot } = require('../dist/index');
+const { fullPlatforms, T_ALISA } = require('../dist/plugins');
 
-const FileDBAdapter = FileAdapter;
 const crypto = require('node:crypto');
-const { join } = require('node:path');
 
 const COMMAND_COUNT = 1000;
+
+// Размер пула реплик: дальше он ходит по кругу.
+const REQUESTS = 10000;
 
 const PHRASES = [
     'привет',
@@ -38,7 +40,7 @@ function setupCommands(bot, count) {
     }
 }
 
-function mockRequest(text) {
+function mockRequest(text, n) {
     return JSON.stringify({
         meta: {
             locale: 'ru-Ru',
@@ -48,10 +50,10 @@ function mockRequest(text) {
         },
         session: {
             message_id: 1,
-            session_id: `s_${Date.now()}`,
+            session_id: `s_${n}`,
             skill_id: 'stress',
-            user_id: `u_${crypto.randomBytes(8).toString('hex')}`,
-            new: Math.random() > 0.9,
+            user_id: `u_${n}`,
+            new: n % 10 === 0,
         },
         request: { command: text, original_utterance: text, type: 'SimpleUtterance', nlu: {} },
         state: { session: {} },
@@ -71,10 +73,6 @@ bot.setLogger({
     log: () => {},
 });
 bot.use(fullPlatforms);
-// Не будем подключать адаптер бд если храним данные внутри самой платформы
-if (!bot.getAppContext().appConfig.isLocalStorage) {
-    bot.use(new FileDBAdapter());
-}
 setupCommands(bot, COMMAND_COUNT);
 bot.addCommand('start', ['/start'], (_, bt) => {
     bt.text = 'start';
@@ -95,12 +93,14 @@ async function fallbackTest() {
 
     const results = [];
     const iterations = 50000;
+    const requests = Array.from({ length: REQUESTS }, (_, n) =>
+        mockRequest(crypto.randomBytes(20).toString('hex'), n),
+    );
     const start = performance.now();
     for (let i = 0; i < iterations; i++) {
-        // Создаем случайный текст, которого точно нет в командах
-        const randomText = crypto.randomBytes(20).toString('hex');
         const startReq = performance.now();
-        await bot.run('alisa', mockRequest(randomText));
+        const result = await bot.run('alisa', requests[i % requests.length]);
+        if (result?.response?.text !== 'hello my friend') throw new Error('Не сработал fallback');
         results.push(performance.now() - startReq);
     }
 
@@ -116,18 +116,9 @@ async function fallbackTest() {
     return rps;
 }
 
-async function runAllTests() {
-    await fallbackTest();
-    // Позволяем сохранить данные в файловую бд
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    unlink(join(__dirname, '..', 'json', 'UsersData.json'));
-}
-
-// ───────────────────────────────────────
-// Запуск при вызове напрямую
-// ───────────────────────────────────────
-runAllTests().catch((err) => {
-    console.error('❌ Критическая ошибка при запуске тестов:', err);
-    unlink(join(__dirname, '..', 'json', 'UsersData.json'));
-    process.exit(1);
-});
+fallbackTest()
+    .finally(() => bot.close())
+    .catch((err) => {
+        console.error('Ошибка теста', err);
+        process.exitCode = 1;
+    });

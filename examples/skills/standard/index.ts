@@ -10,4 +10,8 @@ bot.use(new FileAdapter()); // Подключаем файловую базу д
 bot.setAppConfig(skillDefaultConfig()); // Передаем настройки приложения
 bot.setPlatformParams(skillDefaultParam()); // Передаем настройки для платформ
 bot.initBotController(StandardController); // Подключаем логику приложения
-bot.test(); // Запускаем приложение
+// Запускаем приложение
+bot.test().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});

@@ -1,16 +1,22 @@
 import { IMaxSendMessage, IMaxParams, IMaxAppApi } from './interfaces';
 import { IMaxUploadFile, TMaxUploadFile } from './interfaces/IMaxAppApi';
-import { AppContext, Request, Text } from '../../../index';
+import { Request } from '../../../api/request/Request';
+import { AppContext } from '../../../core/AppContext';
+import { Text } from '../../../utils/standard/Text';
+import type { IRequestSend } from '../../../api/interfaces/IRequest';
+import { platformErrorFromRequest } from '../../../api/request/PlatformError';
+import type { BotPlatformError } from '../../../core/utils/errors';
 import { T_MAX_APP } from '../Max/constants';
-import { getErrorMsg, getErrorToken } from './constants';
+import { getApiErrorLogMeta, getErrorMsg, getErrorToken } from './constants';
 
 /**
  * Базовый URL для всех методов Max API
  */
 const MAX_API_ENDPOINT = 'https://platform-api2.max.ru/';
 const MAX_MESSAGE_INTERVAL_MS = 500;
-const MAX_TEXT_LENGTH = 4000;
-const MAX_ATTACHMENTS = 12;
+/** Предел текста одного сообщения MAX. */
+export const MAX_TEXT_LENGTH = 4000;
+export const MAX_ATTACHMENTS = 12;
 /**
  * Тайм-аут загрузки файла на временный upload-URL MAX.
  * На медленном восходящем канале стандартные 5.5с обрывали загрузку,
@@ -123,6 +129,11 @@ function getMaxUploadToken(uploaded: Record<string, unknown>): string | undefine
 /**
  * Класс для взаимодействия с API Max.
  * Предоставляет методы для отправки сообщений, загрузки файлов.
+ *
+ * Экземпляр хранит состояние одного запроса (`Request` с телом, заголовками и
+ * последней ошибкой) и не рассчитан на параллельные вызовы: создавайте новый
+ * экземпляр на операцию (встроенные адаптеры так и делают).
+ *
  * @see https://dev.max.ru/docs-api
  *
  * @group API платформ
@@ -139,6 +150,12 @@ export class MaxRequest {
      *
      */
     #error: object | string | null;
+
+    /** Последний неуспешный ответ HTTP-клиента: из него собирается BotPlatformError. */
+    #lastFailure: IRequestSend<unknown> | null = null;
+
+    /** Метод последнего вызова — попадает в `action` типизированной ошибки. */
+    #lastMethod: string | null = null;
 
     /**
      * Токен доступа к Max API
@@ -168,7 +185,6 @@ export class MaxRequest {
         this.isAttachContent = false;
         this.token = null;
         this.#error = null;
-        this.#request.post = {};
         this.#appContext = appContext;
         if (appContext.appConfig.tokens[T_MAX_APP]?.token) {
             this.initToken(appContext.appConfig.tokens[T_MAX_APP].token);
@@ -200,7 +216,8 @@ export class MaxRequest {
      */
     #buildMessage(text: string, params: IMaxParams | null): Record<string, unknown> | null {
         const message: Record<string, unknown> = {};
-        if (text) {
+        // Пробельный текст — пустое сообщение: без вложений MAX такой запрос не нужен.
+        if (text?.trim()) {
             if (text.length > MAX_TEXT_LENGTH) {
                 this.#appContext.logWarn(
                     `MaxRequest: текст превышает лимит ${MAX_TEXT_LENGTH} символов и будет сокращён.`,
@@ -234,6 +251,9 @@ export class MaxRequest {
         if (attachments.length) {
             message.attachments = attachments;
         }
+        if (params.link !== undefined && params.link.mid !== '') {
+            message.link = { type: params.link.type, mid: params.link.mid };
+        }
         return message.text || message.attachments ? message : null;
     }
 
@@ -258,6 +278,8 @@ export class MaxRequest {
         method: string,
         allowNotReady: boolean,
     ): Promise<T | null | typeof NOT_READY> {
+        this.#lastMethod = method;
+        this.#lastFailure = null;
         if (this.token) {
             this.#request.header = null;
             this.#setAccessToken(this.token);
@@ -269,11 +291,42 @@ export class MaxRequest {
                 return NOT_READY;
             }
             this.#error = data;
+            this.#lastFailure = data;
             this.#log(data.err);
         } else {
             this.#log(getErrorToken(T_MAX_APP, 'call'));
         }
         return null;
+    }
+
+    /**
+     * Типизированная ошибка последнего неуспешного вызова.
+     *
+     * `call()` возвращает `null`, поэтому `Retry-After` из ответа 429 иначе
+     * теряется. Адаптер передаёт ошибку ядру через `IPlatformOperationOutcome`,
+     * и `StreamingReply` учитывает паузу перед следующей правкой.
+     *
+     * Ошибка относится к последнему вызову этого экземпляра; для параллельных
+     * операций создавайте отдельный `MaxRequest`.
+     * @returns Ошибка платформы или `null`, если последний вызов успешен
+     *
+     * @example
+     * ```ts
+     * const error = api.getPlatformError();
+     * if (error?.kind === 'rate_limit') {
+     *     await delay(error.retryAfterMs ?? 1000);
+     * }
+     * ```
+     */
+    public getPlatformError(): BotPlatformError | null {
+        const failure = this.#lastFailure;
+        if (!failure || failure.status) {
+            return null;
+        }
+        return platformErrorFromRequest(failure, {
+            platform: T_MAX_APP,
+            ...(this.#lastMethod === null ? {} : { action: this.#lastMethod }),
+        });
     }
 
     /**
@@ -315,7 +368,10 @@ export class MaxRequest {
      * @param type Тип загружаемого файла
      * @returns Информация о загруженном файле или null при ошибке
      */
-    public async upload(file: string, type: TMaxUploadFile): Promise<IMaxUploadFile | null> {
+    public upload(file: string, type: TMaxUploadFile): Promise<IMaxUploadFile | null>;
+    /** @internal */
+    public upload(file: File, type: TMaxUploadFile): Promise<IMaxUploadFile | null>;
+    public async upload(file: string | File, type: TMaxUploadFile): Promise<IMaxUploadFile | null> {
         if (this.token) {
             // MAX сначала выдаёт временный upload URL, а файл принимается уже этим URL.
             this.#request.get = { type };
@@ -328,9 +384,15 @@ export class MaxRequest {
                 return null;
             }
 
-            this.#request.attach = file;
-            this.#request.attachName = 'data';
-            this.#request.isAttachContent = this.isAttachContent;
+            if (typeof file === 'string') {
+                this.#request.attach = file;
+                this.#request.attachName = 'data';
+                this.#request.isAttachContent = this.isAttachContent;
+            } else {
+                const body = new FormData();
+                body.append('data', file);
+                this.#request.post = body;
+            }
             this.#request.header = Request.HEADER_FORM_DATA;
             // Ответ сервера загрузки читаем текстом: для image/file это JSON
             // с token, а для audio/video — `retval` (не JSON), токен для них
@@ -361,6 +423,8 @@ export class MaxRequest {
                 );
                 return null;
             }
+            this.#lastFailure = data;
+            this.#error = data;
             this.#log(data.err);
         } else {
             this.#log(getErrorToken(T_MAX_APP, 'upload'));
@@ -375,10 +439,10 @@ export class MaxRequest {
      * 1 сообщения в 500 мс на диалог.
      *
      * @param peerId Идентификатор получателя (user_id или chat_id)
-     * @param message Текст сообщения
+     * @param message Текст сообщения; пустой или пробельный считается отсутствием текста
      * @param params Дополнительные параметры (клавиатура, вложения и т.д.)
      * @param recipientType 'user' | 'chat' = 'user' — адресат: user_id или chat_id в query
-     * @returns Информация об отправленном сообщении или null при ошибке
+     * @returns Информация об отправленном сообщении или null, если отправлять нечего либо запрос не выполнен
      */
     public async messagesSend(
         peerId: number | string,
@@ -408,10 +472,10 @@ export class MaxRequest {
 
     /**
      * Отправляет результат обработки нажатия callback-кнопки MAX.
-     * Пустой ответ не отправляется: MAX требует содержимое сообщения или уведомления.
+     * Пустой или пробельный ответ не отправляется: MAX требует содержимое сообщения или уведомления.
      *
      * @param callbackId Идентификатор callback из входящего webhook
-     * @param text Текст сообщения, отображаемого после нажатия
+     * @param text Текст сообщения, отображаемого после нажатия; пустой или пробельный считается отсутствием текста
      * @param params Клавиатура и вложения для сообщения
      * @param dialogId Идентификатор диалога для соблюдения лимита двух callback-ответов в секунду
      * @returns Ответ MAX API или `null`, если запрос не выполнен
@@ -446,6 +510,100 @@ export class MaxRequest {
             );
         } finally {
             this.#request.get = null;
+        }
+    }
+
+    /**
+     * Изменяет ранее отправленное сообщение (`PUT /messages?message_id={mid}`).
+     * Отсутствие attachments сохраняет текущие вложения, явный пустой список
+     * удаляет их. Непустые вложения и клавиатура собираются как при отправке.
+     * @param mid Идентификатор сообщения (`body.mid`)
+     * @param message Новый текст; пустой или пробельный считается отсутствием текста
+     * @param params Клавиатура и вложения
+     * @returns Ответ MAX API или `null`, если менять нечего либо запрос не выполнен
+     *
+     * @example
+     * ```ts
+     * await api.messagesEdit('mid.12345', 'Обновлённый текст');
+     * ```
+     */
+    public async messagesEdit(
+        mid: string,
+        message: string,
+        params: IMaxParams | null = null,
+    ): Promise<IMaxAppApi | null> {
+        const clearAttachments = params?.attachments?.length === 0 && !params?.keyboard;
+        const requestBody = this.#buildMessage(message, params) ?? (clearAttachments ? {} : null);
+        if (!requestBody) {
+            this.#appContext.logWarn(
+                'MaxRequest.messagesEdit(): не указан текст или вложения; сообщение не изменено.',
+            );
+            return null;
+        }
+        if (clearAttachments) {
+            requestBody.attachments = [];
+        }
+        this.#request.get = { message_id: mid };
+        this.#request.post = requestBody;
+        this.#request.customRequest = 'PUT';
+        try {
+            const res = await this.#call<IMaxAppApi>('messages', false);
+            return res !== null && res !== NOT_READY && res.success === true ? res : null;
+        } finally {
+            this.#request.get = null;
+            this.#request.customRequest = null;
+        }
+    }
+
+    /**
+     * Удаляет ранее отправленное сообщение (`DELETE /messages?message_id={mid}`).
+     * @param mid Идентификатор сообщения (`body.mid`)
+     * @returns `true`, если MAX подтвердил удаление
+     *
+     * @example
+     * ```ts
+     * await api.messagesDelete('mid.12345');
+     * ```
+     */
+    public async messagesDelete(mid: string): Promise<boolean> {
+        this.#request.get = { message_id: mid };
+        // DELETE /messages не должен зависеть от того, что конструктор положил
+        // post={}: тело в запросе на удаление не передаётся.
+        this.#request.post = null;
+        this.#request.customRequest = 'DELETE';
+        try {
+            const res = await this.#call<IMaxAppApi>('messages', false);
+            return res !== null && res !== NOT_READY && res.success === true;
+        } finally {
+            this.#request.get = null;
+            this.#request.customRequest = null;
+        }
+    }
+
+    /**
+     * Показывает действие в диалоге (`POST /chats/{chatId}/actions`): «печатает»,
+     * отправку фото и т.д. Действие живёт несколько секунд или до сообщения бота.
+     * @param chatId Идентификатор чата (`chat_id` из вебхука; у личных диалогов MAX отдаёт его тоже)
+     * @param action Действие из `SenderAction` (`'typing_on'` — набор текста)
+     * @returns `true`, если MAX подтвердил показ
+     *
+     * @example
+     * ```ts
+     * await api.sendAction(chatId, 'typing_on');
+     * ```
+     */
+    public async sendAction(chatId: number | string, action: string): Promise<boolean> {
+        this.#request.post = { action };
+        try {
+            const res = await this.#call<IMaxAppApi>(
+                `chats/${encodeURIComponent(String(chatId))}/actions`,
+                false,
+            );
+            return res !== null && res !== NOT_READY && res.success === true;
+        } finally {
+            // send() сбрасывает тело после вызова; явная очистка — тот же стиль,
+            // что у messagesEdit: состояние запроса не «залипает» при ошибке.
+            this.#request.post = null;
         }
     }
 
@@ -501,8 +659,12 @@ export class MaxRequest {
      * @param error Текст ошибки для логирования
      */
     #log(error: Error | string = ''): void {
+        if (this.#request.getError() === null) {
+            this.#appContext.diagnostics?.apiError(error);
+        }
         this.#appContext.logError(getErrorMsg(error, 'MaxRequest', this.#request.url), {
-            error: this.#error,
+            error,
+            ...getApiErrorLogMeta(this.#error),
         });
     }
 }

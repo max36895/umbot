@@ -9,6 +9,8 @@ description: Подготовка релиза umbot — sanity checks (build/te
 
 Выполнить все необходимые проверки перед выпуском новой версии. Закрывает разрыв между "код готов" и "npm publish".
 
+Релиз не выпускается, если код не соответствует `.agents/quality-standards.md`: костыли, неоптимальные решения, необработанные ошибки, нарушения безопасности и предупреждения линтера — причина остановить релиз, а не «известные ограничения». Каждая правка релиза должна проходить ревью `umbot-code-review` (шаг 4) — за выпускаемый код не должно быть стыдно.
+
 ## Триггер
 
 - "готовлю релиз"
@@ -43,7 +45,7 @@ npm run test
 # 4. Формат
 npm run prettier
 
-# 5. Линтер (0 ошибок)
+# 5. Линтер (0 ошибок и 0 предупреждений)
 npm run lint
 ```
 
@@ -135,7 +137,7 @@ git diff $(git describe --tags --abbrev=0)..HEAD --stat -- src/docs/ README.md
 
 ### Шаг 3.2: Перевод документации
 
-Английский сайт собирается на сервере из `i18n/en/translations.json` ветки (`server/pullDoc.sh`). Абзац, изменённый
+Английский сайт собирается вне этого репозитория из `i18n/en/translations.json` ветки. Абзац, изменённый
 после последнего перевода, уходит на английский сайт по-русски — поэтому перевод делается до релиза, после правок
 документации из Шага 3.1. Порядок и правила — `i18n/README.md`, термины — `i18n/en/glossary.md`.
 
@@ -167,6 +169,10 @@ git diff $(git describe --tags --abbrev=0)..HEAD --stat
 - Нет ли случайных `console.log` в src/
 - Нет ли TODO которые нужно закрыть
 - Нет ли временных debug-комментариев
+- Нет ли костылей, временных решений и мёртвого кода (`.agents/quality-standards.md`)
+- Нет ли неоптимальных решений: у затронутых мест есть вариант проще, быстрее или надёжнее; где выбор был неочевиден — сравнение вариантов зафиксировано (`.agents/quality-standards.md`, раздел 2)
+- Нет ли необработанных ошибок, сетевых вызовов без таймаута и секретов в логах
+- Нет ли новых предупреждений линтера
 
 ### Шаг 5: Смоук-тест
 
@@ -201,7 +207,11 @@ git tag -a "v-X.Y.Z" -m "Release v-X.Y.Z"
 git push origin HEAD --tags
 ```
 
-### Шаг 7: npm publish
+### Шаг 7: Проверка пакета и публикация через GitHub Release
+
+Публикует только workflow `.github/workflows/release-package.yml` после создания GitHub Release: он заново
+прогоняет сборку, документацию, типы, линтер, форматирование и тесты, затем публикует пакет с provenance.
+Локальный `npm publish` не запускайте: иначе версия публикуется дважды.
 
 ```bash
 # Локальная проверка что publish соберёт то, что надо
@@ -213,18 +223,19 @@ tar tzf umbot-X.Y.Z.tgz | head -20  # состав пакета по files из 
 mkdir ../pack-check && cd ../pack-check && npm init -y && npm i ../umbot/umbot-X.Y.Z.tgz
 npx umbot create echo && cat echo/.gitignore   # не пустой, содержит .env и /json/*
 
-# И потом:
-npm publish
+# После проверки — создать GitHub Release (это запускает workflow публикации):
+gh release create vX.Y.Z --title "vX.Y.Z" --notes-file <release-notes.md>
 ```
 
 ### Шаг 8: После релиза
 
+- Проверьте, что workflow публикации завершился успешно и версия появилась в npm.
 - Обнови `README.md` (если версия там упоминается).
-- Запиши release notes в GitHub `gh release create vX.Y.Z`.
 - Обнови docs-сайт, если он отдельный.
 
 ## Анти-паттерны
 
+❌ **НЕ** запускай локальный `npm publish` — публикует только workflow после GitHub Release.
 ❌ **НЕ** выпускай без прогона `npm run test` в чистом окружении.
 ❌ **НЕ** выпускай с uncommitted изменениями.
 ❌ **НЕ** делай major bump "потому что так захотелось" — только если есть breaking change.
@@ -238,7 +249,7 @@ npm publish
 - [ ] `npm run build` — clean
 - [ ] `npm run test` — все пройдены
 - [ ] `npm run prettier` — no diff
-- [ ] `npm run lint` — 0 errors
+- [ ] `npm run lint` — 0 ошибок и 0 предупреждений
 - [ ] `npm run baseline:check` — без регрессии; если менялся горячий путь — цифры в `BENCHMARKS.md`/`performance-and-guarantees.md`/`README.md` перемерены (Шаг 1.1)
 - [ ] `git status` — чистая рабочая директория
 - [ ] `CHANGELOG.md` обновлён, соответствует git log, секции `[Unreleased]` нет, дата секции согласована с пользователем, compare-ссылка добавлена

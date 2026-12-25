@@ -1,4 +1,4 @@
-import { randomInt } from 'node:crypto';
+import { getCrypto } from '../../../utils/lazyModule';
 import {
     IVkApi,
     IVkDocSave,
@@ -12,21 +12,33 @@ import {
     TVkDocType,
     TVkPeerId,
 } from './interfaces';
-import { AppContext, Request, Text, httpBuildQuery, keysCount } from '../../../index';
+import { Request } from '../../../api/request/Request';
+import { AppContext } from '../../../core/AppContext';
+import { Text } from '../../../utils/standard/Text';
+import { httpBuildQuery } from '../../../utils/standard/util';
+import type { IRequestSend } from '../../../api/interfaces/IRequest';
+import { delayUnlessAborted } from '../../../core/utils/promise';
 import { T_VK } from '../VK/constants';
-import { getErrorMsg, getErrorToken } from './constants';
+import { getApiErrorLogMeta, getErrorMsg, getErrorToken } from './constants';
 
 /**
  * Версия VK API по умолчанию
  */
 const VK_API_VERSION = '5.199';
-const VK_MESSAGE_MAX_LENGTH = 4096;
+/** Предел текста одного сообщения VK. */
+export const VK_MESSAGE_MAX_LENGTH = 4096;
 /**
  * Тайм-аут загрузки файлов на сервера VK.
  * Файлы могут передаваться долго, поэтому для upload он увеличен
  * относительно стандартных 5.5 с.
  */
 const VK_UPLOAD_TIMEOUT = 30_000;
+/** Коды VK, означающие временное ограничение частоты запросов. */
+const VK_RATE_LIMIT_CODES = new Set([6, 9]);
+/** Всего попыток запроса при ошибках 6/9, включая первую. */
+const VK_RATE_LIMIT_MAX_ATTEMPTS = 2;
+/** Пауза перед повтором после ошибки 6/9, мс. */
+const VK_RATE_LIMIT_RETRY_DELAY_MS = 1000;
 
 /**
  * Базовый URL для всех методов VK API
@@ -36,9 +48,96 @@ const VK_API_ENDPOINT = 'https://api.vk.ru/method/';
 /** Числовой идентификатор VK (пользователь, чат 2000000000+, сообщество с минусом). */
 const VK_NUMERIC_ID = /^-?\d{1,15}$/;
 
+/** Формат ответа v2/bulk_upload: files.fileN.{sha,secret}. */
+interface IVkBulkUploadFile {
+    /** Хеш загруженного файла. */
+    readonly sha?: unknown;
+    /** Секрет загруженного файла. */
+    readonly secret?: unknown;
+}
+
+/** Состояние HTTP-запроса VK, которое Request сбрасывает после отправки. */
+interface IVkRequestState {
+    readonly header: Request['header'];
+    readonly post: Request['post'];
+    readonly postInString: Request['postInString'];
+    readonly attach: Request['attach'];
+    readonly attachName: Request['attachName'];
+    readonly isAttachContent: Request['isAttachContent'];
+    readonly signal: Request['signal'];
+}
+
+/**
+ * Проверяет, что ответ VK — временное ограничение частоты запросов (коды 6/9).
+ * @param data Тело ответа
+ * @returns true для кодов 6 и 9
+ */
+function isVkRateLimitResponse(data: unknown): boolean {
+    if (typeof data !== 'object' || data === null) {
+        return false;
+    }
+    const error = (data as { error?: unknown }).error;
+    if (typeof error !== 'object' || error === null) {
+        return false;
+    }
+    const code = (error as { error_code?: unknown }).error_code;
+    return typeof code === 'number' && VK_RATE_LIMIT_CODES.has(code);
+}
+
+/**
+ * Проверяет, что URL — новый сервер загрузки фото v2/bulk_upload.
+ * @param url Адрес загрузки из API
+ * @returns true для bulk_upload фото
+ */
+function isVkPhotoBulkUploadUrl(url: string): boolean {
+    try {
+        const path = new URL(url).pathname;
+        return path.includes('/photo/') && path.includes('/v2/bulk_upload');
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Приводит ответ v2/bulk_upload к прежнему контракту `IVkUploadFile.photo`.
+ * VK возвращает files.file1.{sha,secret}; `photos.saveMessagesPhoto` принимает
+ * `photo` в формате `sha_secret`, как и для старого ответа.
+ * @param file Ответ загрузки
+ * @returns Ответ с полем photo, если его удалось собрать
+ */
+function normalizeVkUploadFile(file: IVkUploadFile): IVkUploadFile {
+    if (file.photo) {
+        return file;
+    }
+    const files = (file as unknown as { files?: unknown }).files;
+    if (typeof files !== 'object' || files === null || Array.isArray(files)) {
+        return file;
+    }
+    const entries = files as Record<string, unknown>;
+    const first = entries.file1 ?? Object.values(entries)[0];
+    if (typeof first !== 'object' || first === null) {
+        return file;
+    }
+    const entry = first as IVkBulkUploadFile;
+    if (
+        typeof entry.sha !== 'string' ||
+        entry.sha === '' ||
+        typeof entry.secret !== 'string' ||
+        entry.secret === ''
+    ) {
+        return file;
+    }
+    return { ...file, photo: `${entry.sha}_${entry.secret}` };
+}
+
 /**
  * Класс для взаимодействия с API ВКонтакте.
  * Предоставляет методы для отправки сообщений, загрузки файлов и работы с другими функциями API.
+ *
+ * Экземпляр хранит состояние одного запроса (`Request` с телом, заголовками и
+ * последней ошибкой) и не рассчитан на параллельные вызовы: создавайте новый
+ * экземпляр на операцию (встроенные адаптеры так и делают).
+ *
  * @see https://vk.ru/dev/bots_docs
  *
  * @example
@@ -74,7 +173,7 @@ const VK_NUMERIC_ID = /^-?\d{1,15}$/;
  * // перед вызовом photosSaveMessagesPhoto проверяем их наличие
  * const server = await vk.photosGetMessagesUploadServer(12345);
  * if (server) {
- *   const upload = await vk.upload(server.upload_url, 'path/to/photo.jpg');
+ *   const upload = await vk.upload(server.upload_url, 'path/to/photo.jpg', 'photo');
  *   if (upload?.photo && upload?.server && upload?.hash) {
  *     const photo = await vk.photosSaveMessagesPhoto(
  *       upload.photo,
@@ -161,9 +260,13 @@ export class VkRequest {
     /**
      * Выполняет вызов метода VK API
      * @param method Название метода VK API
-     * @returns Результат выполнения метода или null при ошибке
+     * @returns Содержимое response или результат без обёртки. При ошибке возвращает null.
+     * @example
+     * ```ts
+     * const users = await vk.call<IVkUsersGet[]>('users.get');
+     * ```
      */
-    public async call<T extends IVkApi>(method: string): Promise<T | null> {
+    public async call<T = unknown>(method: string): Promise<T | null> {
         if (this.token) {
             if (!this._request.attach) {
                 // vk принимает post только в таком формате
@@ -182,7 +285,11 @@ export class VkRequest {
                     );
                 }
             }
-            const data = await this._request.send<T>(VK_API_ENDPOINT + method);
+            const state = this.#captureRequestState();
+            const data = await this.#sendWithRateLimitRetry<IVkApi<T>>(
+                VK_API_ENDPOINT + method,
+                state,
+            );
             if (data.status && data.data) {
                 this._error = data.err || [];
                 if (data.data.error !== undefined) {
@@ -190,13 +297,76 @@ export class VkRequest {
                     this._log('call() Запрос к платформе вернулся с ошибкой.');
                     return null;
                 }
-                return (data.data.response as T) || data.data;
+                return (Object.hasOwn(data.data, 'response') ? data.data.response : data.data) as T;
             }
+            this._error = data;
             this._log(data.err);
         } else {
-            this._log(getErrorToken(T_VK, 'call'));
+            this._log(getErrorToken(method.startsWith('marusia.') ? 'marusia' : T_VK, 'call'));
         }
         return null;
+    }
+
+    /**
+     * Запоминает поля Request, которые он сбрасывает после отправки: для повтора
+     * после 6/9 запрос нужно собрать в исходном виде.
+     * @returns Снимок состояния запроса
+     */
+    #captureRequestState(): IVkRequestState {
+        return {
+            header: this._request.header,
+            post: this._request.post,
+            postInString: this._request.postInString,
+            attach: this._request.attach,
+            attachName: this._request.attachName,
+            isAttachContent: this._request.isAttachContent,
+            signal: this._request.signal,
+        };
+    }
+
+    /**
+     * Восстанавливает состояние запроса перед повтором.
+     * @param state Снимок из {@link #captureRequestState}
+     */
+    #restoreRequestState(state: IVkRequestState): void {
+        this._request.header = state.header;
+        this._request.post = state.post;
+        this._request.postInString = state.postInString;
+        this._request.attach = state.attach;
+        this._request.attachName = state.attachName;
+        this._request.isAttachContent = state.isAttachContent;
+        this._request.signal = state.signal;
+    }
+
+    /**
+     * Отправляет готовый запрос и один раз повторяет его при ошибке VK 6/9.
+     *
+     * VK возвращает эти коды в HTTP 200: платформа отклонила запрос, поэтому
+     * повтор безопасен. Пауза прерывается сигналом запроса.
+     * @param url URL метода
+     * @param state Состояние подготовленного запроса
+     * @returns Последний результат отправки
+     */
+    async #sendWithRateLimitRetry<T>(
+        url: string,
+        state: IVkRequestState,
+    ): Promise<IRequestSend<T>> {
+        let data = await this._request.send<T>(url);
+        for (let attempt = 1; attempt < VK_RATE_LIMIT_MAX_ATTEMPTS; attempt += 1) {
+            if (!data.status || !data.data || !isVkRateLimitResponse(data.data)) {
+                return data;
+            }
+            if (state.signal?.aborted) {
+                return data;
+            }
+            await delayUnlessAborted(VK_RATE_LIMIT_RETRY_DELAY_MS, state.signal ?? undefined);
+            if (state.signal?.aborted) {
+                return data;
+            }
+            this.#restoreRequestState(state);
+            data = await this._request.send<T>(url);
+        }
+        return data;
     }
 
     /**
@@ -204,15 +374,16 @@ export class VkRequest {
      * @param url URL для загрузки файла
      * @param file Путь к файлу или его содержимое
      * @param fieldName Имя multipart-поля с файлом. Сервер загрузки фото
-     * (`photos.getMessagesUploadServer`) принимает файл только в поле `photo` —
-     * с полем `file` он возвращает пустой `photo: "[]"`, и сохранение фото падает.
+     * (`photos.getMessagesUploadServer`) принимает файл в поле `photo`, а новый
+     * сервер `v2/bulk_upload` — в поле `file1` (определяется по URL автоматически).
      * Документы и голосовые (`docs.getMessagesUploadServer`) ждут поле `file`
      * (значение по умолчанию).
      * @returns Информация о загруженном файле или null при ошибке
      *
      * @remarks
      * Для фотографий возвращает:
-     * - photo: строка, содержащая информацию о фото
+     * - photo: строка, содержащая информацию о фото (ответ `v2/bulk_upload`
+     *   с `files.file1.{sha,secret}` нормализуется в `photo: sha_secret`)
      * - server: строка, идентификатор сервера
      * - hash: строка, хеш загруженного файла
      *
@@ -252,28 +423,39 @@ export class VkRequest {
      */
     public async upload(
         url: string,
-        file: string,
+        file: string | File,
         fieldName: 'file' | 'photo' = 'file',
     ): Promise<IVkUploadFile | null> {
-        this._request.attach = file;
-        this._request.attachName = fieldName;
-        this._request.isAttachContent = this.isAttachContent;
+        const isPhotoUpload = fieldName === 'photo' || isVkPhotoBulkUploadUrl(url);
+        // v2/bulk_upload принимает файл только в файле file1, даже для фото.
+        const uploadField = isVkPhotoBulkUploadUrl(url) ? 'file1' : fieldName;
+        if (typeof file === 'string') {
+            this._request.attach = file;
+            this._request.attachName = uploadField;
+            this._request.isAttachContent = this.isAttachContent;
+        } else {
+            const body = new FormData();
+            body.append(uploadField, file);
+            this._request.post = body;
+        }
         this._request.header = Request.HEADER_FORM_DATA;
         // Загрузка файла — тяжёлая операция: на медленном восходящем канале дефолтные
         // 5.5с обрывали загрузку по AbortSignal, и карточка молча терялась.
         // Telegram для тех же операций использует 30 с.
         const previousTimeout = this._request.maxTimeQuery;
         this._request.maxTimeQuery = VK_UPLOAD_TIMEOUT;
+        const state = this.#captureRequestState();
         try {
-            const data = await this._request.send<IVkUploadFile>(url);
+            const data = await this.#sendWithRateLimitRetry<IVkUploadFile>(url, state);
             if (data.status && data.data) {
                 if (data.data.error !== undefined) {
                     this._error = data;
                     this._log();
                     return null;
                 }
-                return data.data;
+                return isPhotoUpload ? normalizeVkUploadFile(data.data) : data.data;
             }
+            this._error = data;
             this._log(data.err);
             return null;
         } finally {
@@ -349,18 +531,19 @@ export class VkRequest {
      * });
      * ```
      *
-     * @returns Информация об отправленном сообщении или null при ошибке
+     * @returns Объект `{response: id}`, для рассылки — `{user_ids: результаты}`, при ошибке — null.
      */
     public async messagesSend(
         peerId: TVkPeerId,
         message: string,
         params: IVkParams | null = null,
     ): Promise<IVKSendMessage | null> {
-        const hasParamsContent = !!params && Object.keys(params).some((key) => key !== 'random_id');
-        if (!message.trim() && !hasParamsContent) {
-            this._appContext.logWarn(
-                'VkRequest.messagesSend(): сообщение не содержит текста, вложений, клавиатуры или шаблона и не будет отправлено.',
-            );
+        if (!message.trim() && !this.#hasMessageContent(params)) {
+            if (!this._appContext.diagnostics) {
+                this._appContext.logWarn(
+                    'VkRequest.messagesSend(): сообщение не содержит текста, вложений, клавиатуры или шаблона и не будет отправлено.',
+                );
+            }
             return null;
         }
         if (message.length > VK_MESSAGE_MAX_LENGTH) {
@@ -368,64 +551,186 @@ export class VkRequest {
                 `VkRequest.messagesSend(): текст превышает лимит ${VK_MESSAGE_MAX_LENGTH} символов и будет сокращён.`,
             );
         }
-        const method = 'messages.send';
-        this._request.post = {
-            peer_id: peerId,
-            message: Text.resize(message, VK_MESSAGE_MAX_LENGTH),
-            random_id: this.#generateRandomId(),
-        };
-
-        if (typeof peerId === 'string' && VK_NUMERIC_ID.test(peerId)) {
-            // Числовой id строкой ('123' — после escapeString DB-адаптера или из
-            // bot.send('123', ...)) — это peer_id: короткий адрес VK не бывает чисто цифровым.
-            this._request.post.peer_id = Number(peerId);
-        } else if (typeof peerId !== 'number') {
-            // peer_id может быть строкой (screen_name) — тогда адресат идёт через domain.
-            this._request.post.domain = peerId;
-            delete this._request.post.peer_id;
-        }
-        if (params) {
-            const p = { ...params };
-            if (p.random_id === undefined) {
-                this._request.post.random_id = this.#generateRandomId();
+        const post: Record<string, unknown> = params ? this.#messageParams(params) : {};
+        post.message = Text.resize(message, VK_MESSAGE_MAX_LENGTH);
+        post.random_id ??= this.#generateRandomId();
+        if (!post.user_ids) {
+            // Числовая строка из БД обозначает peer_id. Короткий адрес VK не бывает чисто цифровым.
+            if (typeof peerId === 'string' && !VK_NUMERIC_ID.test(peerId)) {
+                post.domain = peerId;
             } else {
-                this._request.post.random_id = p.random_id;
-            }
-
-            if (p.attachments?.length) {
-                this._request.post.attachment = p.attachments.join(',');
-            }
-            delete p.attachments;
-
-            if (p.template !== undefined) {
-                if (typeof p.template !== 'string') {
-                    p.template = JSON.stringify(p.template);
-                }
-                this._request.post.template = p.template;
-                delete p.template;
-            }
-
-            if (p.keyboard !== undefined) {
-                if (this._request.post.template !== undefined) {
-                    this._appContext.logWarn(
-                        'VkRequest.messagesSend(): keyboard и template взаимоисключающи в VK API. Template будет удалён.',
-                    );
-                    // delete, а не `= undefined`: httpBuildQuery сериализует значение
-                    // через String(), и VK ответил бы ошибкой 100 на `template=undefined`.
-                    delete this._request.post.template;
-                }
-                if (typeof p.keyboard !== 'string') {
-                    p.keyboard = JSON.stringify(p.keyboard);
-                }
-                this._request.post.keyboard = p.keyboard;
-                delete p.keyboard;
-            }
-
-            if (keysCount(p)) {
-                this._request.post = { ...p, ...this._request.post };
+                post.peer_id = Number(peerId);
             }
         }
-        return await this.call(method);
+        this._request.post = post;
+        const result: unknown = await this.call('messages.send');
+        if (typeof result === 'number') {
+            return { response: result };
+        }
+        return Array.isArray(result) ? { user_ids: result } : null;
+    }
+
+    /** Подготавливает параметры messages.send, сохраняя исходный объект приложения. */
+    #messageParams(params: IVkParams): Record<string, unknown> {
+        const { attachments, keyboard, template, user_ids, ...rest } = params;
+        // Выбираем только один адрес: список user_ids либо аргумент peerId.
+        delete rest.peer_id;
+        delete rest.user_id;
+        delete rest.chat_id;
+        delete rest.domain;
+        const post: Record<string, unknown> = rest;
+        if (user_ids?.length) {
+            post.user_ids = user_ids.join(',');
+        }
+        if (attachments?.length) {
+            post.attachment = attachments.join(',');
+        }
+        if (keyboard !== undefined) {
+            if (template !== undefined) {
+                this._appContext.logWarn(
+                    'VkRequest.messagesSend(): keyboard и template взаимоисключающи в VK API. Template будет удалён.',
+                );
+            }
+            post.keyboard = typeof keyboard === 'string' ? keyboard : JSON.stringify(keyboard);
+        } else if (template !== undefined) {
+            post.template = typeof template === 'string' ? template : JSON.stringify(template);
+        }
+        return post;
+    }
+
+    /** Проверяет содержимое без текста. Адрес и параметры доставки сами по себе сообщение не создают. */
+    #hasMessageContent(params: IVkParams | null): boolean {
+        if (!params) {
+            return false;
+        }
+        const {
+            attachments,
+            keyboard,
+            template,
+            sticker_id,
+            forward,
+            forward_messages,
+            lat,
+            long,
+        } = params;
+        return Boolean(
+            attachments?.some((item) => item.trim()) ||
+            keyboard ||
+            (Array.isArray(template) ? template.length : template) ||
+            sticker_id ||
+            forward ||
+            forward_messages?.length ||
+            (lat !== undefined && long !== undefined),
+        );
+    }
+
+    /**
+     * Изменяет ранее отправленное сообщение (`messages.edit`). VK ограничивает
+     * редактирование своими сообщениями; этот метод изменяет только текст.
+     * @param peerId Идентификатор диалога (peer)
+     * @param messageId Идентификатор сообщения в диалоге (`message_id`)
+     * @param message Новый текст
+     * @param messageIdScope platform — message_id, conversation — cmid
+     * @returns Ответ API или `null` при ошибке
+     *
+     * @example
+     * ```ts
+     * await vk.messagesEdit(123456789, 5678, 'Обновлённый текст');
+     * ```
+     */
+    public async messagesEdit(
+        peerId: TVkPeerId,
+        messageId: string | number,
+        message: string,
+        messageIdScope: 'platform' | 'conversation' = 'platform',
+    ): Promise<IVkApi<number | boolean> | null> {
+        // Как в messagesSend: числовой id строкой ('123' после escapeString или из
+        // bot.sendTo) — это peer_id, а не короткий адрес VK.
+        const peer =
+            typeof peerId === 'string' && VK_NUMERIC_ID.test(peerId) ? Number(peerId) : peerId;
+        if (message.length > VK_MESSAGE_MAX_LENGTH) {
+            this._appContext.logWarn(
+                `VkRequest.messagesEdit(): текст превышает лимит ${VK_MESSAGE_MAX_LENGTH} символов и будет сокращён.`,
+            );
+        }
+        this._request.post = {
+            peer_id: peer,
+            [messageIdScope === 'conversation' ? 'cmid' : 'message_id']: messageId,
+            message: Text.resize(message, VK_MESSAGE_MAX_LENGTH),
+        };
+        const result: unknown = await this.call('messages.edit');
+        return result === 1 || result === true ? { response: result } : null;
+    }
+
+    /**
+     * Удаляет ранее отправленное сообщение (`messages.delete`). `delete_for_all: 1`
+     * удаляет для всех участников; VK разрешает это только для своих сообщений
+     * в пределах 24 часов.
+     * @param peerId Идентификатор диалога (peer)
+     * @param messageId Идентификатор сообщения в выбранном пространстве
+     * @param messageIdScope platform — message_ids, conversation — cmids
+     * @returns `true`, если VK подтвердил удаление
+     *
+     * @example
+     * ```ts
+     * await vk.messagesDelete(123456789, 5678);
+     * ```
+     */
+    public async messagesDelete(
+        peerId: TVkPeerId,
+        messageId: string | number,
+        messageIdScope: 'platform' | 'conversation' = 'platform',
+    ): Promise<boolean> {
+        const peer =
+            typeof peerId === 'string' && VK_NUMERIC_ID.test(peerId) ? Number(peerId) : peerId;
+        this._request.post = {
+            peer_id: peer,
+            [messageIdScope === 'conversation' ? 'cmids' : 'message_ids']: String(messageId),
+            delete_for_all: 1,
+        };
+        const result: unknown = await this.call('messages.delete');
+        if (Array.isArray(result)) {
+            return result.some(
+                (item: {
+                    peer_id?: number;
+                    message_id?: number;
+                    conversation_message_id?: number;
+                    response?: number;
+                }) =>
+                    String(
+                        messageIdScope === 'conversation'
+                            ? item.conversation_message_id
+                            : item.message_id,
+                    ) === String(messageId) &&
+                    (item.peer_id === undefined || String(item.peer_id) === String(peer)) &&
+                    item.response === 1,
+            );
+        }
+        return (
+            typeof result === 'object' &&
+            result !== null &&
+            (result as Record<string, unknown>)[String(messageId)] === 1
+        );
+    }
+
+    /**
+     * Показывает действие в диалоге (`messages.setActivity`): «печатает», отправку
+     * аудио и т.д. Действие живёт несколько секунд или до сообщения бота.
+     * @param peerId Идентификатор диалога (peer)
+     * @param type Тип действия (`'typing'` — набор текста)
+     * @returns `true`, если VK подтвердил показ
+     *
+     * @example
+     * ```ts
+     * await vk.messagesSetActivity(123456789, 'typing');
+     * ```
+     */
+    public async messagesSetActivity(peerId: TVkPeerId, type: string): Promise<boolean> {
+        const peer =
+            typeof peerId === 'string' && VK_NUMERIC_ID.test(peerId) ? Number(peerId) : peerId;
+        this._request.post = { peer_id: peer, type };
+        const result: unknown = await this.call('messages.setActivity');
+        return result === 1 || result === true;
     }
 
     /**
@@ -449,7 +754,7 @@ export class VkRequest {
         if (params) {
             this._request.post = { ...this._request.post, ...params };
         }
-        return (await this.call<IVkUsersGet>('users.get')) as unknown as IVkUsersGet[];
+        return this.call<IVkUsersGet[]>('users.get');
     }
 
     /**
@@ -479,9 +784,7 @@ export class VkRequest {
             server,
             hash,
         };
-        return (await this.call<IVkPhotosSave>(
-            'photos.saveMessagesPhoto',
-        )) as unknown as IVkPhotosSave[];
+        return this.call<IVkPhotosSave[]>('photos.saveMessagesPhoto');
     }
 
     /**
@@ -547,7 +850,7 @@ export class VkRequest {
      * @param eventId ID события из message_event
      * @param eventData Данные события (опционально): show_snackbar, open_link или open_modal
      * @param peerId ID диалога из message_event. Для обратной совместимости используется userId
-     * @returns Результат выполнения или null при ошибке
+     * @returns Объект `{response: 1}` при подтверждении события или null при ошибке.
      *
      * @example
      * ```ts
@@ -596,7 +899,8 @@ export class VkRequest {
             }
             this._request.post.event_data = serializedEventData;
         }
-        return this.call<IVKSendMessage>('messages.sendMessageEventAnswer');
+        const result: unknown = await this.call('messages.sendMessageEventAnswer');
+        return result === 1 ? { response: 1 } : null;
     }
 
     /**
@@ -607,7 +911,7 @@ export class VkRequest {
         // crypto.randomInt вместо Math.random(): random_id — ключ дедупликации VK,
         // коллизии по парадоксу дней рождения ожидались от ~54 тыс. сообщений,
         // и VK молча терял дубликат (рассылки на большие базы).
-        return randomInt(0, 2_147_483_647);
+        return getCrypto().randomInt(0, 2_147_483_647);
     }
 
     /**
@@ -615,8 +919,12 @@ export class VkRequest {
      * @param error Текст или объект ошибки для логирования
      */
     protected _log(error: Error | string = ''): void {
+        if (this._request.getError() === null) {
+            this._appContext.diagnostics?.apiError(error);
+        }
         this._appContext.logError(getErrorMsg(error, 'VkRequest', this._request.url), {
-            error: this._error,
+            error,
+            ...getApiErrorLogMeta(this._error),
         });
     }
 }

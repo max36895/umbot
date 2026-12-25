@@ -1,4 +1,4 @@
-import * as fs from 'fs';
+import fs = require('node:fs');
 import * as path from 'path';
 import {
     safeStringify,
@@ -22,6 +22,7 @@ import {
     saveData,
     httpBuildQuery,
     stripTags,
+    stdin,
 } from '../../src/utils/standard/util';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
@@ -45,15 +46,14 @@ afterEach(async () => {
 describe('safeStringify', () => {
     it('сериализует обычный объект', () => {
         const result = safeStringify({ a: 1, b: 2 });
-        expect(result).toContain('"a"');
-        expect(result).toContain('"b"');
+        expect(result).toBe('{"a":1,"b":2}');
     });
 
     it('возвращает String(data) при циклической ссылке', () => {
         const obj: Record<string, unknown> = { a: 1 };
         obj.self = obj;
         const result = safeStringify(obj);
-        expect(typeof result).toBe('string');
+        expect(result).toBe('[object Object]');
     });
 
     it('принимает кастомный replacer', () => {
@@ -85,12 +85,36 @@ describe('keysCount', () => {
         expect(keysCount({ a: 1, b: 2, c: 3 })).toBe(3);
     });
 
+    it('не считает унаследованные перечислимые ключи', () => {
+        const obj = Object.create({ inherited: true }) as Record<string, unknown>;
+        obj.a = 1;
+        obj.b = 2;
+        expect(keysCount(obj)).toBe(2);
+    });
+
     it('возвращает 0 для пустого объекта', () => {
         expect(keysCount({})).toBe(0);
     });
 });
 
 describe('similarText', () => {
+    it.each([
+        ['абв', 'ахбув', 3],
+        ['абб', 'ахб', 2],
+        ['аб', 'ааб', 2],
+        ['abcde', 'acbde', 4],
+        ['😀б😀', '😀в😀', 4],
+    ] as const)('учитывает общие края %s и %s ровно один раз', (left, right, length) => {
+        const score = (length * 200) / (left.length + right.length);
+        expect(similarText(left, right)).toBe(score);
+        expect(similarText(right, left)).toBe(score);
+    });
+
+    it('сравнивает единицы UTF-16 в обоих направлениях и на границе длины LCS', () => {
+        expect(similarText('😀', '😁')).toBe(50);
+        expect(similarText('а'.repeat(1999), 'а')).toBe(0.1);
+        expect(similarText('а', 'а'.repeat(1999))).toBe(0.1);
+    });
     it('возвращает 100 для одинаковых строк', () => {
         expect(similarText('test', 'test')).toBe(100);
     });
@@ -143,6 +167,8 @@ describe('similarText', () => {
         const long2 = base + 'bbbb';
         const result = similarText(long1, long2);
         expect(result).toBeGreaterThan(50);
+        // Разные хвосты не должны давать 100%: именно этот дефект закрыт в similarText.
+        expect(result).toBeLessThan(100);
     });
 });
 
@@ -168,8 +194,7 @@ describe('httpBuildQuery', () => {
 
     it('использует кастомный разделитель', () => {
         const result = httpBuildQuery({ a: '1', b: '2' }, ';');
-        expect(result).toContain('a=1');
-        expect(result).toContain(';');
+        expect(result).toBe('a=1;b=2');
     });
 
     it('возвращает пустую строку для пустого объекта', () => {
@@ -184,12 +209,54 @@ describe('isFileSync', () => {
         expect(isFileSync(filePath)).toBe(true);
     });
 
-    it('возвращает false для несуществующего файла', () => {
-        expect(isFileSync(path.join(TMP_DIR, 'nonexistent.txt'))).toBe(false);
+    it('проверяет отсутствующий файл без создания исключения ENOENT', () => {
+        const filePath = path.join(TMP_DIR, 'nonexistent.txt');
+        const stat = jest.spyOn(fs, 'statSync');
+        try {
+            expect(isFileSync(filePath)).toBe(false);
+            expect(stat).toHaveBeenCalledWith(filePath, { throwIfNoEntry: false });
+        } finally {
+            stat.mockRestore();
+        }
     });
 
-    it('возвращает false для строки без точки', () => {
-        expect(isFileSync('noextension')).toBe(false);
+    it('возвращает false для каталога с расширением и ссылки на него', () => {
+        const directory = path.join(TMP_DIR, 'directory.txt');
+        const link = path.join(TMP_DIR, 'alias.txt');
+        fs.mkdirSync(directory);
+        fs.symlinkSync(directory, link, process.platform === 'win32' ? 'junction' : 'dir');
+        expect(isFileSync(directory)).toBe(false);
+        expect(isFileSync(link)).toBe(false);
+    });
+
+    it('возвращает false, если файловая система отказала в доступе', () => {
+        const stat = jest.spyOn(fs, 'statSync').mockImplementationOnce((): never => {
+            throw Object.assign(new Error('Доступ запрещён'), { code: 'EACCES' });
+        });
+        try {
+            expect(isFileSync(path.join(TMP_DIR, 'blocked.txt'))).toBe(false);
+        } finally {
+            stat.mockRestore();
+        }
+    });
+
+    it('распознаёт файлы без расширения, с кириллицей и длинным расширением', () => {
+        for (const name of ['README', 'картинка.жпг', 'data.jsonlines']) {
+            const filePath = path.join(TMP_DIR, name);
+            fs.writeFileSync(filePath, 'content');
+            expect(isFileSync(filePath)).toBe(true);
+        }
+        expect(isFileSync(path.join(TMP_DIR, 'noextension'))).toBe(false);
+    });
+
+    it('не обращается к ФС для строки-токена длиннее имени файла', () => {
+        const stat = jest.spyOn(fs, 'statSync');
+        try {
+            expect(isFileSync('A'.repeat(300))).toBe(false);
+            expect(stat).not.toHaveBeenCalled();
+        } finally {
+            stat.mockRestore();
+        }
     });
 });
 
@@ -199,13 +266,15 @@ describe('getFileInfoSync', () => {
         fs.writeFileSync(filePath, 'data');
         const result = getFileInfoSync(filePath);
         expect(result.success).toBe(true);
-        expect(result.data).toBeDefined();
+        // data — реальный fs.Stats с размером записанного файла.
+        expect(result.data).toMatchObject({ size: 4 });
     });
 
     it('возвращает success:false для несуществующего файла', () => {
         const result = getFileInfoSync(path.join(TMP_DIR, 'missing.txt'));
         expect(result.success).toBe(false);
-        expect(result.error).toBeDefined();
+        // Ошибка обёрнута в Error, а не потеряна/строкой.
+        expect(result.error).toBeInstanceOf(Error);
     });
 });
 
@@ -221,7 +290,8 @@ describe('freadSync', () => {
     it('возвращает ошибку для несуществующего файла', () => {
         const result = freadSync(path.join(TMP_DIR, 'missing.txt'));
         expect(result.success).toBe(false);
-        expect(result.error).toBeDefined();
+        // Ошибка обёрнута в Error, а не потеряна/строкой.
+        expect(result.error).toBeInstanceOf(Error);
     });
 });
 
@@ -243,7 +313,8 @@ describe('fwriteSync', () => {
     it('возвращает ошибку при записи в недопустимое место (синхр.)', () => {
         const result = fwriteSync(path.join(TMP_DIR, 'nonexistent', 'file.txt'), 'data');
         expect(result.success).toBe(false);
-        expect(result.error).toBeDefined();
+        // Ошибка обёрнута в Error, а не потеряна/строкой.
+        expect(result.error).toBeInstanceOf(Error);
     });
 });
 
@@ -259,7 +330,8 @@ describe('unlinkSync', () => {
     it('возвращает ошибку для несуществующего файла', () => {
         const result = unlinkSync(path.join(TMP_DIR, 'missing.txt'));
         expect(result.success).toBe(false);
-        expect(result.error).toBeDefined();
+        // Ошибка обёрнута в Error, а не потеряна/строкой.
+        expect(result.error).toBeInstanceOf(Error);
     });
 });
 
@@ -330,6 +402,14 @@ describe('isFile (async)', () => {
     it('возвращает false для несуществующего файла', async () => {
         expect(await isFile(path.join(TMP_DIR, 'nonexistent.txt'))).toBe(false);
     });
+
+    it('распознаёт файлы без расширения и с не-ASCII именем', async () => {
+        for (const name of ['README', 'картинка.жпг', 'data.jsonlines']) {
+            const filePath = path.join(TMP_DIR, name);
+            fs.writeFileSync(filePath, 'content');
+            expect(await isFile(filePath)).toBe(true);
+        }
+    });
 });
 
 describe('isDir (async)', () => {
@@ -356,7 +436,7 @@ describe('mkdir (async)', () => {
         expect(fs.existsSync(newDir)).toBe(true);
     });
 
-    it('во��вращает ошибку при создании в недопустимом месте', async () => {
+    it('возвращает ошибку при создании в недопустимом месте', async () => {
         const result = await mkdir(path.join(TMP_DIR, 'nonexistent', 'deep'));
         expect(result.success).toBe(false);
     });
@@ -374,7 +454,8 @@ describe('fread (async)', () => {
     it('возвращает ошибку для несуществующего файла', async () => {
         const result = await fread(path.join(TMP_DIR, 'missing.txt'));
         expect(result.success).toBe(false);
-        expect(result.error).toBeDefined();
+        // Ошибка обёрнута в Error, а не потеряна/строкой.
+        expect(result.error).toBeInstanceOf(Error);
     });
 });
 
@@ -396,7 +477,8 @@ describe('fwrite (async)', () => {
     it('возвращает ошибку при записи в недопустимое место (асинхр.)', async () => {
         const result = await fwrite(path.join(TMP_DIR, 'nonexistent', 'file.txt'), 'data');
         expect(result.success).toBe(false);
-        expect(result.error).toBeDefined();
+        // Ошибка обёрнута в Error, а не потеряна/строкой.
+        expect(result.error).toBeInstanceOf(Error);
     });
 });
 
@@ -412,7 +494,8 @@ describe('unlink (async)', () => {
     it('возвращает ошибку для несуществующего файла', async () => {
         const result = await unlink(path.join(TMP_DIR, 'missing.txt'));
         expect(result.success).toBe(false);
-        expect(result.error).toBeDefined();
+        // Ошибка обёрнута в Error, а не потеряна/строкой.
+        expect(result.error).toBeInstanceOf(Error);
     });
 });
 
@@ -433,7 +516,7 @@ describe('saveData (async)', () => {
         expect(fs.readFileSync(path.join(TMP_DIR, 'plain.txt'), 'utf-8')).toBe('plain text data');
     });
 
-    it('возвращает false при ошибке записи', async () => {
+    it('возвращает false при ошибке записи и сообщает в errorLogger', async () => {
         const errorLogger = jest.fn();
         const dir = {
             path: TMP_DIR,
@@ -441,6 +524,8 @@ describe('saveData (async)', () => {
         };
         const result = await saveData(dir, JSON.stringify({ a: 1 }), undefined, errorLogger);
         expect(result).toBe(false);
+        expect(errorLogger).toHaveBeenCalledTimes(1);
+        expect(String(errorLogger.mock.calls[0]?.[0])).toContain('nonexistent');
     });
 
     it('создаёт директорию, если её нет (один уровень)', async () => {
@@ -483,5 +568,57 @@ describe('stripTags', () => {
         const start = performance.now();
         expect(stripTags(text)).toBe(text);
         expect(performance.now() - start).toBeLessThan(200);
+    });
+});
+
+describe('stdin', () => {
+    it.each(['close', 'error'])(
+        'завершает ожидание при событии %s до первой строки',
+        async (event) => {
+            const readline = require('readline') as typeof import('readline');
+            const { EventEmitter } = require('node:events') as typeof import('node:events');
+            const input = Object.assign(new EventEmitter(), { close: jest.fn() });
+            const mock = jest
+                .spyOn(readline, 'createInterface')
+                .mockReturnValue(input as unknown as ReturnType<typeof readline.createInterface>);
+            try {
+                const pending = stdin();
+                input.emit(event, new Error('read'));
+                if (event === 'close') {
+                    await expect(pending).resolves.toBe('');
+                } else {
+                    await expect(pending).rejects.toThrow('read');
+                    expect(input.close).toHaveBeenCalledTimes(1);
+                }
+            } finally {
+                mock.mockRestore();
+            }
+        },
+    );
+
+    it('читает строку из консоли и закрывает интерфейс после неё', async () => {
+        const readline = require('readline') as typeof import('readline');
+        const close = jest.fn();
+        const once = jest.fn((_event: string, listener: (line: string) => void) => {
+            if (_event === 'line') {
+                listener('текст из консоли');
+            }
+        });
+        const createInterface = jest
+            .spyOn(readline, 'createInterface')
+            .mockReturnValue({ once, close } as unknown as ReturnType<
+                typeof readline.createInterface
+            >);
+        try {
+            await expect(stdin()).resolves.toBe('текст из консоли');
+            expect(createInterface).toHaveBeenCalledWith({
+                input: process.stdin,
+                output: process.stdout,
+            });
+            expect(once).toHaveBeenCalledWith('line', expect.any(Function));
+            expect(close).toHaveBeenCalledTimes(1);
+        } finally {
+            createInterface.mockRestore();
+        }
     });
 });

@@ -10,7 +10,6 @@
 import * as fs from 'fs';
 // Импорт fs/promises — легитимная работа с файловой системой (чтение/запись конфигов, логов, загрузок).
 import * as fsPromises from 'fs/promises';
-import * as readline from 'readline';
 import { TLoggerCb } from '../../core/interfaces/ILogger';
 import { IDir } from '../../core/interfaces/IAppContext';
 import { join } from 'node:path';
@@ -37,7 +36,10 @@ export function safeStringify(
     space?: string,
 ): string {
     try {
-        return JSON.stringify(data, replacer ?? undefined, space);
+        const result = JSON.stringify(data, replacer ?? undefined, space);
+        // JSON.stringify(undefined/function/symbol) возвращает undefined,
+        // а контракт обещает строку: без замены значение терялось в склейках логов.
+        return result === undefined ? String(data) : result;
     } catch {
         return String(data);
     }
@@ -76,15 +78,18 @@ export function rand(min: number, max: number): number {
 }
 
 /**
- * Метод, возвращающий количество ключей в объекте
+ * Метод, возвращающий количество собственных перечислимых ключей объекта
  * @param {object | Record<string, unknown>} obj - Объект для подсчёта ключей
- * @returns {number} Количество ключей в объекте
+ * @returns {number} Количество собственных ключей в объекте
  */
 export function keysCount(obj: object | Record<string, unknown>): number {
-    // Такой вариант быстрее Object.keys, но до тех пор, пока не был delete.
+    // for...in быстрее Object.keys, но обходит и унаследованные перечислимые
+    // свойства — для счётчика собственных ключей их нужно отсечь.
     let count = 0;
-    for (const _ in obj) {
-        count++;
+    for (const key in obj) {
+        if (Object.prototype.hasOwnProperty.call(obj, key)) {
+            count++;
+        }
     }
     return count;
 }
@@ -124,7 +129,17 @@ const SIMILAR_SAMPLE_COUNT = 8;
  * ```
  */
 export function similarText(first: string, second: string): number {
-    if (first === second || (first.length === 0 && second.length === 0)) {
+    return similarityScore(first, second, 0, 0);
+}
+
+/** @internal Может вернуть 0, если оценка заведомо ниже порога или не улучшит лучший результат. */
+export function similarityScore(
+    first: string,
+    second: string,
+    minimum: number,
+    best: number,
+): number {
+    if (first === second) {
         return 100;
     }
     if (first.length === 0 || second.length === 0) {
@@ -162,31 +177,63 @@ export function similarText(first: string, second: string): number {
         return Math.round(sampleRatio * lengthRatio * 100);
     }
 
-    // Вычисление длины LCS (Longest Common Subsequence) методом динамического программирования
-    const lcsLength = (shorter: string, longer: string): number => {
-        const dp = new Int32Array(longer.length + 1);
-        dp.fill(0, 0, longer.length + 1);
+    const shorter = first.length <= second.length ? first : second;
+    const longer = first.length <= second.length ? second : first;
+    const total = shorter.length + longer.length;
+    // У разных строк одной длины хотя бы одна позиция не войдёт в общую подпоследовательность.
+    const maxLength = shorter.length === longer.length ? shorter.length - 1 : shorter.length;
+    const maxScore = (maxLength * 200) / total;
+    if (maxScore < minimum || maxScore <= best) {
+        return 0;
+    }
+    const length = lcsLength(shorter, longer, Math.ceil((minimum * total) / 200));
+    return (length * 200) / total;
+}
 
-        for (let i = 0; i < shorter.length; i++) {
-            let prevDiag = 0;
-            for (let j = 0; j < longer.length; j++) {
-                const current = dp[j + 1] ?? 0;
-                dp[j + 1] =
-                    shorter.charAt(i) === longer.charAt(j)
-                        ? prevDiag + 1
-                        : Math.max(dp[j + 1] ?? 0, dp[j] ?? 0);
-                prevDiag = current;
+/** Общие края входят в одну из максимальных подпоследовательностей. Сравниваем только середины. */
+function lcsLength(shorter: string, longer: string, required: number): number {
+    let start = 0;
+    while (start < shorter.length && shorter.charCodeAt(start) === longer.charCodeAt(start)) {
+        start++;
+    }
+    let end = shorter.length;
+    let limit = longer.length;
+    while (end > start && shorter.charCodeAt(end - 1) === longer.charCodeAt(limit - 1)) {
+        end--;
+        limit--;
+    }
+    const width = end - start;
+    if (width === 0) {
+        return shorter.length;
+    }
+    const common = shorter.length - width;
+    if (width === 1) {
+        const code = shorter.charCodeAt(start);
+        for (let i = start; i < limit; i++) {
+            if (longer.charCodeAt(i) === code) {
+                return common + 1;
             }
         }
+        return common;
+    }
 
-        return dp[longer.length] ?? 0;
-    };
-
-    // Гарантируем, что короткая строка идёт первой для оптимизации
-    const [a, b] = first.length <= second.length ? [first, second] : [second, first];
-    const totalLength = first.length + second.length;
-
-    return (lcsLength(a, b) * 200) / totalLength;
+    const needed = required - common;
+    const dp = new Uint16Array(width + 1);
+    for (let i = start; i < limit; i++) {
+        const code = longer.charCodeAt(i);
+        let diagonal = 0;
+        for (let j = 0; j < width; j++) {
+            const above = dp[j + 1]!;
+            dp[j + 1] =
+                code === shorter.charCodeAt(start + j) ? diagonal + 1 : Math.max(above, dp[j]!);
+            diagonal = above;
+        }
+        // Каждый оставшийся символ добавит максимум одно совпадение.
+        if (dp[width]! + (limit - i - 1) < needed) {
+            return 0;
+        }
+    }
+    return common + dp[width]!;
 }
 
 /**
@@ -269,25 +316,38 @@ export interface FileOperationResult<T> {
 }
 
 /**
- * Быстрая проверка, похож ли текст на имя файла
- * @param str Проверяемая строка
+ * Грубая проверка, что строка вообще может быть путём к файлу: отсекает
+ * длинные токены без разделителей и управляющие символы до обращения к ФС.
+ * @param file Проверяемая строка
+ * @returns true, если путь может существовать
  */
-function looksLikeFilePath(str: string): boolean {
-    const i = str.lastIndexOf('.');
-    return (
-        i > 0 && // есть точка, и не в начале
-        i < str.length - 1 && // не в конце
-        str.length - i <= 6 && // расширение ≤5 символов (".js", ".json" и т.п.)
-        /^\w+$/.test(str.slice(i + 1)) // расширение — только словесные символы
-    );
+function isPlausibleFilePath(file: string): boolean {
+    if (!file) {
+        return false;
+    }
+    const maxLength = file.startsWith('\\\\?\\') ? 32767 : 4096;
+    if (file.length > maxLength) {
+        return false;
+    }
+    // Компонент пути без разделителей не длиннее 255 символов на распространённых ФС.
+    if (file.length > 255 && !/[\\/]/.test(file)) {
+        return false;
+    }
+    for (let i = 0; i < file.length; i++) {
+        const code = file.charCodeAt(i);
+        if (code < 32 || code === 127) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /**
- * Синхронно проверяет существование файла
+ * Синхронно проверяет существование файла.
  *
- * Путь должен выглядеть как файл: точка не в начале/конце, расширение
- * до 5 символов из словесных символов. Путь без расширения (или похожий
- * на директорию) вернёт false без обращения к файловой системе.
+ * Проверяет любой путь (в том числе без расширения и с не-ASCII именем);
+ * каталоги и несуществующие пути дают false. Символическая ссылка на файл
+ * считается файлом — так же, как у асинхронной {@link isFile}.
  *
  * @param {string} file - Путь к проверяемому файлу
  * @returns {boolean} true, если файл существует и это файл, иначе false
@@ -295,18 +355,19 @@ function looksLikeFilePath(str: string): boolean {
  * @example
  * ```ts
  * isFileSync('path/to/file.txt'); // -> true
- * isFileSync('path/to/directory'); // -> false (не похоже на файл)
+ * isFileSync('path/to/directory'); // -> false
  * isFileSync('nonexistent.txt'); // -> false
  * ```
  */
 export function isFileSync(file: string): boolean {
-    // Строка должна выглядеть как путь к файлу: точка не в начале/конце,
-    // расширение до 5 символов из словесных символов (looksLikeFilePath)
-    if (looksLikeFilePath(file)) {
-        const fileInfo = getFileInfoSync(file);
-        return !!(fileInfo.success && fileInfo.data?.isFile());
+    if (!isPlausibleFilePath(file)) {
+        return false;
     }
-    return false;
+    try {
+        return fs.statSync(file, { throwIfNoEntry: false })?.isFile() ?? false;
+    } catch {
+        return false;
+    }
 }
 
 /**
@@ -328,7 +389,7 @@ export function isFileSync(file: string): boolean {
  */
 export function getFileInfoSync(fileName: string): FileOperationResult<fs.Stats> {
     try {
-        const stats = fs.lstatSync(fileName);
+        const stats = fs.statSync(fileName);
         return { success: true, data: stats };
     } catch (error) {
         return {
@@ -450,23 +511,21 @@ export function unlinkSync(fileName: string): FileOperationResult<void> {
 }
 
 /**
- * Синхронно проверяет существование пути в файловой системе
- *
- * Реализация использует fs.existsSync, поэтому вернёт true и для обычного файла,
- * а не только для директории.
+ * Синхронно проверяет, что путь существует и является директорией.
  *
  * @param {string} path - Путь для проверки
- * @returns {boolean} true, если путь существует в файловой системе (не обязательно директория), иначе false
+ * @returns {boolean} true, если путь — существующая директория, иначе false
  *
  * @example
  * ```ts
  * isDirSync('path/to/directory'); // -> true
+ * isDirSync('path/to/file.txt'); // -> false
  * isDirSync('nonexistent/dir'); // -> false
  * ```
  */
 export function isDirSync(path: string): boolean {
     try {
-        return fs.existsSync(path);
+        return fs.statSync(path).isDirectory();
     } catch {
         return false;
     }
@@ -581,11 +640,11 @@ export async function getFileInfo(fileName: string): Promise<FileOperationResult
 }
 
 /**
- * Асинхронно проверяет существование файла
+ * Асинхронно проверяет существование файла.
  *
- * Путь должен выглядеть как файл: точка не в начале/конце, расширение
- * до 5 символов из словесных символов. Путь без расширения (или похожий
- * на директорию) вернёт false без обращения к файловой системе.
+ * Проверяет любой путь (в том числе без расширения и с не-ASCII именем);
+ * каталоги и несуществующие пути дают false. Символическая ссылка на файл
+ * считается файлом.
  *
  * @param {string} file - Путь к проверяемому файлу
  * @returns {Promise<boolean>} true, если файл существует и это файл, иначе false
@@ -593,18 +652,16 @@ export async function getFileInfo(fileName: string): Promise<FileOperationResult
  * @example
  * ```ts
  * await isFile('path/to/file.txt'); // -> true
- * await isFile('path/to/directory'); // -> false (не похоже на файл)
+ * await isFile('path/to/directory'); // -> false
  * await isFile('nonexistent.txt'); // -> false
  * ```
  */
 export async function isFile(file: string): Promise<boolean> {
-    // Строка должна выглядеть как путь к файлу: точка не в начале/конце,
-    // расширение до 5 символов из словесных символов (looksLikeFilePath)
-    if (looksLikeFilePath(file)) {
-        const fileInfo = await getFileInfo(file);
-        return !!(fileInfo.success && fileInfo.data?.isFile());
+    if (!isPlausibleFilePath(file)) {
+        return false;
     }
-    return false;
+    const fileInfo = await getFileInfo(file);
+    return Boolean(fileInfo.success && fileInfo.data?.isFile());
 }
 
 /**
@@ -816,15 +873,25 @@ export function httpBuildQuery(formData: IGetParams, separator: string = '&'): s
  * ```
  */
 export function stdin(): Promise<string> {
+    // readline нужен только для чтения консоли: подключается при первом вызове.
+    const readline = require('readline') as typeof import('readline');
+    if (process.stdin.readableEnded || process.stdin.destroyed) {
+        return Promise.resolve('');
+    }
     const rl = readline.createInterface({
         input: process.stdin,
         output: process.stdout,
     });
 
-    return new Promise((resolve) => {
-        rl.once('line', (input) => {
+    return new Promise((resolve, reject) => {
+        rl.once('close', () => resolve(''));
+        rl.once('error', (error) => {
+            reject(error);
             rl.close();
+        });
+        rl.once('line', (input) => {
             resolve(input);
+            rl.close();
         });
     });
 }

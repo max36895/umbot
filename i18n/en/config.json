@@ -1,5 +1,4 @@
 {
-    "siteUrl": "https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/",
     "pages": [
         "src/docs/BENCHMARKS.md",
         "src/docs/FAQ.md",
@@ -11,16 +10,25 @@
         "src/docs/api-reference.md",
         "src/docs/configuration.md",
         "src/docs/deployment.md",
+        "src/docs/diagnostics.md",
+        "src/docs/ecosystem.md",
         "src/docs/getting-started.md",
         "src/docs/http-client.md",
         "src/docs/json-format.md",
+        "src/docs/llm.md",
+        "src/docs/message-history.md",
         "src/docs/middleware.md",
         "src/docs/migration-2x-to-3x.md",
+        "src/docs/migration-from-frameworks.md",
         "src/docs/performance-and-guarantees.md",
         "src/docs/platform-contract-comparison.md",
         "src/docs/platform-integration.md",
         "src/docs/recipes.md",
         "src/docs/testing.md",
+        "src/components/README.md",
+        "src/extPlugins/README.md",
+        "src/middleware/README.md",
+        "src/plugins/README.md",
         "cli/README.md"
     ],
     "notice": "> This page is machine-translated from the [Russian original]({url}). If something reads oddly, the Russian version is the source of truth — [open an issue](https://github.com/max36895/umbot/issues)."

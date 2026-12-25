@@ -2,23 +2,30 @@
  * Ядро конфигурации и типов для umbot.
  *
  * Этот файл определяет:
- * - Режимы работы приложения (dev / prod)
+ * - Режимы работы приложения (dev / prod / strict_prod)
  * - Структуру конфигурации (пути, БД, токены)
  * - Формат команд (интентов)
  * - Систему плагинов (i18n, NLU, RegExp)
  *
  * Все типы предназначены для строгой типизации и автодополнения в IDE.
  */
+import type { IDiagnosticsConfig } from '../utils/diagnostics/types';
 import { INlu } from '../../components';
 import type { IMemorySessionConfig } from '../utils/MemorySessionStorage';
+import type { ITurnConcurrency } from './IBot';
+import type { BotController } from '../../controller';
 import type { IDbTableSchema } from '../../models/db/schema';
 
 /**
  * Режим работы приложения.
- * - `dev` — разработка: включены логи и отладка; ReDoS-проверка регулярных выражений
- *   выполняется (ошибки логируются), но небезопасные выражения не отклоняются.
- * - `prod` — продакшн: минимальные логи; ReDoS-проверка выполняется, но небезопасные выражения не отклоняются (только логируются).
- * - `strict_prod` — строгий продакшн: запрещены любые отклонения от спецификации платформ, включена полная валидация.
+ * - `dev` — разработка: логи в консоль; ReDoS-проверка выполняется, но
+ *   небезопасные выражения не отклоняются. При включённой диагностике
+ *   трейс запросов включён по умолчанию.
+ * - `prod` — продакшн: ошибки пишутся в файл и stderr; ReDoS-проверка та же,
+ *   что в `dev` (предупреждение при установленном `re2`, ошибка без него).
+ * - `strict_prod` — логирование как в `prod`; небезопасные регулярные выражения
+ *   отбрасываются при регистрации команд и проверке интентов (`CommandReg.strictMode`).
+ *   Других проверок спецификации платформ режим не включает.
  */
 export type TAppMode = 'dev' | 'prod' | 'strict_prod';
 /**
@@ -29,14 +36,13 @@ export type TAppMode = 'dev' | 'prod' | 'strict_prod';
  *
  * @example
  * ```ts
+ * import type { THttpClient } from 'umbot';
+ *
  * const customFetch: THttpClient = async (url, init) => {
- *   const controller = new AbortController();
- *   const timeout = setTimeout(() => controller.abort(), 5000);
- *   try {
- *     return await fetch(url, { ...init, signal: controller.signal });
- *   } finally {
- *     clearTimeout(timeout);
- *   }
+ *   // Свой предел транспорта; входящий signal несёт бюджет Request и отмену.
+ *   const timeout = AbortSignal.timeout(5000);
+ *   const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+ *   return fetch(url, { ...init, signal });
  * };
  * ```
  */
@@ -93,10 +99,17 @@ export type TAppType = string;
 
 /**
  * Имена метрик, которые фреймворк передаёт в `logger.metric(name, value, labels)`.
- * Значения — длительность в миллисекундах, кроме `START_WEBHOOK`.
+ *
+ * Значение зависит от метрики: длительность в миллисекундах, счётчик событий
+ * или метка времени `Date.now()` (START_WEBHOOK). Семантика указана
+ * в комментарии каждого значения.
  *
  * @example
  * ```ts
+ * import { Bot, EMetric } from 'umbot';
+ *
+ * declare const histogram: { observe(value: number): void };
+ * const bot = new Bot();
  * bot.setLogger({
  *     metric: (name, value) => {
  *         if (name === EMetric.END_WEBHOOK) histogram.observe(Number(value));
@@ -105,6 +118,20 @@ export type TAppType = string;
  * ```
  */
 export enum EMetric {
+    /** Полное время диагностируемого запроса, мс. */
+    REQUEST_TOTAL = 'umbot_diagnostic_request_end',
+    /** Счётчик медленных запросов. */
+    REQUEST_SLOW = 'umbot_diagnostic_request_slow',
+    /** Счётчик пустых ответов. */
+    RESPONSE_EMPTY = 'umbot_diagnostic_response_empty',
+    /** Счётчик отказов исходящих операций. */
+    OUTBOUND_FAILED = 'umbot_diagnostic_outbound_failed',
+    /** Счётчик диагностических ошибок. */
+    ERROR_TOTAL = 'umbot_diagnostic_error_total',
+    /** Счётчик отброшенных строк диагностики. */
+    EVENTS_DROPPED = 'umbot_diagnostic_events_dropped',
+    /** Счётчик отброшенных вызовов хуков. */
+    HOOK_DROPPED = 'umbot_diagnostic_hook_dropped',
     /** Исходящий HTTP-запрос к API платформы (внутри `Request`). */
     REQUEST = 'umbot_http_request_duration_ms',
     /** Поиск интента из `platformParams.intents`. */
@@ -127,6 +154,16 @@ export enum EMetric {
     DB_REMOVE = 'umbot_db_remove_ms',
     /** Запрос SELECT к базе данных. */
     DB_SELECT = 'umbot_db_select_ms',
+    /** Сколько миллисекунд запрос ждал освобождения очереди разговора (режим `turnConcurrency`). */
+    QUEUE_WAIT = 'umbot_turn_queue_wait_ms',
+    /** Запрос разговора не обработан ('drop', переполнение 'serial', отмена 'latest'); значение — счётчик. */
+    QUEUE_DROPPED = 'umbot_turn_queue_dropped',
+    /** Вебхук подтверждён до завершения обработки (`ackEarly`); значение — счётчик. */
+    WEBHOOK_ACK_EARLY = 'umbot_webhook_ack_early',
+    /** Раннее подтверждение не отправлено (дедлайн прошёл или нет разрешения `ackEarly`); значение — счётчик. */
+    WEBHOOK_ACK_BLOCKED = 'umbot_webhook_ack_blocked',
+    /** Событие batch-конверта не обработано (временная ошибка); значение — счётчик. */
+    TURN_BATCH_FAILED = 'umbot_turn_batch_failed',
 }
 
 /**
@@ -273,11 +310,40 @@ export interface ITokenPlatform {
  */
 export interface IAppConfig {
     /**
-     * Путь к директории для логов ошибок и предупреждений
+     * Поведение при исключении в цепочке middleware.
+     *
+     * `'skip'` (по умолчанию) — обработчик не запускается, ошибка пишется в лог и
+     * диагностику, платформа получает HTTP 200, чтобы не включались повторные доставки.
+     * `'fail'` — исключение пробрасывается наружу: `run()` отклоняет промис,
+     * вебхук отвечает 5xx, и платформа повторяет доставку.
+     * @defaultValue 'skip'
+     * @example `bot.setAppConfig({ middlewareErrorMode: 'fail' });`
+     */
+    middlewareErrorMode?: 'skip' | 'fail';
+    /** Диагностика включается явно. @example `bot.setAppConfig({ diagnostics: { enabled: true } });` */
+    diagnostics?: IDiagnosticsConfig;
+    /**
+     * Предел ожидания асинхронного NLU-провайдера (`plugins.nlu`, вернувшего Promise), мс.
+     *
+     * `0` — без предела. При истечении провайдер отменяется через `signal`, платформенный
+     * NLU сохраняется, ошибка пишется в лог, запрос продолжает обработку. Синхронные
+     * провайдеры опцию не используют.
+     * @defaultValue 5000
+     * @example `bot.setAppConfig({ nluTimeoutMs: 1500 }); // 0 — без таймаута`
+     */
+    nluTimeoutMs?: number;
+    /**
+     * Путь к директории для логов ошибок и предупреждений.
+     *
+     * По умолчанию `<cwd>/logs`; каталог создаётся при первой записи.
+     * @defaultValue `<cwd>/logs`
      */
     error_log?: string;
     /**
-     * Путь к директории для JSON файлов
+     * Путь к директории для JSON-файлов (база `FileAdapter`, `saveFileData`).
+     *
+     * По умолчанию `<cwd>/json`; каталог создаётся при первой записи.
+     * @defaultValue `<cwd>/json`
      */
     json?: string;
     /**
@@ -323,8 +389,10 @@ export interface IAppConfig {
      * Сессия `userData` в памяти процесса — аналог `MemorySessionStorage` у grammY.
      *
      * Используется только при `isLocalStorage: true`, если платформа не поддерживает локальное хранилище
-     * и DB-адаптер не подключён. По умолчанию: до 10 000 пользователей, данные живут 24 часа
-     * с последнего запроса пользователя. `false` — отключить (userData между запросами не сохраняется).
+     * и DB-адаптер не подключён. По умолчанию: до 10 000 ключей разговора на платформу
+     * (в группе у одного пользователя разные чаты — отдельные записи), данные живут
+     * 24 часа с последнего обновления записи. `false` — отключить сессию в памяти
+     * (при подключённой БД `userData` продолжает сохраняться туда).
      *
      * Данные теряются при перезапуске процесса и не разделяются между процессами (кластер, несколько реплик,
      * serverless) — в таких случаях подключите DB-адаптер.
@@ -336,6 +404,207 @@ export interface IAppConfig {
      */
     memorySession?: IMemorySessionConfig | false;
     /**
+     * Конкурентность обработки запросов одного разговора: что делать, когда предыдущий
+     * запрос того же ключа разговорной сессии ещё выполняется. Ключ разговорной сессии —
+     * пользователь и чат (`controller.userId` + `controller.chatId`), поэтому запросы
+     * одного человека в разных чатах и запросы разных пользователей одного чата не
+     * блокируют друг друга.
+     *
+     * Режимы: `'wait'` (по умолчанию) — ждать до `maxWait`, затем выполнять параллельно;
+     * `'serial'` — строгая очередь с потолком `maxQueue`; `'drop'` — не обрабатывать,
+     * пока предыдущий выполняется; `'latest'` — выполнять только самый свежий запрос.
+     * У платформ с `getResponseTimeout()` (голосовые) режим принудительно `'wait'`
+     * (настройка `mode` не применяется), а ожидание ограничено половиной оставшегося
+     * срока ответа.
+     *
+     * Неверные значения (`mode` с опечаткой, непригодные `maxWait`/`maxQueue`,
+     * конфигурация — не объект: строка, число или массив) заменяются стандартными:
+     * при первом занятом разговоре пишется одно предупреждение с полем и значением.
+     *
+     * По умолчанию очередь живёт в памяти процесса: при нескольких репликах нужна
+     * маршрутизация разговора на одну реплику либо внешняя очередь через
+     * `bot.setCoordination()`.
+     *
+     * @example
+     * ```ts
+     * bot.setAppConfig({ turnConcurrency: { mode: 'serial', maxQueue: 64 } });
+     * ```
+     */
+    turnConcurrency?: ITurnConcurrency;
+    /**
+     * Свой ключ разговорной сессии вместо стандартной пары «пользователь + чат».
+     *
+     * Стандартный ключ: `userId` в личных диалогах и голосовых платформах,
+     * `userId_chatId[_threadId]` в группах и тредах — когда идентификатор чата
+     * отличается от пользователя. Если строковый id содержит «_» (в том числе
+     * у встроенной платформы), ключ собирается в JSON-массив: склейка через
+     * разделитель дала бы один ключ разным парам. Hook нужен для нестандартных
+     * областей: например, состояние на рабочее пространство или на всю платформу.
+     *
+     * Hook вызывается после разбора запроса адаптером (до очереди и загрузки
+     * состояния): возвращённая строка становится ключом в БД, memory-сессии
+     * и очереди конкурентности. Возвращайте пустую строку, чтобы запрос
+     * выполнялся без очереди, без записи в БД и без сессии в памяти. Состояние,
+     * которое несёт сама платформа (Алиса, Маруся: поле state запроса при
+     * включённом isLocalStorage), пустой ключ не отключает.
+     *
+     * Ключ меняет **и область состояния, и единицу сериализации очереди**. Не
+     * используйте его как бизнес-ключ (например, номер заявки): тогда `userData`
+     * разных пользователей станет общим. Атомарность бизнес-операции обеспечивает
+     * транзакция/compare-and-set приложения, а очередь защищает только состояние
+     * разговора. Рецепт — в `recipes.md`, «Заявка с TTL и конкурентным подтверждением».
+     *
+     * @param controller Контроллер текущего запроса
+     * @returns Ключ разговорной сессии
+     *
+     * @example
+     * ```ts
+     * // Состояние общее для всего чата, а не для пары (пользователь, чат)
+     * bot.setAppConfig({
+     *     conversationKey: (controller) => String(controller.chatId ?? controller.userId),
+     * });
+     * ```
+     */
+    conversationKey?: (controller: BotController) => string;
+    /**
+     * Предельный срок HTTP-подтверждения вебхука, мс. Ограничивает дедлайн
+     * раннего подтверждения (`platformOptions.ackEarly` с `when: 'deadline'`):
+     * ядро подтверждает приём не позже этого срока (с запасом до дедлайна) и
+     * продолжает обработку в фоне. Для платформ со своим протокольным дедлайном
+     * адаптер объявляет его через `getAckDeadline()` — из двух сроков берётся
+     * минимальный. Если ни конфиг, ни адаптер не задают срока, deadline-подтверждение
+     * невозможно: HTTP-ответ отправляется после завершения обработки.
+     *
+     * Подтверждение до завершения обработки не гарантирует доставку: падение
+     * процесса между подтверждением и завершением теряет запрос. Долговечный
+     * режим — отдельная queue/outbox-интеграция.
+     *
+     * @example
+     * ```ts
+     * // Подтверждать приём вебхука не позже 2 с (ответ чат-платформам уходит через API)
+     * bot.setAppConfig({ webhookAckTimeout: 2000 });
+     * ```
+     */
+    webhookAckTimeout?: number;
+    /**
+     * Предельное время graceful shutdown по SIGTERM/SIGINT, мс.
+     *
+     * Страховка взводится до остановки сервера, очередей и плагинов: если
+     * пользовательский handler, `destroy()` плагина или запись лога зависли,
+     * таймер завершит процесс, если цикл событий продолжает работать. После
+     * очистки на оставшиеся дескрипторы отводится до 5 секунд из того же срока.
+     *
+     * Программный `bot.close()` этим пределом не ограничивается: обрывать
+     * очистку зависимостей под работающими handler'ами нельзя. Значение
+     * должно быть целым числом от 1 до 2 147 483 647 мс. Для остальных значений
+     * применяется предел по умолчанию.
+     *
+     * @defaultValue 10000
+     *
+     * @example
+     * ```ts
+     * // Оставляем запас до принудительной остановки оркестратором на 30-й секунде.
+     * bot.setAppConfig({ shutdownTimeoutMs: 25_000 });
+     * ```
+     */
+    shutdownTimeoutMs?: number;
+    /**
+     * Сколько доставок вебхуков помнит встроенная дедупликация (in-memory).
+     *
+     * Дедупликация хранит ID (или хэш тела) недавних доставок, чтобы повтор
+     * запроса от платформы не запустил логику второй раз. Записи живут час,
+     * но кольцевой буфер ограничен по числу: при нагрузке выше `size / 60 с`
+     * старейшая запись вытесняется раньше часа. Лимит по умолчанию — 10 000
+     * записей: окно не меньше минуты при нагрузке примерно до 165 запросов/с
+     * (запись занимает единицы сотен байт). Допустимо целое число от 100 до
+     * 1 000 000; значение вне диапазона не ломает дедупликацию — действует
+     * предел по умолчанию, о нём пишется предупреждение. Если предел
+     * срабатывает, в `warn.log` появляется одно предупреждение о сокращении окна.
+     *
+     * Несколько реплик делят доставки только через общий провайдер
+     * (`bot.setCoordination`); встроенный лимит к внешнему хранилищу не применяется —
+     * объём ограничивает сам провайдер.
+     *
+     * @defaultValue 10000
+     *
+     * @example
+     * ```ts
+     * // Окно не меньше минуты при 1000 запросах/с
+     * bot.setAppConfig({ deliveryDedupSize: 60_000 });
+     * ```
+     */
+    deliveryDedupSize?: number;
+    /**
+     * Бюджет памяти на ответы, которые дедупликация воспроизводит повторам, байт.
+     *
+     * Ответ `200 ok` не занимает бюджет: для платформ, где HTTP-ответ — только
+     * подтверждение, поведение и память прежние. Бюджет нужен протоколам, где
+     * ответ несёт содержимое (Telegram `telegram_webhook_reply`, Discord/Slack-like
+     * адаптеры): тело ответа хранится час, чтобы повтор получил его без повторного
+     * выполнения handler'а. Один ответ ограничен 64 КБ; более крупный не
+     * воспроизводится (повтор получит `503` и обработается заново). При исчерпании
+     * бюджета новые ответы тоже не сохраняются — в `warn.log` пишется одно
+     * предупреждение. `0` отключает сохранение содержимого: повторы таких доставок
+     * обрабатываются заново. Допустимо целое число от 0 до 268 435 456; неверное
+     * значение не ломает дедупликацию — действует значение по умолчанию.
+     *
+     * Внешний провайдер (`bot.setCoordination`) хранит ответы по своему контракту;
+     * этот бюджет относится только к встроенной in-memory реализации.
+     *
+     * @defaultValue 16777216 (16 МиБ)
+     *
+     * @example
+     * ```ts
+     * // Больше content-ответов в окне дедупликации
+     * bot.setAppConfig({ deliveryDedupResponseBytes: 64 * 1024 * 1024 });
+     * ```
+     */
+    deliveryDedupResponseBytes?: number;
+    /**
+     * Формат встроенного логгера (консоль и файлы `logs/error.log`/`warn.log`).
+     *
+     * - `'text'` (по умолчанию) — человекочитаемый вывод.
+     * - `'json'` — одна строка JSON на запись (`{time, level, msg, meta?, stack?}`):
+     *   формат для агрегаторов (Loki, ELK, Datadog, Yandex Cloud Logging), где
+     *   парсить свободный текст регулярками нельзя. Маскирование секретов и
+     *   файловая ротация работают в обоих форматах одинаково; сообщения самого
+     *   конвейера логирования (пауза записи, недоступный диск) остаются
+     *   человекочитаемыми в stderr.
+     *
+     * Опция не затрагивает свой логгер (`setLogger`) и метрики
+     * (`logger.metric`) — их форматом управляет их собственная реализация.
+     *
+     * @defaultValue 'text'
+     *
+     * @example
+     * ```ts
+     * bot.setAppConfig({ logFormat: 'json' });
+     * // {"time":"2026-11-21T10:00:00.000Z","level":"error","msg":"DB недоступна","meta":{"host":"db"}}
+     * ```
+     */
+    logFormat?: 'text' | 'json';
+    /**
+     * Автоматический индикатор «печатает» при приёме запроса в обработку.
+     *
+     * С включённой опцией ядро само показывает «печатает» (capability `sendTyping`
+     * адаптера: Telegram, VK, MAX), как только запрос принят в обработку — до
+     * middleware и бизнес-логики. Запросы, которые обработка не проходит
+     * (очередь `drop`/`latest` без исполнения, shortcut-ответы), индикатор
+     * не показывают: он честный. Без опции — «печатает» показывает только
+     * разработчик: `bot.typing()` разово или `bot.streaming()` на весь ответ.
+     *
+     * Действие индикатора недолговечно (~5 с у Telegram) и не обновляется:
+     * для долгой подготовки ответа используйте `bot.streaming()`.
+     *
+     * @defaultValue false
+     *
+     * @example
+     * ```ts
+     * bot.setAppConfig({ autoTyping: true });
+     * ```
+     */
+    autoTyping?: boolean;
+    /**
      * Путь к файлу с переменными окружения(.env).
      * Если указан путь к .env-файлу, фреймворк попытается загрузить переменные из него. Если файл не найден — используются переменные из process.env.
      * Также если передать значение `local`, то данные будут взяты из `process.env`
@@ -343,8 +612,12 @@ export interface IAppConfig {
     env?: string;
 
     /**
-     * Список различных токенов. Стоит использовать в ситуациях, когда для корректной работы платформы, необходимо указывать токен.
-     * НЕ рекомендуется его как-либо заполнять автоматически, находясь вне адаптера платформы
+     * Токены и секреты платформ: ключ верхнего уровня — имя платформы
+     * (`telegram`, `vk`, `marusia`…), внутри — поля адаптера (`token`,
+     * `webhookSecret`, `speech_kit_token` и др.).
+     *
+     * Заполняйте из `.env`/`process.env` или через `setAppConfig()`, не храните
+     * значения в коде. Поле содержит секреты — не сериализуйте его в логи.
      */
     tokens?: ITokenPlatform;
 }
@@ -414,7 +687,7 @@ export interface IAppParam {
      *       '\\bпривет[^\\s]+\\b',         // Начало слова (например, "привет" найдет "приветствие")
      *       '\\b(\\d{3})\\b',              // Числа от 100 до 999
      *       'привет \\d друг',             // Шаблон с числом между словами
-     *       /\d{0,3}/i                     // Поиск числа от 0 до 999
+     *       /\b\d{1,3}\b/                  // Число из 1–3 цифр
      *     ],
      *     is_pattern: true
      *   }
@@ -440,9 +713,10 @@ export interface IAppParam {
     intents: IAppIntent[] | null;
 
     /**
-     * UTM-метка для ссылок
+     * UTM-метка для ссылок: если не задана — метки не добавляются; `null` — добавлять
+     * стандартные utm_source=umbot&utm_medium=cpc&utm_campaign=phone; строка — свои метки.
      *
-     * @defaultValue null — при этом к кнопкам-ссылкам автоматически добавляется utm_source=umbot&utm_medium=cpc&utm_campaign=phone
+     * @defaultValue '' — ссылки сохраняются как есть
      */
     utm_text?: string | null;
 }
@@ -472,64 +746,78 @@ export type TAppPluginData<TArgs extends unknown[] = unknown[], TResult = unknow
     IAppPlugin<TArgs, TResult> | IAppPluginFn<TArgs, TResult>;
 
 /**
+ * Контекст вызова NLU-провайдера: пятый аргумент слота `plugins.nlu`.
+ *
+ * `signal` отменяется, когда истёк `nluTimeoutMs`: провайдер может передать его
+ * в `fetch`/HTTP-клиент, чтобы не оставлять запрос висеть после таймаута.
+ * `AbortController` создаётся лениво — только если провайдер прочитал `signal`.
+ *
+ * @example
+ * ```ts
+ * appContext.plugins.nlu = async (text, platformNlu, platform, request, { signal }) => {
+ *     const res = await fetch(`${NLU_URL}?text=${encodeURIComponent(text)}`, { signal });
+ *     return { ...platformNlu, ...(await res.json()) };
+ * };
+ * ```
+ *
+ * @group Основное
+ */
+export interface INluProviderContext {
+    /** Сигнал отмены по таймауту `nluTimeoutMs`; не отменяется у синхронного вызова. */
+    readonly signal: AbortSignal;
+}
+
+/**
  * Тип для подключения любого пользовательского плагина.
  */
 export type AnyPluginData =
     | TAppPluginData<[key: string, ...params: unknown[]], string> // i18n
-    | TAppPluginData<[text: string, platformNlu: INlu, platform: string, request: unknown], INlu> // nlu
+    | TAppPluginData<
+          [
+              text: string,
+              platformNlu: INlu,
+              platform: string,
+              request: unknown,
+              context: INluProviderContext,
+          ],
+          INlu | Promise<INlu>
+      > // nlu
     | TAppPluginData<[], RegExpConstructor> // regExp
     | TAppPluginData;
 
 /**
- * Реестр плагинов приложения.
+ * Реестр слотов плагинов приложения.
  *
- * По умолчанию плагины `i18n`, `nlu` и `regExp` не подключены — зарегистрируйте
- * их самостоятельно, если они нужны.
+ * Слоты `i18n`, `nlu` и `regExp` по умолчанию не заданы: их заполняет плагин
+ * в `IPlugin.init()` или приложение до первого запроса. Остальные имена —
+ * произвольные слоты расширений. Слот — объект с `getData(...)` или функция
+ * с той же сигнатурой; сигнатуры полей перечислены ниже.
  *
- * Как зарегистрировать плагин:
+ * NLU-провайдер получает пятым аргументом `{ signal }` и может вернуть
+ * `Promise<INlu>`: результат ожидается до `nluTimeoutMs`, при ошибке или
+ * таймауте платформенный NLU сохраняется.
  *
- * 1. Создайте реализацию как объект с методом `init` или как функцию:
+ * @example
+ * ```ts
+ * import type { AppContext, IPlugin, INlu } from 'umbot';
  *
- *    // Вариант 1: объект
- *    class MyI18nPlugin implements IPlugin {
- *      init(appContext: AppContext<IDatabaseInfo>) {
- *        appContext.plugins['i18n'] = {
- *          getData(key: string, ...params: unknown[]): string {
- *            return `Translated: ${key}`;
- *          }
- *        };
- *      }
- *    }
+ * declare const translations: Record<string, string>;
+ * declare const detectIntent: (text: string) => string;
  *
- *    // Вариант 2: функция
- *    const myNluPlugin: IPluginFn = (appContext: AppContext) => {
- *      appContext.plugins['nlu'] = (text: string, ctx?: unknown) => ({
- *        intent: 'default',
- *        entities: {}
- *      });
- *    };
- *    myNluPlugin.isPlugin = true; // маркер обязательного наличия
+ * class MyPlugin implements IPlugin {
+ *     init(appContext: AppContext): void {
+ *         appContext.plugins.i18n = (key: string) => translations[key] ?? key;
+ *         appContext.plugins.nlu = (text: string, platformNlu: INlu): INlu => ({
+ *             ...platformNlu,
+ *             intents: { ...platformNlu.intents, [detectIntent(text)]: { slots: [] } },
+ *         });
+ *     }
  *
- * 2. Подключите плагин к приложению:
- *    bot.use(new MyI18nPlugin());
- *    // или
- *    bot.use(myNluPlugin);
+ *     destroy(): void {}
+ * }
+ * ```
  *
- * Требования к реализации:
- *
- * - Плагин должен устанавливать значение в `appContext.plugins['имя']`.
- * - Имя может быть:
- *     • `i18n` — должен соответствовать сигнатуре `TAppPluginData<[key: string, ...params: unknown[]], string>`
- *     • `nlu` — должен соответствовать сигнатуре `TAppPluginData<[text: string, platformNlu: INlu, platform: string, request: unknown], INlu>`
- *     • `regExp` — должен соответствовать сигнатуре `TAppPluginData<[], RegExpConstructor>`
- *     • любое другое имя — произвольная сигнатура `AnyPluginData`
- *
- * Примеры корректных реализаций:
- *
- * appContext.plugins['i18n'] = (key: string, ...params: unknown[]) => `Hello, ${params[0]}`;
- * appContext.plugins['nlu'] = (text, platformNlu, platform, request) => ({ intent: 'greet', entities: {} });
- * appContext.plugins['regExp'] = () => RegExp;
- * appContext.plugins['custom'] = (a, b, c) => a + b + c;
+ * @group Основное
  */
 export interface TAppPlugin {
     /**
@@ -542,29 +830,50 @@ export interface TAppPlugin {
      * Плагин NLU.
      *
      * Принимает:
-     * - `text` — исходный текст запроса;
-     * - `platformNlu` — предварительно заполненная платформой структура INlu;
+     * - `text` — нормализованный `userCommand` (нижний регистр, обрезан); если он пуст —
+     *   `originalUserCommand`;
+     * - `platformNlu` — NLU платформы: `tokens`, `entities`, `intents` (в Алисе — `request.nlu`);
      * - `platform` — имя платформы (например, 'alisa', 'telegram');
-     * - `request` — оригинальный объект запроса от платформы.
+     * - `request` — оригинальный объект запроса от платформы;
+     * - `context` — `{ signal }` для отмены внешнего запроса по `nluTimeoutMs`.
      *
-     * Второй аргумент — предварительно заполненная платформой структура INlu
-     * (например, в Алисе — с original_utterance, session, user и т.д.).
-     * Плагин должен обогатить её intent'ом и entities.
+     * Результат заменяет платформенный NLU (`setNlu(result, true)`), а не дополняет
+     * его автоматически: чтобы сохранить исходные поля, верните `{ ...platformNlu, ... }`
+     * (см. пример ниже).
+     *
+     * Результат может быть синхронным `INlu` или `Promise<INlu>`. Асинхронный
+     * провайдер ожидается до middleware и поиска команд; при таймауте или ошибке
+     * платформенный NLU сохраняется, запрос продолжает обработку. Синхронный
+     * провайдер промис не создаёт.
      *
      * @example
      * ```ts
-     * nlu: (text, platformNlu, platform, request) => {
-     *   return {
+     * // Намерение добавляется в карту intents — поля intent в INlu нет.
+     * nlu: (text, platformNlu) => ({
      *     ...platformNlu,
-     *     intent: detectIntent(text),
-     *     entities: extractEntities(text)
-     *   };
-     * }
+     *     intents: { ...platformNlu.intents, [detectIntent(text)]: { slots: [] } },
+     *     entities: extractEntities(text),
+     * });
+     * ```
+     *
+     * @example
+     * ```ts
+     * // Асинхронный внешний NLU: signal отменяет fetch по nluTimeoutMs
+     * nlu: async (text, platformNlu, platform, request, { signal }) => {
+     *     const res = await fetch(`${NLU_URL}?text=${encodeURIComponent(text)}`, { signal });
+     *     return { ...platformNlu, ...(await res.json()) };
+     * };
      * ```
      */
     nlu?: TAppPluginData<
-        [text: string, platformNlu: INlu, platform: string, request: unknown],
-        INlu
+        [
+            text: string,
+            platformNlu: INlu,
+            platform: string,
+            request: unknown,
+            context: INluProviderContext,
+        ],
+        INlu | Promise<INlu>
     >;
     /**
      * Плагин для получения конструктора регулярных выражений.

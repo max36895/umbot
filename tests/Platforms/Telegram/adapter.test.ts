@@ -264,6 +264,19 @@ describe('TelegramAdapter', () => {
             expect(controller.userCommand).toBe('');
             expect(controller.originalUserCommand).toBe('');
         });
+
+        it('берёт текст медиа из caption: команда в подписи к фото срабатывает', async () => {
+            const query = makeTelegramMessage({
+                text: undefined,
+                caption: '/Start',
+                photo: [{ file_id: 'p1', width: 10, height: 10 }],
+            });
+            await adapter.setQueryData(query as never, controller);
+
+            expect(controller.userCommand).toBe('/start');
+            expect(controller.originalUserCommand).toBe('/Start');
+            expect(controller.eventType).toBe('photo');
+        });
     });
 
     describe('setQueryData — сообщения в групповых чатах', () => {
@@ -439,7 +452,7 @@ describe('TelegramAdapter', () => {
     });
 
     describe('setQueryData — chosen_inline_result', () => {
-        it('подтверждает служебное событие без автоматического ответа', async () => {
+        it('подтверждает служебное событие без запуска логики и автоответа', async () => {
             const result = await adapter.setQueryData(
                 {
                     update_id: 2,
@@ -454,7 +467,10 @@ describe('TelegramAdapter', () => {
 
             expect(result).toBe(true);
             expect(controller.skipAutoReply).toBe(true);
-            expect(controller.userCommand).toBe('поиск');
+            // sendInInit отсекает бизнес-логику: текст inline-запроса не матчится
+            // командами — на chosen_inline_result ответить нельзя.
+            expect(controller.platformOptions.sendInInit).toBe('ok');
+            expect(controller.userCommand).toBeNull();
         });
     });
 
@@ -584,7 +600,8 @@ describe('TelegramAdapter', () => {
         it('не отправляет пустой sendMessage перед карточкой', async () => {
             controller.text = '';
             controller.card.addImage('photo1', 'Первая');
-            jest.spyOn(controller.card, 'getCards').mockResolvedValue(null);
+            // Card.getCards в моке типизируется как never: тесту нужен именно null.
+            jest.spyOn(controller.card, 'getCards').mockResolvedValue(null as unknown as never);
             const sendMessage = jest
                 .spyOn(TelegramRequest.prototype, 'sendMessage')
                 .mockResolvedValue({ ok: true, result: null });
@@ -654,14 +671,17 @@ describe('TelegramAdapter', () => {
         it('не отправляет ничего при skipAutoReply = true', async () => {
             controller.skipAutoReply = true;
 
-            jest.spyOn(TelegramRequest.prototype, 'sendMessage').mockResolvedValue({
-                ok: true,
-                result: null,
-            });
+            const sendMessage = jest
+                .spyOn(TelegramRequest.prototype, 'sendMessage')
+                .mockResolvedValue({
+                    ok: true,
+                    result: null,
+                });
 
             const result = await adapter.getContent(controller);
 
             expect(result).toBe('ok');
+            expect(sendMessage).not.toHaveBeenCalled();
         });
 
         it('вызывает answerCallbackQuery при наличии callbackQueryId', async () => {
@@ -709,25 +729,34 @@ describe('TelegramAdapter', () => {
         });
 
         it('отправляет звуки через soundProcessing', async () => {
-            const getSoundsMock = jest.spyOn(controller.sound, 'getSounds').mockResolvedValue('');
-
+            controller.text = 'Привет #test#';
+            controller.tts = 'Привет #test#';
+            controller.sound.sounds = [
+                { key: '#test#', sounds: ['https://example.com/voice.mp3'] },
+            ];
+            const sendAudio = jest.spyOn(TelegramRequest.prototype, 'sendAudio').mockResolvedValue({
+                ok: true,
+                result: { audio: { file_id: 'audio-1' } },
+            } as never);
             jest.spyOn(TelegramRequest.prototype, 'sendMessage').mockResolvedValue({
                 ok: true,
                 result: null,
             });
 
-            controller.sound.sounds = [{ key: '#test#', path: '', sounds: [] }];
-
             await adapter.getContent(controller);
 
-            expect(getSoundsMock).toHaveBeenCalled();
+            // Реальный Sound → soundProcessing → sendAudio, без подмены getSounds:
+            // URL из слота звука уходит в Telegram как аудио.
+            expect(sendAudio).toHaveBeenCalledTimes(1);
+            expect(sendAudio).toHaveBeenCalledWith(12345, 'https://example.com/voice.mp3', null);
+            expect(controller.platformOptions.sendFailed).toBeFalsy();
         });
 
         it('sound-only ответ: сбой слоя звука отмечает sendFailed', async () => {
             // Ответ без текста и карточек — только звук: без отметки sendFailed
             // send()/broadcast() считали бы недоставленный звук доставленным
             controller.text = '';
-            controller.sound.sounds = [{ key: '#test#', path: '', sounds: [] }];
+            controller.sound.sounds = [{ key: '#test#', sounds: [] }];
             jest.spyOn(controller.sound, 'getSounds').mockRejectedValue(new Error('db down'));
 
             const result = await adapter.getContent(controller);
@@ -739,7 +768,7 @@ describe('TelegramAdapter', () => {
 
         it('sound-only ответ при успешной отправке не отмечает sendFailed', async () => {
             controller.text = '';
-            controller.sound.sounds = [{ key: '#test#', path: '', sounds: [] }];
+            controller.sound.sounds = [{ key: '#test#', sounds: [] }];
             jest.spyOn(controller.sound, 'getSounds').mockResolvedValue('');
 
             await adapter.getContent(controller);
@@ -762,6 +791,20 @@ describe('TelegramAdapter', () => {
                     message_id: 5,
                 },
             });
+        });
+    });
+
+    describe('setQueryData — некорректный message', () => {
+        it('message:null разбирается без исключения: апдейт подтверждается 200, ответ не отправляется', async () => {
+            // Реальный Telegram такое не присылает, но собственный инвариант фреймворка
+            // требует подтверждать любой апдейт (иначе 500 запускает бесконечную повторную доставку).
+            const query = { update_id: 7, message: null } as never;
+
+            const result = await adapter.setQueryData(query, controller);
+
+            expect(result).toBe(true);
+            expect(controller.skipAutoReply).toBe(true);
+            expect(controller.platformOptions.sendInInit).toBe('ok');
         });
     });
 

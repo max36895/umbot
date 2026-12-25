@@ -2,7 +2,7 @@
  * scripts/i18n-docs.js: разбиение на блоки, проверки перевода и полный цикл
  * export → import → build во временной папке (UMBOT_I18N_ROOT).
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
@@ -48,6 +48,11 @@ describe('i18n-docs: блоки', () => {
     it('переводит только блоки с кириллицей', () => {
         expect(needsTranslation('```ts\nbot.start();\n```')).toBe(false);
         expect(needsTranslation('Текст')).toBe(true);
+        // Якорь без текста — разметка, а не язык: переводить нечего.
+        expect(needsTranslation('<a id="рецепт-1-эхо"></a>')).toBe(false);
+        expect(needsTranslation('Текст <a id="anchor"></a>')).toBe(true);
+        // Кириллица в блоке кода по-прежнему делает блок переводимым.
+        expect(needsTranslation('```ts\n// <имя>\n```')).toBe(true);
     });
 
     it('строит якорь как typedoc', () => {
@@ -68,6 +73,12 @@ describe('i18n-docs: проверки перевода', () => {
         expect(
             checkTranslation('Порт `3000`, 10 000 запросов', 'Port `3000`, 10,000 requests'),
         ).toEqual([]);
+    });
+
+    it('различает русскую десятичную запятую и английский разделитель тысяч', () => {
+        expect(checkTranslation('0,886 мкс', '0.886 µs')).toEqual([]);
+        expect(checkTranslation('1,962 и 1,229 мкс', '1.962 and 1.229 µs')).toEqual([]);
+        expect(checkTranslation('10 000 запросов', '10,000 requests')).toEqual([]);
     });
 
     it.each([
@@ -144,6 +155,20 @@ describe('i18n-docs: export → import → build', () => {
     }
 
     /**
+     * Запускает скрипт и возвращает код возврата и объединённый вывод.
+     * @param args Аргументы
+     * @returns Код возврата и вывод
+     */
+    function runResult(...args: string[]): { status: number | null; output: string } {
+        const res = spawnSync(process.execPath, [SCRIPT, ...args], {
+            encoding: 'utf8',
+            env: { ...process.env, UMBOT_I18N_ROOT: root },
+            stdio: 'pipe',
+        });
+        return { status: res.status, output: `${res.stdout ?? ''}${res.stderr ?? ''}` };
+    }
+
+    /**
      * Перевод в формате pending.md.
      * @param translations Хэш → перевод
      */
@@ -162,6 +187,7 @@ describe('i18n-docs: export → import → build', () => {
         root = createTestDir('i18n');
         mkdirSync(join(root, 'docs'));
         mkdirSync(join(root, 'i18n', 'en'), { recursive: true });
+        writeFileSync(join(root, 'package.json'), JSON.stringify({ version: '3.2.0' }));
         writeFileSync(
             join(root, 'i18n', 'en', 'config.json'),
             JSON.stringify({
@@ -191,7 +217,12 @@ describe('i18n-docs: export → import → build', () => {
             '## Раздел два',
             'Текст.',
         ]);
-        const [title, link, heading, text] = Object.keys(pending);
+        const [title, link, heading, text] = Object.keys(pending) as [
+            string,
+            string,
+            string,
+            string,
+        ];
         run(
             'import',
             writeTranslation({
@@ -205,7 +236,7 @@ describe('i18n-docs: export → import → build', () => {
 
         run('build');
         expect(readFileSync(join(root, 'i18n/en/build/docs/page.md'), 'utf8')).toBe(
-            '# Title\n\n> Machine-translated: [original](https://www.maxim-m.ru/docs/umbot/v-3.1/guides/docs/page)\n\n' +
+            '# Title\n\n> Machine-translated: [original](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/docs/page)\n\n' +
                 'See [below](#section-two).\n\n```ts\nbot.start();\n```\n\n## Section two\n\nText.\n',
         );
     });
@@ -216,19 +247,60 @@ describe('i18n-docs: export → import → build', () => {
             readFileSync(join(root, 'i18n/en/pending.json'), 'utf8'),
         ) as Record<string, { ru: string }>;
         const textHash = Object.keys(pending).find(
-            (hash) => pending[hash].ru === 'Текст.',
+            (hash) => pending[hash]!.ru === 'Текст.',
         ) as string;
 
         expect(() => run('import', writeTranslation({ [textHash]: 'Текст.' }))).toThrow();
         run('import', writeTranslation({ [textHash]: 'Text.' }));
 
         writeFileSync(join(root, 'docs', 'page.md'), '# Заголовок\n\nНовый текст.\n');
-        expect(run('status')).toContain('без перевода: 2 из 2');
+        const incomplete = runResult('status');
+        expect(incomplete.status).toBe(1);
+        expect(incomplete.output).toContain('без перевода: 2 из 2');
         run('build');
         expect(readFileSync(join(root, 'i18n/en/build/docs/page.md'), 'utf8')).toContain(
             'Новый текст.',
         );
 
         expect(run('prune')).toContain('Удалено устаревших переводов: 1');
+    });
+
+    it('берёт версию сайта из package.json и адрес en-страниц по языку', () => {
+        writeFileSync(join(root, 'package.json'), JSON.stringify({ version: '4.5.0' }));
+        writeFileSync(
+            join(root, 'i18n', 'en', 'config.json'),
+            JSON.stringify({
+                pages: ['docs/page.md', 'docs/other.md'],
+                notice: '> Machine-translated: [original]({url})',
+            }),
+        );
+        const otherLink = 'https://www.maxim-m.ru/docs/umbot/v-4.5/guides/docs/other';
+        writeFileSync(
+            join(root, 'docs', 'page.md'),
+            `# Заголовок\n\nСм. [другую](${otherLink}).\n`,
+        );
+        writeFileSync(join(root, 'docs', 'other.md'), '# Другая\n\nТекст.\n');
+
+        run('export');
+        const pending = JSON.parse(
+            readFileSync(join(root, 'i18n/en/pending.json'), 'utf8'),
+        ) as Record<string, { ru: string }>;
+        const hashOf = (ru: string): string =>
+            Object.keys(pending).find((hash) => pending[hash]!.ru === ru) as string;
+
+        run(
+            'import',
+            writeTranslation({
+                [hashOf('# Заголовок')]: '# Title',
+                [hashOf(`См. [другую](${otherLink}).`)]: `See [the other](${otherLink}).`,
+                [hashOf('# Другая')]: '# Other',
+                [hashOf('Текст.')]: 'Text.',
+            }),
+        );
+        run('build');
+
+        const built = readFileSync(join(root, 'i18n/en/build/docs/page.md'), 'utf8');
+        expect(built).toContain('https://www.maxim-m.ru/docs/umbot/v-4.5/guides/docs/page');
+        expect(built).toContain('](https://www.maxim-m.ru/docs/umbot/en/v-4.5/guides/docs/other)');
     });
 });

@@ -3,8 +3,8 @@
 **English** | [Русский](./README.ru.md)
 
 A TypeScript framework for chatbots and voice skills. Write your conversation logic once and connect it to
-Telegram, VK, MAX, Viber, Yandex Alice, or Sber Salute through adapters. You can also use it with a single platform
-to keep conversation logic separate from its API.
+Telegram, VK, MAX, Viber, Yandex Alice, Sber Salute, or Marusia through adapters. Existing Marusia skills
+are supported by a built-in adapter.
 
 [![npm version](https://badge.fury.io/js/umbot.svg)](https://www.npmjs.com/package/umbot)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
@@ -16,33 +16,70 @@ to keep conversation logic separate from its API.
 
 ## Quick start
 
-Use **Node.js 22 or later** for the generated project. The framework itself supports Node.js 20.20.2 or later.
+### 1. Try the local simulation
 
-Generate a TypeScript project with the CLI:
+With Node.js 20.20.2 or later, paste the entire block into a terminal in an empty directory.
+This runs a local Telegram simulation without an account, token, or server.
 
 ```bash
-npx umbot create echo
+npm init -y
+npm install umbot
+node -e "
+const { BotTest } = require('umbot/test');
+const { TelegramAdapter } = require('umbot/plugins');
+
+const bot = new BotTest().use(new TelegramAdapter());
+bot.addCommand('hello', ['hello'], (_, ctx) => {
+    ctx.text = 'Hello from umbot!';
+    console.log(ctx.text);
+});
+
+bot.simulate('hello', { userId: '12345' })
+    .finally(() => bot.close())
+    .catch((error) => {
+        console.error(error);
+        process.exitCode = 1;
+    });
+"
+```
+
+The last line is `Hello from umbot!`: it is printed by `console.log(ctx.text)` in the handler. For Telegram, `simulate()` returns `'ok'`; pass `{ userId: '12345', withDetails: true }` to read the reply text from `details.text`. To see the same flow in Telegram, continue with the TypeScript project below.
+
+### 2. Run your bot in Telegram
+
+Create a test bot with [@BotFather](https://t.me/BotFather) using `/newbot`. Keep the token and the bot link from the reply.
+See the [Telegram tutorial](https://core.telegram.org/bots/tutorial#obtain-your-bot-token) for the full setup.
+
+The CLI runs on Node.js 20.20.2 or later; the generated project requires Node.js 24 or later (`engines`), so generate a minimal TypeScript project and install its dependencies.
+
+```bash
+npx umbot create echo --minimal
 cd echo
 npm install
 ```
 
-For a local Telegram bot, put your bot token in the generated `.env` file as `TELEGRAM_TOKEN`.
-Keep this file out of version control. Replace the generated `src/index.ts` with:
+Set `TELEGRAM_TOKEN` in the generated `.env` in the `echo` project root.
+
+```dotenv
+TELEGRAM_TOKEN=paste_your_token_here
+```
+
+The generated `.gitignore` excludes `.env` to keep the token out of version control.
+
+Replace the contents of `src/index.ts` with the bot code below.
 
 ```ts
 import { Bot } from 'umbot';
 import { TelegramAdapter } from 'umbot/plugins';
 
-const bot = new Bot()
-    .setAppConfig({ env: './.env' })
-    .use(new TelegramAdapter(process.env.TELEGRAM_TOKEN));
+const bot = new Bot().setAppConfig({ env: './.env' }).use(new TelegramAdapter());
 
-bot.addCommand('hello', ['/start', 'hello'], (_, ctx) => {
+bot.addCommand('hello', [/^\/start(?:\s|$)/, /^hello$/], (_, ctx) => {
     ctx.text = 'Hello! Send me a message and I will repeat it.';
 });
 
 bot.addCommand('*', [], (_, ctx) => {
-    ctx.text = `You said: ${ctx.userCommand}`;
+    ctx.text = `You said: ${ctx.originalUserCommand ?? ''}`;
 });
 
 bot.startPolling().catch(() => {
@@ -51,24 +88,19 @@ bot.startPolling().catch(() => {
 });
 ```
 
-Build and run:
+Build and run from the `echo` project root.
 
 ```bash
 npm run build
 npm start
 ```
 
-Send `/start` to your bot in Telegram. Long polling lets you try it locally without HTTPS or a tunnel.
-If the bot already has a webhook, remove it before switching to polling.
+Open your bot and send `/start` or `hello`. It replies `Hello! Send me a message and I will repeat it.`
+Send `Mixed Case` to get `You said: Mixed Case`. Stop the bot with **Ctrl+C**.
 
-To add umbot to an existing project:
-
-```bash
-npm install umbot
-```
-
-See the [getting started guide](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/getting-started)
-for controller-based applications and webhook setup.
+Long polling needs no public URL. Use a test bot with no active webhook or other polling process.
+See the [getting started guide](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/getting-started)
+for webhook setup and diagnostics.
 
 ## Why umbot?
 
@@ -99,44 +131,34 @@ Adding an adapter connects another platform; platform-specific features can stil
 
 Telegram, VK, and MAX support both webhooks and long polling. The other built-in adapters use webhooks.
 For webhook applications, use `bot.start()` instead of `bot.startPolling()`.
+Webhook verification depends on the platform. Yandex Alice and Sber Salute (SmartApp) send unsigned webhooks.
+See [webhook setup](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/configuration) before exposing private data or privileged actions.
 You can test conversation logic offline with `BotTest`.
 
-**The shared API covers common conversation features.** Polls, payments, message editing, and other platform-specific
-operations are available through `controller.api` and platform API clients such as `TelegramRequest`, `VkRequest`,
+Use `controller.api` to send media and answer callbacks on supported platforms.
+`bot.editMessage()` supports Telegram, VK, and MAX. Polls, payments, and other platform-specific
+operations go through platform API clients such as `TelegramRequest`, `VkRequest`,
 `MaxRequest`, and `ViberRequest` from `umbot/plugins`. Each client also provides a generic `call(method)` method.
 Some voice-platform directives require extending the relevant adapter.
 
-See [platform integration](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/platform-integration)
+See [platform integration](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/platform-integration)
 for supported events, configuration, and limitations.
 
 ## Ecosystem
 
-Additional npm packages connect through `bot.use()`. Install database drivers and additional platform dependencies
-only when you need them.
+Extensions connect through `bot.use()`.
 
-| Package                                                                  | Purpose                                                                        |
-| :----------------------------------------------------------------------- | :----------------------------------------------------------------------------- |
-| [umbot-knex-adapter](https://github.com/max36895/umbot-knex-adapter)     | Relational databases through Knex.js: PostgreSQL, MySQL/MariaDB, SQLite, MSSQL |
-| [umbot-ydb-adapter](https://github.com/max36895/umbot-ydb-adapter)       | Yandex Database storage for skills and bots, including Yandex Cloud Functions  |
-| [umbot-wechat-adapter](https://github.com/max36895/umbot-wechat-adapter) | WeChat Official Account (Weixin)                                               |
+| Package                                                                    | Purpose                                                                        |
+| :------------------------------------------------------------------------- | :----------------------------------------------------------------------------- |
+| [umbot-knex-adapter](https://github.com/max36895/umbot-knex-adapter)       | Relational databases through Knex.js: PostgreSQL, MySQL/MariaDB, SQLite, MSSQL |
+| [umbot-ydb-adapter](https://github.com/max36895/umbot-ydb-adapter)         | Yandex Database storage for skills and bots, including Yandex Cloud Functions  |
+| [umbot-redis-adapter](https://github.com/max36895/umbot-redis-adapter)     | Redis: shared user state and media tokens for multi-instance bots              |
+| [umbot-wechat-adapter](https://github.com/max36895/umbot-wechat-adapter)   | WeChat Official Account (Weixin)                                               |
+| [umbot-slack-adapter](https://github.com/max36895/umbot-slack-adapter)     | Slack adapter                                                                  |
+| [umbot-discord-adapter](https://github.com/max36895/umbot-discord-adapter) | Discord: Gateway and Interactions, buttons, embeds, files                      |
 
-```bash
-npm install umbot umbot-knex-adapter knex pg
-```
-
-```ts
-import { Bot } from 'umbot';
-import { TelegramAdapter } from 'umbot/plugins';
-import { KnexAdapter } from 'umbot-knex-adapter';
-
-const bot = new Bot()
-    .use(new TelegramAdapter(process.env.TELEGRAM_TOKEN))
-    .use(new KnexAdapter({ host: 'localhost', database: 'bot_db', options: { client: 'pg' } }));
-```
-
-To build your own extension, see the
-[platform adapter contract](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/adapter/platformAdapter)
-and [database adapter contract](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/adapter/external-db-adapter-spec).
+Check npm availability and umbot compatibility before installing. Installation examples and coordination packages
+for multiple bot instances are listed in the [extension registry](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/ecosystem).
 
 ## Developer tools
 
@@ -149,25 +171,37 @@ npx umbot add middleware myMiddleware
 ```
 
 Generated platform adapters compile and include a test; implementing the actual platform API is left to you.
+See the [platform adapter contract](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/adapter/platformAdapter)
+and [database adapter contract](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/adapter/external-db-adapter-spec).
+Projects created by the CLI require Node.js 24 (`engines`); the framework itself supports Node.js 20.20.2 or later.
 The CLI also provides `doctor` for token and webhook diagnostics and `webhook` for Telegram and MAX setup.
-See the [CLI reference](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/cli/README).
+See the [CLI reference](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/cli/README).
 
 ### Visual editor
 
-[Umbot Flow](https://flow.maxim-m.ru) lets you design a conversation on a canvas, export `flow.json`, and generate
-a TypeScript project:
+[Umbot Flow](https://flow.maxim-m.ru) lets you design a conversation on a canvas and export a JSON file.
+Open **Validate & Export**, download the file, and copy the CLI command shown in the dialog. Run it in the
+folder containing the downloaded file. For an export named `flow.json`, validate the scenario first, then generate the project:
 
 ```bash
+npx umbot validate flow.json
 npx umbot create from-flow flow.json --output ./my-bot
 ```
 
-See the [flow format](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/json-format) for node types and generation rules.
+The filename comes from your project name; use the actual downloaded filename instead of `flow.json` if it differs.
+
+Add `--usecloud` to generate a Yandex Cloud Functions project. Its `npm run deploy` builds
+the handler and umbot into one JavaScript file before uploading it.
+With file storage (the default), generation completes with a console warning and a comment in
+`src/index.ts`: use an external database to preserve user data and dialog steps across function instances.
+
+See the [flow format](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/json-format) for node types and generation rules.
 
 ## Performance
 
 Benchmarks and their methodology are documented in
-[BENCHMARKS](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/BENCHMARKS) and
-[performance and guarantees](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/performance-and-guarantees).
+[BENCHMARKS](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/BENCHMARKS) and
+[performance and guarantees](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/performance-and-guarantees).
 The core benchmarks exclude network calls and database operations. Real application throughput depends on those
 services and your own handlers; benchmark results are not a throughput guarantee for a deployed bot.
 
@@ -176,17 +210,23 @@ services and your own handlers; benchmark results are not a throughput guarantee
 The English guides are machine-translated from Russian. Generated API pages still contain Russian JSDoc comments.
 The English README is maintained separately.
 
-- [Getting started](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/getting-started)
-- [Guide](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/GUIDE)
-- [Recipes](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/recipes)
-- [API reference](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/api-reference)
-- [Configuration and security](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/configuration)
-- [HTTP client](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/http-client)
-- [Middleware](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/middleware)
-- [Testing](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/testing)
-- [Deployment](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/deployment)
-- [FAQ](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/FAQ)
-- [Migration from 2.x to 3.x](https://www.maxim-m.ru/docs/umbot/en/v-3.1/guides/migration-2x-to-3x)
+- [Getting started](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/getting-started)
+- [Guide](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/GUIDE)
+- [Recipes](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/recipes)
+- [API reference](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/api-reference)
+- [Platform integration](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/platform-integration)
+- [Configuration and security](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/configuration)
+- [HTTP client](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/http-client)
+- [Middleware](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/middleware)
+- [Testing](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/testing)
+- [Deployment](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/deployment)
+- [Diagnostics](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/diagnostics)
+- [Message history](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/message-history)
+- [LLM connector](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/llm)
+- [Performance and guarantees](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/performance-and-guarantees)
+- [FAQ](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/FAQ)
+- [Migration from 2.x to 3.x](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/migration-2x-to-3x)
+- [Migration from Telegraf, grammY, vk-io, yandex-dialogs-sdk](https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/migration-from-frameworks)
 - [Changelog (Russian)](https://github.com/max36895/umbot/blob/main/CHANGELOG.md)
 
 The [Russian documentation](https://www.maxim-m.ru/docs/umbot/) is also available.

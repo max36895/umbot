@@ -15,7 +15,7 @@ describe('rateLimiter middleware', () => {
         ctx.appContext.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
         new TelegramAdapter().init(ctx.appContext);
         // Эмулируем ограничение в 2 запроса в минуту
-        ctx.appContext.platforms[T_TELEGRAM].limit = 2;
+        ctx.appContext.platforms[T_TELEGRAM]!.limit = 2;
         ctx.appType = T_TELEGRAM;
         ctx.userId = 'user123';
         next = jest.fn().mockResolvedValue(undefined);
@@ -25,6 +25,35 @@ describe('rateLimiter middleware', () => {
     afterEach(() => {
         destroyRateLimiter();
         jest.useRealTimers();
+    });
+
+    it('явный лимит ограничивает платформу без limit адаптера', async () => {
+        ctx.appType = 'alisa';
+        ctx.appContext.platforms.alisa = { limit: undefined } as never;
+        const middleware = rateLimiter(10, 60000, undefined, 1);
+        await middleware(ctx, next);
+        const queued = middleware(ctx, next);
+        expect(next).toHaveBeenCalledTimes(1);
+        jest.advanceTimersByTime(1000);
+        await queued;
+        expect(next).toHaveBeenCalledTimes(2);
+    });
+
+    it('явный лимит перекрывает limit адаптера и 0 его отключает', async () => {
+        const middleware = rateLimiter(10, 60000, undefined, 1);
+        await middleware(ctx, next);
+        const queued = middleware(ctx, next);
+        expect(next).toHaveBeenCalledTimes(1);
+        jest.advanceTimersByTime(1000);
+        await queued;
+        expect(next).toHaveBeenCalledTimes(2);
+
+        destroyRateLimiter();
+        const disabled = rateLimiter(10, 60000, undefined, 0);
+        await disabled(ctx, next);
+        await disabled(ctx, next);
+        await disabled(ctx, next);
+        expect(next).toHaveBeenCalledTimes(5);
     });
 
     it('should allow requests under limit', async () => {
@@ -100,6 +129,7 @@ describe('rateLimiter middleware', () => {
     it('should handle multiple users separately', async () => {
         const middleware = rateLimiter();
         const ctx2 = new BaseBotController();
+        ctx2.setAppContext(ctx.appContext);
         ctx2.appType = T_TELEGRAM;
         ctx2.userId = 'user456';
 
@@ -183,8 +213,35 @@ describe('rateLimiter middleware', () => {
         expect(next).toHaveBeenCalledTimes(5);
     });
 
+    it('destroyRateLimiter во время локальной пачки отклоняет остаток как destroyed', async () => {
+        let release!: () => void;
+        let markStarted!: () => void;
+        const started = new Promise<void>((resolve) => {
+            markStarted = resolve;
+        });
+        const middleware = rateLimiter(10);
+        await middleware(ctx, next);
+        await middleware(ctx, next);
+        next.mockImplementationOnce(async () => {
+            markStarted();
+            await new Promise<void>((resolve) => {
+                release = resolve;
+            });
+        });
+        const p1 = middleware(ctx, next);
+        const p2 = middleware(ctx, next);
+        jest.advanceTimersByTime(1000);
+        await started;
+
+        destroyRateLimiter();
+        release();
+
+        await expect(p1).resolves.toBeUndefined();
+        await expect(p2).rejects.toThrow('Rate limiter destroyed');
+    });
+
     it('destroyRateLimiter очищает все инстансы, а не только последний', async () => {
-        ctx.appContext.platforms[T_TELEGRAM].limit = 1;
+        ctx.appContext.platforms[T_TELEGRAM]!.limit = 1;
         const limiter1 = rateLimiter(10);
         const limiter2 = rateLimiter(10);
 
@@ -202,5 +259,48 @@ describe('rateLimiter middleware', () => {
         // Оба ожидающих запроса из разных инстансов должны быть отклонены
         await expect(queued1).rejects.toThrow('Rate limiter destroyed');
         await expect(queued2).rejects.toThrow('Rate limiter destroyed');
+    });
+
+    it('ожидание между задачами пачки проходит и не теряет оставшиеся запросы', async () => {
+        ctx.appContext.platforms[T_TELEGRAM]!.limit = 1;
+        const middleware = rateLimiter(10);
+        await middleware(ctx, next);
+        const p1 = middleware(ctx, next);
+        const p2 = middleware(ctx, next);
+        expect(next).toHaveBeenCalledTimes(1);
+
+        await jest.advanceTimersByTimeAsync(1000);
+        expect(next).toHaveBeenCalledTimes(2);
+        await jest.advanceTimersByTimeAsync(999);
+        expect(next).toHaveBeenCalledTimes(2);
+        await jest.advanceTimersByTimeAsync(1);
+        await Promise.all([p1, p2]);
+        expect(next).toHaveBeenCalledTimes(3);
+    });
+
+    it('таймер ожидания очереди удерживает процесс и снимается при destroyRateLimiter', async () => {
+        jest.useRealTimers();
+        const user = new BaseBotController(ctx.appContext);
+        user.appType = T_TELEGRAM;
+        user.userId = 'ref-wait-user';
+        const middleware = rateLimiter(10);
+        const first = middleware(user, next);
+        const second = middleware(user, next);
+        const setTimeoutSpy = jest.spyOn(global, 'setTimeout');
+        const clearTimeoutSpy = jest.spyOn(global, 'clearTimeout');
+        const queued = middleware(user, next);
+        const waitTimer = setTimeoutSpy.mock.results
+            .map((result) => result.value as ReturnType<typeof setTimeout> | undefined)
+            .find((value) => value !== undefined && typeof value.hasRef === 'function');
+
+        expect(waitTimer).toBeDefined();
+        expect(waitTimer!.hasRef()).toBe(true);
+
+        destroyRateLimiter();
+        await expect(queued).rejects.toThrow('Rate limiter destroyed');
+        expect(clearTimeoutSpy).toHaveBeenCalledWith(waitTimer);
+        await Promise.all([first, second]);
+        setTimeoutSpy.mockRestore();
+        clearTimeoutSpy.mockRestore();
     });
 });

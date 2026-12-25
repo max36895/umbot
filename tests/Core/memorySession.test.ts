@@ -87,6 +87,25 @@ describe('MemorySessionStorage', () => {
         expect(storage.size).toBe(1);
     });
 
+    it('touch обновляет срок и позицию записи, просроченную запись убирает', () => {
+        let now = 0;
+        jest.spyOn(Date, 'now').mockImplementation(() => now);
+        const storage = new MemorySessionStorage<number>({ maxSize: 2, ttl: 100 });
+        storage.set('a', 1);
+        now = 10;
+        storage.set('b', 2);
+        now = 50;
+        expect(storage.touch('a')).toBe(1);
+        storage.set('c', 3);
+        expect(storage.get('b')).toBeUndefined();
+        now = 125;
+        expect(storage.get('a')).toBe(1);
+        now = 150;
+        expect(storage.touch('a')).toBeUndefined();
+        expect(storage.get('c')).toBeUndefined();
+        expect(storage.size).toBe(0);
+    });
+
     it('вытеснение идёт по давности обновления и после удалений из середины', () => {
         const storage = new MemorySessionStorage<number>({ maxSize: 3 });
         storage.set('a', 1);
@@ -226,12 +245,15 @@ describe('Bot: сессия в памяти на чат-платформе бе�
         expect(warns.some((m) => m.includes('в памяти процесса'))).toBe(false);
     });
 
-    it('bot.close() очищает сессию', async () => {
+    it('bot.close() очищает сессию; новые запросы при закрытии отклоняются', async () => {
         bot = createBot({ isLocalStorage: true });
         await bot.run('telegram', tgUpdate('начать', 1));
+        const clearSpy = jest.spyOn(MemorySessionStorage.prototype, 'clear');
         await bot.close();
+        // Сессия очищена до освобождения ресурсов — данные не утекут в destroy.
+        expect(clearSpy).toHaveBeenCalled();
+        // Приём новых внешних операций остановлен: run() отклоняется явно.
         bot.use(new TelegramAdapter('tg-token'));
-        await bot.run('telegram', tgUpdate('Иван', 2));
-        expect(lastTelegramText()).toBe('fallback');
+        await expect(bot.run('telegram', tgUpdate('Иван', 2))).rejects.toThrow('Bot закрывается');
     });
 });

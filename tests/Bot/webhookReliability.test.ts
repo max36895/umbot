@@ -3,7 +3,6 @@ import { join } from 'node:path';
 import { AppContext, Bot, BotController } from '../../src';
 import {
     AlisaAdapter,
-    BasePlatformAdapter,
     MarusiaAdapter,
     MaxAdapter,
     SmartAppAdapter,
@@ -12,6 +11,7 @@ import {
     VkAdapter,
 } from '../../src/plugins';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
+import { createMockReq, createMockRes } from '../helpers/transportAdapters';
 
 // Сам объект модуля, а не namespace-импорт: у namespace свойства не переопределить через jest.spyOn
 const fsPromises = require('node:fs/promises') as typeof import('node:fs/promises');
@@ -115,17 +115,27 @@ describe('Очередь запросов одного пользователя'
         }
         bot.initBotController(SlowController);
 
-        await Promise.all([bot.webhookEvent(tgUpdate(1), {}), bot.webhookEvent(tgUpdate(2), {})]);
-
-        expect(started).toHaveLength(2);
-        // Без срока второй запрос стартовал бы через 500 мс, после первого
-        expect((started[1] ?? 0) - (started[0] ?? 0)).toBeLessThan(300);
+        jest.useFakeTimers({ doNotFake: ['nextTick'] });
+        try {
+            const requests = Promise.all([
+                bot.webhookEvent(tgUpdate(1), {}),
+                bot.webhookEvent(tgUpdate(2), {}),
+            ]);
+            await jest.advanceTimersByTimeAsync(49);
+            expect(started).toHaveLength(1);
+            await jest.advanceTimersByTimeAsync(1);
+            expect(started).toHaveLength(2);
+            await jest.advanceTimersByTimeAsync(500);
+            await requests;
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     it('срок ответа есть только у голосовых платформ', () => {
-        expect(new AlisaAdapter().getResponseTimeout()).toBe(2900);
-        expect(new SmartAppAdapter().getResponseTimeout()).toBe(2900);
-        expect(new MarusiaAdapter().getResponseTimeout()).toBe(2900);
+        expect(new AlisaAdapter().getResponseTimeout()).toBe(3900);
+        expect(new SmartAppAdapter().getResponseTimeout()).toBe(3900);
+        expect(new MarusiaAdapter().getResponseTimeout()).toBe(3900);
         expect(new TelegramAdapter().getResponseTimeout()).toBeNull();
     });
 
@@ -267,12 +277,46 @@ describe('Дедупликация повторных доставок', () => {
         expect(seen.calls).toBe(2);
     });
 
-    it('в режиме telegram_webhook_reply дедупликация выключена: ответ несёт тело', async () => {
+    it('в режиме telegram_webhook_reply повтор получает тот же ответ, handler выполняется один раз', async () => {
         const bot = createBot({ telegram_webhook_reply: true });
-        await bot.webhookEvent(tgUpdate(30), {});
-        await bot.webhookEvent(tgUpdate(30), {});
+        class ReplyController extends BotController {
+            action(): void {
+                seen.calls++;
+                this.text = 'ответ из webhook';
+            }
+        }
+        bot.initBotController(ReplyController);
 
-        expect(seen.calls).toBe(2);
+        const first = await bot.webhookEvent(tgUpdate(30), {});
+        const retry = await bot.webhookEvent(tgUpdate(30), {});
+
+        expect(seen.calls).toBe(1);
+        expect(first.statusCode).toBe(200);
+        expect(first.body).not.toBe('ok');
+        expect(retry).toEqual(first);
+    });
+
+    it('webhookHandle: повтор webhook_reply получает тот же HTTP-ответ', async () => {
+        const bot = createBot({ telegram_webhook_reply: true });
+        class ReplyController extends BotController {
+            action(): void {
+                seen.calls++;
+                this.text = 'ответ из webhook';
+            }
+        }
+        bot.initBotController(ReplyController);
+        const body = tgUpdate(31);
+
+        const first = createMockRes();
+        await bot.webhookHandle(createMockReq(body), first);
+        const retry = createMockRes();
+        await bot.webhookHandle(createMockReq(body), retry);
+
+        expect(seen.calls).toBe(1);
+        expect(first.statusCode).toBe(200);
+        expect(retry.statusCode).toBe(200);
+        expect(retry.ends).toEqual(first.ends);
+        expect(retry.headers).toEqual(first.headers);
     });
 
     it('с проверенной подписью ключ — ID доставки: тело не хэшируется, повтор с тем же update_id подтверждается', async () => {
@@ -375,7 +419,6 @@ describe('isSignatureSupported', () => {
             }
         }
         expect(new BodySecretAdapter().isSignatureSupported()).toBe(true);
-        expect(BasePlatformAdapter.prototype.isSignatureSupported).toBeDefined();
     });
 });
 

@@ -10,7 +10,7 @@
 
 import { IDataValue, IModelRes, IModelRules, TQueryCb } from '../interface';
 import { IQueryData, IQuery, getQueryData, TKey } from './QueryData';
-import { AppContext, IDbResult } from '../../core';
+import type { AppContext, IDatabaseAdapter, IDbResult } from '../../core';
 
 /**
  * Состояние модели: произвольный набор полей, восстанавливаемых из БД
@@ -230,10 +230,7 @@ export abstract class Model<TState extends IModelState> {
         if (this._appContext.database.adapter) {
             return this._appContext.database.adapter.escapeString(text);
         }
-        if (text) {
-            return text.toString();
-        }
-        return '';
+        return String(text);
     }
 
     /**
@@ -298,15 +295,25 @@ export abstract class Model<TState extends IModelState> {
         if (!idName) {
             return this.queryData.query;
         }
-        const query: IQueryData = { [idName]: this.state[idName] };
+        const idValue = this.state[idName];
+        if (idValue === undefined || idValue === null) {
+            return null;
+        }
+        const query: IQueryData = { [idName]: idValue };
         for (const key of this.queryData.uniqueKeys ?? []) {
-            query[key] = this.state[key];
+            const value = this.state[key];
+            // Поля составного ключа с undefined не передаются в фильтр:
+            // Mongo не отличает их от null/отсутствия, а легаси-строка без поля
+            // должна находиться по оставшимся ключам.
+            if (value !== undefined && value !== null) {
+                query[key] = value;
+            }
         }
         return query;
     }
 
     /**
-     * Инициализирует модель данными
+     * Инициализирует модель одной записью. Из массива записей берёт первую.
      *
      * @example
      * ```ts
@@ -321,26 +328,16 @@ export abstract class Model<TState extends IModelState> {
      * @param data - Данные для инициализации
      */
     public init(data: IDbResult[] | IDbResult | null): void {
-        if (data === null) {
+        // Драйверы возвращают как список объектов, так и строку с позиционными полями.
+        const row = Array.isArray(data) && typeof data[0] === 'object' ? data[0] : data;
+        if (!row) {
             return;
         }
         let i = this.startIndex;
         const labels = this.attributeLabels();
-
         for (const index in labels) {
-            if (data) {
-                if ((data as IDbResult)[index] !== undefined) {
-                    this.state[index as keyof TState] = (data as IDbResult)[
-                        index
-                    ] as TState[keyof TState];
-                } else if (data[i] === undefined) {
-                    this.state[index] = undefined;
-                } else {
-                    this.state[index] = data[i] as TState[typeof index];
-                }
-            } else {
-                this.state[index] = undefined;
-            }
+            const field = (row as IDbResult)[index];
+            this.state[index] = (field === undefined ? row[i] : field) as TState[typeof index];
             i++;
         }
     }
@@ -359,8 +356,12 @@ export abstract class Model<TState extends IModelState> {
      * @returns Promise с результатом запроса
      */
     public async selectOne(): Promise<ISelectOneModelRes> {
-        this.queryData.query = this.#getKeyQuery();
+        const query = this.#getKeyQuery();
+        this.queryData.query = query;
         this.queryData.data = null;
+        if (query === null) {
+            return { status: false };
+        }
         if (this._appContext.database.adapter) {
             return (await this._appContext.database.adapter.select(
                 this.queryData,
@@ -375,11 +376,11 @@ export abstract class Model<TState extends IModelState> {
     }
 
     /**
-     * Инициализирует параметры запроса.
-     * Подготавливает данные для сохранения или обновления
+     * Подготавливает запись. Валидация может вызвать пользовательский toJSON и сменить БД.
+     * @returns Адаптер, если за время подготовки его регистрация не изменилась
      */
-    #initData(): void {
-        // Приватный метод подготовки queryData: вызывается из save() и update().
+    #initData(): IDatabaseAdapter | undefined {
+        const db = this._appContext.database;
         this.validate();
         const idName = this.queryData.primaryKeyName;
         this.queryData.query = this.#getKeyQuery();
@@ -390,6 +391,7 @@ export abstract class Model<TState extends IModelState> {
             }
         }
         this.queryData.data = data;
+        return db === this._appContext.database ? db.adapter : undefined;
     }
 
     /**
@@ -404,14 +406,14 @@ export abstract class Model<TState extends IModelState> {
      * ```
      *
      * @param isNew - Флаг создания новой записи
-     * @returns Promise с результатом операции
+     * @returns Успех записи. При смене БД во время подготовки данных возвращает false.
      */
     public async save(isNew: boolean = false): Promise<boolean> {
-        this.#initData();
-        if (this._appContext.database.adapter) {
-            return await this._appContext.database.adapter.save(this.queryData, isNew);
+        const adapter = this.#initData();
+        if (!adapter || (!isNew && this.queryData.query === null)) {
+            return false;
         }
-        return false;
+        return await adapter.save(this.queryData, isNew);
     }
 
     /**
@@ -423,14 +425,14 @@ export abstract class Model<TState extends IModelState> {
      * await model.update();
      * ```
      *
-     * @returns Promise с результатом операции
+     * @returns Успех обновления. При смене БД во время подготовки данных возвращает false.
      */
     public async update(): Promise<boolean> {
-        this.#initData();
-        if (this._appContext.database.adapter) {
-            return await this._appContext.database.adapter.update(this.queryData);
+        const adapter = this.#initData();
+        if (!adapter || this.queryData.query === null) {
+            return false;
         }
-        return false;
+        return await adapter.update(this.queryData);
     }
 
     /**
@@ -470,8 +472,12 @@ export abstract class Model<TState extends IModelState> {
      */
     public async remove(): Promise<boolean> {
         this.validate();
-        this.queryData.query = this.#getKeyQuery();
+        const query = this.#getKeyQuery();
+        this.queryData.query = query;
         this.queryData.data = null;
+        if (query === null) {
+            return false;
+        }
         if (this._appContext.database.adapter) {
             return await this._appContext.database.adapter.remove(this.queryData);
         }
@@ -544,10 +550,12 @@ export abstract class Model<TState extends IModelState> {
      *
      * const result = await model.query(async (client: MongoClient, db: Db) => {
      *   const collection = db.collection('users');
-     *   return await collection.aggregate([
+     *   const rows = await collection.aggregate([
      *     { $match: { age: { $gt: 18 } } },
      *     { $group: { _id: '$city', count: { $sum: 1 } } }
      *   ]).toArray();
+     *   // Callback возвращает обёртку IModelRes; model.query() отдаёт data.
+     *   return { status: true, data: rows };
      * });
      * ```
      *

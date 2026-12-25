@@ -2,17 +2,18 @@
     "entryPoints": [
         "src/index.ts",
         "src/build.ts",
-        "cli/index.ts",
         "src/plugins.ts",
+        "src/extPlugins.ts",
         "src/middleware.ts",
         "src/test.ts",
         "src/Preload.ts",
-        "src/docs"
+        "src/utils/index.ts",
+        "src/validate.ts"
     ],
     "cleanOutputDir": true,
     "entryPointStrategy": "resolve",
     "readme": "README.ru.md",
-    "projectDocuments": ["src/docs/**/*.md", "cli/README.md"],
+    "projectDocuments": ["src/**/*.md", "cli/README.md"],
     "name": "umbot",
     "out": "./docs/",
     "tsconfig": "tsconfigForDoc.json",
@@ -27,6 +28,7 @@
         "console",
         "diff",
         "dockerfile",
+        "dotenv",
         "html",
         "http",
         "javascript",
@@ -54,6 +56,7 @@
         "Адаптеры баз данных",
         "Свой адаптер",
         "API платформ",
+        "Дополнительные плагины",
         "Classes",
         "Functions",
         "Variables",
@@ -68,6 +71,27 @@
     "validation": {
         "invalidLink": true,
         "notDocumented": false
+    },
+    "intentionallyNotExported": [
+        "IValidators",
+        "INluResultFound",
+        "INluResultNotFound",
+        "OutboundSender"
+    ],
+    "externalSymbolLinkMappings": {
+        "umbot": {
+            "Bot.addCommand": "#",
+            "Bot.addForm": "#",
+            "Bot.addStep": "#",
+            "Bot.close": "#",
+            "Bot.deleteMessage": "#",
+            "Bot.editMessage": "#",
+            "Bot.replyTo": "#",
+            "Bot.sendTo": "#",
+            "Bot.streaming": "#",
+            "Bot.typing": "#",
+            "BotUnsupportedError": "#"
+        }
     },
     "lang": "en",
     "navigationLinks": {

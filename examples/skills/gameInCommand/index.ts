@@ -7,7 +7,7 @@ import {
     rand,
     IUserData,
 } from 'umbot'; // Подключаем основной класс для работы приложения
-import { BotTest as Bot } from 'umbot/test';
+import { BotTest } from 'umbot/test';
 import { fullPlatforms, FileAdapter } from 'umbot/plugins'; // Подключаем все необходимые адаптеры
 
 interface IGameControllerExample extends IUserData {
@@ -56,7 +56,7 @@ function game(botController: BotController<IGameControllerExample>): void {
     botController.text += botController.userData['example'];
 }
 
-const bot = new Bot(); // Создаем класс с приложением
+const bot = new BotTest(); // Создаем тестовый класс с приложением
 bot.setAppConfig({
     isLocalStorage: true, // Говорим что используем локальное хранилище платформы
 });
@@ -81,7 +81,7 @@ bot.addCommand('replay', ['повтор', 'еще раз'], (_, botController) =
 bot.addCommand('game', ['игра', 'начать игру'], (_, botController) => {
     game(botController as BotController<IGameControllerExample>);
 });
-bot.addCommand('by', ['пока'], (_, botController) => {
+bot.addCommand('by', [/^пока$/], (_, botController) => {
     botController.text = 'Пока пока!';
     botController.isEnd = true;
 });
@@ -93,11 +93,13 @@ bot.addCommand(FALLBACK_COMMAND, [], (_, botController) => {
         game(botController as BotController<IGameControllerExample>);
     }
 });
-// Для запуска приложения в консоли
+// Консольный режим. Для продакшена используйте Bot из 'umbot' и bot.start(host, port).
 const params = {
     isShowResult: true,
     isShowStorage: true,
     isShowTime: true,
 };
-bot.test(params);
-//bot.start('localhost', 3000); // Запускам приложения
+bot.test(params).catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});

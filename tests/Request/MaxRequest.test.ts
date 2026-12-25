@@ -43,15 +43,33 @@ describe('MaxRequest', () => {
         expect(global.fetch).toHaveBeenCalledWith(
             'https://platform-api2.max.ru/test_method',
             expect.objectContaining({
-                // JSON-тело обязано уходить с Content-Type: раньше кастомный заголовок
-                // Authorization полностью затирал его в Request._getOptions().
-                headers: {
-                    Authorization: 'test-max-token',
-                    'Content-Type': 'application/json',
-                },
-                body: '{}',
+                headers: { Authorization: 'test-max-token' },
             }),
         );
+    });
+
+    it('первый и последующие call без тела используют GET', async () => {
+        for (let i = 0; i < 2; i++) {
+            (global.fetch as jest.Mock).mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({ id: 1 }),
+            });
+            await max.call('me');
+            const options = (global.fetch as jest.Mock).mock.calls[i][1] as RequestInit;
+            expect(options.method ?? 'GET').toBe('GET');
+            expect(options.body).toBeUndefined();
+        }
+    });
+
+    it('сохраняет ошибку второго этапа загрузки', async () => {
+        (global.fetch as jest.Mock)
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({ url: 'https://upload.example.com/1' }),
+            })
+            .mockResolvedValueOnce(new Response('error', { status: 500 }));
+        expect(await max.upload('test.jpg', 'image')).toBeNull();
+        expect(max.getPlatformError()?.platform).toBe('max_app');
     });
 
     // === Загрузка файла ===
@@ -164,13 +182,46 @@ describe('MaxRequest', () => {
         }
     });
 
+    // === sendAction («печатает» и другие действия) ===
+    it('should send typing action to the chat and report success', async () => {
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({ success: true }),
+        });
+
+        expect(await max.sendAction(909_001, 'typing_on')).toBe(true);
+        expect((global.fetch as jest.Mock).mock.calls[0][0]).toBe(
+            'https://platform-api2.max.ru/chats/909001/actions',
+        );
+        const body = (global.fetch as jest.Mock).mock.calls[0][1].body as string;
+        expect(body).toContain('"action":"typing_on"');
+    });
+
+    it('should encode chat id in the actions path and reject failed mark', async () => {
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({ success: false, message: 'chat not found' }),
+        });
+        expect(await max.sendAction('123/456', 'typing_on')).toBe(false);
+        expect((global.fetch as jest.Mock).mock.calls[0][0]).toBe(
+            'https://platform-api2.max.ru/chats/123%2F456/actions',
+        );
+    });
+
+    it('should report false without token instead of calling the API', async () => {
+        max.initToken('');
+        (global.fetch as jest.Mock).mockClear();
+
+        expect(await max.sendAction(909_001, 'typing_on')).toBe(false);
+        expect(global.fetch).not.toHaveBeenCalled();
+    });
+
     describe('attachment.not.ready', () => {
-        const notReady = {
-            ok: false,
-            status: 400,
-            text: async (): Promise<string> =>
+        const notReady = (): Response =>
+            new Response(
                 '{"code":"attachment.not.ready","message":"Key: errors.process.attachment.file.not.processed"}',
-        };
+                { status: 400 },
+            );
         const sent = {
             ok: true,
             json: async (): Promise<Record<string, unknown>> => ({
@@ -185,8 +236,8 @@ describe('MaxRequest', () => {
             jest.useFakeTimers();
             try {
                 (global.fetch as jest.Mock)
-                    .mockResolvedValueOnce(notReady)
-                    .mockResolvedValueOnce(notReady)
+                    .mockResolvedValueOnce(notReady())
+                    .mockResolvedValueOnce(notReady())
                     .mockResolvedValueOnce(sent);
                 const promise = max.messagesSend(909_101, 'С картинкой', attachments);
                 await jest.advanceTimersByTimeAsync(500);
@@ -206,7 +257,7 @@ describe('MaxRequest', () => {
         it('после 3 повторов сдаётся и логирует ошибку', async () => {
             jest.useFakeTimers();
             try {
-                (global.fetch as jest.Mock).mockResolvedValue(notReady);
+                (global.fetch as jest.Mock).mockImplementation(async () => notReady());
                 const promise = max.messagesSend(909_102, 'С картинкой', attachments);
                 await jest.advanceTimersByTimeAsync(3500);
                 expect(await promise).toBeNull();
@@ -219,7 +270,7 @@ describe('MaxRequest', () => {
         });
 
         it('без вложений ошибку не повторяет', async () => {
-            (global.fetch as jest.Mock).mockResolvedValueOnce(notReady);
+            (global.fetch as jest.Mock).mockResolvedValueOnce(notReady());
             expect(await max.messagesSend(909_103, 'Только текст')).toBeNull();
             expect(global.fetch).toHaveBeenCalledTimes(1);
         });
@@ -258,6 +309,56 @@ describe('MaxRequest', () => {
         await expect(max.messagesSend(12345, '')).resolves.toBeNull();
 
         expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('не отправляет сообщение из одних пробелов', async () => {
+        await expect(max.messagesSend(12345, '   ')).resolves.toBeNull();
+
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(appContext.logWarn).toHaveBeenCalledWith(
+            expect.stringContaining('не содержит текста'),
+        );
+    });
+
+    it('не падает на null и undefined вместо текста', async () => {
+        await expect(max.messagesSend(12345, null as unknown as string)).resolves.toBeNull();
+        await expect(max.messagesSend(12345, undefined as unknown as string)).resolves.toBeNull();
+        await expect(
+            max.answerCallback('callback-id', undefined as unknown as string),
+        ).resolves.toBeNull();
+
+        expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('не отправляет пробельный текст и при вложении — только вложение', async () => {
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({ message_id: 1000 }),
+        });
+
+        await max.messagesSend(12345, '   ', {
+            attachments: [{ type: 'image', payload: { token: 'file_123' } }],
+        });
+
+        expect(JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body as string)).toEqual({
+            attachments: [{ type: 'image', payload: { token: 'file_123' } }],
+        });
+    });
+
+    it('не отправляет правку с пробельным текстом без вложений и клавиатуры', async () => {
+        await expect(max.messagesEdit('mid-1', '   ')).resolves.toBeNull();
+
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(appContext.logWarn).toHaveBeenCalledWith(
+            expect.stringContaining('не указан текст или вложения'),
+        );
+    });
+
+    it('не отправляет пробельный ответ на callback', async () => {
+        await expect(max.answerCallback('callback-id', '   ')).resolves.toBeNull();
+
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(appContext.logWarn).toHaveBeenCalledWith(expect.stringContaining('answerCallback'));
     });
 
     it('should enforce the MAX 4000 character text limit for direct requests', async () => {
@@ -426,15 +527,33 @@ describe('MaxRequest', () => {
         expect(result).toBeNull();
         expect(appContext.logError).toHaveBeenCalledWith(
             expect.stringContaining('Network error'),
-            expect.objectContaining({}),
+            // В метаданные попадает только ошибка, без конверта ответа с URL и заголовками.
+            expect.objectContaining({
+                error: expect.objectContaining({ message: 'Network error' }),
+            }),
         );
     });
 
     it('should return null if no token', async () => {
-        appContext.appConfig.tokens.max_app = { token: undefined };
+        appContext.appConfig.tokens.max_app = {};
         const localMax = new MaxRequest(appContext);
         const result = await localMax.messagesSend(12345, 'Hi');
         expect(result).toBeNull();
         expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('getPlatformError отдаёт retryAfterMs из 429', async () => {
+        (global.fetch as jest.Mock).mockResolvedValueOnce(
+            new Response('{"code":"too_many_requests"}', {
+                status: 429,
+                headers: { 'retry-after': '30' },
+            }),
+        );
+
+        expect(await max.call('messages')).toBeNull();
+        const error = max.getPlatformError();
+
+        expect(error?.kind).toBe('rate_limit');
+        expect(error?.retryAfterMs).toBe(30_000);
     });
 });

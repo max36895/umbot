@@ -26,7 +26,7 @@ describe('Дебаунс сборки групп регулярок', () => {
         for (let i = 0; i < 320; i++) {
             commandReg.addCommand(`cmd_${i}`, [new RegExp(`^zz_cmd_${i}_${BS}$`)], () => {});
         }
-        const hostName = [...commandReg.regexpGroup.keys()][0];
+        const hostName = [...commandReg.regexpGroup.keys()][0]!;
         const group = commandReg.regexpGroup.get(hostName);
         if (!group) {
             throw new Error('группа не создана');
@@ -37,11 +37,11 @@ describe('Дебаунс сборки групп регулярок', () => {
         if (!compiled) {
             throw new Error('компиляция не удалась');
         }
-        const lastMember = group.commands[group.commands.length - 1];
+        const lastMember = group.commands[group.commands.length - 1]!;
         const lastIdx = lastMember.slice('cmd_'.length);
         expect(compiled.test(`zz_cmd_${lastIdx}_42`)).toBe(true);
         // И не только последний: середина группы
-        const midMember = group.commands[Math.floor(group.commands.length / 2)];
+        const midMember = group.commands[Math.floor(group.commands.length / 2)]!;
         const midIdx = midMember.slice('cmd_'.length);
         expect(compiled.test(`zz_cmd_${midIdx}_7`)).toBe(true);
     });
@@ -52,13 +52,13 @@ describe('Дебаунс сборки групп регулярок', () => {
             commandReg.addCommand(`cmd_${i}`, [new RegExp(`^zz_cmd_${i}_${BS}$`)], () => {});
         }
         setTimeout(() => {
-            const hostName = [...commandReg.regexpGroup.keys()][0];
+            const hostName = [...commandReg.regexpGroup.keys()][0]!;
             const group = commandReg.regexpGroup.get(hostName);
             if (!group?.regExp || typeof group.regExp === 'string') {
                 done(new Error('таймер не подменил regExp объектом'));
                 return;
             }
-            const lastMember = group.commands[group.commands.length - 1];
+            const lastMember = group.commands[group.commands.length - 1]!;
             expect(group.regExp.test(`zz_cmd_${lastMember.slice(4)}_99`)).toBe(true);
             done();
         }, 60);
@@ -69,16 +69,44 @@ describe('Дебаунс сборки групп регулярок', () => {
         for (let i = 0; i < 320; i++) {
             commandReg.addCommand(`cmd_${i}`, [new RegExp(`^zz_cmd_${i}_${BS}$`)], () => {});
         }
-        const hostName = [...commandReg.regexpGroup.keys()][0];
+        const hostName = [...commandReg.regexpGroup.keys()][0]!;
         const group = commandReg.regexpGroup.get(hostName);
-        const before = getGroupRegExpCompiled(group);
+        const before = getGroupRegExpCompiled(group!);
         setTimeout(() => {
-            const after = getGroupRegExpCompiled(group);
+            const after = getGroupRegExpCompiled(group!);
             // Обе компиляции матчат одинаковые входы
             const probe = 'zz_cmd_305_11';
             expect(before?.test(probe)).toBe(true);
             expect(after?.test(probe)).toBe(true);
             done();
         }, 60);
+    });
+
+    it('дебаунс ждёт последнюю команду и не отменяет сборку закрытой группы', async () => {
+        const wait = (ms: number): Promise<void> =>
+            new Promise((resolve) => setTimeout(resolve, ms));
+        const commandReg = new CommandReg(logger, {} as TAppPlugin);
+        commandReg.setCommandGroupMode('group');
+        commandReg.addCommand('a', [/^zz_a_\d+$/], () => {});
+        await wait(20);
+        commandReg.addCommand('b', [/^zz_b_\d+$/], () => {});
+        const group = commandReg.regexpGroup.get('a');
+        if (!group) {
+            throw new Error('группа не создана');
+        }
+        // До истечения 35 мс после последней команды группа остаётся строкой:
+        // таймер перевзведён, а не сработал от первой команды.
+        expect(typeof group.regExp).toBe('string');
+        await wait(20);
+        expect(typeof group.regExp).toBe('string');
+        // Закрытие группы литеральной командой не отменяет её сборку.
+        commandReg.addCommand('literal', ['привет'], () => {});
+        await wait(40);
+        expect(group.regExp).toBeInstanceOf(RegExp);
+        if (!(group.regExp instanceof RegExp)) {
+            throw new Error('группа не скомпилирована');
+        }
+        expect(group.regExp.test('zz_a_1')).toBe(true);
+        expect(group.regExp.test('zz_b_2')).toBe(true);
     });
 });

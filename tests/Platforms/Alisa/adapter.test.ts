@@ -67,6 +67,25 @@ describe('AlisaAdapter', () => {
         jest.restoreAllMocks();
     });
 
+    it('сохраняет уровни состояния и исходный текст, нормализует команду', () => {
+        const state = { session: { count: 5 }, user: { name: 'Иван' } };
+        expect(adapter.getQueryExample('Тест', '42', 1, state).state).toEqual(state);
+        const query = makeWebhookRequest();
+        query.request!.command = 'FAQ';
+        query.request!.original_utterance = ' FAQ ';
+        adapter.setQueryData(query, controller);
+        expect(controller.originalUserCommand).toBe(' FAQ ');
+        expect(controller.userCommand).toBe('faq');
+    });
+
+    it('сохраняет целые символы на границе длины TTS', async () => {
+        adapter.setQueryData(makeWebhookRequest(), controller);
+        controller.text = 'Ответ';
+        controller.tts = 'x'.repeat(1023) + '😀';
+        const result = (await adapter.getContent(controller)) as IAlisaWebhookResponse;
+        expect(result.response?.tts).toMatch(/^x{1023}$/u);
+    });
+
     describe('isPlatformOnQuery', () => {
         it('определяет запрос Алисы по client_id с yandex.searchplugin', () => {
             const query = makeWebhookRequest();
@@ -217,6 +236,75 @@ describe('AlisaAdapter', () => {
             expect(controller.platformOptions.stateName).toBe('session_state');
         });
 
+        it('пропускает пустой {} и выбирает непустое хранилище', () => {
+            adapter.setQueryData(
+                makeWebhookRequest({ state: { user: {}, session: { count: 5 } } }),
+                controller,
+            );
+            expect(controller.state).toEqual({ count: 5 });
+            expect(controller.platformOptions.stateName).toBe('session_state');
+
+            adapter.setQueryData(
+                makeWebhookRequest({ state: { user: { step: 'a' }, application: {} } }),
+                controller,
+            );
+            expect(controller.state).toEqual({ step: 'a' });
+            expect(controller.platformOptions.stateName).toBe('user_state_update');
+        });
+
+        it('при пустых {} сохраняет fallback stateName по приоритету', () => {
+            adapter.setQueryData(
+                makeWebhookRequest({ state: { user: {}, session: {} } }),
+                controller,
+            );
+            expect(controller.state).toEqual({});
+            expect(controller.platformOptions.stateName).toBe('user_state_update');
+
+            adapter.setQueryData(
+                makeWebhookRequest({ state: { application: {}, session: {} } }),
+                controller,
+            );
+            expect(controller.state).toEqual({});
+            expect(controller.platformOptions.stateName).toBe('application_state');
+        });
+
+        it('предупреждает о нескольких непустых хранилищах один раз', () => {
+            const warn = jest.fn();
+            appContext.setLogger({ log: () => {}, error: () => {}, warn });
+            const query = makeWebhookRequest({
+                state: { user: { step: 'a' }, application: { data: 'b' } },
+            });
+            adapter.setQueryData(query, controller);
+            adapter.setQueryData(query, controller);
+
+            expect(controller.state).toEqual({ step: 'a' });
+            expect(controller.platformOptions.stateName).toBe('user_state_update');
+            expect(warn).toHaveBeenCalledTimes(1);
+        });
+
+        it('не предупреждает при пустом {} и игнорирует массив вместо state', () => {
+            const warn = jest.fn();
+            appContext.setLogger({ log: () => {}, error: () => {}, warn });
+            adapter.setQueryData(
+                makeWebhookRequest({ state: { user: {}, session: { count: 5 } } }),
+                controller,
+            );
+            expect(controller.state).toEqual({ count: 5 });
+            expect(warn).not.toHaveBeenCalled();
+
+            controller.state = null;
+            controller.platformOptions = {};
+            adapter.setQueryData(
+                makeWebhookRequest({
+                    state: { user: [] as unknown as Record<string, unknown>, session: {} },
+                }),
+                controller,
+            );
+            expect(controller.state).toEqual({});
+            expect(controller.platformOptions.stateName).toBe('session_state');
+            expect(warn).not.toHaveBeenCalled();
+        });
+
         it('обрабатывает ping-запрос и устанавливает sendInInit', () => {
             const query = makeWebhookRequest({
                 request: {
@@ -316,9 +404,7 @@ describe('AlisaAdapter', () => {
             controller.sound.sounds = [
                 {
                     key: 'S_AUDIO_GAME_WIN',
-                    path: '',
                     sounds: [],
-                    isStandard: true,
                 },
             ];
 
@@ -328,7 +414,13 @@ describe('AlisaAdapter', () => {
 
             const result = (await adapter.getContent(controller)) as IAlisaWebhookResponse;
 
-            expect(getSoundsSpy).toHaveBeenCalled();
+            expect(getSoundsSpy).toHaveBeenCalledWith(
+                'Приветствие',
+                expect.any(Function),
+                controller,
+            );
+            // Результат soundProcessing обязан попасть в tts ответа, а не потеряться.
+            expect(result.response?.tts).toBe('Приветствие со звуком');
             expect(result.response?.text).toBe('Приветствие');
         });
 
@@ -338,9 +430,7 @@ describe('AlisaAdapter', () => {
             controller.sound.sounds = [
                 {
                     key: '#sound#',
-                    path: '',
                     sounds: [],
-                    isStandard: true,
                 },
             ];
             const speaker = '<speaker audio="alice-sounds-game-win-1.opus">';

@@ -9,7 +9,7 @@ import { writeFileSync } from 'fs';
 import { join } from 'path';
 import { AppContext } from '../../src';
 import { FileAdapter } from '../../src/plugins';
-import type { IQuery } from '../../src';
+import type { IQuery, IQueryData } from '../../src';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
 describe('FileAdapter: безопасность записи', () => {
@@ -36,6 +36,8 @@ describe('FileAdapter: безопасность записи', () => {
             tableName: 'UsersData',
             primaryKeyName: 'userId',
             uniqueKeys: ['platform'],
+            query: null,
+            data: null,
             rules: [{ name: ['userId', 'data'], type: 'string', max: 250 }],
         };
         const huge = 'x'.repeat(1000 * 1000);
@@ -56,6 +58,8 @@ describe('FileAdapter: безопасность записи', () => {
         const query: IQuery = {
             tableName: 'UsersData',
             primaryKeyName: 'userId',
+            query: null,
+            data: null,
             rules: [{ name: ['data'], type: 'string', max: 250 }],
         };
         adapter._insert({
@@ -79,6 +83,8 @@ describe('FileAdapter: безопасность записи', () => {
         const query: IQuery = {
             tableName: 'UsersData',
             primaryKeyName: 'userId',
+            query: null,
+            data: null,
             rules: [{ name: ['userId'], type: 'string', max: 250 }],
         };
         const found = adapter._select({ ...query }, { userId: longId }, true);
@@ -98,6 +104,8 @@ describe('FileAdapter: безопасность записи', () => {
         const query: IQuery = {
             tableName: 'UsersData',
             primaryKeyName: 'userId',
+            query: null,
+            data: null,
             rules: [{ name: ['userId', 'data'], type: 'string', max: 250 }],
         };
         adapter._insert({
@@ -111,7 +119,7 @@ describe('FileAdapter: безопасность записи', () => {
             data: { userId: 'z'.repeat(300), data: '{"v":"2"}' },
         });
         expect(updated).toBe(false);
-        const row = adapter.getFileData('UsersData')['u2'];
+        const row = adapter.getFileData('UsersData')['u2']!;
         expect(row.userId).toBe('u2');
         expect(row.data).toBe('{"v":"1"}');
     });
@@ -122,57 +130,114 @@ describe('FileAdapter: безопасность записи', () => {
             primaryKeyName: 'userId',
             query: { userId: '42' },
             data: { userId: '42', data: '{"score":1}' },
+            rules: [],
         });
         const data = adapter.getFileData('UsersData');
         const row = data['42'];
         const protoBefore = Object.getPrototypeOf(row);
+        // JSON.parse, а не литерал: в литерале __proto__ задаёт прототип объекта,
+        // а нужен именно собственный перечисляемый ключ, как приходит из payload.
+        const malicious = JSON.parse(
+            '{"data":"{\\"isAdmin\\":true}","__proto__":{"isAdmin":true},"constructor":"x","prototype":"y"}',
+        ) as IQueryData;
+        expect(Object.prototype.hasOwnProperty.call(malicious, '__proto__')).toBe(true);
         adapter._update({
             tableName: 'UsersData',
             primaryKeyName: 'userId',
             query: { userId: '42' },
-            data: { data: '{"isAdmin":true}', __proto__: { isAdmin: true } } as never,
+            data: malicious,
+            rules: [],
         });
-        const updated = data['42'];
+        const updated = data['42']!;
         expect(Object.getPrototypeOf(updated)).toBe(protoBefore);
+        expect(Object.prototype.hasOwnProperty.call(updated, '__proto__')).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(updated, 'constructor')).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(updated, 'prototype')).toBe(false);
+        expect((updated as Record<string, unknown>).isAdmin).toBeUndefined();
         expect(updated.data).toBe('{"isAdmin":true}');
     });
 
+    it('save прекращает запись при ошибке первого selectOne', async () => {
+        const row = { userId: '42', name: 'old', balance: 100 };
+        writeFileSync(join(dir, 'UsersData.json'), JSON.stringify({ '42': row }));
+        jest.spyOn(adapter, 'selectOne').mockResolvedValueOnce({
+            status: false,
+            error: 'Ошибка чтения строки',
+        });
+        const insert = jest.spyOn(adapter, 'insert');
+        const update = jest.spyOn(adapter, 'update');
+        const query: IQuery = {
+            tableName: 'UsersData',
+            primaryKeyName: 'userId',
+            query: { userId: '42' },
+            data: { name: 'new', balance: null },
+            rules: [],
+        };
+
+        const saved = await adapter.save(query, false);
+
+        expect(saved).toBe(false);
+        expect(insert).not.toHaveBeenCalled();
+        expect(update).not.toHaveBeenCalled();
+        expect((await adapter.selectOne(query, query.query))?.data).toEqual(row);
+    });
+
     it('гонка select→insert: отклонённая вставка повторяется как update, правки не теряются', async () => {
-        // Запись уже на диске: её создал «параллельный запрос» до старта этого
-        // адаптера (запись первого — debounce, поэтому пишем файл напрямую)
         writeFileSync(
             join(dir, 'UsersData.json'),
             JSON.stringify({ '7': { userId: '7', data: '{"step":1}' } }),
             'utf8',
         );
-        // Имитация проигранной гонки: insert этого запроса отклонён по занятому ключу
-        class LostRaceAdapter extends FileAdapter {
-            public _insert(): boolean {
-                return false;
-            }
+        // Между первым чтением и вставкой ключ занимает другой запрос.
+        const select = jest.spyOn(adapter, 'selectOne').mockResolvedValueOnce({ status: false });
+        const request: IQuery = {
+            tableName: 'UsersData',
+            primaryKeyName: 'userId',
+            query: { userId: '7' },
+            data: { data: '{"step":2}' },
+            rules: [],
+        };
+        expect(await adapter.save(request, false)).toBe(true);
+        expect(select).toHaveBeenCalledTimes(2);
+        expect(adapter.getFileData('UsersData')['7']).toEqual({ userId: '7', data: '{"step":2}' });
+    });
+
+    it('параллельные save одного запроса не получают конфликт друг друга', async () => {
+        const request: IQuery = {
+            tableName: 'UsersData',
+            primaryKeyName: 'userId',
+            query: { userId: '7' },
+            data: { value: 'new' },
+            rules: [],
+        };
+        expect(adapter._insert({ ...request, data: { userId: '7', value: 'old' } })).toBe(true);
+        let resume!: () => void;
+        const gate = new Promise<void>((resolve) => (resume = resolve));
+        const insert = adapter.insert.bind(adapter);
+        const select = jest.spyOn(adapter, 'selectOne');
+        jest.spyOn(adapter, 'insert')
+            .mockImplementationOnce(async (attempt) => {
+                const result = await insert(attempt);
+                await gate;
+                return result;
+            })
+            .mockImplementationOnce((attempt) => {
+                attempt.data = { ...attempt.data, toJSON: (): null => null };
+                return insert(attempt);
+            });
+
+        const first = adapter.save(request, true);
+        let second;
+        try {
+            second = await adapter.save(request, true);
+            expect(adapter.getFileData('UsersData')['7']?.value).toBe('old');
+        } finally {
+            resume();
+            await first;
         }
-        const appContext = new AppContext();
-        appContext.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
-        appContext.appConfig.json = dir;
-        const raced = new LostRaceAdapter();
-        raced.init(appContext);
-        const saved = await raced.save(
-            {
-                tableName: 'UsersData',
-                primaryKeyName: 'userId',
-                query: { userId: '7' },
-                data: { data: '{"step":2}' },
-            },
-            true,
-        );
-        expect(saved).toBe(true);
-        const res = raced._select(
-            { tableName: 'UsersData', primaryKeyName: 'userId' },
-            { userId: '7' },
-            true,
-        );
-        expect(res.status).toBe(true);
-        expect((res.data as { data: string }).data).toBe('{"step":2}');
-        await raced.destroy();
+        expect(second).toBe(false);
+        expect(await first).toBe(true);
+        expect(select).toHaveBeenCalledTimes(1);
+        expect(adapter.getFileData('UsersData')['7']?.value).toBe('new');
     });
 });

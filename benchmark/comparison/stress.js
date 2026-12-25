@@ -34,7 +34,7 @@ const DEFAULT_INFLIGHT = 200;
 
 const USAGE =
     'Использование: node --expose-gc stress.js <platformFile.js> [durationSec] [inflight]\n' +
-    '  platformFile.js — файл стенда платформы: vk.js | telegram.js | alisa.js | viber.js | max.js';
+    '  platformFile.js — файл стенда: vk.js | telegram.js | chatSdk.js | alisa.js | viber.js | max.js';
 
 /**
  * Список участников из файла платформы: umbot + конкуренты.
@@ -176,7 +176,7 @@ async function main() {
     // ── Сводная таблица ─────────────────────────────────────────────────────
     // Формат числа с разрядами (ru-RU): 1 234 567.
     const fmtNum = (n) => Math.round(n).toLocaleString('ru-RU');
-    const fmtUs = (us) => (us >= 10000 ? fmtNum(us / 1000) + ' мс' : us.toFixed(0));
+    const fmtUs = (us) => (us >= 10000 ? fmtNum(us / 1000) + ' мс' : us.toFixed(0) + ' мкс');
     // Ширины колонок под самые длинные значения (имена до 18, RPS до 9 знаков).
     const C = { name: 20, reqs: 11, rps: 10, p50: 10, p95: 10, p99: 10, gc: 6, heap: 9, leak: 16 };
     const line = '─'.repeat(
@@ -235,9 +235,8 @@ async function main() {
     console.log('p50/p95/p99 — латентность одного запроса под этим потоком;');
     console.log('у всех растёт против тепличных цифр — очередь задач.');
     console.log('GC,% — доля времени теста в сборках мусора.');
-    console.log('Куча — «первый сэмпл → последний»: пол пилы не должен расти.');
-    console.log('Утечка — retained-дельта после финального GC (роста пола нет,');
-    console.log('пила транзиентного мусора — норма и не утечка).');
+    console.log('Куча — «первый сэмпл → последний».');
+    console.log('Утечка — retained-дельта после финального GC, включая кэши и дедупликацию.');
     console.log(
         `Воспроизведение: node --expose-gc stress.js ${path.basename(platformFile)} ${durationSec} ${inflight}`,
     );

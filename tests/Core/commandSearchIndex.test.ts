@@ -50,6 +50,126 @@ describe('LiteralIndex', () => {
     it('без слотов ничего не находит', () => {
         expect(new LiteralIndex([]).firstMatch('текст')).toBe(-1);
     });
+
+    /** Длиннее порога пропуска (128) и без латиницы: корневые символы в нём не встречаются. */
+    const filler = 'длинный текст без совпадений '.repeat(8);
+
+    it('разнородные первые буквы: совпадение ищется от корневого символа в длинном тексте', () => {
+        const index = new LiteralIndex([
+            ['start', 0],
+            ['help', 1],
+            ['menu', 2],
+        ]);
+        expect(index.firstMatch(`${filler} здесь только кириллица ${filler}`)).toBe(-1);
+        expect(index.firstMatch(`${filler} открой menu пожалуйста ${filler}`)).toBe(2);
+        // Совпали две команды: побеждает зарегистрированная раньше, а не встретившаяся раньше в тексте.
+        expect(index.firstMatch(`${filler} help и потом start ${filler}`)).toBe(0);
+    });
+
+    it('корневые символы — служебные для класса регулярки, суррогаты и разные страницы кодов', () => {
+        const index = new LiteralIndex([
+            [']закрыть', 0],
+            ['\\назад', 1],
+            ['^-дефис', 2],
+            ['😀смайл', 3],
+            ['中文команда', 4],
+            ['якорь', 5],
+        ]);
+        expect(index.firstMatch(`${filler} тест ^-дефис ${filler}`)).toBe(2);
+        expect(index.firstMatch(`${filler} тест \\назад ${filler}`)).toBe(1);
+        expect(index.firstMatch(`${filler} тест ]закрыть ${filler}`)).toBe(0);
+        expect(index.firstMatch(`${filler} 😀смайл ${filler}`)).toBe(3);
+        expect(index.firstMatch(`${filler} 中文команда ${filler}`)).toBe(4);
+        expect(index.firstMatch(`${filler} якорь ${filler}`)).toBe(5);
+        // Сами корневые символы в тексте есть — совпадение не начал ни один.
+        expect(index.firstMatch(`${filler} ^ дефис - ] ^ 😀 中 ${filler}`)).toBe(-1);
+    });
+
+    it('пустой слот учитывается и при пропуске корня', () => {
+        const index = new LiteralIndex([
+            ['word', 0],
+            ['', 4],
+        ]);
+        expect(index.firstMatch(`${filler} ничего ${filler}`)).toBe(4);
+        expect(index.firstMatch(`${filler} word ${filler}`)).toBe(0);
+    });
+
+    it('побеждает команда, зарегистрированная раньше, даже если её слот в тексте позже', () => {
+        const index = new LiteralIndex([
+            ['zzz', 0],
+            ['qqq', 5],
+            ['www', 7],
+        ]);
+        expect(index.firstMatch(`${filler} qqq ${filler} www ${filler} zzz ${filler}`)).toBe(0);
+    });
+
+    it('при плотном корне текст после коротких пропусков обходится подряд', () => {
+        // Буквы заполнителя — корневые: пропускать нечего, результат даёт обычный обход.
+        const letters = 'абвгдежзиклмнопрстуфхцчшщэюя';
+        const patterns = [...letters].map((letter, i): [string, number] => [
+            `${letter}команда_${i}_`,
+            i,
+        ]);
+        const index = new LiteralIndex(patterns);
+        expect(index.firstMatch(`${filler} ${patterns[14]?.[0]} ${filler}`)).toBe(14);
+        expect(index.firstMatch(`${filler} ничего ${filler}`)).toBe(-1);
+        // Позже зарегистрированная команда найдена на пропуске, более ранняя — на обычном обходе.
+        expect(index.firstMatch(`бкоманда_1_ ${filler} акоманда_0_ ${filler}`)).toBe(0);
+    });
+
+    it('свойство: результат совпадает с наивной проверкой всех слотов', () => {
+        // Детерминированный генератор: воспроизводимо и без внешних зависимостей.
+        let seed = 20261220;
+        const rnd = (): number => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+        const pick = <T>(a: T[]): T => a[Math.floor(rnd() * a.length)] as T;
+        const alphabets = ['abc', 'абв \n', 'aб]^-\\😀中', 'abяxyz_ '];
+        let longTexts = 0;
+        for (let k = 0; k < 4000; k++) {
+            const alphabet = pick(alphabets);
+            const count = 1 + Math.floor(rnd() * 14);
+            const slots: string[] = [];
+            for (let i = 0; i < count; i++) {
+                let slot = '';
+                for (let j = Math.floor(rnd() * 6); j > 0; j--) {
+                    slot += pick([...alphabet]);
+                }
+                // Пересекающиеся префиксы: начало уже добавленного слота.
+                if (slots.length > 0 && rnd() < 0.3) {
+                    const head = (pick(slots) as string).slice(0, 1 + Math.floor(rnd() * 2));
+                    slot = head + slot;
+                }
+                slots.push(slot);
+            }
+            let text = '';
+            const textLength = Math.floor(rnd() * (rnd() < 0.3 ? 600 : 30));
+            for (let i = 0; i < textLength; i++) {
+                text += pick([...alphabet]);
+            }
+            if (rnd() < 0.5 && slots.length > 0) {
+                const at = Math.floor(rnd() * (text.length + 1));
+                text = text.slice(0, at) + (pick(slots) as string) + text.slice(at);
+            }
+            longTexts += text.length >= 128 ? 1 : 0;
+            // Позиции команд — перестановка: победитель не всегда слот с номером 0.
+            const positions = slots.map((_, i) => i);
+            for (let i = positions.length - 1; i > 0; i--) {
+                const j = Math.floor(rnd() * (i + 1));
+                [positions[i], positions[j]] = [positions[j] as number, positions[i] as number];
+            }
+            let expected = -1;
+            for (let i = 0; i < slots.length; i++) {
+                if (
+                    (expected === -1 || (positions[i] as number) < expected) &&
+                    text.includes(slots[i] as string)
+                ) {
+                    expected = positions[i] as number;
+                }
+            }
+            const index = new LiteralIndex(slots.map((slot, i) => [slot, positions[i] as number]));
+            expect(index.firstMatch(text)).toBe(expected);
+        }
+        expect(longTexts).toBeGreaterThan(300);
+    });
 });
 
 describe('LiteralSet', () => {
@@ -77,6 +197,13 @@ describe('LiteralSet', () => {
 describe('foldCode / foldString', () => {
     it('сворачивает ASCII и кириллицу к нижнему регистру', () => {
         expect(foldString('AbЯЁё_1')).toBe('abяёё_1');
+    });
+
+    it('сохраняет границы диапазонов и коды за пределами таблицы', () => {
+        expect(foldString('@AZ[ЀЏАЯаёKÅ😀')).toBe('@az[ѐџаяаёkÅ😀');
+        expect(foldString('ᲀᲁᲂᲃᲄᲅᲆ')).toBe('вдосттъ');
+        expect(foldCode(0)).toBe(0);
+        expect(foldCode(0xffff)).toBe(0xffff);
     });
 
     it('учитывает символы, совпадающие с базовыми буквами при флаге iu', () => {
@@ -111,6 +238,12 @@ describe('requiredLiteral', () => {
         ['abc', 'v'],
         ['abc\\qdef', ''],
         ['[abc', ''],
+        ['^foo[^]|^bar[ab]longsuffix$', ''],
+        ['^prefix[]|^valid[abc]value$', 'u'],
+        ['^foo\\x|^barlongsuffix$', ''],
+        ['^foo\\c|^barlongsuffix$', ''],
+        ['^foo\\u9|^barlongsuffix$', ''],
+        ['^foo\\k<|^barlongsuffix>$', ''],
     ])('%s (%s) → null: обязательной подстроки нет или разбор ненадёжен', (source, flags) => {
         expect(requiredLiteral(source, flags)).toBeNull();
     });
@@ -186,7 +319,7 @@ describe('requiredLiteral', () => {
 
 describe('groupSourceLiterals', () => {
     it('возвращает подстроки слотов каждой альтернативы группы', () => {
-        expect(groupSourceLiterals('(?<_0>(купить\\d)|(заказ))|(?<_1>(отмена))', 'ium')).toEqual([
+        expect(groupSourceLiterals('(?<_0>купить\\d|заказ)|(?<_1>отмена)', 'ium')).toEqual([
             'купить',
             'заказ',
             'отмена',
@@ -194,7 +327,7 @@ describe('groupSourceLiterals', () => {
     });
 
     it('null, если хотя бы у одного слота нет обязательной подстроки', () => {
-        expect(groupSourceLiterals('(?<_0>(купить))|(?<_1>(\\d+))', 'ium')).toBeNull();
+        expect(groupSourceLiterals('(?<_0>купить)|(?<_1>\\d+)', 'ium')).toBeNull();
         expect(groupSourceLiterals(undefined, 'ium')).toBeNull();
         expect(groupSourceLiterals('не группа', 'ium')).toBeNull();
     });

@@ -1,3 +1,7 @@
+/**
+ * Интерфейсы MAX Bot API: карточки, вложения, сообщения и загрузка файлов.
+ * @see https://dev.max.ru/docs-api
+ */
 import { IMaxButtonObject, IMaxMessage } from '../../Max/interfaces/IMaxPlatform';
 
 /**
@@ -109,7 +113,8 @@ export interface IMaxUploadFile extends IMaxAppApi {
     url: string;
 
     /**
-     * Результирующий токен вложения для отправки сообщения (для изображений не выдаётся — картинка передаётся по url)
+     * Результирующий токен вложения для отправки сообщения. Для изображения
+     * выдаётся при загрузке локального файла; готовый URL можно передать без upload.
      */
     token?: string;
 }
@@ -126,6 +131,19 @@ export interface IMaxParams {
      * Настройки для отображения вложений
      */
     attachments?: (IMaxAudio | IMaxCard | IMaxVideo | IMaxFile)[] | null;
+    /**
+     * Ссылка на сообщение: ответ (`reply`) или пересылка (`forward`).
+     */
+    link?: {
+        /**
+         * Тип связи: `reply` — ответ на сообщение, `forward` — пересылка.
+         */
+        type: 'forward' | 'reply';
+        /**
+         * ID сообщения, на которое ссылается отправка.
+         */
+        mid: string;
+    };
 }
 
 /**

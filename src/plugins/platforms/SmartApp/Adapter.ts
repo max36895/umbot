@@ -1,11 +1,20 @@
-import { Text, BotController, Request, IRequestSend } from '../../../index';
+import { IRequestSend } from '../../../api/interfaces/IRequest';
+import { Request } from '../../../api/request/Request';
+import { BotController } from '../../../controller/BotController';
+import { Text } from '../../../utils/standard/Text';
 import type { TEventType } from '../../../core/events';
 import { BasePlatform, EMPTY_QUERY_ERROR } from '../Base/Base';
 import { buttonProcessing, SMART_APP_DEFAULT_ACTION_ID } from './Button';
-import { normalizeActionPayload } from '../Base/utils';
+import {
+    encodePathSegment,
+    normalizeActionPayload,
+    tryParse,
+    verifyPlainSecret,
+} from '../Base/utils';
 import { soundProcessing } from './Sound';
 import { cardProcessing } from './Card';
 import { T_SMART_APP, DEVICE, ANNOTATIONS, SMART_APP_STORAGE_URL } from './constants';
+import { getApiErrorLogMeta } from '../API/constants';
 import {
     ISberSmartAppWebhookRequest,
     ISberSmartAppWebhookResponse,
@@ -17,32 +26,26 @@ import {
 } from './interfaces/ISmartAppPlatform';
 
 /**
- * Адаптер, обеспечивающий полную поддержку Сбер SmartApp (голосовой ассистент Салют). Позволяет разрабатывать навыки для SmartApp на TypeScript с использованием всего функционала платформы: от обработки голосовых запросов до работы с карточками и кнопками.
+ * Адаптер Сбер SmartApp (ассистент Салют): принимает вебхук, заполняет
+ * `BotController` и формирует ответ платформы.
  *
- * Этот адаптер автоматически обрабатывает входящие вебхуки от SmartApp,
- * преобразует их в унифицированный формат фреймворка и формирует ответ,
- * совместимый с требованиями платформы. Подключается одной строкой и
- * не мешает работе других адаптеров (например, для Telegram или VK).
+ * Поддерживает голос и текст, карточки и кнопки. Звуковые маркеры не
+ * встраиваются и вычищаются из TTS.
  *
- * Поддерживает:
- * - голосовые и текстовые запросы;
- * - карточки и кнопки; звуки/TTS-эффекты не встраиваются (маркеры звуков вычищаются);
- *
- * === Локальное хранилище ===
+ * #### Хранилище платформы
  * Адаптер использует внешнее SmartApp Code API для хранения данных пользователя.
  * По умолчанию URL хранилища: `https://smartapp-code.sberdevices.ru/tools/api/data`.
  * URL можно переопределить через конфиг:
  * ```ts
  * appConfig.tokens.smart_app.storage_url = 'https://your-custom-storage-url';
  * ```
+ * Публичное хранилище Сбера не авторизует запросы и ограничивает их частоту:
+ * для продакшена задайте свой `storage_url` или подключите DB-адаптер.
  *
- * Подключается как любой другой адаптер: `bot.use(new SmartAppAdapter())`.
- * Несколько адаптеров могут работать одновременно — система сама выберет подходящий
- * на основе заголовков и структуры входящего запроса.
- *
- * Токен конструктора адаптеру не требуется: аутентификация навыка происходит через
- * экосистему Сбера, а данные хранилища читаются из `appConfig.tokens.smart_app`
- * (см. блок про локальное хранилище выше).
+ * Настройка:
+ * - токен не требуется: отдельной проверки подписи у SmartApp нет;
+ * - `smartapp_application_id` — ожидаемый `payload.app_info.applicationId`
+ *   (отсекает чужой трафик, но не подпись: payload контролирует отправитель).
  * @example
  * ```ts
  * // Простейший навык, который отвечает на приветствие
@@ -55,9 +58,10 @@ import {
  *         ctx.text = 'Привет! Я твой первый навык для SmartApp';
  *     });
  *
- * bot.start('localhost', 3000);
+ * bot.start('0.0.0.0', 3000); // снаружи — HTTPS-URL, указанный в кабинете Сбера
  * ```
  *
+ * @see https://developers.sber.ru/
  * @see Bot
  * @see BotController
  * @see BasePlatform
@@ -136,11 +140,11 @@ export class SmartAppAdapter extends BasePlatform<string | ISberSmartAppWebhookR
         if (typeof expected !== 'string' || expected === '') {
             return true;
         }
-        const body = (parsedQuery ?? query) as ISberSmartAppWebhookRequest;
+        const body = (parsedQuery ?? tryParse(query)) as ISberSmartAppWebhookRequest;
         return (
             typeof body === 'object' &&
             body !== null &&
-            body.payload?.app_info?.applicationId === expected
+            verifyPlainSecret(expected, body.payload?.app_info?.applicationId)
         );
     }
 
@@ -163,8 +167,11 @@ export class SmartAppAdapter extends BasePlatform<string | ISberSmartAppWebhookR
         switch (content.messageName) {
             case 'MESSAGE_TO_SKILL': {
                 const msg = content.payload?.message;
-                controller.userCommand = msg?.normalized_text ?? '';
-                controller.originalUserCommand = msg?.original_text ?? '';
+                const normalized =
+                    typeof msg?.normalized_text === 'string' ? msg.normalized_text : '';
+                const original = typeof msg?.original_text === 'string' ? msg.original_text : '';
+                controller.userCommand = normalized;
+                controller.originalUserCommand = original;
                 break;
             }
 
@@ -246,60 +253,69 @@ export class SmartAppAdapter extends BasePlatform<string | ISberSmartAppWebhookR
         return this.MAX_TIME_REQUEST;
     }
 
+    /** Проверяет, что значение — обычный объект (не null и не массив). */
+    static #isRecord(value: unknown): value is Record<string, unknown> {
+        return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+    }
+
     /**
-     * Разбирает запрос SmartApp и наполняет контроллер данными: команда,
+     * Разбирает запрос SmartApp и заполняет контроллер данными: команда,
      * NLU, персонаж, сессия, метаданные и данные экрана устройства.
      * @param query Входящий webhook-запрос SmartApp
      * @param controller Контроллер приложения
      * @returns `true`, если запрос успешно разобран
      */
     setQueryData(query: ISberSmartAppWebhookRequest, controller: BotController): boolean {
-        if (this.appContext) {
-            if (query) {
-                // Дальше поля payload/uuid читаются без проверок, поэтому обрываемся
-                // здесь: иначе на «кривом» запросе адаптер падал с TypeError,
-                // а не с понятным сообщением об ошибке.
-                if (!query.payload || !query.uuid) {
-                    controller.platformOptions.error =
-                        'SmartAppAdapter.setQueryData(): в запросе отсутствуют обязательные поля payload или uuid.';
-                    return false;
-                }
-                this.#initUserCommand(query, controller);
-
-                controller.platformOptions.session = {
-                    device: query.payload.device,
-                    meta: query.payload.meta,
-                    sessionId: query.sessionId,
-                    messageId: query.messageId,
-                    uuid: query.uuid,
-                    projectName: query.payload.projectName,
-                };
-
-                controller.oldIntentName = query.payload.intent;
-                controller.appeal = query.payload.character?.appeal ?? null;
-                controller.userId = query.uuid.userId;
-                const msg = query.payload.message;
-                const nlu = {
-                    entities: msg?.entities,
-                    tokens: msg?.tokenized_elements_list,
-                };
-                controller.nlu.setNlu(nlu);
-
-                controller.userMeta = query.payload.meta || {};
-
-                controller.platformOptions.appId = query.payload.app_info.applicationId;
-                if (query.payload.device?.capabilities?.screen) {
-                    controller.isScreen = query.payload.device.capabilities.screen.available;
-                } else {
-                    controller.isScreen = true;
-                }
-
-                return true;
-            } else {
-                controller.platformOptions.error = `SmartAppAdapter.setQueryData(): ${EMPTY_QUERY_ERROR}`;
-            }
+        if (!this.appContext) {
+            return false;
         }
-        return false;
+        if (!query) {
+            controller.platformOptions.error = `SmartAppAdapter.setQueryData(): ${EMPTY_QUERY_ERROR}`;
+            return false;
+        }
+        // Дальше поля payload/uuid читаются без проверок, поэтому обрываемся
+        // здесь: иначе на «кривом» запросе адаптер падал с TypeError.
+        const payload = query.payload as unknown;
+        const uuid = query.uuid as unknown;
+        if (!SmartAppAdapter.#isRecord(payload) || !SmartAppAdapter.#isRecord(uuid)) {
+            controller.platformOptions.error =
+                'SmartAppAdapter.setQueryData(): в запросе отсутствуют обязательные поля payload или uuid.';
+            return false;
+        }
+        // app_info приходит в payload без подписи: тип проверяется до чтения.
+        const appInfo = payload.app_info;
+        if (!SmartAppAdapter.#isRecord(appInfo)) {
+            controller.platformOptions.error =
+                'SmartAppAdapter.setQueryData(): в payload отсутствует объект app_info.';
+            return false;
+        }
+        this.#initUserCommand(query, controller);
+
+        controller.platformOptions.session = {
+            device: query.payload.device,
+            meta: query.payload.meta,
+            sessionId: query.sessionId,
+            messageId: query.messageId,
+            uuid: query.uuid,
+            projectName: query.payload.projectName,
+        };
+
+        controller.oldIntentName = query.payload.intent;
+        controller.appeal = query.payload.character?.appeal ?? null;
+        controller.userId = query.uuid.userId;
+        const msg = query.payload.message;
+        controller.nlu.setNlu({
+            entities: msg?.entities,
+            tokens: msg?.tokenized_elements_list,
+        });
+        controller.userMeta = query.payload.meta || {};
+
+        if (typeof appInfo.applicationId === 'string') {
+            controller.platformOptions.appId = appInfo.applicationId;
+        }
+        const screen = query.payload.device?.capabilities?.screen;
+        controller.isScreen = screen ? screen.available : true;
+        return true;
     }
 
     /**
@@ -359,6 +375,11 @@ export class SmartAppAdapter extends BasePlatform<string | ISberSmartAppWebhookR
             };
         }
         if (controller.text) {
+            if (controller.text.length > 250) {
+                controller.appContext.logWarn(
+                    'SmartAppAdapter: текст превышает лимит 250 символов и будет сокращён.',
+                );
+            }
             payload.items = [
                 {
                     bubble: {
@@ -423,11 +444,31 @@ export class SmartAppAdapter extends BasePlatform<string | ISberSmartAppWebhookR
             uuid: (controller.platformOptions.session as ISberSmartAppSession).uuid,
         };
 
-        if (controller.isSoundInit() && controller.sound.sounds.length) {
+        const hasSounds = controller.isSoundInit() && controller.sound.sounds.length > 0;
+        const usedStandardSound = controller.isSoundInit()
+            ? controller.sound.isUsedStandardSound
+            : true;
+        const sounds = controller.isSoundInit() ? controller.sound.sounds : [];
+        if (controller.text) {
+            controller.text = soundProcessing({
+                text: controller.text,
+                usedStandardSound,
+                sounds,
+            });
+        }
+        if (controller.tts === null || controller.tts === undefined) {
+            if (hasSounds) {
+                controller.tts = soundProcessing({
+                    text: controller.text ?? '',
+                    usedStandardSound,
+                    sounds,
+                });
+            }
+        } else {
             controller.tts = soundProcessing({
-                text: controller.tts ?? controller.text,
-                usedStandardSound: controller.sound.isUsedStandardSound,
-                sounds: controller.sound.sounds,
+                text: controller.tts,
+                usedStandardSound,
+                sounds,
             });
         }
         result.payload = this.#getPayload(controller);
@@ -473,7 +514,7 @@ export class SmartAppAdapter extends BasePlatform<string | ISberSmartAppWebhookR
             );
         }
         const storageUrl = configuredUrl || SMART_APP_STORAGE_URL;
-        return `${storageUrl}/${encodeURIComponent(String(controller.userId ?? ''))}`;
+        return `${storageUrl}/${encodePathSegment(controller.userId)}`;
     }
 
     /**
@@ -488,10 +529,10 @@ export class SmartAppAdapter extends BasePlatform<string | ISberSmartAppWebhookR
         if (result.status && result.data) {
             return result.data;
         }
-        if (!String(result.err ?? '').includes('Статус: 404')) {
+        if (result.httpStatus !== 404) {
             controller.appContext.logError(
                 'SmartAppAdapter._getUserData(): не удалось получить данные пользователя из хранилища.',
-                { error: result.err },
+                getApiErrorLogMeta(result),
             );
         }
         return {};
@@ -527,7 +568,7 @@ export class SmartAppAdapter extends BasePlatform<string | ISberSmartAppWebhookR
         if (!result.status) {
             controller.appContext.logError(
                 'SmartAppAdapter.setLocalStorage(): не удалось сохранить данные пользователя.',
-                { error: result.err },
+                getApiErrorLogMeta(result),
             );
         }
     }
@@ -568,7 +609,8 @@ export class SmartAppAdapter extends BasePlatform<string | ISberSmartAppWebhookR
     getQueryExample(query: string, userId: string, count: number): Record<string, unknown> {
         return {
             messageName: 'MESSAGE_TO_SKILL',
-            uuid: { userId: `${+userId}`, userChannel: '', sub: '' },
+            // Протокол SmartApp принимает uuid.userId как строку.
+            uuid: { userId, userChannel: '', sub: '' },
             messageId: count,
             sessionId: `${userId}`,
             payload: {

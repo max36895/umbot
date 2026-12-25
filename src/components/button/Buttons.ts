@@ -191,13 +191,12 @@ export class Buttons {
         hide: boolean = false,
         options: IButtonOptions = {},
     ): this {
-        // Добавили кнопку — значит клавиатуру показываем, а не убираем.
-        this.#isRemove = false;
         const button =
             hide === Buttons.B_LINK
                 ? getLinkButton(this.#appContext, title, url, payload, options)
                 : getButton(this.#appContext, title, url, payload, options);
         if (button) {
+            this.#isRemove = false;
             if (this.#rowIndex >= 0) {
                 this.#assignRow(button);
             }

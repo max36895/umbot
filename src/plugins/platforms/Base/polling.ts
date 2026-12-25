@@ -2,7 +2,7 @@
  * Общие части long polling встроенных адаптеров (Telegram, VK, MAX).
  * Модуль не входит в `pUtils`: свой адаптер реализует `getUpdates` своим HTTP-клиентом.
  */
-import type { IRequestSend } from '../../../index';
+import type { IRequestSend } from '../../../api/interfaces/IRequest';
 
 /**
  * Запас к времени ожидания long polling на сеть, мс: запрос не должен обрываться

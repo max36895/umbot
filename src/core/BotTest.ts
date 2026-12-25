@@ -2,13 +2,15 @@
  * Модуль для тестирования вашего приложения.
  * Предоставляет инструменты для отладки и тестирования функциональности итогового приложения
  */
-import { TAppType } from './interfaces/IAppContext';
+import type { TAppType, THttpClient } from './interfaces/IAppContext';
 
 import { BotController, IUserData, BaseBotController } from '../controller';
 import { Bot, TBotControllerClass } from './Bot';
-import type { TRunResult } from './interfaces/IBot';
+import type { TBotAuth, TBotContent, TRunResult } from './interfaces/IBot';
+import type { IButtonType } from '../components/button/Button';
 import { stdin } from '../utils/';
 import { performance } from 'node:perf_hooks';
+import { successfulTestResponse, withHttpCapture } from './utils/testHttp';
 
 /**
  * Функция для получения конфигурации пользовательского приложения
@@ -24,6 +26,116 @@ import { performance } from 'node:perf_hooks';
  * @returns Конфигурация для пользовательского приложения
  */
 export type TUserBotConfigCb = (query: string, userId: string, count: number) => unknown;
+
+/**
+ * Детали ответа бота из `BotTest.simulate(..., { withDetails: true })`.
+ *
+ * `result` — то, что вернул `run()` для платформы (у голосовых это готовый
+ * JSON-ответ), `text`/`tts` — поля контроллера после обработки, `buttons` —
+ * добавленные кнопки в универсальном виде (до платформенной конвертации):
+ * этого достаточно, чтобы ассертить ответ чат-платформы, который сам `run()`
+ * не возвращает ('ok').
+ */
+export interface IBotTestDetails {
+    /** Прямой результат `run()` платформы */
+    result: TRunResult;
+    /** Текст ответа контроллера */
+    text: string;
+    /** TTS-текст ответа контроллера */
+    tts: string | null;
+    /** Добавленные кнопки (до конвертации в формат платформы) */
+    buttons: IButtonType[];
+    /**
+     * Исходящие HTTP-запросы, перехваченные при `captureOutgoing: true`.
+     * В обычном `withDetails` поля нет.
+     */
+    outgoing?: IBotTestOutgoingRequest[];
+}
+
+/**
+ * Перехваченный исходящий HTTP-запрос `BotTest.simulate({ captureOutgoing: true })`.
+ *
+ * Тело из `init` сохраняется как есть; тело `Request` читается из копии:
+ * текст, `FormData` или бинарный `Buffer`. Запросы,
+ * сделанные адаптером напрямую через глобальный `fetch` мимо
+ * `appContext.httpClient`, не перехватываются.
+ *
+ * @example
+ * ```ts
+ * import { BotTest } from 'umbot/test';
+ *
+ * declare const bot: BotTest;
+ *
+ * const details = await bot.simulate('меню', { platform: 'telegram', captureOutgoing: true });
+ * const body = JSON.parse(details.outgoing[0].body as string);
+ * console.log(body.chat_id); // 'test_user'
+ * ```
+ */
+export interface IBotTestOutgoingRequest {
+    /** Адрес запроса */
+    url: string;
+    /** HTTP-метод (`GET`, `POST`, …) */
+    method: string;
+    /** Заголовки запроса (имена в нижнем регистре) */
+    headers: Record<string, string>;
+    /** Тело запроса: исходный `BodyInit`, декодированное тело `Request` или `null` */
+    body: unknown;
+}
+
+/**
+ * Детали `BotTest.simulate(..., { captureOutgoing: true })`: к обычным деталям
+ * добавлен обязательный список перехваченных запросов.
+ *
+ * @example
+ * ```ts
+ * import { BotTest, type IBotTestOutgoingDetails } from 'umbot/test';
+ *
+ * declare const bot: BotTest;
+ *
+ * const details: IBotTestOutgoingDetails = await bot.simulate('меню', {
+ *     platform: 'telegram',
+ *     captureOutgoing: true,
+ * });
+ * details.outgoing; // IBotTestOutgoingRequest[]
+ * ```
+ */
+export interface IBotTestOutgoingDetails extends IBotTestDetails {
+    /** Перехваченные исходящие HTTP-запросы */
+    outgoing: IBotTestOutgoingRequest[];
+}
+
+/**
+ * Опции `BotTest.simulate`: платформа, пользователь, состояние запроса
+ * и режим перехвата исходящих вызовов.
+ *
+ * @example
+ * ```ts
+ * import { BotTest, type ISimulateOptions } from 'umbot/test';
+ *
+ * declare const bot: BotTest;
+ * const options: ISimulateOptions = { platform: 'telegram', userId: '42' };
+ * await bot.simulate('привет', options);
+ * ```
+ */
+export interface ISimulateOptions {
+    /** Платформа запроса; без неё — `this.appType`, если задан, иначе первая зарегистрированная */
+    platform?: TAppType;
+    /** ID пользователя в примере запроса */
+    userId?: string;
+    /** Номер сообщения в сессии (у Алисы `0` — запуск навыка) */
+    count?: number;
+    /** Начальное состояние платформы (`state.session` у голосовых) */
+    state?: Record<string, unknown> | string;
+    /**
+     * Вернуть детали ответа (`{ result, text, tts, buttons }`) вместо одного
+     * результата `run()`. Меняет тип возвращаемого значения `simulate()`.
+     */
+    withDetails?: boolean;
+    /** Не глушить отправку ответа: перехватывать HTTP-вызовы вместо реальной сети */
+    captureOutgoing?: boolean;
+    /** Ответы API при captureOutgoing: клиент-заглушка, который не обращается к сети */
+    httpClient?: THttpClient;
+}
 
 /**
  * Параметры для тестирования приложения.
@@ -57,11 +169,11 @@ interface IResponse {
 }
 
 /**
- * Класс для тестирования созданного навыка/бота через консольный интерфейс. Позволяет протестировать логику вашего приложения без предварительной публикации.
- * Также предоставляет интерактивный режим для отладки и тестирования функциональности.
- * Для того чтобы протестировать необходимую платформу, необходимо указать `appType`, в случае если значение не указано или установлено в auto, то для тестирования будет использоваться первая платформа.
+ * Консольный тест навыка или бота без публикации: интерактивный режим и `run()`
+ * по сохранённому payload. Платформу задаёт `appType`; если он не указан или
+ * равен `auto`, `test()` берёт первую зарегистрированную платформу.
  *
- * ⚠️ Особенность `run()` без явного `appType`: он принудительно использует `alisa` (а не первую
+ * Особенность `run()` без явного `appType`: он принудительно использует `alisa` (а не первую
  * зарегистрированную платформу) — поэтому при тестировании только чат-платформ передавайте
  * `appType` явно: `bot.run('telegram', ...)`. Интерактивный `test()` использует первую
  * зарегистрированную платформу, как описано выше.
@@ -85,9 +197,15 @@ interface IResponse {
  *   isShowStorage: true
  * });
  * ```
+ *
+ * @group Основное
  */
 export class BotTest extends Bot {
     protected _botController: BotController;
+    // Состояние контроллера после run() читают консольный test() и simulate():
+    // только на их время ядро не очищает контроллер. webhook-пути очищают его как у Bot.
+    // Счётчик, а не флаг: вложенные вызовы не снимают защиту друг друга.
+    #keepTurnState = 0;
 
     /**
      * Создает тестовое приложение. Контроллер опционален — если не передан,
@@ -182,7 +300,10 @@ export class BotTest extends Bot {
                 query = 'Привет';
             } else {
                 query = await stdin();
-                if (query === 'exit') {
+                if (
+                    query === 'exit' ||
+                    (!query && (process.stdin.readableEnded || process.stdin.destroyed))
+                ) {
                     break;
                 }
             }
@@ -198,7 +319,13 @@ export class BotTest extends Bot {
             // и адаптеры ушли бы в реальные API платформ из консольного теста.
             this._botController.skipAutoReply = true;
 
-            const result: IResponse = (await this.run(this.appType)) as IResponse;
+            this.#keepTurnState += 1;
+            let result: IResponse;
+            try {
+                result = (await this.run(this.appType)) as IResponse;
+            } finally {
+                this.#keepTurnState -= 1;
+            }
             const platformAdapter = this.getAppContext().platforms;
 
             let strRes;
@@ -231,8 +358,11 @@ export class BotTest extends Bot {
         } while (!isEnd);
     }
 
-    protected _clearState(): void {
-        return;
+    protected _clearState(botController: BotController): void {
+        if (this.#keepTurnState > 0) {
+            return;
+        }
+        super._clearState(botController);
     }
 
     /**
@@ -263,9 +393,6 @@ export class BotTest extends Bot {
             this.appType = appType;
         }
         const platformAdapter = appType ? this.getAppContext().platforms[appType] : undefined;
-        if (platformAdapter && !platformAdapter.isVoice) {
-            this._botController.skipAutoReply = false;
-        }
         if (platformAdapter) {
             return platformAdapter.getQueryExample(query, userId, count, state);
         }
@@ -276,18 +403,26 @@ export class BotTest extends Bot {
      * Запускает обработку запроса
      * Не рекомендуется вызывать самостоятельно, ответственность за вызов метода лежит на классе.
      * @param {TAppType | null} [appType] - Тип платформы. Если не передан, принудительно используется `alisa` (автоопределение в BotTest не выполняется)
-     * @param {string | null} [content] - Содержимое запроса
+     * @param {TBotContent} [content] - Содержимое запроса: JSON-строка, объект или null
+     * @param {TBotAuth} [auth] - Авторизационный токен пользователя
+     * @param {string} [clientIp] - IP-адрес клиента для middleware (например, `ipFilter`)
      * @returns {Promise<TRunResult>} Результат обработки запроса
      *
      * @example
      * ```ts
      * const result = await botTest.run('alisa', JSON.stringify(query));
+     * const fromObject = await botTest.run('telegram', { message: { text: 'привет' } });
      * ```
      */
-    public run(appType?: TAppType | null, content?: string | null): Promise<TRunResult> {
+    public run(
+        appType?: TAppType | null,
+        content?: TBotContent,
+        auth?: TBotAuth,
+        clientIp?: string,
+    ): Promise<TRunResult> {
         this.appType = appType || 'alisa';
         this._botController.appType = appType || 'alisa';
-        return super.run(appType, content);
+        return super.run(appType, content, auth, clientIp);
     }
 
     /**
@@ -303,6 +438,17 @@ export class BotTest extends Bot {
      * их `getContent()` возвращает `'ok'`. Текст ответа в этом случае остаётся
      * в `text` контроллера. Для голосовых платформ результатом будет готовый
      * JSON-ответ платформы (например, `res.response.text`).
+     *
+     * `captureOutgoing: true` снимает `skipAutoReply` и подменяет
+     * `appContext.httpClient` на перехватчик: реальные запросы не уходят,
+     * а в деталях появляется `outgoing` — адрес, метод, заголовки и тело.
+     * Перехватываются только вызовы через `appContext.httpClient`;
+     * адаптер, который ходит глобальным `fetch` напрямую, не покрывается.
+     * Загрузка вложений по URL идёт отдельным транспортом: чтобы `getAttachments(...).download()`
+     * не ходил в сеть, задайте `bot.getAppContext().attachmentHttpClient`.
+     * Для зависимых от API сценариев передайте `httpClient` с тестовыми ответами.
+     * По умолчанию возвращается успешный ответ. Для одиночной отправки VK используется тестовый ID 1.
+     * URL и заголовки сохраняются без маскирования: используйте тестовые токены.
      *
      * @example
      * ```ts
@@ -320,26 +466,58 @@ export class BotTest extends Bot {
      * // а текст ответа доступен через контроллер
      * tester.use(new TelegramAdapter('token'));
      * await tester.simulate('привет', { platform: 'telegram' }); // 'ok'
+     *
+     * // Ассерт ответа чат-платформы без доступа к контроллеру:
+     * const details = await tester.simulate('привет', {
+     *     platform: 'telegram',
+     *     withDetails: true,
+     * });
+     * console.log(details.text); // 'Привет!'
+     * console.log(details.buttons.map((b) => b.title)); // заголовки кнопок
+     *
+     * // Проверка реального исходящего запроса без сети:
+     * const sent = await tester.simulate('привет', {
+     *     platform: 'telegram',
+     *     captureOutgoing: true,
+     * });
+     * const body = JSON.parse(sent.outgoing[0].body as string);
+     * console.log(body.text); // 'Привет!'
      * ```
      *
      * @param query Текст пользователя (например, "привет")
-     * @param options Параметры симуляции: platform, userId, count, state
-     * @returns Ответ платформы (результат `run()`)
+     * @param options Параметры симуляции: platform, userId, count, state,
+     *   withDetails, captureOutgoing, httpClient (ответы API при перехвате)
+     * @returns Ответ платформы (результат `run()`), либо с `withDetails: true` —
+     *   детали ответа ({@link IBotTestDetails}: результат, текст, TTS и кнопки);
+     *   с `captureOutgoing: true` — детали с обязательным `outgoing`
+     *   ({@link IBotTestOutgoingDetails})
      */
+    public simulate(
+        query: string,
+        options: ISimulateOptions & { captureOutgoing: true; withDetails?: boolean },
+    ): Promise<IBotTestOutgoingDetails>;
+    public simulate(
+        query: string,
+        options: ISimulateOptions & { withDetails: true; captureOutgoing?: false },
+    ): Promise<IBotTestDetails>;
+    public simulate(
+        query: string,
+        options?: ISimulateOptions & { withDetails?: false; captureOutgoing?: false },
+    ): Promise<TRunResult>;
+    public simulate(
+        query: string,
+        options: ISimulateOptions & { withDetails?: boolean; captureOutgoing?: boolean },
+    ): Promise<TRunResult | IBotTestDetails | IBotTestOutgoingDetails>;
     public async simulate(
         query: string,
-        options: {
-            platform?: TAppType;
-            userId?: string;
-            count?: number;
-            state?: Record<string, unknown> | string;
-        } = {},
-    ): Promise<TRunResult> {
+        options: ISimulateOptions & { withDetails?: boolean; captureOutgoing?: boolean } = {},
+    ): Promise<TRunResult | IBotTestDetails | IBotTestOutgoingDetails> {
         const {
             platform = this.appType !== 'auto' ? (this.appType as TAppType) : undefined,
             userId = 'test_user',
             count = 0,
             state = {},
+            captureOutgoing = false,
         } = options;
         // appType по умолчанию — 'auto', поэтому при отсутствии явной платформы
         // берём первую зарегистрированную (как в getSkillContent).
@@ -358,14 +536,53 @@ export class BotTest extends Bot {
         // Без этого флага адаптеры чат-платформ внутри getContent() реально
         // отправляли бы сообщение в API платформы прямо из локального теста
         // (по аналогии с флагом в test(), который выставляется на каждом ходе).
+        // captureOutgoing снимает флаг, но подменяет HTTP-клиент: сеть не нужна.
+        const appContext = this.getAppContext();
+        const outgoing: IBotTestOutgoingRequest[] = [];
+        const simulate = (): Promise<TRunResult | IBotTestDetails> =>
+            this.#simulateContent(targetPlatform, content, options, outgoing);
+        return captureOutgoing
+            ? withHttpCapture(
+                  appContext,
+                  outgoing,
+                  options.httpClient ?? successfulTestResponse,
+                  simulate,
+              )
+            : simulate();
+    }
+
+    /** Выполняет один запрос на переиспользуемом контроллере локального теста. */
+    async #simulateContent(
+        platform: TAppType,
+        content: unknown,
+        options: ISimulateOptions & { withDetails?: boolean },
+        outgoing: IBotTestOutgoingRequest[],
+    ): Promise<TRunResult | IBotTestDetails> {
+        const captureOutgoing = options.captureOutgoing === true;
         const oldSkipAutoReply = this._botController.skipAutoReply;
-        this._botController.skipAutoReply = true;
+        this._botController.clearStoreData();
+        this._botController.skipAutoReply = !captureOutgoing;
+        if (this.getAppContext().diagnostics) {
+            this._botController.platformOptions.simulated = true;
+        }
+        this.#keepTurnState += 1;
         try {
-            return await this.run(
-                targetPlatform,
+            const result = await this.run(
+                platform,
                 typeof content === 'string' ? content : JSON.stringify(content),
             );
+            if (!options.withDetails && !captureOutgoing) {
+                return result;
+            }
+            return {
+                result,
+                text: this._botController.text,
+                tts: this._botController.tts,
+                buttons: this._botController.buttons.buttons,
+                ...(captureOutgoing ? { outgoing } : {}),
+            };
         } finally {
+            this.#keepTurnState -= 1;
             this._botController.skipAutoReply = oldSkipAutoReply;
         }
     }

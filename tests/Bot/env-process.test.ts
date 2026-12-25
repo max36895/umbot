@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { Bot } from '../../src';
+import { TelegramAdapter } from '../../src/plugins';
 
 /**
  * Проверяем сценарий `docker run -e TELEGRAM_TOKEN=...`:
@@ -99,21 +100,35 @@ describe('AppContext: токены из process.env без настроенно�
         process.env.TELEGRAM_TOKEN = 'env-token';
         const bot = createBot();
         bot.setAppConfig({ tokens: { telegram: { token: 'explicit-token' } } });
+        // Перезаписываем только текст: остальные параметры остаются прежними.
         bot.setPlatformParams({ welcome_text: 'Привет' });
         expect(bot.getAppContext().appConfig.tokens.telegram?.token).toBe('explicit-token');
         delete process.env.TELEGRAM_TOKEN;
     });
 
-    it('setPlatformParams с явным env сохраняет поведение перезаписи', () => {
+    it('setPlatformParams с явным env не перезаписывает заданные токены', () => {
         process.env.TELEGRAM_TOKEN = 'env-token';
         const bot = createBot();
-        bot.setAppConfig({
-            tokens: { telegram: { token: 'explicit-token' } },
-            env: 'local',
-        });
+        bot.setAppConfig({ env: 'local' });
+        bot.setAppConfig({ tokens: { telegram: { token: 'explicit-token' } } });
+        // Настройка текстов не должна подменять токен, заданный явно.
         bot.setPlatformParams({ welcome_text: 'Привет' });
-        expect(bot.getAppContext().appConfig.tokens.telegram?.token).toBe('env-token');
+        expect(bot.getAppContext().appConfig.tokens.telegram?.token).toBe('explicit-token');
         delete process.env.TELEGRAM_TOKEN;
+    });
+
+    it('setPlatformParams не откатывает токен адаптера к значению из .env', () => {
+        const envPath = path.join(os.tmpdir(), `umbot-env-adapter-${Date.now()}.env`);
+        fs.writeFileSync(envPath, 'TELEGRAM_TOKEN=file-token\n', 'utf8');
+        try {
+            const bot = createBot();
+            bot.setAppConfig({ env: envPath });
+            bot.use(new TelegramAdapter('adapter-token'));
+            bot.setPlatformParams({ welcome_text: 'Привет' });
+            expect(bot.getAppContext().appConfig.tokens.telegram?.token).toBe('adapter-token');
+        } finally {
+            fs.unlinkSync(envPath);
+        }
     });
 
     it('явно указанный env-файл читается даже после тихого подхвата process.env', () => {
@@ -131,6 +146,28 @@ describe('AppContext: токены из process.env без настроенно�
         } finally {
             fs.unlinkSync(envPath);
             delete process.env.TELEGRAM_TOKEN;
+        }
+    });
+
+    it('DB_USER/DB_PASSWORD из env-файла применяются к db из setAppConfig', () => {
+        // На этом порядке держится генератор from-flow: db задаётся в setAppConfig,
+        // а креды лежат в .env (литералами в исходнике их хранить нельзя).
+        const envPath = path.join(os.tmpdir(), `umbot-env-db-${Date.now()}.env`);
+        fs.writeFileSync(envPath, 'DB_USER=admin\nDB_PASSWORD=p@ss\n', 'utf8');
+        try {
+            const bot = createBot();
+            bot.setAppConfig({
+                env: envPath,
+                db: { host: 'db.example', database: 'bot' },
+            });
+            expect(bot.getAppContext().appConfig.db).toEqual({
+                host: 'db.example',
+                database: 'bot',
+                user: 'admin',
+                pass: 'p@ss',
+            });
+        } finally {
+            fs.unlinkSync(envPath);
         }
     });
 });

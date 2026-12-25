@@ -19,6 +19,18 @@ const SIMPLE_ESCAPES = 'dDwWsSbBnrtfv0';
 /** Минимальная длина подстроки, которой стоит фильтровать. */
 const MIN_LITERAL_LENGTH = 3;
 
+// Нулевое значение означает, что код не меняется. Старший заменяемый символ — знак Кельвина.
+const FOLD = new Uint16Array(0x212a + 1);
+for (let code = 0x41; code <= 0x5a; code++) {
+    FOLD[code] = code + 32;
+}
+for (let code = 0x400; code <= 0x42f; code++) {
+    FOLD[code] = code + (code < 0x410 ? 80 : 32);
+}
+FOLD[0x212a] = 0x6b;
+FOLD[0x17f] = 0x73;
+FOLD.set([0x432, 0x434, 0x43e, 0x441, 0x442, 0x442, 0x44a], 0x1c80);
+
 /**
  * Свёртка кода символа к «нижнему регистру» для префильтра.
  *
@@ -30,36 +42,7 @@ const MIN_LITERAL_LENGTH = 3;
  * @returns Свёрнутый код
  */
 export function foldCode(code: number): number {
-    if (code < 128) {
-        return code >= 65 && code <= 90 ? code + 32 : code;
-    }
-    if (code >= 0x410 && code <= 0x42f) {
-        return code + 32;
-    }
-    if (code >= 0x400 && code <= 0x40f) {
-        return code + 80;
-    }
-    switch (code) {
-        case 0x212a:
-            return 0x6b;
-        case 0x17f:
-            return 0x73;
-        case 0x1c80:
-            return 0x432;
-        case 0x1c81:
-            return 0x434;
-        case 0x1c82:
-            return 0x43e;
-        case 0x1c83:
-            return 0x441;
-        case 0x1c84:
-        case 0x1c85:
-            return 0x442;
-        case 0x1c86:
-            return 0x44a;
-        default:
-            return code;
-    }
+    return FOLD[code] || code;
 }
 
 /**
@@ -94,26 +77,33 @@ function isSafeCode(code: number): boolean {
  * (`\d`, `\x41`, `\u{1F600}`, `\p{L}`, `\k<name>`, `\12`).
  * @param source Исходник регулярки
  * @param i Позиция обратной косой черты
+ * @param unicode Включён ли флаг u
  * @returns Длина в символах или -1 — последовательность неизвестна или оборвана
  */
-function escapeLength(source: string, i: number): number {
+function escapeLength(source: string, i: number, unicode: boolean): number {
     const e = source[i + 1] as string;
-    const until = (ch: string): number => {
-        const end = source.indexOf(ch, i);
+    const unicodeDelimited = (opening: string, closing: string): number => {
+        if (!unicode || source[i + 2] !== opening) {
+            return -1;
+        }
+        const end = source.indexOf(closing, i + 3);
         return end < 0 ? -1 : end - i + 1;
     };
     switch (e) {
         case 'x':
-            return 4;
+            return /^[0-9a-f]{2}$/i.test(source.slice(i + 2, i + 4)) ? 4 : -1;
         case 'u':
-            return source[i + 2] === '{' ? until('}') : 6;
+            if (source[i + 2] === '{') {
+                return unicodeDelimited('{', '}');
+            }
+            return /^[0-9a-f]{4}$/i.test(source.slice(i + 2, i + 6)) ? 6 : -1;
         case 'p':
         case 'P':
-            return until('}');
+            return unicodeDelimited('{', '}');
         case 'c':
-            return 3;
+            return /^[a-z]$/i.test(source.charAt(i + 2)) ? 3 : -1;
         case 'k':
-            return until('>');
+            return unicodeDelimited('<', '>');
         default: {
             if (e >= '0' && e <= '9') {
                 let end = i + 1;
@@ -139,12 +129,7 @@ function escapeLength(source: string, i: number): number {
  */
 function classEnd(source: string, i: number): number {
     let j = i + 1;
-    if (source[j] === '^') {
-        j++;
-    }
-    if (source[j] === ']') {
-        j++;
-    }
+    // В JavaScript первая неэкранированная ] закрывает даже пустой класс.
     while (j < source.length && source[j] !== ']') {
         j += source[j] === '\\' ? 2 : 1;
     }
@@ -203,16 +188,21 @@ function braceQuantifierLength(source: string, i: number): number {
  * Разбирает экранирование в позиции `i`.
  * @param source Исходник регулярки
  * @param i Позиция обратной косой черты
+ * @param unicode Включён ли флаг u
  * @returns Длина и литерал (`null` — спецпоследовательность вроде `\d`);
  *   null — экранирование неизвестно или оборвано
  */
-function readEscape(source: string, i: number): { length: number; literal: string | null } | null {
+function readEscape(
+    source: string,
+    i: number,
+    unicode: boolean,
+): { length: number; literal: string | null } | null {
     const e = source[i + 1];
     if (e === undefined) {
         return null;
     }
     if (/[A-Za-z0-9]/.test(e)) {
-        const length = escapeLength(source, i);
+        const length = escapeLength(source, i, unicode);
         return length < 0 ? null : { length, literal: null };
     }
     // Экранированная пунктуация (`\.`, `\-`) — обычный символ.
@@ -223,9 +213,10 @@ function readEscape(source: string, i: number): { length: number; literal: strin
  * Литеральные отрезки верхнего уровня регулярки: подряд идущие обычные
  * символы вне групп и классов. Символ под квантификатором в отрезок не входит.
  * @param source Исходник регулярки
+ * @param unicode Включён ли флаг u
  * @returns Отрезки или null — верхний уровень содержит `|` либо разбор не удался
  */
-function topLevelRuns(source: string): string[] | null {
+function topLevelRuns(source: string, unicode: boolean): string[] | null {
     const runs: string[] = [];
     let cur = '';
     let depth = 0;
@@ -250,7 +241,7 @@ function topLevelRuns(source: string): string[] | null {
             continue;
         }
         if (c === '\\') {
-            const escape = readEscape(source, i);
+            const escape = readEscape(source, i, unicode);
             if (escape === null) {
                 return null;
             }
@@ -316,7 +307,7 @@ export function requiredLiteral(
     if (flags.includes('v')) {
         return null;
     }
-    const runs = topLevelRuns(source);
+    const runs = topLevelRuns(source, flags.includes('u'));
     if (runs === null) {
         return null;
     }
@@ -336,6 +327,26 @@ export function requiredLiteral(
         }
     }
     return best.length >= minLength ? best : null;
+}
+
+/**
+ * Начальный ASCII-литерал шаблона, который может совпасть только с начала текста.
+ * Флаги, альтернативы и ссылки на группы оставляем общему поиску.
+ * @param source Исходник регулярного выражения
+ * @param flags Флаги совместимой группы и её слота
+ * @returns Обязательный префикс или null
+ */
+export function anchoredLiteralPrefix(source: string, flags: string): string | null {
+    if ((flags !== '' && flags !== 'u') || source.includes('|') || /\\(?:[1-9]|k<)/.test(source)) {
+        return null;
+    }
+    const literal = /^\^([a-zA-Z0-9_]+)/.exec(source)?.[1];
+    if (!literal) {
+        return null;
+    }
+    const next = source[literal.length + 1];
+    const prefix = next && '*+?{'.includes(next) ? literal.slice(0, -1) : literal;
+    return prefix.length >= MIN_LITERAL_LENGTH ? prefix : null;
 }
 
 /**
@@ -372,7 +383,7 @@ function splitTopLevel(source: string): string[] | null {
 
 /**
  * Обязательные подстроки каждой альтернативы регулярки группы команд
- * (формат CommandReg: `(?<_0>(слот)|(слот))|(?<_1>(слот))`). Группа совпадает,
+ * (формат CommandReg: `(?<_0>слот|слот)|(?<_1>слот)`). Группа совпадает,
  * только если совпал хотя бы один слот, поэтому достаточно найти в тексте
  * подстроку любого слота.
  * @param source Исходник регулярки группы
@@ -392,10 +403,7 @@ export function groupSourceLiterals(source: string | undefined, flags: string): 
             return null;
         }
         for (const slot of slots) {
-            const lit =
-                slot.startsWith('(') && slot.endsWith(')')
-                    ? requiredLiteral(slot.slice(1, -1), flags)
-                    : null;
+            const lit = requiredLiteral(slot, flags);
             if (lit === null) {
                 return null;
             }

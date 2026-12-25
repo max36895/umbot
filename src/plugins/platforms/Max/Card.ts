@@ -1,9 +1,13 @@
 /**
  * Построение карточек MAX: загрузка изображений через /uploads и вложения до 12 элементов в сообщении.
  */
-import { ICardInfo, ImageTokens, Text, BotController } from '../../../index';
+import { BotController } from '../../../controller/BotController';
+import { ICardInfo } from '../../../core/interfaces/IBot';
+import { ImageTokens } from '../../../models/ImageTokens';
+import { Text } from '../../../utils/standard/Text';
 
 import { IMaxCard, MaxRequest } from '../API';
+import { MAX_ATTACHMENTS } from '../API/MaxRequest';
 import { getImageToken, cacheMediaToken, consumeUploadRate } from '../Base/utils';
 import { T_MAX_APP } from './constants';
 
@@ -37,11 +41,45 @@ export async function getImageInDB(
     });
 }
 
+/** Есть ли у карточки заголовки/описания/кнопки, которые MAX не отображает. */
+function hasCardMetadata(cardInfo: ICardInfo): boolean {
+    if (cardInfo.title || cardInfo.description || cardInfo.buttons.buttons.length) {
+        return true;
+    }
+    return cardInfo.images.some((image) =>
+        Boolean(image.title || image.desc || image.button?.buttons.length),
+    );
+}
+
+/** Вложение MAX для токена или URL изображения. */
+function createImageCard(token: string): IMaxCard {
+    return {
+        type: 'image',
+        payload: {
+            [Text.isUrl(token) ? 'url' : 'token']: token,
+        },
+    };
+}
+
+/** Загружает токен изображения, если он ещё не кэширован. */
+async function ensureImageToken(
+    image: ICardInfo['images'][number],
+    controller: BotController,
+): Promise<void> {
+    if (!image.imageToken && image.imageDir) {
+        // Над объектом изображения работает только текущая загрузка карточки.
+        // eslint-disable-next-line require-atomic-updates
+        image.imageToken = await getImageInDB(controller, image.imageDir);
+    }
+}
+
 /**
  * Получает карточку для отображения в Max.
  * Асинхронный процессор — вызывать с `await` (см. Card.getCards).
  * @param cardInfo Информация о карточке
  * @param controller Контроллер приложения
+ * @param limit Максимум изображений во вложениях: при клавиатуре адаптер
+ *   передаёт `MAX_ATTACHMENTS - 1`, потому что она занимает один слот
  * @returns {Promise<IMaxCard[] | null>} Массив вложений-изображений (в т.ч. из одного элемента) либо `null`, если нечего отобразить
  * @example
  * ```ts
@@ -55,50 +93,54 @@ export async function getImageInDB(
 export async function cardProcessing(
     cardInfo: ICardInfo,
     controller: BotController,
+    limit: number = MAX_ATTACHMENTS,
 ): Promise<IMaxCard[] | null> {
     // Защита от пустого массива images при showOne=true
     if (cardInfo.images.length === 0) {
         return null;
+    }
+    if (hasCardMetadata(cardInfo)) {
+        controller.appContext.logWarn(
+            '[MAX] Карточки MAX передают только изображения: заголовки, описания и кнопки не поддерживаются и не отправляются.',
+        );
     }
     if (cardInfo.images.length === 1 || cardInfo.showOne) {
         const firstImage = cardInfo.images[0];
         if (!firstImage) {
             return null;
         }
-        if (!firstImage.imageToken) {
-            if (firstImage.imageDir) {
-                firstImage.imageToken = await getImageInDB(controller, firstImage.imageDir);
-            }
-        }
+        await ensureImageToken(firstImage, controller);
         if (firstImage.imageToken) {
-            return [
-                {
-                    type: 'image',
-                    payload: {
-                        [Text.isUrl(firstImage.imageToken) ? 'url' : 'token']:
-                            firstImage.imageToken,
-                    },
-                },
-            ];
+            return [createImageCard(firstImage.imageToken)];
         }
+        controller.appContext.logWarn(
+            `[MAX] Не удалось получить вложение для изображения "${firstImage.imageDir ?? ''}" — карточка не отправлена.`,
+        );
     } else {
+        const safeLimit = Number.isFinite(limit) ? Math.trunc(limit) : MAX_ATTACHMENTS;
+        const maxItems = Math.max(0, Math.min(MAX_ATTACHMENTS, safeLimit));
         const elements: IMaxCard[] = [];
-        for (let i = 0; i < cardInfo.images.length && elements.length < 12; i++) {
+        let processed = 0;
+        for (let i = 0; i < cardInfo.images.length && elements.length < maxItems; i++) {
+            processed++;
             const image = cardInfo.images[i];
             if (!image) {
                 break;
             }
-            if (!image.imageToken && image.imageDir) {
-                image.imageToken = await getImageInDB(controller, image.imageDir);
-            }
+            await ensureImageToken(image, controller);
             if (image.imageToken) {
-                elements.push({
-                    type: 'image',
-                    payload: {
-                        [Text.isUrl(image.imageToken) ? 'url' : 'token']: image.imageToken,
-                    },
-                });
+                elements.push(createImageCard(image.imageToken));
+            } else {
+                controller.appContext.logWarn(
+                    `[MAX] Не удалось получить вложение для изображения #${i} — элемент пропущен.`,
+                );
             }
+        }
+        if (elements.length === maxItems && processed < cardInfo.images.length) {
+            controller.appContext.logWarn(
+                `[MAX] Вложение с изображениями ограничено ${maxItems} элементами; ` +
+                    `не обработаны элементы после #${processed} (из ${cardInfo.images.length}).`,
+            );
         }
         if (elements.length) {
             return elements;

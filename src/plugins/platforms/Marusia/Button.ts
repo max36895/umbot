@@ -1,7 +1,9 @@
 /**
  * Построение кнопок Маруси: лимит 10 кнопок, title до 64 символов, payload до 4096 байт.
  */
-import { Text, IButtonType, AppContext } from '../../../index';
+import { IButtonType } from '../../../components/button/Button';
+import { AppContext } from '../../../core/AppContext';
+import { Text } from '../../../utils/standard/Text';
 import { IMarusiaButtonCard, IMarusiaButton } from './interfaces/IMarusiaPlatform';
 import { getCorrectButtons, serializePlatformPayload } from '../Base/utils';
 
@@ -88,28 +90,23 @@ function _getButton(
  * @param buttons Кнопки, которые необходимо отобразить
  * @param isCard флаг принадлежности кнопок к карточке
  * @param appContext Контекст приложения (опционально, для логирования ошибок валидации)
- * @returns Для карточки — первая кнопка (IMarusiaButtonCard), для обычного ответа — массив кнопок IMarusiaButton
+ * @returns Для карточки — первая кнопка (IMarusiaButtonCard) или null, для обычного ответа — массив кнопок IMarusiaButton
  */
 export function buttonProcessing(
     buttons: IButtonType[],
     isCard: boolean = false,
     appContext?: AppContext,
 ): IMarusiaButton[] | IMarusiaButtonCard | null {
-    const objects: IMarusiaButton[] = [];
     if (isCard) {
-        if (buttons.length) {
-            const firstButton = buttons[0];
-            if (firstButton) {
-                return _getButton(firstButton, isCard, appContext);
-            }
-        }
-    } else {
-        getCorrectButtons(buttons, 10, appContext).forEach((button) => {
-            const object: IMarusiaButton | null = _getButton(button, isCard, appContext);
-            if (object) {
-                objects.push(object);
-            }
-        });
+        const first = buttons[0];
+        return first ? _getButton(first, true, appContext) : null;
     }
+    const objects: IMarusiaButton[] = [];
+    getCorrectButtons(buttons, 10, appContext).forEach((button) => {
+        const object = _getButton(button, false, appContext);
+        if (object) {
+            objects.push(object);
+        }
+    });
     return objects;
 }

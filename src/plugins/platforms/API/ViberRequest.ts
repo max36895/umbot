@@ -8,9 +8,11 @@ import {
 } from './interfaces';
 import { IViberButton } from '../Viber/interfaces/IViberPlatform';
 
-import { AppContext, Request, Text } from '../../../index';
+import { Request } from '../../../api/request/Request';
+import { AppContext } from '../../../core/AppContext';
+import { Text } from '../../../utils/standard/Text';
 import { T_VIBER, VIBER_DEFAULT_API_VERSION } from '../Viber/constants';
-import { getErrorMsg, getErrorToken } from './constants';
+import { getApiErrorLogMeta, getErrorMsg, getErrorToken } from './constants';
 
 /**
  * Базовый URL для всех методов Viber API
@@ -18,8 +20,11 @@ import { getErrorMsg, getErrorToken } from './constants';
  */
 const API_ENDPOINT = 'https://chatapi.viber.com/pa/';
 const VIBER_MAX_FILE_SIZE = 50 * 1024 * 1024;
-const VIBER_MAX_TEXT_LENGTH = 7000;
+/** Предел текста одного сообщения Viber. */
+export const VIBER_MAX_TEXT_LENGTH = 7000;
 const VIBER_MAX_REQUEST_BYTES = 30 * 1024;
+/** Ширина клавиатуры Viber в колонках (ButtonsGroupColumns по умолчанию). */
+const VIBER_KEYBOARD_COLUMNS = 6;
 
 /**
  * Приводит версию Viber API к документированному целому числу.
@@ -27,6 +32,51 @@ const VIBER_MAX_REQUEST_BYTES = 30 * 1024;
 function normalizeApiVersion(value: unknown): number {
     const version = Number(value);
     return Number.isInteger(version) && version >= 1 ? version : VIBER_DEFAULT_API_VERSION;
+}
+
+/**
+ * Сколько колонок занимает кнопка клавиатуры Viber (по умолчанию 6 — вся строка).
+ * @param button Кнопка клавиатуры
+ * @returns Ширина кнопки от 1 до 6
+ */
+function getViberButtonColumns(button: unknown): number {
+    if (button === null || typeof button !== 'object') {
+        return VIBER_KEYBOARD_COLUMNS;
+    }
+    const raw = (button as { Columns?: unknown }).Columns;
+    const columns =
+        typeof raw === 'number' && Number.isFinite(raw) ? Math.floor(raw) : VIBER_KEYBOARD_COLUMNS;
+    return columns >= 1 ? Math.min(columns, VIBER_KEYBOARD_COLUMNS) : VIBER_KEYBOARD_COLUMNS;
+}
+
+/**
+ * Делит плоский список кнопок клавиатуры Viber на ряды по ширине `Columns`.
+ * @param buttons Кнопки из `keyboard.Buttons`
+ * @returns Ряды кнопок
+ */
+function splitViberKeyboardRows(buttons: readonly unknown[]): unknown[][] {
+    const rows: unknown[][] = [];
+    let row: unknown[] = [];
+    let used = 0;
+    for (const button of buttons) {
+        const columns = getViberButtonColumns(button);
+        if (used > 0 && used + columns > VIBER_KEYBOARD_COLUMNS) {
+            rows.push(row);
+            row = [];
+            used = 0;
+        }
+        row.push(button);
+        used += columns;
+        if (used >= VIBER_KEYBOARD_COLUMNS) {
+            rows.push(row);
+            row = [];
+            used = 0;
+        }
+    }
+    if (row.length > 0) {
+        rows.push(row);
+    }
+    return rows;
 }
 
 /**
@@ -109,11 +159,24 @@ export class ViberRequest {
             );
             return null;
         }
-        if (typeof source !== 'object') {
-            const name = Text.resize(String(source), 28);
-            return name ? { name } : null;
+        if (typeof source === 'string') {
+            const name = Text.resize(source.trim(), 28);
+            if (!name) {
+                this.#appContext.logWarn(
+                    'ViberRequest: обязательное имя sender пусто; сообщение не будет отправлено.',
+                );
+                return null;
+            }
+            return { name };
         }
-        const name = Text.resize(source.name, 28);
+        if (typeof source !== 'object' || Array.isArray(source)) {
+            this.#appContext.logWarn(
+                'ViberRequest: sender имеет неверный формат; сообщение не будет отправлено.',
+            );
+            return null;
+        }
+        const rawName = (source as Partial<IViberSender>).name;
+        const name = typeof rawName === 'string' ? Text.resize(rawName.trim(), 28) : '';
         if (!name) {
             this.#appContext.logWarn(
                 'ViberRequest: обязательное имя sender пусто; сообщение не будет отправлено.',
@@ -136,6 +199,7 @@ export class ViberRequest {
      * @returns Результат выполнения метода или null при ошибке
      */
     public async call<T extends IViberApi>(method: string): Promise<T | null> {
+        this.#error = null;
         if (this.token) {
             if (method) {
                 this.#request.header = {
@@ -154,19 +218,8 @@ export class ViberRequest {
                 // Request._getOptions не делает JSON.stringify повторно.
                 // Для FormData сериализация бессмысленна — он отправляется как есть.
                 if (!(this.#request.post instanceof FormData)) {
-                    let serializedPost: string;
-                    try {
-                        serializedPost = JSON.stringify(post);
-                    } catch (e) {
-                        this.#error = e as Error;
-                        this.#log((e as Error).message);
-                        return null;
-                    }
-                    const requestBytes = Buffer.byteLength(serializedPost, 'utf8');
-                    if (requestBytes > VIBER_MAX_REQUEST_BYTES) {
-                        this.#appContext.logWarn(
-                            `ViberRequest.call(): размер запроса ${requestBytes} байт превышает лимит ${VIBER_MAX_REQUEST_BYTES} байт. Запрос не отправлен.`,
-                        );
+                    const serializedPost = this.#serializePost(post, method);
+                    if (serializedPost === null) {
                         return null;
                     }
                     this.#request.postInString = serializedPost;
@@ -187,6 +240,7 @@ export class ViberRequest {
                         this.#log(data.status_message);
                     }
                 } else {
+                    this.#error = sendData;
                     this.#log(sendData.err);
                 }
             }
@@ -232,7 +286,7 @@ export class ViberRequest {
      * @param sender Информация об отправителе:
      * - name: имя (до 28 символов)
      * - avatar: URL аватара (до 100 Кб, 720x720)
-     * @param text Текст сообщения
+     * @param text Текст сообщения; для type=text пустой или пробельный не отправляется
      * @param params Дополнительные параметры:
      * - type: тип сообщения (text, picture, video, file, location, contact, sticker, url)
      * - tracking_data: данные для отслеживания
@@ -245,7 +299,7 @@ export class ViberRequest {
      * - contact: контактная информация
      * - location: координаты
      * - sticker_id: ID стикера
-     * @returns Результат отправки или null при ошибке
+     * @returns Результат отправки или null, если текстовое сообщение пустое либо запрос не выполнен
      */
     public sendMessage(
         receiver: string,
@@ -257,6 +311,15 @@ export class ViberRequest {
         if (!normalizedSender) {
             return Promise.resolve(null);
         }
+        // params.type задаёт картинку/видео/файл: дефолт 'text' не должен его затирать.
+        const type = typeof params?.type === 'string' && params.type ? params.type : 'text';
+        // Viber отклоняет type=text с пустым или пробельным text — запрос не отправляем.
+        if (type === 'text' && !text?.trim()) {
+            this.#appContext.logWarn(
+                'ViberRequest.sendMessage(): пустой текст не отправляется — Viber требует непустой text.',
+            );
+            return Promise.resolve(null);
+        }
         this.#request.post ??= {};
         if (!(this.#request.post instanceof FormData)) {
             this.#request.post = {
@@ -264,7 +327,7 @@ export class ViberRequest {
                 receiver,
                 sender: normalizedSender,
                 text: this.#resizeText(text, 'sendMessage'),
-                type: 'text',
+                type,
             };
         }
         return this.call<IViberApi>('send_message');
@@ -282,9 +345,10 @@ export class ViberRequest {
      * тело 30 КБ, `min_api_version`) применяются те же, что при отправке.
      *
      * @param sender Отправитель (имя/объект); если не задан — из конфигурации
-     * @param text Текст сообщения
+     * @param text Текст сообщения; для type=text пустой или пробельный не отправляется
      * @param params Дополнительные параметры (клавиатура, tracking_data и т.д.)
-     * @returns Тело ответа webhook либо `null`, если sender не задан или тело превышает 30 КБ
+     * @returns Тело ответа webhook либо `null`, если sender не задан, текст приветствия пустой
+     *   или тело превышает 30 КБ
      *
      * @example
      * ```ts
@@ -301,18 +365,31 @@ export class ViberRequest {
         if (!normalizedSender) {
             return null;
         }
+        const type = typeof params?.type === 'string' && params.type ? params.type : 'text';
+        if (type === 'text' && !text?.trim()) {
+            this.#appContext.logWarn(
+                'ViberRequest.buildWelcomeMessage(): пустой текст приветствия не отправляется.',
+            );
+            return null;
+        }
         const body: Record<string, unknown> = {
             ...(params ?? {}),
             sender: normalizedSender,
             text: this.#resizeText(text, 'buildWelcomeMessage'),
-            type: 'text',
+            type,
         };
         body.min_api_version = normalizeApiVersion(
             body.min_api_version ??
                 this.apiVersion ??
                 this.#appContext.appConfig.tokens[T_VIBER]?.api_version,
         );
-        const bytes = Buffer.byteLength(JSON.stringify(body), 'utf8');
+        let bytes = this.#requestBytes(body);
+        if (bytes > VIBER_MAX_REQUEST_BYTES) {
+            const trimmed = this.#trimKeyboardForLimit(body, 'buildWelcomeMessage');
+            if (trimmed !== null) {
+                bytes = Buffer.byteLength(trimmed, 'utf8');
+            }
+        }
         if (bytes > VIBER_MAX_REQUEST_BYTES) {
             this.#appContext.logWarn(
                 `ViberRequest.buildWelcomeMessage(): размер сообщения ${bytes} байт превышает лимит ${VIBER_MAX_REQUEST_BYTES} байт. Приветствие не отправлено.`,
@@ -320,6 +397,126 @@ export class ViberRequest {
             return null;
         }
         return body;
+    }
+
+    /**
+     * Размер тела запроса в байтах UTF-8.
+     * @param post Тело запроса
+     * @returns Размер в байтах (`Infinity`, если тело не сериализуется)
+     */
+    #requestBytes(post: Record<string, unknown>): number {
+        try {
+            return Buffer.byteLength(JSON.stringify(post), 'utf8');
+        } catch {
+            return Number.POSITIVE_INFINITY;
+        }
+    }
+
+    /**
+     * Сериализует тело запроса и при необходимости урезает клавиатуру под лимит 30 КБ.
+     * @param post Тело запроса (может быть изменено урезанием клавиатуры)
+     * @param method Имя метода — для сообщения в логе
+     * @returns Сериализованное тело либо `null` при ошибке сериализации или превышении лимита
+     */
+    #serializePost(post: Record<string, unknown>, method: string): string | null {
+        let serializedPost: string;
+        try {
+            serializedPost = JSON.stringify(post);
+        } catch (e) {
+            this.#error = e as Error;
+            this.#log((e as Error).message);
+            return null;
+        }
+        let requestBytes = Buffer.byteLength(serializedPost, 'utf8');
+        if (requestBytes > VIBER_MAX_REQUEST_BYTES) {
+            const trimmed = this.#trimKeyboardForLimit(post, method);
+            if (trimmed !== null) {
+                serializedPost = trimmed;
+                requestBytes = Buffer.byteLength(serializedPost, 'utf8');
+            }
+        }
+        if (requestBytes > VIBER_MAX_REQUEST_BYTES) {
+            this.#appContext.logWarn(
+                `ViberRequest.call(): размер запроса ${requestBytes} байт превышает лимит ${VIBER_MAX_REQUEST_BYTES} байт. Запрос не отправлен.`,
+            );
+            return null;
+        }
+        return serializedPost;
+    }
+
+    /**
+     * Урезает клавиатуру, чтобы тело сообщения уложилось в лимит Viber 30 КБ:
+     * отбрасываются последние ряды целиком, с предупреждением и числами. Исходный
+     * объект клавиатуры не меняется. Вызывается только когда тело уже больше лимита.
+     * @param post Тело сообщения (мутируется)
+     * @param method Имя метода — для сообщения в логе
+     * @returns Сериализованное урезанное тело либо `null`, если без клавиатуры оно не помещается
+     */
+    #trimKeyboardForLimit(post: Record<string, unknown>, method: string): string | null {
+        const keyboard = post.keyboard;
+        if (!keyboard || typeof keyboard !== 'object' || Array.isArray(keyboard)) {
+            return null;
+        }
+        const keyboardRecord = keyboard as Record<string, unknown>;
+        const buttons = keyboardRecord.Buttons;
+        if (!Array.isArray(buttons) || buttons.length === 0) {
+            return null;
+        }
+        const rows = splitViberKeyboardRows(buttons);
+        const withoutKeyboard: Record<string, unknown> = { ...post };
+        delete withoutKeyboard.keyboard;
+        let baseSerialized: string;
+        try {
+            baseSerialized = JSON.stringify(withoutKeyboard);
+        } catch {
+            return null;
+        }
+        let bestSerialized = baseSerialized;
+        let bestBytes = Buffer.byteLength(baseSerialized, 'utf8');
+        if (bestBytes > VIBER_MAX_REQUEST_BYTES) {
+            return null;
+        }
+        // Полное тело уже больше лимита, поэтому ищем максимум среди 1..rows.length - 1.
+        let low = 1;
+        let high = rows.length - 1;
+        let best = 0;
+        while (low <= high) {
+            const mid = (low + high) >>> 1;
+            const candidate = {
+                ...post,
+                keyboard: { ...keyboardRecord, Buttons: rows.slice(0, mid).flat() },
+            };
+            let serialized: string;
+            try {
+                serialized = JSON.stringify(candidate);
+            } catch {
+                serialized = '';
+            }
+            const bytes = serialized
+                ? Buffer.byteLength(serialized, 'utf8')
+                : Number.POSITIVE_INFINITY;
+            if (bytes <= VIBER_MAX_REQUEST_BYTES) {
+                best = mid;
+                bestSerialized = serialized;
+                bestBytes = bytes;
+                low = mid + 1;
+            } else {
+                high = mid - 1;
+            }
+        }
+        if (best === 0) {
+            delete post.keyboard;
+        } else {
+            post.keyboard = { ...keyboardRecord, Buttons: rows.slice(0, best).flat() };
+        }
+        const keptButtons =
+            best === 0 ? 0 : rows.slice(0, best).reduce((sum, row) => sum + row.length, 0);
+        this.#appContext.logWarn(
+            `ViberRequest.${method}(): тело сообщения с клавиатурой превышает лимит ${VIBER_MAX_REQUEST_BYTES} байт — ` +
+                `отброшено рядов: ${rows.length - best} (кнопок: ${buttons.length - keptButtons}), ` +
+                `осталось рядов: ${best} (кнопок: ${keptButtons}), тело ${bestBytes} байт.`,
+        );
+        return bestSerialized;
     }
 
     /**
@@ -403,7 +600,11 @@ export class ViberRequest {
             ...(params ?? {}),
             min_api_version: Math.max(
                 7,
-                normalizeApiVersion(params?.min_api_version ?? this.apiVersion),
+                normalizeApiVersion(
+                    params?.min_api_version ??
+                        this.apiVersion ??
+                        this.#appContext.appConfig.tokens[T_VIBER]?.api_version,
+                ),
             ),
             receiver,
             sender: normalizedSender,
@@ -430,6 +631,7 @@ export class ViberRequest {
      * @param params Дополнительные параметры:
      * - tracking_data: данные для отслеживания
      * - min_api_version: минимальная версия API
+     * - text: подпись к файлу (до 7000 символов)
      * - file_name: имя файла
      * - size: размер файла
      * @param sender Отправитель. Если не задан, используется sender из конфигурации
@@ -474,6 +676,8 @@ export class ViberRequest {
             }
             this.#request.post = {
                 ...params,
+                // Подпись к файлу: Viber показывает text и у медиасообщений.
+                ...(params.text ? { text: this.#resizeText(params.text, 'sendFile') } : {}),
                 receiver,
                 sender: normalizedSender,
                 type: 'file',
@@ -491,8 +695,12 @@ export class ViberRequest {
      * @param error Текст ошибки для логирования
      */
     #log(error: Error | string = ''): void {
+        if (this.#request.getError() === null) {
+            this.#appContext.diagnostics?.apiError(error);
+        }
         this.#appContext.logError(getErrorMsg(error, 'ViberRequest', this.#request.url), {
-            error: this.#error,
+            error,
+            ...getApiErrorLogMeta(this.#error),
         });
     }
 }

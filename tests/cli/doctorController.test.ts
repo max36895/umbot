@@ -1,6 +1,10 @@
+import { spawnSync } from 'node:child_process';
 import * as fs from 'fs';
 import * as path from 'path';
+import { hasGit } from '../helpers/envCaps';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
+
+const itGit = hasGit ? it : it.skip;
 
 const { runDoctor, satisfiesMinVersion } = require('../../cli/controllers/DoctorController.js') as {
     satisfiesMinVersion: (version: string, requirement: string) => boolean;
@@ -67,12 +71,44 @@ describe('umbot doctor', () => {
         const lines: string[] = [];
         const result = await runDoctor({
             cwd: dir,
-            offline: options.offline,
+            // exactOptionalPropertyTypes: необязательный offline передаём только заданным
+            ...(options.offline === undefined ? {} : { offline: options.offline }),
             fetchImpl,
             print: (line) => lines.push(line),
         });
         return { output: lines.join('\n'), result };
     }
+
+    it('предупреждает о переменных окружения, которые не читаются при существующем .env', async () => {
+        process.env.TELEGRAM_TOKEN = TG_TOKEN;
+        const { output, result } = await doctor('TELEGRAM_TOKEN=\n', async () => json({}));
+        expect(output).toContain('TELEGRAM_TOKEN');
+        expect(output).toContain('не будут прочитаны');
+        expect(output).not.toContain('токен рабочий');
+        expect(result.errors).toBe(0);
+        expect(result.warnings).toBeGreaterThan(0);
+    });
+
+    it('экранирует управляющие символы и маскирует секрет в URL', async () => {
+        const { output } = await doctor(`TELEGRAM_TOKEN=${TG_TOKEN}\n`, async (url) => {
+            if (url.endsWith('/getMe')) {
+                return json({ ok: true, result: { username: 'my_bot' } });
+            }
+            return json({
+                ok: true,
+                result: {
+                    url: 'https://bot.example.com/hook?token=leak',
+                    last_error_message: 'bad\n\u001b[31mfake line',
+                },
+            });
+        });
+
+        expect(output).not.toContain('\u001b');
+        expect(output).not.toContain('\nfake line');
+        expect(output).toContain('\\u000a');
+        expect(output).toContain('token=***');
+        expect(output).not.toContain('token=leak');
+    });
 
     it('проверяет токен и вебхук Telegram, не выводя токен', async () => {
         const urls: string[] = [];
@@ -181,6 +217,40 @@ describe('umbot doctor', () => {
         expect(result.errors).toBe(1);
     });
 
+    itGit('--env проверяет вложенный файл по правилам репозитория проекта', async () => {
+        const init = spawnSync('git', ['init', '--quiet'], { cwd: dir });
+        expect(init.status).toBe(0);
+        fs.mkdirSync(path.join(dir, 'config'));
+        const envPath = path.join('config', '.env.local');
+        fs.writeFileSync(path.join(dir, envPath), 'TELEGRAM_TOKEN=\n');
+        fs.writeFileSync(path.join(dir, '.gitignore'), '/config/.env.local\n');
+        const lines: string[] = [];
+        const result = await runDoctor({
+            cwd: dir,
+            envPath,
+            offline: true,
+            print: (line) => lines.push(line),
+        });
+        expect(lines.join('\n')).toContain('.env найден');
+        expect(result.errors).toBe(0);
+    });
+
+    it('--env .env.local проверяет покрытие именно этого файла', async () => {
+        fs.writeFileSync(path.join(dir, '.env.local'), 'TELEGRAM_TOKEN=\n');
+        fs.writeFileSync(path.join(dir, '.gitignore'), 'node_modules\n.env\n');
+
+        const lines: string[] = [];
+        const result = await runDoctor({
+            cwd: dir,
+            envPath: path.join(dir, '.env.local'),
+            offline: true,
+            print: (line) => lines.push(line),
+        });
+
+        expect(lines.join('\n')).toContain('.env.local не указан в .gitignore');
+        expect(result.errors).toBe(1);
+    });
+
     it('--offline не обращается к API', async () => {
         const fetchImpl = jest.fn();
         const { output } = await doctor(`TELEGRAM_TOKEN=${TG_TOKEN}\n`, fetchImpl, {
@@ -233,6 +303,17 @@ describe('satisfiesMinVersion', () => {
         ['18.20.0', '>=20', false],
         ['20.0.0', '>=20', true],
         ['20.19.0', '^20.19.0', true],
+        ['18.20.0', '^20.19.0', false],
+        ['20.19.0', '>=20 <21', true],
+        ['22.0.0', '>=20 <21', false],
+        ['20.19.0', '~20.19', true],
+        ['20.20.0', '~20.19', false],
+        ['24.0.0', '>=99 <100', false],
+        ['20.19.0', '>= 20.19.0', true],
+        ['22.5.0', '<=22', true],
+        ['23.0.0', '<=22', false],
+        ['20.5.0', '>20', false],
+        ['21.0.0', '>20', true],
     ])('%s удовлетворяет %s: %s', (version, requirement, expected) => {
         expect(satisfiesMinVersion(version, requirement)).toBe(expected);
     });

@@ -1,10 +1,10 @@
 /**
  * @author Maxim-M <maximco36895@yandex.ru>
  *
- * **umbot** — кроссплатформенный TypeScript-фреймворк для разработки голосовых навыков и чат-ботов. Он даёт единую бизнес-логику для всех платформ — но одинаково эффективен, даже если вы работаете только с одной.
+ * **umbot** — кроссплатформенный TypeScript-фреймворк для разработки голосовых навыков и чат-ботов. Логика пишется один раз и работает на всех платформах; если вы выбрали одну, ничего лишнего подключать не придётся.
  * Поддерживаются: `Яндекс.Алиса`, `Маруся`, `Сбер SmartApp`, а также `Telegram`, `VK`, `MAX` и `Viber` из коробки.
  *
- * ## 🚀 Основные возможности
+ * ## 🚀 Что умеет
  * - Создание голосовых навыков для Алисы, Маруси и Сбер SmartApp
  * - Разработка чат-ботов для Telegram, Viber, VK и MAX
  * - Создание навыка/бота для любой платформы
@@ -15,18 +15,18 @@
  * - Middleware, плагины, метрики и логирование
  * - Расширяемость: легко добавить новую платформу через адаптер
  *
- * Основная работа приложения основана на использовании {@link Bot}, который отвечает за всё взаимодействие с платформами и обработку запросов.
+ * Приложение строится вокруг {@link Bot}: он принимает запросы платформ, находит команду или шаг и передаёт управление вашему обработчику.
  *
- * Подробнее о каждом компоненте читайте в соответствующих разделах документации.
+ * Подробности — в документации по компонентам.
  *
  * @example
  * ```ts
  * // Минимальный пример работы
  * import { Bot, BotController, FALLBACK_COMMAND, HELP_INTENT_NAME, WELCOME_INTENT_NAME } from 'umbot';
- * import { fullPlatforms } from 'umbot/plugins';
+ * import { AlisaAdapter } from 'umbot/plugins';
  *
  * const bot = new Bot()
- *     .use(fullPlatforms) // Подключаем все доступные платформы
+ *     .use(new AlisaAdapter()) // Для этого публичного навыка достаточно Алисы
  *     .setAppConfig({ json: './data', isLocalStorage: true }) // Директория для данных и локальное хранилище
  *     .addCommand(WELCOME_INTENT_NAME, ['привет'], (_: string, bc: BotController) => {
  *         bc.text = 'Привет! Я новый навык.';
@@ -59,6 +59,9 @@ export {
     ALL_EVENT_TYPES,
     AppContext,
     Bot,
+    BotBadRequestError,
+    BotPlatformError,
+    BotUnsupportedError,
     CommandReg,
     createPlugin,
     EMetric,
@@ -69,20 +72,27 @@ export {
     MEMORY_SESSION_MAX_SIZE,
     MEMORY_SESSION_TTL,
     MemorySessionStorage,
+    StreamingReply,
     T_AUTO,
     WELCOME_INTENT_NAME,
     WELCOME_INTENT_SLOTS,
 } from './core';
 export type {
     AnyPluginData,
+    IAckEarly,
     IAddFormField,
     IAddFormOptions,
+    IAfterHandlerContext,
+    IAfterResponseContext,
+    IAfterSaveContext,
     IAppConfig,
     IAppDB,
     IAppIntent,
     IAppParam,
     IAppPlugin,
     IAppPluginFn,
+    IBeforeTurnContext,
+    IBotPlatformErrorOptions,
     IBotResponse,
     IBotResponseState,
     IBroadcastOptions,
@@ -90,12 +100,18 @@ export type {
     IButtonAction,
     ICardInfo,
     ICommandParam,
+    ICoordinationProviders,
     IDangerRegex,
+    IDeliveryDedup,
+    IDeliveryHandle,
+    IDeliveryResponse,
+    IDuplicateDelivery,
     IDatabaseAdapter,
     IDatabaseInfo,
     IDbResult,
     IDir,
     IEventParam,
+    IEventTypeRegistry,
     IGroupData,
     ILogger,
     IMemorySessionConfig,
@@ -103,17 +119,34 @@ export type {
     IMenuButton,
     IMenuOptions,
     IMenuScreen,
+    IMessageDestination,
+    IMessageRef,
+    IIngressAck,
+    IIngressRequest,
+    IIngressResult,
+    INluProviderContext,
     IPlatform,
     IPlatformAdapter,
+    IPlatformOperationOutcome,
     IPlugin,
     IPluginFn,
     IPollingOptions,
     ISendButton,
     ISendMessage,
+    ISendToOptions,
     ISoundInfo,
+    ISplitDeliveryResult,
     IStepParam,
+    IStreamingReplyOptions,
     ITokenPlatform,
+    ITurnConcurrency,
+    ITurnHookContextBase,
+    ITurnHooks,
+    ITurnQueue,
+    ITurnQueueContext,
+    IWebhookEventOptions,
     IWebhookEventResult,
+    IWebhookRefusal,
     MiddlewareFn,
     MiddlewareNext,
     TActionData,
@@ -122,14 +155,18 @@ export type {
     TAppPluginData,
     TAppType,
     TBotAuth,
+    TBeforeCommandCb,
     TBotContent,
     TBotControllerClass,
+    TBotPlatformErrorKind,
     TBotResponseCb,
     TButtonProcessing,
     TCardProcessing,
     TCommandGroupMode,
     TCommandResolver,
+    TDeliveryAcceptance,
     TEventType,
+    TStandardEventType,
     TFormContext,
     TFormParseResult,
     THttpClient,
@@ -140,6 +177,14 @@ export type {
     TRunResult,
     TSlots,
     TSoundProcessing,
+    TTurnConcurrencyMode,
+    TTurnHookContext,
+    TTurnOutcome,
+    TTurnStage,
+    TTurnTask,
+    TParseCb,
+    TValidateCb,
+    TFormValidatorName,
 } from './core';
 
 // ===== Взаимодействие с web api =====
@@ -149,9 +194,10 @@ export type {
  * Предоставляет:
  * - Базовый HTTP-клиент Request
  * - Интерфейсы для API
+ * - Нормализацию отказов API в типизированные ошибки
  */
-export { Request } from './api';
-export type { IRequestSend } from './api';
+export { Request, platformErrorFromRequest } from './api';
+export type { IRequestSend, IPlatformErrorOptions } from './api';
 
 // ===== Второстепенные компоненты =====
 /**
@@ -168,6 +214,7 @@ export type { IRequestSend } from './api';
 export {
     Buttons,
     Card,
+    defineCommand,
     getButton,
     getImage,
     getLinkButton,
@@ -178,11 +225,18 @@ export {
     SoundConstants,
 } from './components';
 export type {
+    IArgFlag,
+    IArgNumber,
+    IArgString,
     IBaseEntities,
     IBaseNlu,
     IButton,
     IButtonOptions,
     IButtonType,
+    ICommandParseFailure,
+    ICommandParseSuccess,
+    ICommandSchema,
+    ICommandSchemaOptions,
     IEffect,
     IImageParams,
     IImageType,
@@ -199,6 +253,10 @@ export type {
     TBtnPayload,
     TButton,
     TButtonPayload,
+    TCommandArg,
+    TCommandArgs,
+    TCommandParseErrorCode,
+    TCommandParseResult,
     TElementType,
     TKeys,
 } from './components';
@@ -315,3 +373,15 @@ export type {
     TPatternReg,
     TPatternRegExp,
 } from './utils';
+
+export type {
+    IDiagnosticsConfig,
+    IRequestDiagnostics,
+    IErrorReport,
+    ISlowReport,
+    ISafeDiagnosticEvent,
+    TDiagnosticEventName,
+    TDiagnosticStage,
+    TDiagnosticOutcome,
+    TDiagnosticErrorKind,
+} from './core/utils/diagnostics/types';

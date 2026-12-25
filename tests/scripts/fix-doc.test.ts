@@ -209,6 +209,23 @@ describe('scripts/fix-doc.js', () => {
         );
     });
 
+    it('переписывает .md в бэктиках и не считает src/ или ../ битой ссылкой', () => {
+        createFixture({
+            'guide.md': 'Папка `src/` и `../` — не ссылки. См. `src/docs/GUIDE.md`.\n',
+            'src/docs/GUIDE.md': '# Guide\n',
+        });
+
+        const { status, output } = runFixDoc(TEST_DIR);
+
+        expect(status).toBe(0);
+        expect(output).toContain('Все ссылки корректны');
+        const content = fs.readFileSync(path.join(TEST_DIR, 'guide.md'), 'utf8');
+        expect(content).toContain('`src/`');
+        expect(content).toContain('`../`');
+        expect(content).not.toContain('`src/docs/GUIDE.md`');
+        expect(content).toContain('/guides/GUIDE');
+    });
+
     it('не трогает пути .md в конфигах typedoc и tsconfig', () => {
         const config = '{ "projectDocuments": ["cli/README.md"] }\n';
         createFixture({
