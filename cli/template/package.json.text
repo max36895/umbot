@@ -1,7 +1,7 @@
 {
     "name": "{{packageName}}",
     "version": "1.0.0",
-    "description": "{{name}} application",
+    "description": "{{packageName}} application",
     "keywords": [
         "umbot",
         "{{packageName}} project"

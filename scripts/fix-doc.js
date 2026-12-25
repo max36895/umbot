@@ -4,8 +4,7 @@ const path = require('path');
 // Адрес гайда на сайте: https://www.maxim-m.ru/docs/umbot/v-3.1/guides/<путь>, где
 // <путь> — путь markdown-файла без .md и без префикса src/docs/
 // (src/docs/adapter/readme.md → guides/adapter/readme, cli/README.md → guides/cli/README).
-// Схема совпадает с prettyRelPath из server/scriptDoc.js, который раскладывает
-// собранную доку по этим адресам.
+// Та же схема используется при публикации собранной документации.
 const config = {
     baseUrl: 'https://www.maxim-m.ru/docs/umbot/',
     excludeFiles: [
@@ -203,10 +202,6 @@ function filePathToUrl(filePath, version) {
     urlPath = urlPath.replace(/^\//, '');
     urlPath = urlPath.replace(/^src\/docs\//, '');
     return `${config.baseUrl}v-${version}/guides/${urlPath}`;
-}
-
-function isRelativePath(p) {
-    return p.startsWith('./') || p.startsWith('../');
 }
 
 /**

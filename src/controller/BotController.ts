@@ -3,7 +3,7 @@ import type { TraceHost } from '../core/utils/diagnostics/Diagnostics';
 import type { IRequestDiagnostics } from '../core/utils/diagnostics/types';
 import { Buttons, Card, Sound, Nlu, INluThisUser } from '../components';
 import { Text } from '../utils/standard/Text';
-import type { IAppIntent, ICommandParam, TAppType } from '../core';
+import type { IAppIntent, ICommandParam, IStepParam, TAppType } from '../core';
 import { AppContext } from '../core/AppContext';
 import { EMetric } from '../core/interfaces/IAppContext';
 import {
@@ -724,7 +724,7 @@ export abstract class BotController<
      * const tz = (this.userMeta as { timezone?: string } | null)?.timezone;
      * ```
      */
-    public userMeta: unknown | null = null;
+    public userMeta: unknown = null;
 
     /**
      * ID сообщения.
@@ -1150,17 +1150,17 @@ export abstract class BotController<
 
     /**
      * Полученный запрос от платформы.
-     * Содержит оригинальный объект запроса.
+     * Содержит оригинальный объект запроса в формате платформы; форма зависит
+     * от события даже у одной платформы, поэтому тип — `unknown`: проверьте
+     * структуру и приведите к своему интерфейсу перед чтением полей.
      *
      * @example
      * ```ts
-     * this.requestObject = {
-     *   command: 'start',
-     *   payload: { source: 'mobile' }
-     * };
+     * const request = this.requestObject as { command?: string } | null;
+     * const command = request?.command;
      * ```
      */
-    public requestObject: Record<string, unknown> | string | unknown | null = null;
+    public requestObject: unknown = null;
 
     /**
      * Название текущего интента.
@@ -2727,22 +2727,68 @@ export abstract class BotController<
             let step = this.oldIntentName ? this.appContext.steps.get(this.oldIntentName) : null;
             if (!step && intents) {
                 for (const intent in intents) {
-                    if (this.appContext.steps.has(intent)) {
-                        step = this.appContext.steps.get(intent);
+                    const candidate = this.appContext.steps.get(intent);
+                    if (candidate) {
+                        step = candidate;
                         break;
                     }
                 }
             }
             if (step) {
-                this.appContext.diagnostics?.select(
-                    this,
-                    step.stepName,
-                    step.stepName.startsWith('__form_') ? 'form' : 'step',
-                );
-                let res: void | false | string | Promise<void | false | string>;
-                try {
-                    res = step.cb(this);
-                } catch (error) {
+                return this.#runStep(step);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Запускает выбранный шаг с обработкой синхронных и асинхронных ошибок.
+     * @param step Зарегистрированный шаг
+     * @returns Результат шага; `null` — синхронный отказ, чтобы конвейер пошёл к командам
+     * @private
+     */
+    #runStep(step: IStepParam): void | null | Promise<void> {
+        this.appContext.diagnostics?.select(
+            this,
+            step.stepName,
+            step.stepName.startsWith('__form_') ? 'form' : 'step',
+        );
+        let res: void | false | string | Promise<void | false | string>;
+        try {
+            res = step.cb(this);
+        } catch (error) {
+            this.#reportStepError(error);
+            this.appContext.logError(
+                `BotController: Произошла ошибка во время обработки шага "${step.stepName}". Текст ошибки: "${error}"`,
+                {
+                    error,
+                },
+            );
+            this.text = 'Не удалось выполнить шаг диалога. Попробуйте ещё раз.';
+            return;
+        }
+        // Строка — текст ответа, как у обработчика addCommand.
+        if (typeof res === 'string') {
+            this.text = res;
+            return this._actionMetric(step.stepName, false, true);
+        }
+        if (isPromise(res)) {
+            // Двухаргументный then: ошибка самого шага гасится здесь,
+            // а продолжение конвейера (async-отказ шага) обрабатывает
+            // ошибки своими цепочками, как и синхронный путь.
+            return res.then(
+                (result) => {
+                    if (result === false) {
+                        // Асинхронный шаг отказался — как и при синхронном
+                        // false, продолжаем обычный конвейер (команды → интенты).
+                        return this.#runCommandOrIntent();
+                    }
+                    if (typeof result === 'string') {
+                        this.text = result;
+                    }
+                    return this._actionMetric(step.stepName, false, true);
+                },
+                (error) => {
                     this.#reportStepError(error);
                     this.appContext.logError(
                         `BotController: Произошла ошибка во время обработки шага "${step.stepName}". Текст ошибки: "${error}"`,
@@ -2750,54 +2796,19 @@ export abstract class BotController<
                             error,
                         },
                     );
-                    this.text = 'Не удалось выполнить шаг диалога. Попробуйте ещё раз.';
-                    return;
-                }
-                // Строка — текст ответа, как у обработчика addCommand.
-                if (typeof res === 'string') {
-                    this.text = res;
-                    return this._actionMetric(step.stepName, false, true);
-                }
-                if (isPromise(res)) {
-                    // Двухаргументный then: ошибка самого шага гасится здесь,
-                    // а продолжение конвейера (async-отказ шага) обрабатывает
-                    // ошибки своими цепочками, как и синхронный путь.
-                    return res.then(
-                        (result) => {
-                            if (result === false) {
-                                // Асинхронный шаг отказался — как и при синхронном
-                                // false, продолжаем обычный конвейер (команды → интенты).
-                                return this.#runCommandOrIntent();
-                            }
-                            if (typeof result === 'string') {
-                                this.text = result;
-                            }
-                            return this._actionMetric(step.stepName, false, true);
-                        },
-                        (error) => {
-                            this.#reportStepError(error);
-                            this.appContext.logError(
-                                `BotController: Произошла ошибка во время обработки шага "${step.stepName}". Текст ошибки: "${error}"`,
-                                {
-                                    error,
-                                },
-                            );
-                            // Без fallback-текста платформа получила бы пустой ответ.
-                            // Не затираем текст, если обработчик успел его задать до ошибки.
-                            if (!this.text) {
-                                this.text = 'Не удалось выполнить шаг диалога. Попробуйте ещё раз.';
-                            }
-                        },
-                    );
-                } else if (res === false) {
-                    // Если передали false, значит хотят чтобы шаг не выполнялся, и дальше пошла логика с обработкой команд.
-                    // Как правило, нужно в случаях, когда был записан какой-то шаг, и диалог открыли заново. В таком случае сам шаг отрабатывать не нужно.
-                    return null;
-                }
-                return this._actionMetric(step.stepName, false, true);
-            }
+                    // Без fallback-текста платформа получила бы пустой ответ.
+                    // Не затираем текст, если обработчик успел его задать до ошибки.
+                    if (!this.text) {
+                        this.text = 'Не удалось выполнить шаг диалога. Попробуйте ещё раз.';
+                    }
+                },
+            );
+        } else if (res === false) {
+            // Если передали false, значит хотят чтобы шаг не выполнялся, и дальше пошла логика с обработкой команд.
+            // Как правило, нужно в случаях, когда был записан какой-то шаг, и диалог открыли заново. В таком случае сам шаг отрабатывать не нужно.
+            return null;
         }
-        return null;
+        return this._actionMetric(step.stepName, false, true);
     }
 
     /**
@@ -2973,12 +2984,37 @@ export abstract class BotController<
         if (isPromise(commandResult)) {
             return commandResult.then((result) => {
                 if (result === null) {
-                    return this.#runIntentOrFallback();
+                    return this.#runOldIntentCommandOrFallback();
                 }
             });
         }
         if (commandResult !== null) {
             return commandResult;
+        }
+        return this.#runOldIntentCommandOrFallback();
+    }
+
+    /**
+     * Переход по `thisIntentName` на команду (так генератор flow связывает
+     * блоки с command-узлами) или обычная обработка интентов и fallback.
+     *
+     * Команда по `oldIntentName` выполняется, только если текущая реплика не
+     * совпала ни с одной командой по слотам: явный ввод пользователя важнее
+     * сохранённой цели перехода и не ломает приложения, хранившие в
+     * `thisIntentName` имена команд как обычные метки.
+     * @returns Результат обработки команды/интента/fallback
+     */
+    #runOldIntentCommandOrFallback(): void | Promise<void> {
+        const oldIntentName = this.oldIntentName;
+        if (
+            oldIntentName &&
+            oldIntentName !== DEFAULT_FALLBACK_COMMAND &&
+            !this.appContext.steps.has(oldIntentName)
+        ) {
+            const command = this.appContext.commands.get(oldIntentName);
+            if (command) {
+                return this.#commandCb(oldIntentName, command, this.#getStartMetric());
+            }
         }
         return this.#runIntentOrFallback();
     }

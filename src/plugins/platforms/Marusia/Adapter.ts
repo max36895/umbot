@@ -138,6 +138,9 @@ export class MarusiaAdapter extends BasePlatform<string | IMarusiaWebhookRequest
      */
     protected _knownPlatformOptions: readonly string[] = ['marusia_verify_signature'];
 
+    /** Предупреждение о проверке подписи по объекту показывается один раз на адаптер. */
+    #warnedObjectBody = false;
+
     /**
      * Предупреждение о нескольких хранилищах state уже выведено (один раз на адаптер).
      */
@@ -190,12 +193,12 @@ export class MarusiaAdapter extends BasePlatform<string | IMarusiaWebhookRequest
      * ключ — `tokens.marusia.webhookSecret`. Ключ берётся из отдельного поля,
      * а не из `tokens.marusia.token`: токен — это ключ загрузки медиа, он не
      * является секретом вебхука. Сверка timing-safe (verifyHmacSha256).
-     * @param query Входящий webhook-запрос (сырое тело строкой или объект)
+     * @param query Входящий webhook-запрос (сырое тело строкой/Buffer или объект)
      * @param headers Заголовки HTTP-запроса
      * @returns `true`, если проверка не включена или подпись сошлась
      */
     isCorrectQuery(
-        query: string | IMarusiaWebhookRequest,
+        query: string | Buffer | IMarusiaWebhookRequest,
         headers?: Record<string, unknown>,
     ): boolean {
         if (!this.signatureName) {
@@ -205,7 +208,14 @@ export class MarusiaAdapter extends BasePlatform<string | IMarusiaWebhookRequest
         if (typeof secret !== 'string' || !secret) {
             return false;
         }
-        const payload = typeof query === 'string' ? query : JSON.stringify(query);
+        const isRaw = typeof query === 'string' || Buffer.isBuffer(query);
+        if (!isRaw && !this.#warnedObjectBody) {
+            this.#warnedObjectBody = true;
+            this.appContext?.logWarn(
+                'MarusiaAdapter.isCorrectQuery(): тело передано объектом, подпись проверяется по JSON.stringify и может не совпасть с исходными байтами. Передавайте тело строкой или Buffer.',
+            );
+        }
+        const payload = isRaw ? query : JSON.stringify(query);
         return verifyHmacSha256(secret, payload, headers?.[this.signatureName]);
     }
 

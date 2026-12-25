@@ -83,7 +83,7 @@ async function answerTelegramCallback(
     text: string,
     showAlert?: boolean,
 ): Promise<Record<string, unknown> | null> {
-    const requestData = getPlatformRequestData<ITgApiData>(controller, 'telegram');
+    const requestData = getPlatformRequestData<ITgApiData>(controller, T_TELEGRAM);
     const callbackQueryId =
         requestData.callbackQueryId ?? controller.platformOptions.callbackQueryId ?? null;
     if (!callbackQueryId) {
@@ -113,7 +113,7 @@ async function answerTelegramCallback(
 export function makeTelegramApi(controller: BotController): IControllerApi {
     const request = (): TelegramRequest => new TelegramRequest(controller.appContext);
     const chatId = (): string | number | null =>
-        getPlatformRequestData<ITgApiData>(controller, 'telegram').chatId ??
+        getPlatformRequestData<ITgApiData>(controller, T_TELEGRAM).chatId ??
         controller.userId ??
         null;
     // Без chat_id Telegram отклонит запрос «chat_id is empty» — сразу честный

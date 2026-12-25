@@ -31,6 +31,39 @@ const MAX_RESPONSE_TEXT_BYTES = 5 * 1024 * 1024;
 const MAX_ERROR_BODY_BYTES = 4096;
 
 /**
+ * Отрезает незавершённую UTF-8-последовательность в конце буфера: иначе
+ * TextDecoder заменит её на U+FFFD при обрезке тела ошибки.
+ * @param bytes Прочитанные байты
+ * @returns Буфер без неполного последнего символа
+ */
+function trimIncompleteUtf8Tail(bytes: Uint8Array): Uint8Array {
+    let index = bytes.length - 1;
+    while (index >= 0 && bytes.length - index <= 4 && (bytes[index]! & 0xc0) === 0x80) {
+        index--;
+    }
+    if (index < 0) {
+        return bytes;
+    }
+    const lead = bytes[index]!;
+    const expected = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1;
+    return bytes.length - index >= expected ? bytes : bytes.subarray(0, index);
+}
+
+/**
+ * Обрезает строку по числу code points, не разрывая суррогатную пару.
+ * @param text Исходная строка
+ * @param limit Максимум символов
+ * @returns Усечённая строка
+ */
+function truncateCodePoints(text: string, limit: number): string {
+    if (text.length <= limit) {
+        return text;
+    }
+    const chars = Array.from(text);
+    return chars.length > limit ? chars.slice(0, limit).join('') : text;
+}
+
+/**
  * Класс для отправки HTTP-запросов к API различных платформ. Используется внутри адаптеров для взаимодействия с внешними сервисами.
  * Поддерживает различные типы запросов, заголовки и отправку файлов.
  *
@@ -636,8 +669,9 @@ export class Request {
         }
         const reader = body.getReader();
         const decoder = new TextDecoder();
-        const chunks: string[] = [];
+        const chunks: Uint8Array[] = [];
         let received = 0;
+        let kept = 0;
         try {
             for (;;) {
                 const { done, value } = await reader.read();
@@ -654,13 +688,23 @@ export class Request {
                         throw new Error(`Ответ превышает предел ${limit} байт.`);
                     }
                     const keep = Math.max(0, value.byteLength - (received - limit));
-                    chunks.push(decoder.decode(value.subarray(0, keep), { stream: true }));
+                    if (keep > 0) {
+                        const part = value.subarray(0, keep);
+                        chunks.push(part);
+                        kept += part.byteLength;
+                    }
                     break;
                 }
-                chunks.push(decoder.decode(value, { stream: true }));
+                chunks.push(value);
+                kept += value.byteLength;
             }
-            chunks.push(decoder.decode());
-            return chunks.join('');
+            const bytes = new Uint8Array(kept);
+            let offset = 0;
+            for (const chunk of chunks) {
+                bytes.set(chunk, offset);
+                offset += chunk.byteLength;
+            }
+            return decoder.decode(truncate ? trimIncompleteUtf8Tail(bytes) : bytes);
         } finally {
             reader.releaseLock();
         }
@@ -681,7 +725,7 @@ export class Request {
             if (!body) {
                 return '<пустое тело>';
             }
-            return body.length > 1000 ? `${body.substring(0, 1000)}…` : body;
+            return body.length > 1000 ? `${truncateCodePoints(body, 1000)}…` : body;
         } catch {
             return '<тело ответа недоступно>';
         }
@@ -730,19 +774,40 @@ export class Request {
     }
 
     /**
+     * Переносит поля `post` в multipart: FormData — через entries (поля и файлы),
+     * обычный объект — с пропуском null/undefined и сериализацией вложенных значений.
+     * @param formData Целевая форма
+     */
+    #appendPostFields(formData: FormData): void {
+        const post = this.post;
+        if (!post || typeof post !== 'object') {
+            return;
+        }
+        if (post instanceof FormData) {
+            for (const [key, value] of post.entries()) {
+                formData.append(key, value);
+            }
+            return;
+        }
+        for (const [key, value] of Object.entries(post)) {
+            if (value === null || value === undefined) {
+                continue;
+            }
+            if (typeof value === 'object') {
+                formData.append(key, value instanceof Blob ? value : (JSON.stringify(value) ?? ''));
+            } else {
+                formData.append(key, String(value));
+            }
+        }
+    }
+
+    /**
      * Собирает multipart-тело, когда `attach` содержит сами данные, а не путь к файлу.
      */
     #buildAttachContentFormData(): FormData {
         const formData = new FormData();
         formData.append(this.attachName, new Blob([this.attach as string]));
-        if (this.post && typeof this.post === 'object') {
-            for (const [key, value] of Object.entries(this.post)) {
-                formData.append(
-                    key,
-                    typeof value === 'object' ? JSON.stringify(value) : String(value),
-                );
-            }
-        }
+        this.#appendPostFields(formData);
         return formData;
     }
 
@@ -818,14 +883,7 @@ export class Request {
             return null;
         }
         // Добавляем дополнительные поля из this.post в FormData
-        if (this.post && typeof this.post === 'object') {
-            for (const [key, value] of Object.entries(this.post)) {
-                formData.append(
-                    key,
-                    typeof value === 'object' ? JSON.stringify(value) : String(value),
-                );
-            }
-        }
+        this.#appendPostFields(formData);
         return formData;
     }
 
@@ -844,13 +902,19 @@ export class Request {
         }
         const onAbort = (): void => controller.abort(external.reason);
         external.addEventListener('abort', onAbort, { once: true });
-        this.#unlinkSignal = (): void => external.removeEventListener('abort', onAbort);
+        let timeout: AbortSignal | null = null;
+        let onTimeout: (() => void) | null = null;
         if (this.maxTimeQuery) {
-            const timeout = AbortSignal.timeout(this.maxTimeQuery);
-            timeout.addEventListener('abort', () => controller.abort(timeout.reason), {
-                once: true,
-            });
+            timeout = AbortSignal.timeout(this.maxTimeQuery);
+            onTimeout = (): void => controller.abort(timeout?.reason);
+            timeout.addEventListener('abort', onTimeout, { once: true });
         }
+        this.#unlinkSignal = (): void => {
+            external.removeEventListener('abort', onAbort);
+            if (timeout && onTimeout) {
+                timeout.removeEventListener('abort', onTimeout);
+            }
+        };
         return controller.signal;
     }
 

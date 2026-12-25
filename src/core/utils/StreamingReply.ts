@@ -218,23 +218,10 @@ export class StreamingReply {
     /** Обработчик отмены, снимается при закрытии. */
     readonly #onAbort: () => void;
 
-    constructor(
-        outbound: OutboundSender,
-        appContext: AppContext,
-        destination: IMessageDestination,
-        options?: IStreamingReplyOptions,
-    );
-
-    /** @internal */
-    constructor(
-        outbound: OutboundSender,
-        appContext: AppContext,
-        destination: IMessageDestination,
-        options: IStreamingReplyOptions,
-        turnController: BotController | undefined,
-    );
-
-    constructor(
+    /**
+     * Создаёт поток только из ядра: снаружи используйте `bot.streaming()`.
+     */
+    private constructor(
         outbound: OutboundSender,
         appContext: AppContext,
         destination: IMessageDestination,
@@ -264,6 +251,21 @@ export class StreamingReply {
             // подготовка (подключение к LLM), и пользователь уже ждёт ответа.
             this.#startTyping();
         }
+    }
+
+    /**
+     * Внутренняя фабрика для ядра: конструктор закрыт, чтобы снаружи
+     * поток создавался только через `bot.streaming()`.
+     * @internal
+     */
+    static create(
+        outbound: OutboundSender,
+        appContext: AppContext,
+        destination: IMessageDestination,
+        options: IStreamingReplyOptions = {},
+        turnController?: BotController,
+    ): StreamingReply {
+        return new StreamingReply(outbound, appContext, destination, options, turnController);
     }
 
     /** Текст, накопленный к этому моменту: платформа увидит его после доставки. */

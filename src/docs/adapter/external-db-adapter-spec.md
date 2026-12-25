@@ -300,8 +300,7 @@ export abstract class PgAdapter extends BaseDbAdapter<IPgDbInfo> {
 
 ## Пакет
 
-Когда адаптер проходит сценарии, оформите его как пакет. В примерах этого раздела —
-`umbot-postgres-adapter` и класс `PostgresAdapter`; замените имя на свою базу.
+Когда адаптер проходит сценарии, оформите его как пакет. Имена в примерах условные (`umbot-postgres-adapter`, `PostgresAdapter`); готовый SQL-адаптер — `umbot-knex-adapter` с классом `KnexAdapter`. Замените имя на свою базу.
 
 ### Имя и структура
 
@@ -353,7 +352,7 @@ umbot-<db>-adapter/
 
 ### Подключение в приложении
 
-Установите пакет (`npm i umbot-postgres-adapter`) и подключите его к боту.
+Установите пакет (например, `npm i umbot umbot-knex-adapter knex pg`) и подключите его к боту.
 
 ```ts
 import { Bot } from 'umbot';

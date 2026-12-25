@@ -21,7 +21,19 @@ export class RequestBodyTooLargeError extends Error {
  * @returns Токен или `null`, если заголовка нет
  */
 export function getBearerToken(header: unknown): TBotAuth {
-    return header ? String(header).replace('Bearer ', '') : null;
+    if (header === null || header === undefined) {
+        return null;
+    }
+    const raw = Array.isArray(header) ? (header.length === 1 ? header[0] : undefined) : header;
+    if (typeof raw !== 'string') {
+        return null;
+    }
+    const value = raw.trim();
+    if (!value) {
+        return null;
+    }
+    const match = /^Bearer[ \t]+/i.exec(value);
+    return match ? value.slice(match[0].length).trim() : value;
 }
 
 /**
@@ -163,7 +175,7 @@ export function normalizeWebhookHeaders(headers: Record<string, unknown>): Recor
     // Внешний transport может сохранить регистр имён из исходного запроса;
     // единый нижний регистр позволяет адаптерам одинаково проверять заголовки.
     const normalizedHeaders: Record<string, unknown> = {};
-    for (const name in headers) {
+    for (const name of Object.keys(headers)) {
         const lowerName = name.toLowerCase();
         // Прототипные ключи не копируем: заголовки serverless-события приходят
         // от отправителя запроса; присваивание по ключу __proto__ способно

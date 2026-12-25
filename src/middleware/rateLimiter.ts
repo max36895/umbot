@@ -325,30 +325,25 @@ async function processQueue(
 }
 
 function startCleanupFn(
-    cInterval: ReturnType<typeof setInterval> | null = null,
     store: IStateStore,
     inactivityTimeout: number,
-): ReturnType<typeof setInterval> | null {
-    let cleanupInterval = cInterval;
-    if (!cleanupInterval) {
-        cleanupInterval = setInterval(
-            () => {
-                const now = Date.now();
-                // Список упорядочен по lastActivity: дальше первой свежей записи
-                // все записи свежее — обход останавливается на ней.
-                let st = store.head;
-                while (st && now - st.lastActivity > inactivityTimeout) {
-                    const next = st.next;
-                    if (st.queue.length === 0 && !st.processing) {
-                        removeState(store, st);
-                    }
-                    st = next;
+): ReturnType<typeof setInterval> {
+    return setInterval(
+        () => {
+            const now = Date.now();
+            // Список упорядочен по lastActivity: дальше первой свежей записи
+            // все записи свежее — обход останавливается на ней.
+            let st = store.head;
+            while (st && now - st.lastActivity > inactivityTimeout) {
+                const next = st.next;
+                if (st.queue.length === 0 && !st.processing) {
+                    removeState(store, st);
                 }
-            },
-            Math.min(inactivityTimeout / 2, 30000),
-        ).unref();
-    }
-    return cleanupInterval;
+                st = next;
+            }
+        },
+        Math.min(inactivityTimeout / 2, 30000),
+    ).unref();
 }
 
 /**
@@ -490,6 +485,10 @@ function getOrCreateState(store: IStateStore, platform: string, key: string): Pl
  *                 без подписи вебхука (Алиса, Маруся, SmartApp) и без заданного секрета `userId`
  *                 задаёт отправитель: меняя его, атакующий обходит лимит на пользователя. Ключ
  *                 `ctx => ctx.appType ?? ''` ограничивает суммарную нагрузку на платформу.
+ * @param limit - Явный лимит запросов в секунду, перекрывающий `limit` адаптера платформы.
+ *                Нужен для платформ, у которых адаптер не задаёт исходящий лимит API
+ *                (Алиса, Маруся, SmartApp): без него middleware такие запросы не ограничивает.
+ *                `0`, `null` или отрицательное значение отключают ограничение.
  * @returns Middleware-функцию для использования в `bot.use()`.
  *
  * @example
@@ -506,10 +505,14 @@ function getOrCreateState(store: IStateStore, platform: string, key: string): Pl
  *
  * // Общий лимит на платформу, а не на пользователя
  * bot.use(rateLimiter(100, 60000, (ctx) => ctx.appType ?? ''));
+ *
+ * // Явный лимит для платформы, у адаптера которой нет своего limit
+ * bot.use(rateLimiter(100, 60000, (ctx) => ctx.appType ?? '', 30));
  * ```
  *
  * @remarks
- * Чтобы лимит заработал для вашей платформы, добавьте в соответствующий адаптер публичное поле `limit`:
+ * Чтобы лимит заработал для вашей платформы, добавьте в соответствующий адаптер публичное поле `limit`
+ * или передайте его четвёртым аргументом:
  * ```ts
  * export class TelegramAdapter extends BasePlatformAdapter {
  *   public limit = 30;
@@ -521,6 +524,7 @@ export function rateLimiter(
     maxQueueSize = 100,
     inactivityTimeout = 60000,
     getKey?: (ctx: BotController) => string,
+    limit?: number | null,
 ): (ctx: BotController, next: MiddlewareNext) => Promise<void> {
     const store: IStateStore = { byPlatform: new Map(), size: 0, head: null, tail: null };
     const instance: IRateLimiterInstance = {
@@ -528,7 +532,7 @@ export function rateLimiter(
         cleanupInterval: null,
     };
     limiterInstances.add(instance);
-    instance.cleanupInterval = startCleanupFn(instance.cleanupInterval, store, inactivityTimeout);
+    instance.cleanupInterval = startCleanupFn(store, inactivityTimeout);
 
     return async (ctx: BotController, next: MiddlewareNext) => {
         const platform = ctx.appType;
@@ -538,8 +542,9 @@ export function rateLimiter(
             return next();
         }
 
-        const limit = ctx.appContext.platforms[platform]?.limit;
-        if (!limit) {
+        const effectiveLimit =
+            limit !== undefined ? limit : ctx.appContext.platforms[platform]?.limit;
+        if (!effectiveLimit || effectiveLimit <= 0) {
             return next();
         }
 
@@ -550,7 +555,7 @@ export function rateLimiter(
             st.count = 0;
             st.lastReset = now;
         }
-        if (st.count < limit) {
+        if (st.count < effectiveLimit) {
             st.count++;
             return next();
         }
@@ -583,7 +588,7 @@ export function rateLimiter(
             // Запускаем обработчик очереди, если он ещё не запущен
             if (!st.processing) {
                 st.processing = true;
-                processQueue(store, st, limit, ctx.appContext).catch((e) => {
+                processQueue(store, st, effectiveLimit, ctx.appContext).catch((e) => {
                     ctx.appContext.logError(
                         `rateLimiter: Произошла ошибка при обработке очереди: ${e.message}`,
                         { error: e },

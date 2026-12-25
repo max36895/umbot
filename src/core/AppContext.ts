@@ -445,6 +445,8 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
             deliveryDedupResponseBytes: DELIVERY_RESPONSE_BUDGET_DEFAULT,
             // 'text' — человекочитаемый вывод; 'json' — для агрегаторов
             logFormat: 'text',
+            // Ошибка middleware останавливает обработку и отдаёт 200; 'fail' пробрасывает её наружу
+            middlewareErrorMode: 'skip',
             // 5000 — асинхронный NLU не должен держать turn дольше; 0 отключает таймаут
             nluTimeoutMs: 5000,
             // «Печатает» показывает только разработчик (bot.typing/bot.streaming)
@@ -916,10 +918,25 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
                 }
                 return true;
             }) || [];
-        // Перезапись токенов значениями из окружения допустима только при явно
-        // настроенном env ('local' или файл). При тихом подхвате process.env
-        // токены, заданные разработчиком, не затираются.
-        this.#setTokens(!!this.appConfig.env);
+        const upperSlots: string[] = [];
+        for (const intent of this.platformParams.intents) {
+            if (intent.is_pattern) {
+                continue;
+            }
+            for (const slot of intent.slots) {
+                if (typeof slot === 'string' && slot !== slot.toLowerCase()) {
+                    upperSlots.push(slot);
+                }
+            }
+        }
+        if (upperSlots.length) {
+            this.logWarn(
+                `Интенты: слоты ${upperSlots.map((s) => `"${s}"`).join(', ')} содержат заглавные буквы и не сработают — реплика пользователя сравнивается в нижнем регистре. Укажите слоты строчными: ${upperSlots.map((s) => `"${s.toLowerCase()}"`).join(', ')}.`,
+            );
+        }
+        // Токены заполняются из окружения только там, где ещё пусто: настройка
+        // текстов и интентов не должна подменять явно заданные токены.
+        this.#setTokens(false);
     }
 
     /**

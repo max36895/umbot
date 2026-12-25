@@ -819,7 +819,7 @@ export class OutboundSender {
                 ? diagnostics.host(destinationOrController)
                 : diagnostics.current,
         );
-        return new StreamingReply(this, this.#appContext, destination, options, turnController);
+        return StreamingReply.create(this, this.#appContext, destination, options, turnController);
     }
 
     /**

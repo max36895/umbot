@@ -309,6 +309,17 @@ export interface ITokenPlatform {
  * @group Основное
  */
 export interface IAppConfig {
+    /**
+     * Поведение при исключении в цепочке middleware.
+     *
+     * `'skip'` (по умолчанию) — обработчик не запускается, ошибка пишется в лог и
+     * диагностику, платформа получает HTTP 200, чтобы не включались повторные доставки.
+     * `'fail'` — исключение пробрасывается наружу: `run()` отклоняет промис,
+     * вебхук отвечает 5xx, и платформа повторяет доставку.
+     * @defaultValue 'skip'
+     * @example `bot.setAppConfig({ middlewareErrorMode: 'fail' });`
+     */
+    middlewareErrorMode?: 'skip' | 'fail';
     /** Диагностика включается явно. @example `bot.setAppConfig({ diagnostics: { enabled: true } });` */
     diagnostics?: IDiagnosticsConfig;
     /**

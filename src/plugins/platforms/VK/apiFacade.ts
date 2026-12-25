@@ -15,6 +15,7 @@ import { resolveUploadFile } from '../Base/uploadFile';
 import { getPlatformRequestData } from '../Base/utils';
 import { getVkDocAttachment } from './Sound';
 import { basename } from 'node:path';
+import { Text } from '../../../utils/standard/Text';
 import { T_VK } from './constants';
 
 /**
@@ -82,13 +83,13 @@ async function sendVkPhoto(
     }
     // Сервер загрузки фото VK принимает файл только в поле `photo`.
     const upload = await request().upload(uploadServer.upload_url, image, 'photo');
-    if (!upload) {
+    if (!upload?.photo || upload.server === undefined || upload.server === null || !upload.hash) {
         return null;
     }
     const saved = await request().photosSaveMessagesPhoto(
-        upload.photo ?? '',
-        String(upload.server ?? ''),
-        upload.hash ?? '',
+        upload.photo,
+        String(upload.server),
+        upload.hash,
     );
     const first = Array.isArray(saved) ? saved[0] : null;
     if (!first?.id) {
@@ -148,7 +149,7 @@ async function sendVkOutgoingDocument(
 export function makeVkApi(controller: BotController): IControllerApi {
     const request = (): VkRequest => new VkRequest(controller.appContext);
     const peerId = (): string | number =>
-        getPlatformRequestData<IVkApiData>(controller, 'vk').peerId ?? controller.userId ?? 0;
+        getPlatformRequestData<IVkApiData>(controller, T_VK).peerId ?? controller.userId ?? 0;
     return {
         async sendPhoto(
             image: string,
@@ -197,7 +198,7 @@ export function makeVkApi(controller: BotController): IControllerApi {
             return null;
         },
         async answerCallback(text: string): Promise<Record<string, unknown> | null> {
-            const data = getPlatformRequestData<IVkApiData>(controller, 'vk');
+            const data = getPlatformRequestData<IVkApiData>(controller, T_VK);
             if (!data.eventId) {
                 controller.appContext?.logWarn(
                     'controller.api.answerCallback(): у текущего запроса VK нет event_id — callback-кнопка не была нажата.',
@@ -209,7 +210,7 @@ export function makeVkApi(controller: BotController): IControllerApi {
             const result = await request().sendMessageEvent(
                 controller.userId as number,
                 data.eventId,
-                { type: 'show_snackbar', text },
+                { type: 'show_snackbar', text: Text.resize(text, 90) },
                 data.peerId as number,
             );
             if (result) {

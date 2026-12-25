@@ -137,7 +137,7 @@ git diff $(git describe --tags --abbrev=0)..HEAD --stat -- src/docs/ README.md
 
 ### Шаг 3.2: Перевод документации
 
-Английский сайт собирается на сервере из `i18n/en/translations.json` ветки (`server/pullDoc.sh`). Абзац, изменённый
+Английский сайт собирается вне этого репозитория из `i18n/en/translations.json` ветки. Абзац, изменённый
 после последнего перевода, уходит на английский сайт по-русски — поэтому перевод делается до релиза, после правок
 документации из Шага 3.1. Порядок и правила — `i18n/README.md`, термины — `i18n/en/glossary.md`.
 
@@ -207,7 +207,11 @@ git tag -a "v-X.Y.Z" -m "Release v-X.Y.Z"
 git push origin HEAD --tags
 ```
 
-### Шаг 7: npm publish
+### Шаг 7: Проверка пакета и публикация через GitHub Release
+
+Публикует только workflow `.github/workflows/release-package.yml` после создания GitHub Release: он заново
+прогоняет сборку, документацию, типы, линтер, форматирование и тесты, затем публикует пакет с provenance.
+Локальный `npm publish` не запускайте: иначе версия публикуется дважды.
 
 ```bash
 # Локальная проверка что publish соберёт то, что надо
@@ -219,18 +223,19 @@ tar tzf umbot-X.Y.Z.tgz | head -20  # состав пакета по files из 
 mkdir ../pack-check && cd ../pack-check && npm init -y && npm i ../umbot/umbot-X.Y.Z.tgz
 npx umbot create echo && cat echo/.gitignore   # не пустой, содержит .env и /json/*
 
-# И потом:
-npm publish
+# После проверки — создать GitHub Release (это запускает workflow публикации):
+gh release create vX.Y.Z --title "vX.Y.Z" --notes-file <release-notes.md>
 ```
 
 ### Шаг 8: После релиза
 
+- Проверьте, что workflow публикации завершился успешно и версия появилась в npm.
 - Обнови `README.md` (если версия там упоминается).
-- Запиши release notes в GitHub `gh release create vX.Y.Z`.
 - Обнови docs-сайт, если он отдельный.
 
 ## Анти-паттерны
 
+❌ **НЕ** запускай локальный `npm publish` — публикует только workflow после GitHub Release.
 ❌ **НЕ** выпускай без прогона `npm run test` в чистом окружении.
 ❌ **НЕ** выпускай с uncommitted изменениями.
 ❌ **НЕ** делай major bump "потому что так захотелось" — только если есть breaking change.

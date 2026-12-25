@@ -120,3 +120,5 @@ npm run dev
 - [Справочник API](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/api-reference)
 - [Тестирование](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/testing)
 - [Документация пакета](https://www.maxim-m.ru/docs/umbot/v-3.2/)
+
+> Файлы `AGENTS.md` и `SPEC.md` в этом каталоге — служебные материалы репозитория для AI-агента и исходное ТЗ. Для запуска и изучения демо они не нужны.

@@ -371,7 +371,9 @@ export class YandexSpeechKit extends YandexRequest {
         if (!audioData) {
             return null;
         }
-        const directory = this._appContext.appConfig.error_log || tmpdir();
+        // Временное аудио — не лог: в serverless каталог error_log может быть
+        // недоступен для записи, а логи не должны хранить текст пользователя.
+        const directory = tmpdir();
         const fileName = join(directory, `tts_${getCrypto().randomUUID()}.ogg`);
         let created = false;
         try {

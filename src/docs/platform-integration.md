@@ -1561,6 +1561,12 @@ serverless-процесс может быть заморожен; они дос�
 import { BasePlatformAdapter } from 'umbot/plugins';
 import type { BotController } from 'umbot';
 
+interface IMyUpdate {
+    userId: string;
+    text: string;
+    messageId?: number;
+}
+
 class MyAdapter extends BasePlatformAdapter {
     // Имя, под которым адаптер зарегистрирован и хранит userData.
     platformName = 'my_platform';
@@ -1572,7 +1578,19 @@ class MyAdapter extends BasePlatformAdapter {
 
     setQueryData(query: unknown, controller: BotController): boolean {
         // Проверяем обязательные поля; не разобрали — false (вебхук ответит 400).
-        return typeof query === 'object' && query !== null;
+        const update = query as { my_update?: IMyUpdate };
+        const data = update?.my_update;
+        if (!data || typeof data.userId !== 'string' || typeof data.text !== 'string') {
+            return false;
+        }
+        controller.userId = data.userId;
+        controller.chatId = data.userId;
+        controller.userCommand = data.text.toLowerCase();
+        controller.originalUserCommand = data.text;
+        controller.messageId = data.messageId ?? null;
+        controller.appType = this.platformName;
+        controller.requestObject = query;
+        return true;
     }
 
     getContent(controller: BotController): { text: string | null } {

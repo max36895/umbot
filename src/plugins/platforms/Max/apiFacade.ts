@@ -78,6 +78,8 @@ function makeSendUploaded(
             if (!source) {
                 return null;
             }
+            // Перегрузки MaxRequest.upload разделяют string и File; в фасаде
+            // source имеет объединённый тип, поэтому выбор ветки нужен для типов.
             const upload =
                 typeof source === 'string'
                     ? await context.request().upload(source, type)

@@ -50,11 +50,9 @@ bot.use(history.plugin);
 
 bot.addCommand('history', ['история'], async (_, controller) => {
     const messages = await history.latest(controller, 10);
-    // Входящее команды записано до обработчика: не показываем сам запрос «история».
-    const request = controller.originalUserCommand ?? controller.userCommand;
-    const last = messages.at(-1);
-    const dialog =
-        last?.role === 'user' && last.text === request ? messages.slice(0, -1) : messages;
+    // Входящее команды записано до обработчика: hasCurrentIncoming учитывает
+    // нормализацию текста (trim и maxTextChars), а не сырой originalUserCommand.
+    const dialog = history.hasCurrentIncoming?.(controller) ? messages.slice(0, -1) : messages;
     controller.text =
         dialog.map(({ role, text }) => `${role}: ${text}`).join('\n') ||
         'В этом разговоре пока нет сообщений.';
@@ -331,8 +329,7 @@ function registerForget(bot: Bot, history: IMessageHistory) {
 записям: обычный ход пишет вход и ответ, поэтому `trim` срабатывает примерно каждые 16 ходов.
 Между очистками число записей может превышать `maxMessages` примерно на `trimEvery` — это плата
 за то, что очистка не выполняется на каждой записи. `maxConversations` (1000 по умолчанию)
-ограничивает число разговоров, для которых хранится счётчик до следующей очистки; при первой
-записи в разговор без счётчика очистка выполняется сразу.
+ограничивает число разговоров, для которых хранится счётчик до следующей очистки (этот же параметр ограничивает число разговоров в `MemoryMessageHistoryStore`, если store не передан); при первой записи в разговор без счётчика очистка выполняется сразу.
 
 `maxTextChars` (4096 по умолчанию) обрезает текст записи: длинный ответ модели или длинное
 сообщение пользователя не должны раздувать память и строку в БД. Лимит действует и на
@@ -427,8 +424,9 @@ import {
 async function installHistory(bot: Bot) {
     // Схема готовится до первого запроса, под учётной записью с правом на DDL.
     const adapter = bot.getAppContext().database.adapter;
-    const ready = await adapter?.ensureSchema?.([MESSAGE_HISTORY_TABLE]);
-    if (ready === false) throw new Error('Не удалось подготовить таблицу MessageHistory');
+    if (!adapter) throw new Error('Подключите DB-адаптер перед установкой истории');
+    const ready = await adapter.ensureSchema?.([MESSAGE_HISTORY_TABLE]);
+    if (ready !== true) throw new Error('Не удалось подготовить таблицу MessageHistory');
 
     return createMessageHistory({
         // Таблица уже есть: store не готовит схему повторно.

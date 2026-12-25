@@ -2229,8 +2229,11 @@ export class CommandReg {
 
     /**
      * Удаляет все зарегистрированные команды
+     * @param clearTextCache Очищать ли общий кэш строковых шаблонов процесса.
+     *   `false` нужен `Bot.close()`, закрывающему только свой экземпляр: кэш
+     *   разделяют все `Bot` в процессе.
      */
-    public clearCommands(): void {
+    public clearCommands(clearTextCache: boolean = true): void {
         this.commands.clear();
         this.#openGroup = null;
         this.#regExpCommandCount = 0;
@@ -2242,8 +2245,17 @@ export class CommandReg {
         this.#exactSlotLengths.clear();
         this.#maxExactSlotLength = -1;
         this.#exactMatchShadow = null;
-        this.#markDirty();
-        Text.clearCache();
+        // После очистки пересобирать нечего: отменяем отложенную сборку,
+        // иначе таймер держал бы реестр (и AppContext) до своего срабатывания.
+        if (this.#planTimer) {
+            clearTimeout(this.#planTimer);
+            this.#planTimer = undefined;
+        }
+        this.#commandsListDirty = true;
+        this.#searchPlan = null;
+        if (clearTextCache) {
+            Text.clearCache();
+        }
     }
 
     /**

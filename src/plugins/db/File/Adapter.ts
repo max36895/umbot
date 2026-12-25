@@ -392,10 +392,17 @@ export class FileAdapter extends Base<IFileDbInfo> {
         return query.uniqueKeys?.length ? query : (policy?.compoundKey ?? query);
     }
 
+    /** Экранирует компонент составного ключа: «:» разделитель, «%» — escape-символ. */
+    #encodeKeyPart(value: unknown): string {
+        return String(value).replace(/%/g, '%25').replace(/:/g, '%3A');
+    }
+
     /**
      * Ключ строки в JSON-файле. Без uniqueKeys — значение первичного ключа
      * (формат прежних версий). С uniqueKeys — значения полей составного ключа
      * и первичного ключа через «:», например `telegram:42` для UsersData.
+     * Компоненты с «:» и «%» экранируются, чтобы разные пары не давали один ключ:
+     * `('a:b', 1)` и `('a', 'b:1')` хранятся под разными ключами.
      * При неполном составном ключе вставка использует формат по ID. Выборка,
      * обновление и удаление отдельно решают, как обработать неполный ключ.
      * @returns Ключ строки или null, если для операции не хватает полей
@@ -421,10 +428,52 @@ export class FileAdapter extends Base<IFileDbInfo> {
                 if (value == null) {
                     return requireComplete ? null : String(idVal);
                 }
-                prefix = prefix === undefined ? String(value) : prefix + ':' + String(value);
+                const part = this.#encodeKeyPart(value);
+                prefix = prefix === undefined ? part : `${prefix}:${part}`;
             }
         }
-        return prefix === undefined ? String(idVal) : prefix + ':' + String(idVal);
+        return prefix === undefined ? String(idVal) : `${prefix}:${this.#encodeKeyPart(idVal)}`;
+    }
+
+    /** Ключ прежнего формата без экранирования — для чтения строк до миграции. */
+    #getLegacyStorageKey(query: RowKeyFields, values: IQueryData): string | null {
+        const keys = query.uniqueKeys;
+        if (!keys?.length || query.primaryKeyName === null) {
+            return null;
+        }
+        const idVal = values[query.primaryKeyName];
+        if (idVal === undefined || idVal === null || idVal === '') {
+            return null;
+        }
+        let prefix: string | undefined;
+        for (const field of keys) {
+            if (field === query.primaryKeyName) {
+                continue;
+            }
+            const value = values[field];
+            if (value == null) {
+                return null;
+            }
+            prefix = prefix === undefined ? String(value) : `${prefix}:${String(value)}`;
+        }
+        return prefix === undefined ? String(idVal) : `${prefix}:${String(idVal)}`;
+    }
+
+    /** Проверяет, что строка прежнего ключа относится к тем же значениям ключевых полей. */
+    #matchesKeyValues(query: RowKeyFields, row: IQueryData, values: IQueryData): boolean {
+        const primaryKey = query.primaryKeyName;
+        if (primaryKey !== null) {
+            const stored = row[primaryKey];
+            if (stored !== undefined && String(stored) !== String(values[primaryKey])) {
+                return false;
+            }
+        }
+        for (const field of query.uniqueKeys ?? []) {
+            if (field !== primaryKey && row[field] !== values[field]) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Для update/remove принимает неполный ключ только для строки под её ID. */
@@ -484,6 +533,18 @@ export class FileAdapter extends Base<IFileDbInfo> {
         const primaryKey = query.primaryKeyName;
         if (!uniqueKeys?.length || primaryKey === null) {
             return null;
+        }
+        const legacyComposite = this.#getLegacyStorageKey(query, values);
+        if (
+            legacyComposite !== null &&
+            legacyComposite !== key &&
+            !this.#isForbiddenKey(legacyComposite) &&
+            Object.hasOwn(data, legacyComposite)
+        ) {
+            const legacyRow = data[legacyComposite];
+            if (legacyRow && this.#matchesKeyValues(query, legacyRow, values)) {
+                return legacyComposite;
+            }
         }
         const legacyKey = String(values[primaryKey]);
         if (legacyKey === key || !Object.hasOwn(data, legacyKey)) {

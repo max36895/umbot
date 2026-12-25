@@ -252,7 +252,7 @@ async function checkMenuDelivery(bot: BotTest): Promise<void> {
   ID `1`, чтобы отправленное сообщение попало в историю. Для рассылки или разных ID задайте `httpClient`.
 - `httpClient` и `skipAutoReply` восстанавливаются в `finally`, даже если обработчик упал.
 - Загрузка вложений по URL идёт через отдельный транспорт и заглушкой `httpClient` не
-  перехватывается. Чтобы `getAttachments(...).download()` и `sendDocument({ url })` не ходили в
+  перехватывается. Чтобы `getAttachments(ctx)[0]?.download()` и `sendDocument(ctx, { url, size })` не ходили в
   сеть, задайте `bot.getAppContext().attachmentHttpClient` с тестовым ответом.
 - URL, заголовки и тело сохраняются без маскирования. Используйте тестовые токены и обезличенные
   payload; реальные записи нужно очистить перед сохранением в фикстуры и снимки.
@@ -433,7 +433,7 @@ bot.use(new FileAdapter());
 удаления папки, иначе отложенная запись пересоздаст файлы после очистки.
 
 Скачивание вложений идёт не через `httpClient`, а через `appContext.attachmentHttpClient`. Если тест
-вызывает `getAttachments(...).download()` или `sendDocument({ url })`, задайте заглушку и там.
+вызывает `getAttachments(ctx)[0]?.download()` или `sendDocument(ctx, { url, size })`, задайте заглушку и там.
 
 ```ts
 // В том же тесте, где создан bot: тот же контракт, что у httpClient,

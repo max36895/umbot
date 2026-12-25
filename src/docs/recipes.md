@@ -541,7 +541,7 @@ const server = app.listen(3000, () => console.log('Server started on :3000'));
 
 async function shutdown(): Promise<void> {
     // Сначала перестаём принимать новые соединения, затем ждём принятые turn'ы.
-    server.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
     await bot.close();
 }
 process.once('SIGTERM', () => void shutdown());

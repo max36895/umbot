@@ -426,7 +426,7 @@ describe('ViberAdapter', () => {
             await adapter.setQueryData(query, controller);
 
             expect(controller.nlu.getUserName()).toEqual({
-                username: 'Иван',
+                username: null,
                 first_name: 'Иван Петрович',
                 last_name: 'Сидоров',
             });
@@ -440,8 +440,8 @@ describe('ViberAdapter', () => {
             await adapter.setQueryData(query, controller);
 
             expect(controller.nlu.getUserName()).toEqual({
-                username: 'Простоник',
-                first_name: null,
+                username: null,
+                first_name: 'Простоник',
                 last_name: null,
             });
         });

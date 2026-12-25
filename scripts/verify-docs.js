@@ -218,7 +218,16 @@ function tryRead(root, file, errors) {
  * @returns {string[]} Пути относительно root
  */
 function listGuideFiles(root) {
-    const files = new Set([...README_FILES, 'cli/README.md', 'examples/README.md']);
+    const files = new Set([
+        ...README_FILES,
+        'cli/README.md',
+        'examples/README.md',
+        'live-test/README.md',
+        'src/plugins/README.md',
+        'src/middleware/README.md',
+        'src/extPlugins/README.md',
+        'src/components/README.md',
+    ]);
     const walk = (dir) => {
         if (!fs.existsSync(dir)) {
             return;

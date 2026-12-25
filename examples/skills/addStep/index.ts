@@ -58,7 +58,7 @@ bot.addStep('step_2', (botController) => {
 });
 
 // Добавляем команду для выхода
-bot.addCommand('exit', ['пока'], (_, bController) => {
+bot.addCommand('exit', [/^пока$/], (_, bController) => {
     bController.isEnd = true;
     bController.text = 'Пока, пока!';
 });
@@ -77,4 +77,7 @@ bot.test({
     isShowResult: true,
     isShowTime: true,
     isShowStorage: true,
+}).catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
 });

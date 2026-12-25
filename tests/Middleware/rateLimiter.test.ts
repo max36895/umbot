@@ -27,6 +27,35 @@ describe('rateLimiter middleware', () => {
         jest.useRealTimers();
     });
 
+    it('явный лимит ограничивает платформу без limit адаптера', async () => {
+        ctx.appType = 'alisa';
+        ctx.appContext.platforms.alisa = { limit: undefined } as never;
+        const middleware = rateLimiter(10, 60000, undefined, 1);
+        await middleware(ctx, next);
+        const queued = middleware(ctx, next);
+        expect(next).toHaveBeenCalledTimes(1);
+        jest.advanceTimersByTime(1000);
+        await queued;
+        expect(next).toHaveBeenCalledTimes(2);
+    });
+
+    it('явный лимит перекрывает limit адаптера и 0 его отключает', async () => {
+        const middleware = rateLimiter(10, 60000, undefined, 1);
+        await middleware(ctx, next);
+        const queued = middleware(ctx, next);
+        expect(next).toHaveBeenCalledTimes(1);
+        jest.advanceTimersByTime(1000);
+        await queued;
+        expect(next).toHaveBeenCalledTimes(2);
+
+        destroyRateLimiter();
+        const disabled = rateLimiter(10, 60000, undefined, 0);
+        await disabled(ctx, next);
+        await disabled(ctx, next);
+        await disabled(ctx, next);
+        expect(next).toHaveBeenCalledTimes(5);
+    });
+
     it('should allow requests under limit', async () => {
         const middleware = rateLimiter();
         const promise1 = middleware(ctx, next);

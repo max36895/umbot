@@ -1,8 +1,10 @@
 /**
  * Значение одной строки .env. Внешние кавычки ограничивают значение, пробел перед # открывает комментарий.
  * Генератор встраивает эту функцию в автономный deploy.js, поэтому все зависимости локальны.
+ * @param {string} raw Значение после знака «=» (или вся строка без ключа)
+ * @returns {string | undefined} Разобранное значение либо undefined для пустой строки/комментария
  */
-export function parseEnvValue(raw: string): string | undefined {
+function parseEnvValue(raw) {
     const value = raw.trim();
     if (!value || value.startsWith('#')) {
         return undefined;
@@ -21,3 +23,5 @@ export function parseEnvValue(raw: string): string | undefined {
     const comment = value.search(/\s#/u);
     return comment < 0 ? value : value.slice(0, comment).trimEnd();
 }
+
+module.exports = { parseEnvValue };

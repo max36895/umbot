@@ -126,7 +126,8 @@ describe('Bot: graceful shutdown', () => {
                 jest.advanceTimersByTime(expected - 1);
                 expect(exitSpy).not.toHaveBeenCalled();
                 jest.advanceTimersByTime(1);
-                expect(exitSpy).toHaveBeenCalledWith(0);
+                // Остановка не успела завершиться — принудительный выход с кодом 1.
+                expect(exitSpy).toHaveBeenCalledWith(1);
                 release();
                 await closing;
             } finally {
@@ -156,7 +157,8 @@ describe('ShutdownSignals: страховка принудительного в�
         jest.advanceTimersByTime(4999);
         expect(exitSpy).not.toHaveBeenCalled();
         jest.advanceTimersByTime(1);
-        expect(exitSpy).toHaveBeenCalledWith(0);
+        // По умолчанию страховка — для незавершённой остановки, поэтому код 1.
+        expect(exitSpy).toHaveBeenCalledWith(1);
 
         exitSpy.mockClear();
         signals.armForceExit(5000);

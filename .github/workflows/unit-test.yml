@@ -42,3 +42,26 @@ jobs:
               run: npm run lint
             - name: Check formatting
               run: npx prettier --check .
+
+    examples-demo:
+        name: examples/umbot-demo
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: 24
+            - run: npm install
+            - run: npm run build
+            - name: Install demo with local umbot
+              working-directory: examples/umbot-demo
+              run: npm install --no-save ../..
+            - name: Test demo
+              working-directory: examples/umbot-demo
+              run: npm test
+            - name: Build demo
+              working-directory: examples/umbot-demo
+              run: npm run build
+            - name: Lint demo
+              working-directory: examples/umbot-demo
+              run: npm run lint

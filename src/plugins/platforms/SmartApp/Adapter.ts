@@ -529,7 +529,7 @@ export class SmartAppAdapter extends BasePlatform<string | ISberSmartAppWebhookR
         if (result.status && result.data) {
             return result.data;
         }
-        if (!String(result.err ?? '').includes('Статус: 404')) {
+        if (result.httpStatus !== 404) {
             controller.appContext.logError(
                 'SmartAppAdapter._getUserData(): не удалось получить данные пользователя из хранилища.',
                 getApiErrorLogMeta(result),

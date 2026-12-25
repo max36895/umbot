@@ -65,6 +65,15 @@ function createDocsFixture(overrides: Record<string, string> = {}): string {
         }
         writeFixtureFile(root, file, 'Node.js 20.20.2');
     }
+    for (const file of [
+        'live-test/README.md',
+        'src/plugins/README.md',
+        'src/middleware/README.md',
+        'src/extPlugins/README.md',
+        'src/components/README.md',
+    ]) {
+        writeFixtureFile(root, file, '# Модуль\n\nNode.js 20.20.2');
+    }
     writeFixtureFile(root, 'i18n/en/config.json', JSON.stringify({ pages: [] }));
     for (const [file, content] of Object.entries(overrides)) {
         writeFixtureFile(root, file, content);

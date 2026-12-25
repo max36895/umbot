@@ -2,8 +2,9 @@
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const path = require('node:path');
-const { parseEnvValue } = require('../../dist/utils/envValue.js');
 const { utils } = require(path.join(__dirname, '..', 'utils.js'));
+const parseEnvValue = utils.loadParseEnvValue();
+const { KNOWN_ENV_NAMES } = require(path.join(__dirname, '..', 'envTemplate.js'));
 
 /** Таймаут запроса к API платформы при регистрации вебхука, мс. */
 const REQUEST_TIMEOUT = 10_000;
@@ -72,6 +73,26 @@ const PLATFORMS = {
  */
 function readEnv(envPath) {
     return parseEnv(readEnvContents(envPath) ?? '');
+}
+
+/**
+ * Возвращает переменные окружения проекта так же, как их читает рантайм:
+ * существующий `.env` — единственный источник, без него — `process.env`.
+ * @param {string} envPath Путь к .env
+ * @returns {{env: Record<string, string>, snapshot: string|null, fromFile: boolean}}
+ */
+function resolveProjectEnv(envPath) {
+    const snapshot = readEnvContents(envPath);
+    if (snapshot !== null) {
+        return { env: parseEnv(snapshot), snapshot, fromFile: true };
+    }
+    const env = {};
+    for (const [name, value] of Object.entries(process.env)) {
+        if (typeof value === 'string') {
+            env[name] = value;
+        }
+    }
+    return { env, snapshot: null, fromFile: false };
 }
 
 /** Снимок нужен и для проверки, что токен относится к той же версии файла. */
@@ -188,16 +209,26 @@ async function setupWebhook({ platform, url, envPath = '.env', fetchImpl = fetch
         throw new Error('MAX принимает вебхук только на порту 443 — уберите порт из адреса.');
     }
 
-    const snapshot = readEnvContents(envPath);
-    const env = parseEnv(snapshot ?? '');
-    const token = env[config.tokenEnv] || process.env[config.tokenEnv];
+    const { env, snapshot, fromFile } = resolveProjectEnv(envPath);
+    const token = env[config.tokenEnv];
     if (!token) {
+        if (fromFile && process.env[config.tokenEnv]) {
+            throw new Error(
+                `${config.tokenEnv} найден только в окружении, но ${envPath} существует: рантайм ` +
+                    `читает токены только из .env. Добавьте ${config.tokenEnv} в ${envPath} ` +
+                    "или используйте env: 'local'.",
+            );
+        }
         throw new Error(`Не найден ${config.tokenEnv} ни в ${envPath}, ни в окружении.`);
     }
-    const existingSecret = env[config.secretEnv] || process.env[config.secretEnv];
+    const fileSecret = fromFile ? env[config.secretEnv] : '';
+    const existingSecret = fileSecret || process.env[config.secretEnv] || '';
     const secret = existingSecret || crypto.randomBytes(32).toString('base64url');
     let prepared = null;
-    if (!existingSecret) {
+    // Секрет должен оказаться в том источнике, который читает рантайм: при
+    // существующем .env значение только из process.env он игнорирует.
+    const needsFileUpdate = fromFile ? !fileSecret : !existingSecret;
+    if (needsFileUpdate) {
         if (!utils.isEnvIgnored(envPath)) {
             console.warn(
                 'ВНИМАНИЕ: .env не найден в .gitignore — секрет вебхука может попасть в коммит. Добавьте ".env" в .gitignore.',
@@ -207,7 +238,18 @@ async function setupWebhook({ platform, url, envPath = '.env', fetchImpl = fetch
             if (current !== snapshot) {
                 throw new Error('Файл .env изменился. Повторите настройку вебхука.');
             }
-            return renderEnvValue(current ?? '', config.secretEnv, secret);
+            let content = current ?? '';
+            if (!fromFile) {
+                // Создаваемый .env станет единственным источником для env: './.env',
+                // поэтому переносим в него переменные окружения, прочитанные рантаймом.
+                for (const name of KNOWN_ENV_NAMES) {
+                    const value = process.env[name];
+                    if (name !== config.secretEnv && value) {
+                        content = renderEnvValue(content, name, utils.formatEnvValue(value));
+                    }
+                }
+            }
+            return renderEnvValue(content, config.secretEnv, utils.formatEnvValue(secret));
         });
     }
 
@@ -271,4 +313,4 @@ function maskSecrets(text, ...secrets) {
         .reduce((message, secret) => message.replaceAll(secret, '***'), String(text));
 }
 
-module.exports = { setupWebhook, readEnv };
+module.exports = { setupWebhook, readEnv, resolveProjectEnv };

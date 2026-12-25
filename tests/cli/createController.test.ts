@@ -71,6 +71,39 @@ describe('CreateController', () => {
             expect(gitignore).toContain('/json/*');
         });
 
+        it('сохраняет дефис в каталоге и пакете, а идентификаторы делает валидными', async () => {
+            const cwd = process.cwd();
+            process.chdir(TEST_DIR);
+            try {
+                const ctrl = new CreateController();
+                await ctrl.init('my-app', CreateController.T_DEFAULT);
+                const projectDir = path.join(TEST_DIR, 'my-app');
+                expect(fs.existsSync(path.join(projectDir, 'src', 'index.ts'))).toBe(true);
+                expect(
+                    fs.existsSync(path.join(projectDir, 'src', 'config', 'my_appConfig.ts')),
+                ).toBe(true);
+                expect(
+                    fs.existsSync(
+                        path.join(projectDir, 'src', 'controller', 'My_appController.ts'),
+                    ),
+                ).toBe(true);
+                const pkg = JSON.parse(
+                    fs.readFileSync(path.join(projectDir, 'package.json'), 'utf8'),
+                ) as { name: string };
+                expect(pkg.name).toBe('my-app');
+                expect(fs.existsSync(path.join(TEST_DIR, 'my_app'))).toBe(false);
+
+                const digit = new CreateController();
+                await digit.init('2025bot', CreateController.T_DEFAULT);
+                const digitDir = path.join(TEST_DIR, '2025bot');
+                expect(
+                    fs.existsSync(path.join(digitDir, 'src', 'config', '_2025botConfig.ts')),
+                ).toBe(true);
+            } finally {
+                process.chdir(cwd);
+            }
+        });
+
         it('build собирает бандл: package.json ссылается на scripts/bundle.js', async () => {
             const ctrl = new CreateController();
             ctrl.params = { path: path.join(TEST_DIR, 'bundle') };
@@ -228,15 +261,14 @@ describe('CreateController', () => {
             expect(dockerfile).toContain('ENV NODE_ENV=production');
 
             // deploy.yml не должен передавать секреты флагами -e (видны в ps),
-            // а использовать --env-file; имя образа подставляется из имени проекта
-            // (init() заменяет не-буквенно-цифровые символы на '_', поэтому prod_test)
+            // а использовать --env-file; имя образа — slug с дефисом (prod-test).
             const deploy = fs.readFileSync(
                 path.join(projectDir, '.github', 'workflows', 'deploy.yml'),
                 'utf8',
             );
             expect(deploy).toContain('--env-file');
             expect(deploy).not.toContain('-e TELEGRAM_TOKEN=');
-            expect(deploy).toContain('prod_test');
+            expect(deploy).toContain('prod-test');
             expect(deploy).not.toContain('{{imageName}}');
         });
     });

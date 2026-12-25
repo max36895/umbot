@@ -66,6 +66,7 @@ import { MenuFactory } from './utils/menu';
 import { ActionFactory } from './utils/actions';
 import { OutboundSender } from './utils/outbound';
 import { StreamingReply, type IStreamingReplyOptions } from './utils/StreamingReply';
+import { escapeLogText } from './utils/logText';
 import type { IncomingMessage, ServerResponse, Server } from 'node:http';
 import type { BotController, IControllerApi, IPlatformData, IUserData } from '../controller';
 import { AppContext, T_AUTO } from './AppContext';
@@ -77,7 +78,6 @@ import {
 } from './constants';
 import { UsersData } from '../models/UsersData';
 import { ILogger } from './interfaces/ILogger';
-import { Text } from '../utils/standard/Text';
 import { isPromise } from '../utils/isPromise';
 import { keysCount } from '../utils/standard/util';
 import { TurnHooks, TurnHookRun } from './utils/TurnHooks';
@@ -158,6 +158,16 @@ export type MiddlewareFn = (ctx: BotController, next: MiddlewareNext) => void | 
  * а общий экземпляр экономит по аллокации на каждый запрос.
  */
 const MIDDLEWARE_CHAIN_END: Promise<void> = Promise.resolve();
+
+/** Результат цепочки middleware при исключении: выделяется только на ошибке. */
+interface IMiddlewareFailure {
+    readonly error: unknown;
+}
+
+/** Ошибка middleware из результата цепочки; на успешном пути не выделяет объект. */
+function middlewareFailureOf(result: boolean | IMiddlewareFailure): IMiddlewareFailure | null {
+    return typeof result === 'boolean' ? null : result;
+}
 
 /** Проверенная конфигурация turnConcurrency (см. `Bot.#resolveTurnConcurrency`). */
 interface TResolvedTurnConcurrency {
@@ -2505,7 +2515,9 @@ export class Bot<
                 await beforeHooks;
             }
             const middleware = this.#prepareMiddleware(botController, platformClass, appType);
-            const shouldProceed = isPromise(middleware) ? await middleware : middleware;
+            const middlewareResult = isPromise(middleware) ? await middleware : middleware;
+            const middlewareFailure = middlewareFailureOf(middlewareResult);
+            const shouldProceed = middlewareResult === true;
 
             let content: string | object | undefined;
             try {
@@ -2514,6 +2526,7 @@ export class Bot<
                     platformClass,
                     shouldProceed,
                     hookRun,
+                    middlewareFailure,
                 );
                 content = isPromise(executed)
                     ? await (executed as Promise<string | object>)
@@ -2569,6 +2582,7 @@ export class Bot<
      * @param platformClass Адаптер платформы
      * @param shouldProceed `false`, если middleware прервал обработку
      * @param hookRun Хуки текущего turn; `null`, если их нет
+     * @param middlewareFailure Ошибка middleware, остановившая цепочку; `null` при успехе
      * @returns Ответ платформы
      */
     #executeTurn(
@@ -2576,6 +2590,7 @@ export class Bot<
         platformClass: IPlatformAdapter,
         shouldProceed: boolean,
         hookRun: TurnHookRun | null,
+        middlewareFailure: IMiddlewareFailure | null,
     ): string | object | Promise<string | object> {
         let handler: void | Promise<void> = undefined;
         try {
@@ -2593,6 +2608,7 @@ export class Bot<
                 shouldProceed,
                 hookRun,
                 handler,
+                middlewareFailure,
             );
         }
         return handler
@@ -2609,19 +2625,28 @@ export class Bot<
         shouldProceed: boolean,
         hookRun: TurnHookRun,
         handler: void | Promise<void>,
+        middlewareFailure: IMiddlewareFailure | null,
     ): Promise<string | object> {
         let afterHandlerDone = false;
         try {
-            if (handler) {
-                await handler;
+            if (middlewareFailure) {
+                const failedHooks = hookRun.failed(false, middlewareFailure.error);
+                if (failedHooks) {
+                    await failedHooks;
+                }
+                afterHandlerDone = true;
+            } else {
+                if (handler) {
+                    await handler;
+                }
+                const handlerHooks = hookRun.afterHandler(
+                    !shouldProceed || this.#appContext.wasCommandBlocked(botController),
+                );
+                if (handlerHooks) {
+                    await handlerHooks;
+                }
+                afterHandlerDone = true;
             }
-            const handlerHooks = hookRun.afterHandler(
-                !shouldProceed || this.#appContext.wasCommandBlocked(botController),
-            );
-            if (handlerHooks) {
-                await handlerHooks;
-            }
-            afterHandlerDone = true;
             // Ответ собирается всегда, даже если middleware прервал обработку:
             // getContent() адаптера оформит выставленный middleware текст
             // в валидный для платформы ответ.
@@ -2760,7 +2785,7 @@ export class Bot<
         controller: BotController<TUserData, TPlatformState>,
         platform: IPlatformAdapter,
         appType: TAppType,
-    ): boolean | Promise<boolean> {
+    ): boolean | IMiddlewareFailure | Promise<boolean | IMiddlewareFailure> {
         this.#showTypingIfConfigured(controller, platform);
         truncateUserCommand(controller);
         const nlu = this.#initNLU(controller);
@@ -2785,7 +2810,7 @@ export class Bot<
     #runPreparedMiddlewares(
         controller: BotController<TUserData, TPlatformState>,
         appType: TAppType,
-    ): boolean | Promise<boolean> {
+    ): boolean | IMiddlewareFailure | Promise<boolean | IMiddlewareFailure> {
         const diagnostics = this.#appContext.diagnostics;
         diagnostics?.stage(diagnostics.host(controller), 'middleware');
         return this.#globalMiddlewares.length || this.#platformMiddlewares[appType]?.length
@@ -3292,7 +3317,8 @@ export class Bot<
      * @example
      * // Только для Алисы
      * bot.use(T_ALISA, async (ctx, next) => {
-     *   if (!ctx.requestObject?.session?.user_id) {
+     *   const request = ctx.requestObject as { session?: { user_id?: string } } | null;
+     *   if (!request?.session?.user_id) {
      *     ctx.text = 'Некорректный запрос';
      *     ctx.isEnd = true;
      *     // next() не вызывается → action() не запускается
@@ -3362,14 +3388,25 @@ export class Bot<
             if (db.adapter === arg1) {
                 return this;
             }
-            arg1.init(this.#appContext, this);
+            const plugin = arg1 as IPlugin;
+            if (!plugin || typeof plugin.init !== 'function') {
+                throw new TypeError(
+                    'Bot.use(): плагин должен быть объектом с методом init(appContext, bot) ' +
+                        'или функцией с флагом isPlugin = true.',
+                );
+            }
+            plugin.init(this.#appContext, this);
             this.#appContext.databaseLifecycle.register(db, info);
             if (arg1 !== this.#appContext.database.adapter) {
-                this.#plugins.push(arg1);
+                this.#plugins.push(plugin);
             }
-        } else if (arg2) {
+        } else if (typeof arg2 === 'function') {
             this.#platformMiddlewares[arg1] ??= [];
             this.#platformMiddlewares[arg1].push(arg2);
+        } else {
+            throw new TypeError(
+                `Bot.use(): для платформы "${arg1}" нужно передать middleware-функцию вторым аргументом.`,
+            );
         }
         return this;
     }
@@ -3378,13 +3415,18 @@ export class Bot<
      * Выполняет middleware для текущего запроса
      * @param controller — Контроллер с данными запроса
      * @param appType — Тип платформы
+     * @returns `true`, если цепочка дошла до handler'а; при исключении — объект с ошибкой
      */
-    async #runMiddlewares(controller: BotController, appType: TAppType): Promise<boolean> {
+    async #runMiddlewares(
+        controller: BotController,
+        appType: TAppType,
+    ): Promise<boolean | IMiddlewareFailure> {
         if (appType) {
             const start = this.#appContext.usedMetric ? performance.now() : 0;
 
             let index = 0;
             let isEnd = false;
+            let failure: IMiddlewareFailure | null = null;
             try {
                 let middlewares = this.#globalMiddlewares;
                 // Без async-кадра: промис middleware уходит вызвавшему напрямую, без лишнего
@@ -3421,17 +3463,26 @@ export class Bot<
                     undefined,
                     true,
                 );
+                const errText =
+                    err instanceof Error ? escapeLogText(err.message) : escapeLogText(err);
                 this.#appContext.logError(
-                    `Bot:runMiddlewares: Произошла ошибка при обработке middleware. Текст ошибки: ${(err as Error).message}`,
+                    `Bot:runMiddlewares: Произошла ошибка при обработке middleware. Текст ошибки: ${errText}`,
                     {
                         error: err,
                     },
                 );
+                if (this.#appContext.appConfig.middlewareErrorMode === 'fail') {
+                    throw err;
+                }
+                failure = { error: err };
             }
             if (this.#appContext.usedMetric) {
                 this.#appContext.logMetric(EMetric.MIDDLEWARE, performance.now() - start, {
                     platform: appType,
                 });
+            }
+            if (failure) {
+                return failure;
             }
             return isEnd;
         }
@@ -3608,7 +3659,7 @@ export class Bot<
         // собой реальные вебхуки всех последующих запросов.
         const correctContent = this.#parseContent(content);
         if (!correctContent) {
-            const msg = `${appType ? `Для платформы "${appType}"` : 'Пришел не корректный запрос в котором'} передано пустое содержимое, дальнейшая обработка невозможна.`;
+            const msg = `${appType ? `Для платформы "${appType}"` : 'Пришёл некорректный запрос, в котором'} передано пустое содержимое, дальнейшая обработка невозможна.`;
             this.#appContext.logError(msg);
             throw new BotBadRequestError(msg);
         }
@@ -4300,6 +4351,7 @@ export class Bot<
         const timeout = this.#shutdownTimeoutMs();
         const deadline = performance.now() + timeout;
         this.#shutdownSignals.armForceExit(timeout);
+        let cleanupCompleted = false;
 
         try {
             try {
@@ -4313,12 +4365,18 @@ export class Bot<
             } catch (error) {
                 this.#appContext.logError('Ошибка при graceful shutdown:', { error });
             }
+            cleanupCompleted = true;
             this.#appContext.log('Graceful shutdown завершён.');
         } finally {
             this.#signalShutdownActive = false;
             // Дескрипторы зависимостей получают только оставшееся время остановки.
             const remaining = Math.max(1, Math.ceil(deadline - performance.now()));
-            this.#shutdownSignals.armForceExit(Math.min(remaining, GRACEFUL_FORCE_EXIT_TIMEOUT));
+            // После успешной очистки принудительный выход нужен только против чужих
+            // дескрипторов (код 0); при ошибке работа могла быть потеряна (код 1).
+            this.#shutdownSignals.armForceExit(
+                Math.min(remaining, GRACEFUL_FORCE_EXIT_TIMEOUT),
+                cleanupCompleted ? 0 : 1,
+            );
         }
     }
 
@@ -4419,22 +4477,22 @@ export class Bot<
             this.#appContext.logError('Bot:close(): очередь не завершила drain.', { error });
         }
         await this.#operations.drain();
-        if (this.#signalShutdownActive) {
-            try {
-                this.#appContext.command.clearCommands();
-                this.#appContext.command.clearSteps();
-                Text.clearCache();
-            } catch (error) {
-                const diagnostics = this.#appContext.diagnostics;
-                diagnostics?.error(
-                    diagnostics.create(null, 'shutdown'),
-                    'shutdown',
-                    error,
-                    undefined,
-                    true,
-                );
-                this.#appContext.logError('Ошибка при graceful shutdown (cleanup):', { error });
-            }
+        // Реестры принадлежат этому Bot — очищаем всегда, а не только при
+        // завершении процесса по сигналу. Общий кэш строк на сигнале чистит
+        // clearCommands; при программном close() другие Bot в процессе не задеваются.
+        try {
+            this.#appContext.command.clearCommands(this.#signalShutdownActive);
+            this.clearSteps();
+        } catch (error) {
+            const diagnostics = this.#appContext.diagnostics;
+            diagnostics?.error(
+                diagnostics.create(null, 'shutdown'),
+                'shutdown',
+                error,
+                undefined,
+                true,
+            );
+            this.#appContext.logError('Ошибка при graceful shutdown (cleanup):', { error });
         }
         await this.#appContext.ensureDiagnosticsIfCreatedFlush();
         // Провайдеры координации освобождаются до плагинов и закрытия БД:

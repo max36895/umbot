@@ -46,7 +46,7 @@ bot.addCommand('админка', ['админка'], (_, ctx) => {
 });
 
 // Добавляем команду для выхода
-bot.addCommand('exit', ['пока'], (_, bController) => {
+bot.addCommand('exit', [/^пока$/], (_, bController) => {
     bController.isEnd = true;
     bController.text = 'Пока, пока!';
 });
@@ -59,4 +59,7 @@ const params: IBotTestParams = {
     isShowStorage: true,
     isShowTime: true,
 };
-bot.test(params);
+bot.test(params).catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});

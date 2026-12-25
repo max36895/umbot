@@ -245,12 +245,19 @@ export class DbMessageHistoryStore implements IMessageHistoryStore {
         })();
         this.#ensured = { db, promise };
         const ok = await promise;
-        if (!ok && !this.#schemaWarned) {
-            this.#schemaWarned = true;
-            this.#appContext.logWarn(
-                'DbMessageHistoryStore: ensureSchema не подготовил таблицу MessageHistory — ' +
-                    'проверьте права БД или создайте таблицу миграцией (опция ensureSchema: false).',
-            );
+        if (!ok) {
+            // Неудачная подготовка не кэшируется: следующий запрос повторит попытку,
+            // а параллельные ожидающие уже получили тот же результат.
+            if (this.#ensured?.promise === promise) {
+                this.#ensured = null;
+            }
+            if (!this.#schemaWarned) {
+                this.#schemaWarned = true;
+                this.#appContext.logWarn(
+                    'DbMessageHistoryStore: ensureSchema не подготовил таблицу MessageHistory — ' +
+                        'проверьте права БД или создайте таблицу миграцией (опция ensureSchema: false).',
+                );
+            }
         }
         return db;
     }

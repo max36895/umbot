@@ -9,7 +9,6 @@ import type {
 } from '../interfaces/IBot';
 import type { IStepParam } from './CommandReg';
 import { validators } from '../../components/validate/validators';
-import { Text } from '../../utils/standard/Text';
 
 type PreparedOptions = readonly { text: string; lower: string }[];
 
@@ -41,6 +40,8 @@ interface IFormRuntime {
     form: IAddFormOptions<BotController, Record<string, unknown>>;
     /** Команды отмены в нижнем регистре */
     cancelCommands: string[];
+    /** Триггеры возврата назад в нижнем регистре: команды и текст кнопки (пусто — back не настроен) */
+    backCommands: string[];
     /** Текст отмены */
     cancelText: string;
     /** Надпись кнопки пропуска в нижнем регистре */
@@ -118,12 +119,22 @@ export class FormWizard {
      */
     add(formName: string, form: IAddFormOptions<BotController, Record<string, unknown>>): void {
         this.#forms.set(formName, form);
+        const backCommands = form.back
+            ? [
+                  ...(Array.isArray(form.back.command) ? form.back.command : [form.back.command]),
+                  // Кнопка отправляет свой текст сообщением — он тоже триггер возврата.
+                  form.back.text ?? 'Назад',
+              ]
+                  .map((command) => command.trim().toLowerCase())
+                  .filter(Boolean)
+            : [];
         const runtime: IFormRuntime = {
             name: formName,
             form,
             cancelCommands: (form.cancelCommands ?? ['отмена', 'cancel']).map((s) =>
                 s.toLowerCase(),
             ),
+            backCommands,
             cancelText: form.cancelText ?? 'Форма отменена.',
             skipText: (form.skipText ?? 'Пропустить').toLowerCase(),
             maxAttempts: this.#normalizeAttempts(form.maxAttempts, `форма "${formName}"`),
@@ -249,10 +260,11 @@ export class FormWizard {
         const answers = (dataRec[`__formdata_${name}`] ?? {}) as Record<string, unknown>;
         const history = meta.history;
 
-        // Если истории нет или мы в самом начале (history.length <= 1)
-        if (!history || history.length <= 1) {
+        // Если истории нет, она повреждена или мы в самом начале (history.length <= 1)
+        if (!Array.isArray(history) || history.length <= 1) {
             // Не даем выйти за начало формы, просто показываем первый вопрос снова
             // или можно написать "Вы уже в начале формы"
+            meta.history = [0];
             meta[ATTEMPTS_KEY] = 0;
             dataRec[`__formmeta_${name}`] = meta;
             ctx.thisIntentName = `__form_${name}_0`;
@@ -261,12 +273,12 @@ export class FormWizard {
         }
 
         history.pop(); // Удаляем текущий шаг
-        let prevIndex = history[history.length - 1] || 0;
-        // История персистится в userData: после изменения числа полей формы у
-        // «старых» пользователей индекс мог указывать за пределы списка — тогда
+        let prevIndex = history[history.length - 1] ?? 0;
+        // История персистится в userData: после изменения числа полей формы или
+        // повреждения данных индекс мог оказаться нечисловым/вне списка — тогда
         // форма просто возвращается к началу, а не падает TypeError на каждом
         // запросе (500 с вечным реплаитом доставки).
-        if (prevIndex < 0 || prevIndex >= form.fields.length) {
+        if (!Number.isInteger(prevIndex) || prevIndex < 0 || prevIndex >= form.fields.length) {
             prevIndex = 0;
             meta.history = [0];
         }
@@ -386,17 +398,11 @@ export class FormWizard {
             ctx.text = runtime.cancelText;
             return;
         }
-        if (runtime.form.back) {
-            if (Text.isSayText(runtime.form.back.command, userText)) {
-                return this.#goBack(ctx, runtime);
-            }
-        }
+        // Алиса может убрать пунктуацию из команды, оставив её в исходной реплике.
+        const raw = ctx.originalUserCommand ?? '';
+        const original = raw === command || raw === userText ? userText : raw.trim().toLowerCase();
         let optionIndex = -1;
         if (field.optional || field.options) {
-            // Алиса может убрать пунктуацию из команды, оставив её в исходной реплике.
-            const raw = ctx.originalUserCommand ?? '';
-            const original =
-                raw === command || raw === userText ? userText : raw.trim().toLowerCase();
             if (
                 field.optional &&
                 (runtime.skipText === userText || runtime.skipText === original)
@@ -406,6 +412,15 @@ export class FormWizard {
             if (field.options) {
                 optionIndex = optionIndexOf(field.options, options, userText, original);
             }
+        }
+        // Точное совпадение с командой возврата проверяется после вариантов
+        // ответа: «Назад» может быть значением самого поля.
+        if (
+            optionIndex === -1 &&
+            runtime.backCommands.length > 0 &&
+            (runtime.backCommands.includes(userText) || runtime.backCommands.includes(original))
+        ) {
+            return this.#goBack(ctx, runtime);
         }
         if (
             runtime.form.escape &&
@@ -585,8 +600,8 @@ export class FormWizard {
             return form.onComplete(ctx, answers, context);
         }
         if (nextIndex !== index) {
-            if (!meta.history) {
-                meta.history = [0];
+            if (!Array.isArray(meta.history)) {
+                meta.history = [index];
             }
             meta.history.push(nextIndex);
         }

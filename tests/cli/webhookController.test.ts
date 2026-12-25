@@ -24,6 +24,7 @@ describe('umbot webhook', () => {
     const ENV_KEYS = [
         'TELEGRAM_TOKEN',
         'MAX_TOKEN',
+        'VK_TOKEN',
         'TELEGRAM_WEBHOOK_SECRET',
         'MAX_WEBHOOK_SECRET',
     ];
@@ -153,6 +154,39 @@ describe('umbot webhook', () => {
         expect(fs.readFileSync(envPath, 'utf8')).toBe(original);
     });
 
+    it('секрет из process.env при существующем .env сохраняется в .env', async () => {
+        fs.writeFileSync(envPath, `TELEGRAM_TOKEN=${TG_TOKEN}\n`);
+        process.env.TELEGRAM_WEBHOOK_SECRET = 'env-secret';
+        const fetchImpl = jest.fn().mockResolvedValue(jsonResponse({ ok: true, result: true }));
+
+        const result = await setupWebhook({
+            platform: 'telegram',
+            url: 'https://bot.example.com/',
+            envPath,
+            fetchImpl,
+        });
+
+        expect(result.secretCreated).toBe(true);
+        const body = JSON.parse(String((fetchImpl.mock.calls[0] as [string, RequestInit])[1].body));
+        expect(body.secret_token).toBe('env-secret');
+        expect(fs.readFileSync(envPath, 'utf8')).toContain('TELEGRAM_WEBHOOK_SECRET=env-secret');
+    });
+
+    it('токен только в окружении при существующем .env — ошибка до запроса к API', async () => {
+        fs.writeFileSync(envPath, '# пусто\n');
+        process.env.TELEGRAM_TOKEN = TG_TOKEN;
+        const fetchImpl = jest.fn();
+        await expect(
+            setupWebhook({
+                platform: 'telegram',
+                url: 'https://bot.example.com/',
+                envPath,
+                fetchImpl,
+            }),
+        ).rejects.toThrow("env: 'local'");
+        expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
     it('.env с переводами строк CRLF сохраняет их при дописывании секрета', async () => {
         fs.writeFileSync(envPath, `# Токены\r\nTELEGRAM_TOKEN=${TG_TOKEN}\r\n`);
         const fetchImpl = jest.fn().mockResolvedValue(jsonResponse({ ok: true }));
@@ -168,6 +202,44 @@ describe('umbot webhook', () => {
         expect(content).toMatch(
             /^# Токены\r\nTELEGRAM_TOKEN=.+\r\nTELEGRAM_WEBHOOK_SECRET=[A-Za-z0-9_-]{43}\r\n$/,
         );
+    });
+
+    it('без .env создаёт файл с токенами из окружения и секретом', async () => {
+        process.env.TELEGRAM_TOKEN = TG_TOKEN;
+        process.env.VK_TOKEN = 'vk-env-token';
+        const fetchImpl = jest.fn().mockResolvedValue(jsonResponse({ ok: true, result: true }));
+
+        const result = await setupWebhook({
+            platform: 'telegram',
+            url: 'https://bot.example.com/',
+            envPath,
+            fetchImpl,
+        });
+
+        expect(result.secretCreated).toBe(true);
+        const body = JSON.parse(String((fetchImpl.mock.calls[0] as [string, RequestInit])[1].body));
+        const content = fs.readFileSync(envPath, 'utf8');
+        expect(content).toContain(`TELEGRAM_TOKEN=${TG_TOKEN}`);
+        expect(content).toContain('VK_TOKEN=vk-env-token');
+        expect(content).toContain(`TELEGRAM_WEBHOOK_SECRET=${body.secret_token}`);
+    });
+
+    it('без .env и с секретом в окружении файл не создаётся', async () => {
+        process.env.TELEGRAM_TOKEN = TG_TOKEN;
+        process.env.TELEGRAM_WEBHOOK_SECRET = 'env-secret';
+        const fetchImpl = jest.fn().mockResolvedValue(jsonResponse({ ok: true, result: true }));
+
+        const result = await setupWebhook({
+            platform: 'telegram',
+            url: 'https://bot.example.com/',
+            envPath,
+            fetchImpl,
+        });
+
+        expect(result.secretCreated).toBe(false);
+        expect(fs.existsSync(envPath)).toBe(false);
+        const body = JSON.parse(String((fetchImpl.mock.calls[0] as [string, RequestInit])[1].body));
+        expect(body.secret_token).toBe('env-secret');
     });
 
     it('отказ платформы — ошибка, секрет в .env не пишется (иначе бот отклонял бы вебхук)', async () => {

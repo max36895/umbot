@@ -1110,6 +1110,20 @@ describe('DbMessageHistoryStore', () => {
         expect(select).toHaveBeenCalledTimes(2);
     });
 
+    it('повторяет подготовку схемы после неудачной попытки', async () => {
+        const adapter = bot.getAppContext().database.adapter!;
+        const ensure = jest
+            .spyOn(adapter, 'ensureSchema')
+            .mockResolvedValueOnce(false)
+            .mockResolvedValueOnce(true);
+        const store = new DbMessageHistoryStore(bot.getAppContext());
+
+        await store.list(SCOPE);
+        await store.list(SCOPE);
+
+        expect(ensure).toHaveBeenCalledTimes(2);
+    });
+
     it('различает два длинных ключа и обновляет записи в той же области', async () => {
         const store = new DbMessageHistoryStore(bot.getAppContext());
         const prefix = 'tenant-'.repeat(40);

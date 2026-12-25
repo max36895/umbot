@@ -43,9 +43,12 @@ bot.addCommand('запрос', ['запрос'], async (_, ctx) => {
 });
 
 // Добавляем команду для выхода
-bot.addCommand('exit', ['пока'], (_, bController) => {
+bot.addCommand('exit', [/^пока$/], (_, bController) => {
     bController.isEnd = true;
     bController.text = 'Пока, пока!';
 });
 
-bot.test();
+bot.test().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});

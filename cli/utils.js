@@ -745,6 +745,56 @@ function replaceEnvLineValue(line, name, value) {
     return prefix + value;
 }
 
+/** Управляющие символы в ответе платформы: ESC/CR/NL подделывают строки отчёта. */
+// eslint-disable-next-line no-control-regex -- управляющие символы вычищаются намеренно
+const TERMINAL_UNSAFE = /[\u0000-\u001f\u007f-\u009f]/g;
+const MAX_REPORT_TEXT = 500;
+/** Секреты в query-параметрах URL (webhook может содержать токен в адресе). */
+const SECRET_QUERY_PARAM = /([?&](?:token|key|secret|access_token|api_key)=)[^&\s]+/gi;
+
+/**
+ * Делает текст из ответа платформы безопасным для терминала: экранирует
+ * управляющие символы, маскирует секреты в query и ограничивает длину.
+ * @param {unknown} value Текст строки отчёта
+ * @returns {string} Однострочный безопасный текст
+ */
+function sanitizeCliText(value) {
+    return String(value)
+        .replace(
+            TERMINAL_UNSAFE,
+            (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
+        )
+        .replace(SECRET_QUERY_PARAM, '$1***')
+        .slice(0, MAX_REPORT_TEXT);
+}
+
+/**
+ * Загружает парсер значения .env из сборки, а в исходниках без сборки — из JS-модуля.
+ * Один парсер с рантаймом и генератором: второй экземпляр в CLI разошёлся бы с фреймворком.
+ * @returns {(raw: string) => string | undefined} Функция разбора значения .env
+ */
+function loadParseEnvValue() {
+    const candidates = [
+        path.join(__dirname, '..', 'dist', 'utils', 'envValue.js'),
+        path.join(__dirname, '..', 'src', 'utils', 'envValue.js'),
+    ];
+    for (const candidate of candidates) {
+        try {
+            const loaded = require(candidate);
+            if (typeof loaded.parseEnvValue === 'function') {
+                return loaded.parseEnvValue;
+            }
+        } catch (error) {
+            if (error && error.code !== 'MODULE_NOT_FOUND') {
+                throw error;
+            }
+        }
+    }
+    throw new Error(
+        'Не найден парсер .env (dist/utils/envValue.js). Выполните npm run build в корне пакета umbot.',
+    );
+}
+
 /**
  * Методы для работы с файлами.
  */
@@ -752,6 +802,8 @@ exports.utils = {
     createStagingDirectory,
     prepareEnvUpdate,
     removeStagingDirectory,
+    loadParseEnvValue,
+    sanitizeCliText,
     /**
      * Метод используется для проверки существования файла.
      * @param file

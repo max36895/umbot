@@ -87,7 +87,8 @@
   `VkRequest.call` unwraps `response`, so sent ID extraction accepts numbers/arrays and envelopes.
   Reply uses `reply_to` for a global `message_id`; for a conversation ID it uses
   `forward: { peer_id, conversation_message_ids: [cmid], is_reply: true }` (VK supports no
-  `reply_to` with cmid).
+  `reply_to` with cmid). `show_snackbar` text in `messages.sendMessageEventAnswer` is limited
+  to 90 characters; `controller.api.answerCallback()` truncates it with `Text.resize`.
   Source: VKCOM/vk-api-schema messages methods, objects and responses (5.199).
 - **Telegram threads** — `message.message_thread_id` is present on every message in a forum chat
   (`chat.is_forum`, including the General topic with id 1) and absent in regular chats; sending

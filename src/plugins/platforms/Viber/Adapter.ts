@@ -539,20 +539,21 @@ export class ViberAdapter extends BasePlatform<IViberContent | string> {
 
     /**
      * Заполняет данные о пользователе в NLU.
-     * Разбивает полное имя на компоненты (username, first_name, last_name)
+     * Viber присылает только отображаемое имя: username не заполняется,
+     * первое слово (или все, кроме последнего) — имя, последнее — фамилия.
      * @param controller Контроллер приложения
      * @param userName Полное имя пользователя
      * @protected
      */
     protected setNlu(controller: BotController, userName: string = ''): void {
-        const name = userName.split(' ');
-        // Пустое имя не записываем — thisUser без полей бесполезен (setThisUserToNlu).
+        const parts = userName.trim().split(/\s+/).filter(Boolean);
+        const hasMultiple = parts.length > 1;
         setThisUserToNlu(controller, {
-            username: name[0] || null,
-            first_name: name.length > 1 ? name.slice(0, -1).join(' ') : null,
-            // При length > 1 последний элемент существует; ?? null закрывает
-            // noUncheckedIndexedAccess без изменения поведения.
-            last_name: (name.length > 1 ? name[name.length - 1] : null) ?? null,
+            username: null,
+            first_name: parts.length
+                ? ((hasMultiple ? parts.slice(0, -1).join(' ') : parts[0]) ?? null)
+                : null,
+            last_name: (hasMultiple ? parts[parts.length - 1] : null) ?? null,
         });
     }
 

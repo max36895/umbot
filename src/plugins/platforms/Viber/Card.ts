@@ -147,7 +147,10 @@ function getElement(
             );
         }
         element = { ...element, ...btn.Buttons[0] };
-        element.Text = getElementText(title, description, true);
+        const text = getElementText(title, description, Boolean(title || description));
+        if (text) {
+            element.Text = text;
+        }
     } else {
         element.ActionType = 'none';
         // Без кнопки заголовок и описание всё равно должны отображаться: в rich_media

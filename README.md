@@ -1,6 +1,6 @@
 # umbot
 
-**English** | [Русский](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/README.ru)
+**English** | [Русский](./README.ru.md)
 
 A TypeScript framework for chatbots and voice skills. Write your conversation logic once and connect it to
 Telegram, VK, MAX, Viber, Yandex Alice, Sber Salute, or Marusia through adapters. Existing Marusia skills
@@ -43,15 +43,14 @@ bot.simulate('hello', { userId: '12345' })
 "
 ```
 
-The last line is `Hello from umbot!`. The simulator gives your handler a Telegram message and
-prints the reply set by the handler. To see the same flow in Telegram, continue with the TypeScript project below.
+The last line is `Hello from umbot!`: it is printed by `console.log(ctx.text)` in the handler. For Telegram, `simulate()` returns `'ok'`; pass `{ userId: '12345', withDetails: true }` to read the reply text from `details.text`. To see the same flow in Telegram, continue with the TypeScript project below.
 
 ### 2. Run your bot in Telegram
 
 Create a test bot with [@BotFather](https://t.me/BotFather) using `/newbot`. Keep the token and the bot link from the reply.
 See the [Telegram tutorial](https://core.telegram.org/bots/tutorial#obtain-your-bot-token) for the full setup.
 
-With Node.js 24 or later, generate a minimal TypeScript project and install its dependencies.
+The CLI runs on Node.js 20.20.2 or later; the generated project requires Node.js 24 or later (`engines`), so generate a minimal TypeScript project and install its dependencies.
 
 ```bash
 npx umbot create echo --minimal

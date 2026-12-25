@@ -373,6 +373,7 @@ async function readAttachmentBody(
             read = await reader.read();
         } catch {
             appContext.logWarn('getAttachments(): чтение файла прервано.');
+            reader.cancel().catch(() => undefined);
             return null;
         }
         if (read.done) {

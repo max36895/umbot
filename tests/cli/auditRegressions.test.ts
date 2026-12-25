@@ -393,7 +393,7 @@ describe('CLI: CreateController имена и add docker/deploy', () => {
         const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')) as {
             name: string;
         };
-        expect(pkg.name).toBe('moy_bot');
+        expect(pkg.name).toBe('moy-bot');
         expectProjectToTypeCheck(dir);
     });
 
@@ -433,8 +433,28 @@ describe('CLI: CreateController имена и add docker/deploy', () => {
         const docker = fs.readFileSync(path.join(dir, 'Dockerfile'), 'utf8');
         const deploy = fs.readFileSync(path.join(dir, '.github/workflows/deploy.yml'), 'utf8');
         expect(docker).toContain('EXPOSE 4123');
-        expect(deploy).toContain('my_service');
+        expect(deploy).toContain('my-service');
         expect(deploy).toContain('-p 4123:4123');
+    });
+
+    it('add deploy сохраняет «_» в имени образа проекта старого формата', () => {
+        fs.writeFileSync(
+            path.join(dir, 'package.json'),
+            JSON.stringify({ name: 'my_service', version: '1.0.0' }),
+            'utf8',
+        );
+        fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+        fs.writeFileSync(
+            path.join(dir, 'src/index.ts'),
+            "import { Bot } from 'umbot';\nconst bot = new Bot();\nbot.start('0.0.0.0', 4123);\n",
+            'utf8',
+        );
+        const ctrl = new CreateController();
+        ctrl.createDockerFile(dir);
+        ctrl.createDeployFile(dir);
+        const deploy = fs.readFileSync(path.join(dir, '.github/workflows/deploy.yml'), 'utf8');
+        expect(deploy).toContain('my_service');
+        expect(deploy).not.toContain('my-service');
     });
 });
 

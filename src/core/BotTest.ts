@@ -393,9 +393,6 @@ export class BotTest extends Bot {
             this.appType = appType;
         }
         const platformAdapter = appType ? this.getAppContext().platforms[appType] : undefined;
-        if (platformAdapter && !platformAdapter.isVoice) {
-            this._botController.skipAutoReply = false;
-        }
         if (platformAdapter) {
             return platformAdapter.getQueryExample(query, userId, count, state);
         }

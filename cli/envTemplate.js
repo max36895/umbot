@@ -37,6 +37,9 @@ SMARTAPP_TOKEN=
 # Маруся (только существующие навыки) / Marusia (existing skills only)
 MARUSIA_TOKEN=
 
+# Yandex SpeechKit для озвучки в Telegram, VK и MAX / for TTS in Telegram, VK and MAX
+SPEECH_KIT_TOKEN=
+
 # MongoDB (нужны только с MongoAdapter или другой базой данных)
 # MongoDB (only needed with MongoAdapter or another database)
 DB_HOST=
@@ -51,9 +54,8 @@ DB_NAME=
  */
 const KNOWN_ENV_NAMES = Object.freeze([
     ...Array.from(ENV_TEMPLATE.matchAll(/^([A-Z0-9_]+)=/gm), (match) => match[1]),
-    // Устаревшее имя токена Алисы и токен SpeechKit — поддерживаются AppContext.
+    // Устаревшее имя токена Алисы — поддерживается AppContext.
     'YANDEX_TOKEN',
-    'SPEECH_KIT_TOKEN',
 ]);
 
 /**

@@ -89,7 +89,7 @@ bot.addCommand('привет', ['привет'], (_, ctx) => {
     ctx.text = 'Команды: "спроси <текст>", "погода", "история".';
 });
 
-bot.addCommand('exit', ['пока'], (_, ctx) => {
+bot.addCommand('exit', [/^пока$/], (_, ctx) => {
     ctx.isEnd = true;
     ctx.text = 'Пока!';
 });
@@ -99,4 +99,7 @@ const params: IBotTestParams = {
     isShowStorage: false,
     isShowTime: true,
 };
-bot.test(params);
+bot.test(params).catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});

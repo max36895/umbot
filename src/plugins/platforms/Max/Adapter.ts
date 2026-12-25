@@ -6,7 +6,7 @@ import type { IControllerApi } from '../../../controller';
 import type { TEventType } from '../../../core/events';
 import type { IMessageRef, IPlatformOperationOutcome } from '../../../core/interfaces/IBot';
 import { IMaxParams, MaxRequest } from '../API';
-import { MAX_TEXT_LENGTH } from '../API/MaxRequest';
+import { MAX_ATTACHMENTS, MAX_TEXT_LENGTH } from '../API/MaxRequest';
 import { BasePlatform, EMPTY_QUERY_ERROR } from '../Base/Base';
 import { buttonProcessing } from './Button';
 import { cardProcessing } from './Card';
@@ -558,7 +558,13 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
         }
         if (controller.isCardInit() && controller.card.images.length) {
             try {
-                params.attachments = await controller.card.getCards(cardProcessing, controller);
+                // Клавиатура занимает один слот из MAX_ATTACHMENTS, поэтому
+                // лишнее изображение не загружаем и не режем в MaxRequest.
+                const mediaLimit = params.keyboard ? MAX_ATTACHMENTS - 1 : MAX_ATTACHMENTS;
+                params.attachments = await controller.card.getCards(
+                    (cardInfo, ctrl) => cardProcessing(cardInfo, ctrl, mediaLimit),
+                    controller,
+                );
             } catch (e) {
                 controller.appContext.logError(
                     `MaxAdapter.getContent(): ошибка формирования карточки, сообщение отправлено без неё. Текст ошибки: "${e instanceof Error ? e.message : String(e)}"`,

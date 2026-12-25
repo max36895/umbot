@@ -326,7 +326,7 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
      */
     protected async isConnectedWith(client: MongoClient): Promise<boolean> {
         try {
-            await client.db().command({ ping: 1 });
+            await client.db(this._appContext.appConfig.db?.database).command({ ping: 1 });
             return true;
         } catch {
             return false;
@@ -916,8 +916,11 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
             if (!this.databaseInfo.mongoClient) {
                 return false;
             }
-            // Пингуем базу данных для проверки подключения
-            await this.databaseInfo.mongoClient.db().command({ ping: 1 });
+            // Пингуем ту же базу, к которой идут запросы: у пользователя могут
+            // быть права только на прикладную БД, а default-база из URI — чужая.
+            await this.databaseInfo.mongoClient
+                .db(this._appContext.appConfig.db?.database)
+                .command({ ping: 1 });
             return true;
         } catch (err) {
             this._appContext.logError((err as Error).message, {

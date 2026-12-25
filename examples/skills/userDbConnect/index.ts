@@ -20,4 +20,7 @@ bot.addCommand('saved', ['что сохранено'], (_, ctx) => {
         ? `В базе: ${String(saved)}`
         : 'В базе пока ничего нет — сначала выполните "сохрани ...".';
 });
-bot.test();
+bot.test().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});

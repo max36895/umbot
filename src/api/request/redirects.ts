@@ -7,6 +7,7 @@ const SENSITIVE_REDIRECT_HEADERS = new Set([
     'cookie',
     'proxy-authorization',
     'referer',
+    'x-viber-auth-token',
 ]);
 
 /** Проверяет точный host:port, протокол и отсутствие URL-учётных данных. @internal */

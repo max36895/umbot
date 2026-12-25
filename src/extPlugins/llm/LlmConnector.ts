@@ -113,31 +113,54 @@ function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
 
+/** Предел глубины аргументов инструмента для ключа memo. */
+const STABLE_STRINGIFY_MAX_DEPTH = 32;
+
 /**
  * Стабильная JSON-сериализация аргументов инструмента: ключи сортируются,
  * одинаковые аргументы дают одинаковый ключ memo.
  * @param value Аргументы
- * @returns JSON-строка
+ * @returns JSON-строка либо `null`, если аргументы не сериализуются (цикл, глубина, BigInt)
  */
-function stableStringify(value: unknown): string {
-    const normalize = (item: unknown): unknown => {
+function stableStringify(value: unknown): string | null {
+    const seen = new WeakSet<object>();
+    const normalize = (item: unknown, depth: number): unknown => {
+        if (depth > STABLE_STRINGIFY_MAX_DEPTH) {
+            throw new RangeError('Слишком большая вложенность аргументов');
+        }
         if (Array.isArray(item)) {
-            return item.map(normalize);
+            if (seen.has(item)) {
+                throw new TypeError('Циклические аргументы');
+            }
+            seen.add(item);
+            try {
+                return item.map((entry) => normalize(entry, depth + 1));
+            } finally {
+                seen.delete(item);
+            }
         }
         const record = asRecord(item);
         if (!record) {
             return item;
         }
-        const normalized: Record<string, unknown> = {};
-        for (const key of Object.keys(record).sort()) {
-            normalized[key] = normalize(record[key]);
+        if (seen.has(record)) {
+            throw new TypeError('Циклические аргументы');
         }
-        return normalized;
+        seen.add(record);
+        try {
+            const normalized: Record<string, unknown> = {};
+            for (const key of Object.keys(record).sort()) {
+                normalized[key] = normalize(record[key], depth + 1);
+            }
+            return normalized;
+        } finally {
+            seen.delete(record);
+        }
     };
     try {
-        return JSON.stringify(normalize(value)) ?? '';
+        return JSON.stringify(normalize(value, 0)) ?? '';
     } catch {
-        return String(value);
+        return null;
     }
 }
 
@@ -1183,8 +1206,9 @@ class LlmConnector implements ILlmConnector {
         memo: Map<string, string>,
         allowedTools: ReadonlySet<string> | null,
     ): Promise<string> {
-        const key = call.name + '\0' + stableStringify(call.arguments);
-        const cached = memo.get(key);
+        const argsKey = stableStringify(call.arguments);
+        const key = argsKey === null ? null : call.name + '\0' + argsKey;
+        const cached = key === null ? undefined : memo.get(key);
         if (cached !== undefined) {
             return cached;
         }
@@ -1221,7 +1245,9 @@ class LlmConnector implements ILlmConnector {
                 }
             }
         }
-        memo.set(key, output);
+        if (key !== null) {
+            memo.set(key, output);
+        }
         return output;
     }
 

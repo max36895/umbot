@@ -9,7 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const packageJson = require('../package.json');
 const utils = require(__dirname + '/utils.js').utils;
-const { parseEnvValue } = require('../dist/utils/envValue.js');
+const parseEnvValue = utils.loadParseEnvValue();
 const { KNOWN_ENV_NAMES, PLATFORM_TOKEN_ENV_NAMES } = require('./envTemplate.js');
 
 /** Версия umbot, частью которого является этот CLI. */
@@ -1683,16 +1683,17 @@ function generateBlockFunc(block, varNames, indent, doc, connectedBlocks) {
 
 /**
  * Ищет следующую command/step ноду в цепочке, пропуская action/condition/response.
- * Защита от бесконечного цикла: лимит 20 шагов.
+ * Защита от бесконечного цикла: множество посещённых узлов (циклы среди блоков
+ * допускаются как связь, но переход по ним не должен зацикливать генератор).
  * @param {Object} doc — FlowDocument
  * @param {string} fromId — ID ноды, с которой начинаем поиск
  * @returns {Object|null} найденная нода или null
  */
 function findNextNonBlockNode(doc, fromId) {
     let currentId = fromId;
-    let safety = 0;
-    while (currentId && safety < 20) {
-        safety++;
+    const visited = new Set();
+    while (currentId && !visited.has(currentId)) {
+        visited.add(currentId);
         const edge = doc.edges.find((e) => e.from === currentId && e.type === 'next');
         if (!edge) return null;
         const nextNode = doc.nodes.find((n) => n.id === edge.to);
@@ -2913,13 +2914,14 @@ function generateFromFlow(flowJsonPath, outputPath, options = {}) {
     // (включая комментарии с URL) остаются только ссылки env('…').
     const httpEnv = extractHttpSecrets(doc);
 
-    // Валидация имён переменных
-    const warnings = [];
+    // Частые поля, которые генератор не читает: предупреждаем до записи проекта,
+    // чтобы данные не исчезали молча при «валидном» flow.json.
+    const warnings = collectUnsupportedFieldWarnings(doc);
     for (const node of doc.nodes) {
         if ((node.type === 'command' || node.type === 'step') && node.saveTo) {
             if (!isValidJSIdentifier(node.saveTo)) {
                 warnings.push(
-                    `Блок "${sanitizeLogValue(node.name)}": имя переменной "${sanitizeLogValue(node.saveTo)}" не является валидным JS-идентификатором. Будет использован скобочный синтаксис.`,
+                    `Блок "${sanitizeLogValue(node.name)}": имя переменной "${sanitizeLogValue(node.saveTo)}" не является валидным JS-идентификатором. Используйте только латиницу, цифры, _ и .`,
                 );
             }
         }
@@ -3368,6 +3370,13 @@ function validateButtonItem(button, where, errors) {
         }
     }
     if (
+        typeof button.type === 'string' &&
+        button.type !== '' &&
+        !['action', 'link'].includes(button.type)
+    ) {
+        errors.push(`${where}.type: ожидается action или link`);
+    }
+    if (
         button.options !== undefined &&
         button.options !== null &&
         (typeof button.options !== 'object' || Array.isArray(button.options))
@@ -3613,6 +3622,93 @@ function validateCondition(cond, where, errors) {
 }
 
 /**
+ * Предупреждения о полях flow.json, которые генератор не читает для этого типа узла.
+ * @param {Object} doc Разобранный flow.json
+ * @returns {string[]} Предупреждения
+ */
+function collectUnsupportedFieldWarnings(doc) {
+    const warnings = [];
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+        return warnings;
+    }
+    const hasContent = (value) =>
+        !!value &&
+        typeof value === 'object' &&
+        !!(value.text || value.tts || (value.buttons && value.buttons.length) || value.card);
+    (Array.isArray(doc.nodes) ? doc.nodes : []).forEach((node, idx) => {
+        if (!node || typeof node !== 'object') return;
+        if (node.type === 'step') {
+            if (hasContent(node.response)) {
+                warnings.push(
+                    `nodes[${idx}]: поле response у step не используется — текст, кнопки и карточка задаются в prompt`,
+                );
+            }
+            if (node.buttons && node.buttons.length) {
+                warnings.push(
+                    `nodes[${idx}]: поле buttons у step не используется — кнопки задаются в prompt.buttons`,
+                );
+            }
+            if (node.card) {
+                warnings.push(
+                    `nodes[${idx}]: поле card у step не используется — карточка задаётся в prompt.card`,
+                );
+            }
+        }
+        if (node.type === 'command') {
+            if (hasContent(node.prompt)) {
+                warnings.push(
+                    `nodes[${idx}]: поле prompt у command не используется — ответ задаётся в response`,
+                );
+            }
+            if (node.buttons && node.buttons.length) {
+                warnings.push(
+                    `nodes[${idx}]: поле buttons у command не используется — кнопки задаются в response.buttons`,
+                );
+            }
+            if (node.card) {
+                warnings.push(
+                    `nodes[${idx}]: поле card у command не используется — карточка задаётся в response.card`,
+                );
+            }
+        }
+        if (Array.isArray(node.conditions)) {
+            node.conditions.forEach((cond, condIdx) => {
+                for (const branch of ['responseTrue', 'responseFalse']) {
+                    const value = cond && cond[branch];
+                    if (value && typeof value === 'object' && (value.tts || value.card)) {
+                        warnings.push(
+                            `nodes[${idx}].conditions[${condIdx}].${branch}: tts и card в ветке условия не используются — поддерживаются только text и buttons`,
+                        );
+                    }
+                }
+            });
+        }
+    });
+    if (doc.fallback && typeof doc.fallback === 'object') {
+        if (
+            doc.fallback.tts ||
+            (doc.fallback.buttons && doc.fallback.buttons.length) ||
+            doc.fallback.card
+        ) {
+            warnings.push(
+                'fallback: используются только text; tts, buttons и card из fallback не генерируются',
+            );
+        }
+    }
+    if (doc.welcome && typeof doc.welcome === 'object') {
+        if (doc.welcome.tts || doc.welcome.card) {
+            warnings.push(
+                'welcome: используются только text и buttons; tts и card не генерируются',
+            );
+        }
+    }
+    if (Array.isArray(doc.platforms) && doc.platforms.length === 0) {
+        warnings.push('platforms: [] включает все 7 платформ; перечислите нужные явно');
+    }
+    return warnings;
+}
+
+/**
  * Валидирует разобранный flow.json перед генерацией проекта.
  * @param {object} doc Разобранный flow.json
  * @returns {string[]} Массив ошибок (пустой = OK)
@@ -3730,6 +3826,8 @@ function validateFlowDocument(doc) {
             checkUnsafeVarRefs(doc.helpText.text, 'helpText.text', errors);
         }
         const ids = new Set();
+        const nodeNames = new Set();
+        const roleNames = new Map();
         doc.nodes.forEach((n, idx) => {
             if (!n || typeof n !== 'object' || Array.isArray(n)) {
                 errors.push(`nodes[${idx}]: узел должен быть объектом`);
@@ -3755,6 +3853,42 @@ function validateFlowDocument(doc) {
                 (typeof n.name !== 'string' || !n.name.trim())
             ) {
                 errors.push(`nodes[${idx}].name: требуется непустое имя команды или шага`);
+            }
+            if (
+                (n.type === 'command' || n.type === 'step') &&
+                typeof n.name === 'string' &&
+                n.name.trim()
+            ) {
+                const nameKey = n.name;
+                if (nodeNames.has(nameKey)) {
+                    errors.push(
+                        `nodes[${idx}]: дублирующееся имя ${n.type} "${sanitizeLogValue(n.name)}"`,
+                    );
+                }
+                nodeNames.add(nameKey);
+            }
+            const roles = new Set();
+            if (
+                n.type === 'command' &&
+                typeof n.name === 'string' &&
+                (n.name === 'welcome' || n.name === 'help' || n.name === 'fallback')
+            ) {
+                roles.add(n.name);
+            }
+            if (
+                typeof n.role === 'string' &&
+                (n.role === 'welcome' || n.role === 'help' || n.role === 'fallback')
+            ) {
+                roles.add(n.role);
+            }
+            for (const role of roles) {
+                if (roleNames.has(role)) {
+                    errors.push(
+                        `nodes[${idx}]: роль "${role}" уже занята узлом "${sanitizeLogValue(roleNames.get(role))}"`,
+                    );
+                } else {
+                    roleNames.set(role, n.name || n.id || `nodes[${idx}]`);
+                }
             }
             if (n.saveAs !== undefined && !['lowercase', 'original'].includes(n.saveAs)) {
                 errors.push(`nodes[${idx}].saveAs: ожидается original или lowercase`);
@@ -3875,7 +4009,11 @@ function validateFlowDocument(doc) {
                         `edges[${idx}]: to="${sanitizeLogValue(e.to)}" ссылается на несуществующий узел`,
                     );
                 }
-                if (e.type && !EDGE_TYPES.has(e.type)) {
+                if (!e.type) {
+                    errors.push(
+                        `edges[${idx}]: отсутствует type (допустимы: next, branch_true, branch_false, slot_match)`,
+                    );
+                } else if (!EDGE_TYPES.has(e.type)) {
                     errors.push(
                         `edges[${idx}]: неизвестный type="${sanitizeLogValue(e.type)}" (допустимы: next, branch_true, branch_false, slot_match)`,
                     );
@@ -3967,6 +4105,11 @@ function validateFlowSchema(flowJsonPath) {
         return [
             `Не удалось прочитать ${sanitizeLogValue(flowJsonPath)}: ${sanitizeLogValue(e.message)}`,
         ];
+    }
+    const warnings = collectUnsupportedFieldWarnings(doc);
+    if (warnings.length) {
+        console.warn('⚠️ Предупреждения:');
+        warnings.forEach((warning) => console.warn(`  - ${warning}`));
     }
     return validateFlowDocument(doc);
 }

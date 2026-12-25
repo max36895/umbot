@@ -7,6 +7,7 @@ import { ImageTokens } from '../../../models/ImageTokens';
 import { Text } from '../../../utils/standard/Text';
 
 import { IMaxCard, MaxRequest } from '../API';
+import { MAX_ATTACHMENTS } from '../API/MaxRequest';
 import { getImageToken, cacheMediaToken, consumeUploadRate } from '../Base/utils';
 import { T_MAX_APP } from './constants';
 
@@ -77,6 +78,8 @@ async function ensureImageToken(
  * Асинхронный процессор — вызывать с `await` (см. Card.getCards).
  * @param cardInfo Информация о карточке
  * @param controller Контроллер приложения
+ * @param limit Максимум изображений во вложениях: при клавиатуре адаптер
+ *   передаёт `MAX_ATTACHMENTS - 1`, потому что она занимает один слот
  * @returns {Promise<IMaxCard[] | null>} Массив вложений-изображений (в т.ч. из одного элемента) либо `null`, если нечего отобразить
  * @example
  * ```ts
@@ -90,6 +93,7 @@ async function ensureImageToken(
 export async function cardProcessing(
     cardInfo: ICardInfo,
     controller: BotController,
+    limit: number = MAX_ATTACHMENTS,
 ): Promise<IMaxCard[] | null> {
     // Защита от пустого массива images при showOne=true
     if (cardInfo.images.length === 0) {
@@ -113,10 +117,11 @@ export async function cardProcessing(
             `[MAX] Не удалось получить вложение для изображения "${firstImage.imageDir ?? ''}" — карточка не отправлена.`,
         );
     } else {
-        const limit = 12;
+        const safeLimit = Number.isFinite(limit) ? Math.trunc(limit) : MAX_ATTACHMENTS;
+        const maxItems = Math.max(0, Math.min(MAX_ATTACHMENTS, safeLimit));
         const elements: IMaxCard[] = [];
         let processed = 0;
-        for (let i = 0; i < cardInfo.images.length && elements.length < limit; i++) {
+        for (let i = 0; i < cardInfo.images.length && elements.length < maxItems; i++) {
             processed++;
             const image = cardInfo.images[i];
             if (!image) {
@@ -131,9 +136,9 @@ export async function cardProcessing(
                 );
             }
         }
-        if (elements.length === limit && processed < cardInfo.images.length) {
+        if (elements.length === maxItems && processed < cardInfo.images.length) {
             controller.appContext.logWarn(
-                `[MAX] Вложение с изображениями ограничено ${limit} элементами; ` +
+                `[MAX] Вложение с изображениями ограничено ${maxItems} элементами; ` +
                     `не обработаны элементы после #${processed} (из ${cardInfo.images.length}).`,
             );
         }

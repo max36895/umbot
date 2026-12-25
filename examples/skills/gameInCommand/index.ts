@@ -81,7 +81,7 @@ bot.addCommand('replay', ['повтор', 'еще раз'], (_, botController) =
 bot.addCommand('game', ['игра', 'начать игру'], (_, botController) => {
     game(botController as BotController<IGameControllerExample>);
 });
-bot.addCommand('by', ['пока'], (_, botController) => {
+bot.addCommand('by', [/^пока$/], (_, botController) => {
     botController.text = 'Пока пока!';
     botController.isEnd = true;
 });
@@ -99,4 +99,7 @@ const params = {
     isShowStorage: true,
     isShowTime: true,
 };
-bot.test(params);
+bot.test(params).catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});

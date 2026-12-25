@@ -143,6 +143,17 @@ function _getVkPayHash(payload: unknown): string | null {
 }
 
 /**
+ * Оставляет кнопку текстовой, если VK-тип open_link остался без ссылки:
+ * VK отклоняет клавиатуру целиком.
+ * @param action Действие кнопки VK
+ */
+function normalizeVkLinkFallback(action: IVkButton['action']): void {
+    if (action.type === VK_TYPE_LINK && !action.link) {
+        action.type = VK_TYPE_TEXT;
+    }
+}
+
+/**
  * Преобразует одну универсальную кнопку в документированный объект VK.
  * @param button Универсальная кнопка umbot
  * @param appContext Контекст приложения для логирования ошибок валидации
@@ -173,6 +184,7 @@ function _getVkButton<TPayload>(
         object.action.type = VK_TYPE_LINK;
         object.action.link = button.url;
     }
+    normalizeVkLinkFallback(object.action);
     if (button.payload) {
         const payload = _validateVkPayload(button.payload, appContext);
         if (payload === null && !button.url) {

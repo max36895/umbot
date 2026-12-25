@@ -20,8 +20,13 @@ my-bot/
 ├── src/
 │   ├── index.ts    # Готовый код бота
 │   └── utils.ts    # Вспомогательные функции setText/setTTS
+├── scripts/
+│   └── bundle.js   # Бандл dist/index.js; для --usecloud ещё bundle-cloud.js и deploy.js
 ├── package.json
-└── tsconfig.json
+├── tsconfig.json
+├── README.md
+├── .env
+└── .gitignore
 ```
 
 ## Файлы
@@ -35,7 +40,7 @@ my-bot/
 | `controllers/WebhookController.js`  | Команда `webhook`: регистрирует вебхук Telegram/MAX с секретом и пишет секрет в `.env` только после успеха.                                             |
 | `controllers/DoctorController.js`   | Команда `doctor`: Node.js, umbot в node_modules, `.env`/`.gitignore`, токены платформ по API, состояние вебхуков. Токены не выводит, код 1 при ошибках. |
 | `controllers/ScaffoldController.js` | Команды `add platform\|db\|middleware <name>`: каркас модуля и теста на `node:test` из `template/scaffold/` в `src/` проекта.                           |
-| `utils.js`, `index.ts`              | Файловые хелперы CLI и TS-обёртка.                                                                                                                      |
+| `utils.js`                          | Файловые хелперы CLI, общий парсер `.env`, санитизация вывода.                                                                                          |
 | `template/`                         | Шаблоны генерируемого проекта: восемь вариантов `index*.ts.text`, `package.json.text` (ручной пин версии `umbot`), `tsconfig.json`, `gitignore.text`, `scripts/bundle.js.text` (общий скрипт бандла для `create` и `from-flow`).   |
 
 `template/scaffold/platform.ts.text` — рабочий каркас с TODO и закомментированными примерами
@@ -76,7 +81,7 @@ my-bot/
 | `generateButtonCode(buttons, indent, shuffle)` | Генерирует `addBtn()` / `addLink()`.                                                                                                                               |
 | `generateCardCode(card, indent)`               | Генерирует `card.addImage()`.                                                                                                                                      |
 | `generateBlockFunc(block, ...)`                | Генерирует функцию `__name(ctrl)` из блока (5 параметров).                                                                                                         |
-| `findNextNonBlockNode(doc, fromId)`            | Ищет следующий command/step в цепочке (лимит 20).                                                                                                                  |
+| `findNextNonBlockNode(doc, fromId)`            | Ищет следующий command/step в цепочке без лимита 20 (защита от циклов — множество посещённых узлов).                                                              |
 | `platformAdapterNames(platforms)`              | Имена адаптеров только по собственным ключам `PLATFORM_ADAPTERS` (без `__proto__`), без повторов.                                                                  |
 | `generateIndexTs(doc)`                         | Главная функция. Генерирует полный `src/index.ts`.                                                                                                                 |
 | `generateUtils(options?)`                      | Генерирует `src/utils.ts` с setText/setTTS/fetchWithTimeout; `needsEnv` — хелпер `env()` поверх `loadEnvFile`.                                                     |
@@ -202,6 +207,11 @@ Cloud-режим `from-flow --usecloud` оставляет обычную сбо
     (`--env config/.env.local` проверяется по пути `config/.env.local`). Для вложенного файла
     `git check-ignore` запускается из ближайшего репозитория в пределах проекта. Без git —
     консервативный разбор локального `.gitignore`: `.env.*` НЕ покрывает `.env`, negation учитывается.
+25. **Имя каталога и идентификаторы.** `create my-app` сохраняет дефис в каталоге, пакете
+    `package.json` и Docker-образе (`my-app`), а TS-идентификаторы и файлы используют `_`
+    (`my_appConfig.ts`, `My_appController.ts`, имя с цифры — `_2025bot`); каталог при этом остаётся
+    `2025bot`. `params.path` перекрывает имя каталога. При `add deploy` существующий
+    `package.json` сохраняет прежний разделитель: имя с `_` не превращается в `-`.
 
 `checkUnsafeVarRefs` проверяет узлы, приветствие и помощь из настроек, если их тексты используются как шаблоны. Для `textExpr` ключ с точкой сначала ищется целиком, затем `readPath` читает собственные поля JSON без доступа к прототипу. `env.NAME` остаётся отдельной формой для HTTP. Условия в узлах и в массиве проверяет общий `validateCondition`. Параметры и конфигурацию проекта вставляйте после обработки шаблона, чтобы не менять пользовательские литералы.
 
@@ -295,7 +305,7 @@ Cloud-режим `from-flow --usecloud` оставляет обычную сбо
   (`\r`, `\u0000`): в генерате получался настоящий перевод строки внутри регулярки, и `npm run deploy` падал сразу.
   В шаблоне генерата обратные слеши пишутся двойными; тест `deploySanitize` исполняет сгенерированный скрипт
   с заглушкой `yc`.
-- **Единый разбор значений** — `src/utils/envValue.ts` используется в рантайме и через сборку `dist` в webhook/doctor.
+- **Единый разбор значений** — `src/utils/envValue.js` используется в рантайме и через сборку `dist` в webhook/doctor; `cli/utils.js` загружает его через `loadParseEnvValue()` (из `dist`, в исходниках — из `src`).
   `from-flow` встраивает ту же функцию в автономный deploy.js. Она не должна ссылаться на внешние переменные.
 - **deploy.js и .env** — значения разбираются как в `loadEnvFile` фреймворка (инлайн-комментарий « #», кавычки,
   пустые значения); на Windows команда передаётся одной строкой (массив аргументов с `shell: true` — DEP0190).

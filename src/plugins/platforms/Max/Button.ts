@@ -75,7 +75,7 @@ export function buttonProcessing(
         // text — обязательное поле кнопки MAX. Без проверки в запрос уходило
         // {"type":"message","text":null}, и API отклонял всё сообщение целиком.
         const title = button.title;
-        if (!title) {
+        if (!title?.trim()) {
             appContext?.logWarn(
                 '[MAX] У кнопки не задан текст — она будет пропущена, т.к. MAX не принимает кнопку без text.',
             );

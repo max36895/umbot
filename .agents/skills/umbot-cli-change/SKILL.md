@@ -42,9 +42,8 @@ description: Изменения в CLI umbot — генератор from-flow, �
 | `cli/controllers/ConsoleController.js` | Диспетчер команд и текст справки (`infoText`). `VERSION` берётся из `package.json`                                                     |
 | `cli/controllers/CreateController.js`  | Команда `create`: генерация проекта из `cli/template/`, Dockerfile, файл деплоя                                                        |
 | `cli/flowGenerator.js`                 | Генератор `create from-flow` (~2700 строк). `UMBOT_VERSION` берётся из `package.json`                                                  |
-| `cli/utils.js`                         | Файловые хелперы CLI                                                                                                                   |
-| `cli/index.ts`                         | TS-обёртка                                                                                                                             |
-| `cli/template/`                        | Шаблоны генерируемого проекта (`index*.ts.text`, `package.json.text`, `tsconfig.json`)                                                 |
+| `cli/utils.js`                         | Файловые хелперы CLI, `loadParseEnvValue` и санитизация вывода                                                                         |
+| `cli/template/`                        | Шаблоны генерируемого проекта (`index*.ts.text`, `package.json.text`, `tsconfig.json`, `gitignore.text`, `scripts/bundle.js.text`)     |
 | `tests/cli/`                           | Тесты CLI: `flowGenerator`, `flowGeneratorUserScenario`, `flowUtilsIsEqual`, `createController`, `consoleController`, `deploySanitize` |
 
 Команды, которые обязаны продолжать работать после твоей правки:

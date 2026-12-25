@@ -9,7 +9,7 @@ module.exports = [
             'node_modules/**',
             'dist/**',
             'coverage/**',
-            'doc/**',
+            'docs/**',
             'examples/**',
             // Песочницы аудита/профилировки: сгенерированные CLI-проекты и
             // отладочные скрипты вне дерева исходников
@@ -133,6 +133,7 @@ module.exports = [
             sourceType: 'commonjs',
             globals: {
                 ...globals.node,
+                gc: 'readonly',
             },
         },
         plugins: {
@@ -140,7 +141,9 @@ module.exports = [
             security: require('eslint-plugin-security'),
         },
         rules: {
-            // Служебные JS-скрипты не входят в пакет: проверяем главное — безопасность.
+            // Служебные JS-скрипты не входят в пакет: базовые правила + безопасность.
+            ...eslint.configs.recommended.rules,
+            'no-unused-vars': ['error', { argsIgnorePattern: '^_', caughtErrors: 'none' }],
             'security/detect-unsafe-regex': 'error',
             'no-eval': 'error',
             'no-implied-eval': 'error',
@@ -157,6 +160,7 @@ module.exports = [
             },
             globals: {
                 ...globals.node,
+                gc: 'readonly',
             },
         },
         plugins: {

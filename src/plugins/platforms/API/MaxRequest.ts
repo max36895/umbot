@@ -16,7 +16,7 @@ const MAX_API_ENDPOINT = 'https://platform-api2.max.ru/';
 const MAX_MESSAGE_INTERVAL_MS = 500;
 /** Предел текста одного сообщения MAX. */
 export const MAX_TEXT_LENGTH = 4000;
-const MAX_ATTACHMENTS = 12;
+export const MAX_ATTACHMENTS = 12;
 /**
  * Тайм-аут загрузки файла на временный upload-URL MAX.
  * На медленном восходящем канале стандартные 5.5с обрывали загрузку,

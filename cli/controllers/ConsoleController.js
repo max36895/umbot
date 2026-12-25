@@ -60,6 +60,44 @@ function getFlags(argv) {
 }
 
 /**
+ * Проверяет, что флаги команды известны и применимы к ней.
+ * @param {string} command Команда CLI
+ * @param {string[]} argv Аргументы процесса
+ * @returns {void}
+ */
+function validateCommandFlags(command, argv) {
+    const args = Array.isArray(argv) ? argv : [];
+    const fromFlow =
+        command === 'create' &&
+        args.slice(3).some((arg) => typeof arg === 'string' && arg.toLowerCase() === 'from-flow');
+    const allowedByCommand = {
+        create: fromFlow
+            ? ['--output', '--usecloud', '--force']
+            : ['--minimal', '--prod', '--force'],
+        validate: [],
+        webhook: [],
+        doctor: ['--env', '--offline'],
+        generateenv: ['--force'],
+        stats: ['--log'],
+        add: ['--force'],
+        version: [],
+        '-v': [],
+    };
+    const allowed = allowedByCommand[command];
+    if (!allowed) {
+        return;
+    }
+    for (const flag of getFlags(args)) {
+        const name = flag.split('=')[0];
+        if (!allowed.includes(name)) {
+            throw new Error(
+                `Флаг "${name}" не поддерживается командой "${command}". Доступны: ${allowed.length ? allowed.join(', ') : 'нет'}.`,
+            );
+        }
+    }
+}
+
+/**
  * Читает опцию CLI в формах `--name value` и `--name=value`.
  * Отсутствие значения (последний аргумент или следующий флаг) помечается missing.
  * @param {string[]} argv Аргументы процесса
@@ -154,6 +192,7 @@ async function main(
         '\n - version | -v - Вывести версию CLI';
     if (param && param.command) {
         const command = String(param.command).toLowerCase();
+        validateCommandFlags(command, argv);
         const create = new CreateController();
         create.flags = getFlags(argv);
         switch (command) {
@@ -247,6 +286,11 @@ async function main(
                             'Указан не поддерживаемый тип для создания шаблона приложения',
                         );
                     }
+                }
+                if (type === CreateController.T_QUIZ && create.flags.includes('--minimal')) {
+                    console.warn(
+                        'Флаг --minimal не применяется к типу quiz: проект создаётся с контроллером.',
+                    );
                 }
                 // eslint-disable-next-line no-control-regex -- управляющие символы вычищаются намеренно (защита терминала)
                 const oneLine = (value) => String(value).replace(/[\u0000-\u001f\u007f]+/g, ' ');
@@ -476,11 +520,11 @@ async function main(
                 }
                 try {
                     const { secretCreated } = await setupWebhook({ platform, url });
-                    console.log(`Вебхук зарегистрирован: ${url}`);
+                    console.log(`Вебхук зарегистрирован: ${utils.sanitizeCliText(url)}`);
                     console.log(
                         secretCreated
-                            ? 'Секрет вебхука сгенерирован и сохранён в .env. Перезапустите бота, чтобы включилась проверка подписи.'
-                            : 'Использован секрет вебхука из .env или окружения.',
+                            ? 'Секрет вебхука сохранён в .env. Перезапустите бота, чтобы включилась проверка подписи.'
+                            : 'Использован существующий секрет вебхука.',
                     );
                 } catch (e) {
                     console.error(`Ошибка: ${e.message}`);

@@ -60,12 +60,14 @@ export class ShutdownSignals {
      * процесс всё равно завершится через `ms`. Таймер unref'нут: при чистом
      * цикле процесс выходит сам, не дожидаясь тайм-аута.
      * @param ms Через сколько миллисекунд принудительно выйти
+     * @param exitCode Код выхода: 1 — работа могла быть потеряна (остановка не
+     *   успела завершиться), 0 — очистка завершена, остались только чужие дескрипторы
      */
-    armForceExit(ms: number): void {
+    armForceExit(ms: number, exitCode: number = 1): void {
         this.cancelForceExit();
         this.#forceExitTimer = setTimeout(() => {
             this.#forceExitTimer = null;
-            process.exit(0);
+            process.exit(exitCode);
         }, ms);
         this.#forceExitTimer.unref();
     }

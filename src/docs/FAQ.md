@@ -421,11 +421,12 @@ bot.addCommand('menu', ['меню'], (_, ctx) => {
 плагинов не зависит, поэтому приложение без LLM не платит за них.
 
 ```ts
-import { createLlmConnector, createMessageHistory } from 'umbot/extPlugins';
+import { createLlmConnector, createMessageHistory, type ILlmProvider } from 'umbot/extPlugins';
 
 const history = createMessageHistory({ maxMessages: 100 });
+declare const provider: ILlmProvider; // ваш адаптер к OpenAI-совместимому API: метод complete(request)
 const llm = createLlmConnector({
-    provider, // ваш адаптер к OpenAI-совместимому API: метод complete(request)
+    provider,
     history,
     system: 'Ты — ассистент поддержки.',
     timeoutMs: 25_000,
@@ -457,10 +458,9 @@ LLM-провайдеры требуют, чтобы контекст начин�
 следующего `user`, — а `system` и текущий ввод сохраняются.
 
 ```ts
+declare const recent: Array<{ role: string; text: string }>;
 // Коннектор не передаёт провайдеру tool-сообщения и пустые записи.
-if (item.role === 'tool' || !item.text) {
-    continue;
-}
+const context = recent.filter((item) => item.role !== 'tool' && item.text);
 ```
 
 Это защита от обрыва пар и «неправильного начала», а не от всех отказов провайдера: лимит токенов,
@@ -488,9 +488,11 @@ if (item.role === 'tool' || !item.text) {
 Пауза перед фоновыми правками учитывает `retryAfterMs`, если адаптер передал ошибку платформы.
 
 ```ts
-const stream = bot.streaming(ctx);
-stream.append(await llm.reply(ctx));
-await stream.finish(); // 2–3 сообщения, если текст длиннее лимита
+bot.addCommand('ask', ['спроси'], async (_, ctx) => {
+    const stream = bot.streaming(ctx);
+    stream.append(await llm.reply(ctx));
+    await stream.finish(); // 2–3 сообщения, если текст длиннее лимита
+});
 ```
 
 При `streaming` встроенные адаптеры делят текст: Telegram — 4096, VK — 4096, MAX — 4000, Viber — 7000. Исключения:

@@ -19,13 +19,13 @@
     "devDependencies": {
         "@eslint/js": "^10.0.1",
         "@types/jest": "^30.0.0",
-        "@types/node": "^20.19.30",
-        "eslint": "^10.2.0",
-        "globals": "^17.4.0",
-        "jest": "^30.3.0",
-        "ts-jest": "^29.4.9",
-        "typescript": "^5.9.3",
-        "typescript-eslint": "^8.60.0",
+        "@types/node": "^24.13.4",
+        "eslint": "^10.13.0",
+        "globals": "^17.13.0",
+        "jest": "^30.5.2",
+        "ts-jest": "^29.4.15",
+        "typescript": "6.0.3",
+        "typescript-eslint": "^8.72.1",
         "umbot": "^3.2.0"
     }
 }

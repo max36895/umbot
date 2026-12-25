@@ -79,6 +79,16 @@ describe('umbot doctor', () => {
         return { output: lines.join('\n'), result };
     }
 
+    it('предупреждает о переменных окружения, которые не читаются при существующем .env', async () => {
+        process.env.TELEGRAM_TOKEN = TG_TOKEN;
+        const { output, result } = await doctor('TELEGRAM_TOKEN=\n', async () => json({}));
+        expect(output).toContain('TELEGRAM_TOKEN');
+        expect(output).toContain('не будут прочитаны');
+        expect(output).not.toContain('токен рабочий');
+        expect(result.errors).toBe(0);
+        expect(result.warnings).toBeGreaterThan(0);
+    });
+
     it('экранирует управляющие символы и маскирует секрет в URL', async () => {
         const { output } = await doctor(`TELEGRAM_TOKEN=${TG_TOKEN}\n`, async (url) => {
             if (url.endsWith('/getMe')) {
@@ -293,6 +303,17 @@ describe('satisfiesMinVersion', () => {
         ['18.20.0', '>=20', false],
         ['20.0.0', '>=20', true],
         ['20.19.0', '^20.19.0', true],
+        ['18.20.0', '^20.19.0', false],
+        ['20.19.0', '>=20 <21', true],
+        ['22.0.0', '>=20 <21', false],
+        ['20.19.0', '~20.19', true],
+        ['20.20.0', '~20.19', false],
+        ['24.0.0', '>=99 <100', false],
+        ['20.19.0', '>= 20.19.0', true],
+        ['22.5.0', '<=22', true],
+        ['23.0.0', '<=22', false],
+        ['20.5.0', '>20', false],
+        ['21.0.0', '>20', true],
     ])('%s удовлетворяет %s: %s', (version, requirement, expected) => {
         expect(satisfiesMinVersion(version, requirement)).toBe(expected);
     });

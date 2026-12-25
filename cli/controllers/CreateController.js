@@ -22,6 +22,23 @@ function normalizePort(value, fallback) {
 }
 
 /**
+ * Ограничивает длину имени проекта: длинное имя рвёт имена файлов (*Config.ts)
+ * на ФС (ENAMETOOLONG/MAX_PATH). Добавляет короткий хэш исходного имени,
+ * чтобы обрезанные префиксы не давали коллизий.
+ * @param {string} value Имя после нормализации
+ * @param {string} rawName Исходное имя проекта
+ * @returns {string}
+ */
+function limitNameLength(value, rawName) {
+    const chars = Array.from(value);
+    if (chars.length <= 64) {
+        return value;
+    }
+    const suffix = crypto.createHash('sha1').update(rawName).digest('hex').slice(0, 8);
+    return `${chars.slice(0, 55).join('')}_${suffix}`;
+}
+
+/**
  * Определяет порт из исходника проекта: ``bot.start(host, port)`` или
  * ``run(config, mode, host, port)``. Нужен `add docker`/`add deploy`, когда
  * команда запускается в уже созданном проекте без параметров create.
@@ -318,10 +335,10 @@ class CreateController {
         const rawName = this.#name || 'project';
         const name = rawName.substring(0, 1).toUpperCase() + rawName.substring(1);
         const packageName =
-            this.#packageName || utils.slugify(rawName, { fallback: 'bot', separator: '_' });
+            this.#packageName || utils.slugify(rawName, { fallback: 'bot', separator: '-' });
         // Имя Docker-образа обязано быть в нижнем регистре и состоять из [a-z0-9_-]
         const imageName =
-            this.#imageName || utils.slugify(rawName, { fallback: 'bot', separator: '_' });
+            this.#imageName || utils.slugify(rawName, { fallback: 'bot', separator: '-' });
         const now = new Date();
         const date = `${now.getDate().toString().padStart(2, '0')}.${(now.getMonth() + 1).toString().padStart(2, '0')}.${now.getFullYear()}`;
         const time = `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`;
@@ -446,7 +463,10 @@ class CreateController {
         if (!projectName) {
             projectName = path.basename(path.resolve(String(dirPath || '.')));
         }
-        this.#imageName = utils.slugify(projectName, { fallback: 'project', separator: '_' });
+        // Существующий пакет сохраняет прежний разделитель: старые проекты с «_»
+        // не меняют имя Docker-образа при `add deploy`.
+        const separator = projectName.includes('_') ? '_' : '-';
+        this.#imageName = utils.slugify(projectName, { fallback: 'project', separator });
         this.#packageName = this.#imageName;
         this.#port = detectProjectPort(dirPath) ?? 3000;
     }
@@ -651,24 +671,20 @@ class CreateController {
      */
     async init(name = null, type = CreateController.T_DEFAULT, writeEnv) {
         const rawName = typeof name === 'string' ? name : '';
-        // Буквы и цифры Unicode, допустимые в идентификаторах ECMAScript/TypeScript,
-        // сохраняем; разделители и спецсимволы заменяем на '_'.
+        // TS-идентификаторы не допускают дефис, поэтому для кода и имён файлов
+        // заменяем разделители и спецсимволы на '_'.
         let correctName = rawName.replace(/[^\p{ID_Continue}_]/gu, '_');
         // Идентификатор не может начинаться с цифры/знака — префикс '_' делает
-        // имя валидным и для директории, и для кода.
+        // имя валидным для кода.
         if (correctName && !/^[\p{ID_Start}_]/u.test(correctName)) {
             correctName = `_${correctName}`;
         }
-        // Длинное имя рвёт имена файлов (*Config.ts) на ФС (ENAMETOOLONG/MAX_PATH).
-        // Ограничиваем, добавляя короткий хэш исходного имени — без коллизий префиксов.
-        if (Array.from(correctName).length > 64) {
-            const chars = Array.from(correctName);
-            const suffix = crypto.createHash('sha1').update(rawName).digest('hex').slice(0, 8);
-            correctName = `${chars.slice(0, 55).join('')}_${suffix}`;
-        }
+        correctName = limitNameLength(correctName, rawName);
+        // Каталогу дефис допустим: `create my-app` создаёт папку `my-app`.
+        const dirName = limitNameLength(rawName.replace(/[^\p{ID_Continue}_-]/gu, '_'), rawName);
         if (correctName) {
             this.#name = correctName;
-            this.#packageName = utils.slugify(rawName, { fallback: 'bot', separator: '_' });
+            this.#packageName = utils.slugify(rawName, { fallback: 'bot', separator: '-' });
             this.#imageName = this.#packageName;
             this.#port = normalizePort(this.params?.port, 3000);
             this.#writtenFiles.clear();
@@ -686,7 +702,7 @@ class CreateController {
                 }
                 this.#path = projectPath;
             } else {
-                this.#path = path.resolve(correctName);
+                this.#path = path.resolve(dirName);
                 // Ссылка на месте имени проекта увела бы генерацию из cwd без
                 // явного указания пути: запись разрешена только через --force.
                 if (utils.isSymlink(this.#path) && !this.flags.includes('--force')) {

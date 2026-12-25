@@ -1,6 +1,6 @@
 # umbot
 
-[English](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/README) | **Русский**
+[English](./README.md) | **Русский**
 
 `umbot` — TypeScript-фреймворк для чат-ботов и голосовых навыков. Логика разговора пишется один раз и подключается к
 Telegram, VK, MAX, Viber, Яндекс Алисе, Сбер Салюту или Марусе через адаптеры. Для существующих навыков Маруси есть
@@ -43,15 +43,14 @@ bot.simulate('hello', { userId: '12345' })
 "
 ```
 
-Последняя строка вывода — `Hello from umbot!`. Симулятор передаёт обработчику сообщение Telegram и печатает
-ответ, который установил обработчик. Чтобы увидеть тот же сценарий в Telegram, перейдите к проекту на TypeScript ниже.
+Последняя строка вывода — `Hello from umbot!`: её печатает `console.log(ctx.text)` в обработчике. Для Telegram `simulate()` возвращает `'ok'`; передайте `{ userId: '12345', withDetails: true }`, чтобы прочитать текст ответа из `details.text`. Чтобы увидеть тот же сценарий в Telegram, перейдите к проекту на TypeScript ниже.
 
 ### 2. Запуск бота в Telegram
 
 Создайте тестового бота командой `/newbot` в [@BotFather](https://t.me/BotFather). Сохраните токен и ссылку на бота из ответа.
 Подробности есть в [учебнике Telegram](https://core.telegram.org/bots/tutorial#obtain-your-bot-token).
 
-С Node.js 24 или новее сгенерируйте минимальный проект на TypeScript и установите зависимости.
+CLI работает на Node.js 20.20.2 или новее, а сгенерированный проект требует Node.js 24 или новее (`engines`): сгенерируйте минимальный проект на TypeScript и установите зависимости.
 
 ```bash
 npx umbot create echo --minimal

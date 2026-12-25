@@ -72,4 +72,38 @@ describe('BotController: результат шага', () => {
         )) as IAlisaWebhookResponse;
         expect(res.response?.text).toBe('first');
     });
+
+    it('oldIntentName запускает команду, даже если реплика не совпала с её слотами', async () => {
+        const bot = makeBot();
+        bot.addCommand('show_result', ['пока'], (_, ctx) => {
+            ctx.text = 'результат';
+        });
+        const res = (await bot.run(
+            T_ALISA,
+            request(undefined, 'show_result'),
+        )) as IAlisaWebhookResponse;
+        expect(res.response?.text).toBe('результат');
+    });
+
+    it('одноимённый шаг имеет приоритет над командой при переходе по oldIntentName', async () => {
+        const bot = makeBot();
+        bot.addStep('both', () => 'шаг');
+        bot.addCommand('both', ['иван'], (_, ctx) => {
+            ctx.text = 'команда';
+        });
+        const res = (await bot.run(T_ALISA, request(undefined, 'both'))) as IAlisaWebhookResponse;
+        expect(res.response?.text).toBe('шаг');
+    });
+
+    it('шаг, вернувший false, не запускает одноимённую команду по oldIntentName', async () => {
+        const bot = makeBot();
+        let commandCalled = false;
+        bot.addStep('both', () => false);
+        bot.addCommand('both', ['пока'], (_, ctx) => {
+            commandCalled = true;
+            ctx.text = 'команда';
+        });
+        await bot.run(T_ALISA, request(undefined, 'both'));
+        expect(commandCalled).toBe(false);
+    });
 });
