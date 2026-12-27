@@ -40,6 +40,19 @@ describe('permissionGuard middleware', () => {
         expect(called).toBe(true);
     });
 
+    it('пустая строка required — не «нет требований», а проверка права с пустым именем', async () => {
+        const ctx = makeCtx();
+        let called = false;
+        await permissionGuard({
+            getPermissions: () => ['admin'],
+            required: () => '',
+        })(ctx, async () => {
+            called = true;
+        });
+        expect(called).toBe(false);
+        expect(ctx.text).toBe('Недостаточно прав.');
+    });
+
     it('denied-запрос не выполняет обработчик и отвечает deniedText', async () => {
         const ctx = makeCtx();
         let called = false;

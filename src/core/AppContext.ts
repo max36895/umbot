@@ -66,6 +66,7 @@ import { escapeLogText } from './utils/logText';
 import { DEFAULT_SHUTDOWN_TIMEOUT_MS } from './utils/ShutdownSignals';
 import { IEnvConfig, loadEnvFile } from '../utils/EnvConfig';
 import { saveData, safeStringify } from '../utils';
+import { isRegex } from '../utils/standard/RegExp';
 import {
     WELCOME_INTENT_NAME,
     WELCOME_INTENT_SLOTS,
@@ -481,7 +482,7 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      * Вы можете заменить его на любой совместимый клиент (например, axios, undici, got),
      * реализующий интерфейс:
      * ```ts
-     * (input: RequestInfo, init?: RequestInit) => Promise<Response>
+     * (input: URL | string | Request, init?: RequestInit) => Promise<Response>
      * ```
      * Это позволяет:
      * - добавлять retry-логику, таймауты, circuit breaker;
@@ -884,9 +885,9 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      * Устанавливает параметры приложения.
      *
      * Частичное обновление: недостающие поля остаются прежними. Интенты
-     * копируются, а при `is_pattern: true` проверяются на ReDoS: в `strict_prod`
-     * небезопасные слоты отбрасываются, интент без слотов удаляется
-     * (см. {@link IAppParam.intents}).
+     * копируются, а их слоты-регулярки проверяются на ReDoS (`is_pattern: true` —
+     * все слоты, иначе только слоты-RegExp): в `strict_prod` небезопасные слоты
+     * отбрасываются, интент без слотов удаляется (см. {@link IAppParam.intents}).
      *
      * @param {Partial<IAppParam>} params - Пользовательские параметры; недостающие поля остаются прежними
      * @returns {void}
@@ -916,7 +917,20 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
                     }
                     return false;
                 }
-                return true;
+                // Слоты-RegExp исполняются как регулярки и без is_pattern:
+                // проверяем их на ReDoS так же, как слоты pattern-интента.
+                const regexSlots = intent.slots.filter((slot) => isRegex(slot));
+                if (!regexSlots.length) {
+                    return true;
+                }
+                const res = this.command.isDangerRegex(regexSlots);
+                if (res.status || !this.command.strictMode) {
+                    // В dev/prod опасное выражение уже залогировано и остаётся как есть.
+                    return true;
+                }
+                const accepted = new Set(res.slots);
+                intent.slots = intent.slots.filter((slot) => !isRegex(slot) || accepted.has(slot));
+                return intent.slots.length > 0;
             }) || [];
         const upperSlots: string[] = [];
         for (const intent of this.platformParams.intents) {

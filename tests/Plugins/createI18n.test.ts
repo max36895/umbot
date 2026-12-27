@@ -152,6 +152,21 @@ describe('createI18n: перевод ключей', () => {
         expect(i18n.t('menu.profile', {}, 'de')).toBe('Profile');
     });
 
+    it('базовый код fallbackLocale и defaultLocale участвует в цепочке', () => {
+        const { i18n } = makeI18n({
+            catalogs: { ru: { k: 'Привет' } },
+            defaultLocale: 'ru-RU',
+        });
+        expect(i18n.t('k', {}, 'en')).toBe('Привет');
+
+        const { i18n: fallbackBase } = makeI18n({
+            catalogs: { en: { k: 'Hello' }, ru: {} },
+            defaultLocale: 'ru',
+            fallbackLocale: 'en-US',
+        });
+        expect(fallbackBase.t('k', {}, 'de')).toBe('Hello');
+    });
+
     it('локали нет и fallback не задан — цепочка заканчивается defaultLocale', () => {
         const { i18n } = makeI18n({
             catalogs: { en: { 'only.en': 'English' } },
@@ -190,6 +205,30 @@ describe('createI18n: множественное число', () => {
         expect(i18n.t('apples.count')).toBe('{count} яблока');
         // Нечисловой count: форма other, значение идёт в текст как есть.
         expect(i18n.t('apples.count', { count: 'много' })).toBe('много яблока');
+    });
+
+    it('Symbol и объект с бросающим valueOf/toString в count не роняют t()', () => {
+        const { i18n } = makeI18n();
+        expect(() => i18n.t('apples.count', { count: Symbol('x') })).not.toThrow();
+        const throwing = {
+            valueOf(): number {
+                throw new Error('boom');
+            },
+        };
+        expect(() => i18n.t('apples.count', { count: throwing })).not.toThrow();
+        expect(i18n.t('apples.count', { count: Symbol('x') })).toContain('яблока');
+        const throwingToString = {
+            toString(): string {
+                throw new Error('boom');
+            },
+        };
+        expect(i18n.t('apples.count', { count: throwingToString })).toBe('{count} яблока');
+        const throwingName = {
+            toString(): string {
+                throw new Error('boom');
+            },
+        };
+        expect(i18n.t('hello.user', { name: throwingName })).toBe('Привет, {name}!');
     });
 });
 

@@ -90,15 +90,15 @@
 взгляда: если кнопка не появилась, проще сначала свериться с ней, чем искать ошибку в
 обработчике.
 
-| Платформа | Кнопок в ряду                          | Всего кнопок       | Прочие лимиты                                                 |
-| --------- | -------------------------------------- | ------------------ | ------------------------------------------------------------- |
-| Telegram  | до 8                                   | 40                 | `callback_data` ≤64 байт                                      |
-| VK        | до 5, с location/VK Pay/VK Apps до 1   | 10                 | label ≤40 символов, payload ≤255                              |
-| MAX       | до 7, с link/open_app/geo/contact до 3 | 210 (30 рядов × 7) | URL ≤2048 символов; без `row()` — ряд на кнопку (до 30)       |
-| Viber     | 6 колонок, сетка 6×24                  | 144 (6 × 24 ряда)  | `rich_media` 6×7 (карточка — до 7 рядов); тело запроса ≤30 КБ |
-| Алиса     | список                                 | 10                 | payload ≤4096 байт, URL ≤1024 байт                            |
-| Маруся    | список                                 | 10                 | payload ≤4096 байт, URL ≤1024 байт                            |
-| SmartApp  | список suggestions                     | 8                  |                                                               |
+| Платформа | Кнопок в ряду                          | Всего кнопок         | Прочие лимиты                                                 |
+| --------- | -------------------------------------- | -------------------- | ------------------------------------------------------------- |
+| Telegram  | до 8                                   | 40                   | `callback_data` ≤64 байт                                      |
+| VK        | до 5, с location/VK Pay/VK Apps до 1   | 10 (VK принимает 40) | label ≤40 символов, payload ≤255                              |
+| MAX       | до 7, с link/open_app/geo/contact до 3 | 210 (30 рядов × 7)   | URL ≤2048 символов; без `row()` — ряд на кнопку (до 30)       |
+| Viber     | 6 колонок, сетка 6×24                  | 144 (6 × 24 ряда)    | `rich_media` 6×7 (карточка — до 7 рядов); тело запроса ≤30 КБ |
+| Алиса     | список                                 | 10                   | payload ≤4096 байт, URL ≤1024 байт                            |
+| Маруся    | список                                 | 10                   | payload ≤4096 байт, URL ≤1024 байт                            |
+| SmartApp  | список suggestions                     | 8                    |                                                               |
 
 Лимит действует на трёх уровнях: сколько кнопок помещается в ряд, сколько всего кнопок
 примет платформа и какой размер данных допустим у одной кнопки. Если превышен общий лимит,
@@ -108,8 +108,10 @@
 
 У VK кнопка location, VK Pay или VK Apps занимает ряд целиком, у MAX — link, open_app, geo и
 contact: в таком ряду помещается меньше кнопок. У Алисы и Маруси клавиатура — плоский список,
-рядов нет. MAX ограничивает клавиатуру 30 рядами по 7 кнопок (3 для широких) — это лимит
-платформы; с `buttons.row()` помещается до 210 кнопок, а без `row()` каждая кнопка занимает
+рядов нет. VK ограничивает клавиатуру чата 10 рядами по 5 кнопок — до 40 кнопок, но адаптер
+показывает первые 10: общий потолок для VK задаёт umbot, а не платформа. MAX ограничивает
+клавиатуру 30 рядами по 7 кнопок (3 для широких) — это лимит платформы; с `buttons.row()`
+помещается до 210 кнопок, а без `row()` каждая кнопка занимает
 отдельный ряд, поэтому до 30 кнопок. Viber даёт 6 колонок и до 24 рядов keyboard (до 144 кнопок),
 а `rich_media` (карточки) — сетку 6×7; превышение рядов отбрасывается с предупреждением и
 числами.
@@ -122,7 +124,7 @@ import type { BotController, IButtonType } from 'umbot';
 import { pUtils } from 'umbot/plugins';
 
 function limitKeyboard(controller: BotController, buttons: IButtonType[]): IButtonType[] {
-    // 10 — общий лимит VK (у Telegram 40; у MAX до 210 кнопок с buttons.row(), 30 рядов). Лишние кнопки не отправляются.
+    // 10 — потолок umbot для VK (сама платформа принимает до 40 кнопок; у Telegram 40, у MAX до 210 кнопок с buttons.row(), 30 рядов). Лишние кнопки не отправляются.
     return pUtils.getCorrectButtons(buttons, 10, controller.appContext);
 }
 ```
@@ -251,22 +253,26 @@ VK доставляет события через Callback API (второй с�
 [users.get](https://dev.vk.ru/ru/method/users.get) ✅,
 [messages.sendMessageEventAnswer](https://dev.vk.ru/ru/method/messages.sendMessageEventAnswer)
 ✅, [Callback API](https://dev.vk.com/ru/api/callback/get-started) 📄 — в день сверки
-разделы VK были на техобслуживании.
+разделы VK были на техобслуживании. Лимиты клавиатуры и текста перепроверены 27.12.2026 по
+страницам [«Клавиатура»](https://dev.vk.com/ru/api/bots/development/keyboard) и
+[«Типы кнопок»](https://dev.vk.com/ru/api/bots/development/keyboard/key-types).
 
-| Действие                             | Официальный контракт                                                                                                                                                                                    | Что отправляет umbot                                                                                                                                                                                                      | Статус                                                          |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| Ответ на webhook (события)           | HTTP 200                                                                                                                                                                                                | HTTP 200, тело `ok`                                                                                                                                                                                                       | ✅                                                              |
-| Ответ на `confirmation`              | Строка подтверждения из настроек сообщества                                                                                                                                                             | `sendInInit` = строка подтверждения (опция адаптера или `confirmation_token` из конфига)                                                                                                                                  | 📄 ✅                                                           |
-| `messages.send` ✅                   | Обяз.: `random_id`; адресат `peer_id`/`user_id`/`domain`; `message` обязателен при отсутствии `attachment`; лимит `message` — **9000**                                                                  | `{peer_id (или domain), message (≤4096), random_id (int32), attachment (join ','), keyboard, template}`; keyboard+template взаимоисключающи (template удаляется с warning); пустое сообщение без контента не отправляется | ✅ ⚠️ фреймворк режет до 4096 — **консервативно, не нарушение** |
-| Клавиатура VK                        | `buttons: [[{action{type, label ≤40, payload ≤255, link}, color}]]`; vkpay: `hash` внутри `action`                                                                                                      | `buttonProcessing`: label ≤40, payload ≤255, color; vkpay `hash` в `action.hash`, `hash: null` не отправляется                                                                                                            | 📄 ✅                                                           |
-| `users.get` ✅                       | Параметр — `user_ids` (строка, список через запятую); `user_id` не документирован                                                                                                                       | `{user_ids: String(id)}` для числа / `user_ids: "a,b"` для массива                                                                                                                                                        | ✅                                                              |
-| `messages.sendMessageEventAnswer` ✅ | Обяз.: `event_id`, `user_id`, `peer_id`; `event_data` — объект действия (show_snackbar/open_link/open_modal)                                                                                            | `{user_id (int, валидация), event_id, peer_id (int), event_data (JSON ≤1000)}`                                                                                                                                            | ✅ ⚠️ лимит 1000 на странице не указан — консервативно          |
-| Загрузка фото/документов             | `photos.getMessagesUploadServer` → upload_url → multipart → `photos.saveMessagesPhoto{photo, server, hash}`; документы — `docs.getMessagesUploadServer{peer_id, type}` → `docs.save{file, title, tags}` | Последовательность 1:1: getUploadServer → `upload()` (multipart) → save; токены изображений/звуков кэшируются в ImageTokens/SoundTokens, документов — в DocumentTokens                                                    | 📄 ✅                                                           |
-| Webhook secret                       | Поле `secret` в теле каждого callback (при включении «Секретный ключ» в группе)                                                                                                                         | `isCorrectQuery`: `timingSafeEqual` тела `secret` с `secret_key`, opt-in                                                                                                                                                  | 📄 ✅                                                           |
+| Действие                             | Официальный контракт                                                                                                                                                                                                                                 | Что отправляет umbot                                                                                                                                                                                                      | Статус                                                           |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| Ответ на webhook (события)           | HTTP 200                                                                                                                                                                                                                                             | HTTP 200, тело `ok`                                                                                                                                                                                                       | ✅                                                               |
+| Ответ на `confirmation`              | Строка подтверждения из настроек сообщества                                                                                                                                                                                                          | `sendInInit` = строка подтверждения (опция адаптера или `confirmation_token` из конфига)                                                                                                                                  | 📄 ✅                                                            |
+| `messages.send` ✅                   | Обяз.: `random_id`; адресат `peer_id`/`user_id`/`domain`; `message` обязателен при отсутствии `attachment`; лимит `message` — **9000**                                                                                                               | `{peer_id (или domain), message (≤4096), random_id (int32), attachment (join ','), keyboard, template}`; keyboard+template взаимоисключающи (template удаляется с warning); пустое сообщение без контента не отправляется | ✅ ⚠️ фреймворк режет до 4096 — **консервативно, не нарушение**  |
+| Клавиатура VK                        | `buttons: [[{action{type, label ≤40, payload ≤255 (JSON-строка), link}, color}]]`; vkpay: `hash` внутри `action`; клавиатура чата — до 40 кнопок (10 рядов × 5), inline — до 10 (6 × 5); vkpay — одна в ряду, с location — не больше 2 кнопок в ряду | `buttonProcessing`: первые 10 кнопок, 5 в ряду; label ≤40, payload ≤255, color; vkpay `hash` в `action.hash`, `hash: null` не отправляется; только клавиатура чата                                                        | 📄 ✅ ⚠️ потолок 10 кнопок ниже лимита платформы — консервативно |
+| `users.get` ✅                       | Параметр — `user_ids` (строка, список через запятую); `user_id` не документирован                                                                                                                                                                    | `{user_ids: String(id)}` для числа / `user_ids: "a,b"` для массива                                                                                                                                                        | ✅                                                               |
+| `messages.sendMessageEventAnswer` ✅ | Обяз.: `event_id`, `user_id`, `peer_id`; `event_data` — объект действия (show_snackbar/open_link/open_modal)                                                                                                                                         | `{user_id (int, валидация), event_id, peer_id (int), event_data (JSON ≤1000)}`                                                                                                                                            | ✅ ⚠️ лимит 1000 на странице не указан — консервативно           |
+| Загрузка фото/документов             | `photos.getMessagesUploadServer` → upload_url → multipart → `photos.saveMessagesPhoto{photo, server, hash}`; документы — `docs.getMessagesUploadServer{peer_id, type}` → `docs.save{file, title, tags}`                                              | Последовательность 1:1: getUploadServer → `upload()` (multipart) → save; токены изображений/звуков кэшируются в ImageTokens/SoundTokens, документов — в DocumentTokens                                                    | 📄 ✅                                                            |
+| Webhook secret                       | Поле `secret` в теле каждого callback (при включении «Секретный ключ» в группе)                                                                                                                                                                      | `isCorrectQuery`: `timingSafeEqual` тела `secret` с `secret_key`, opt-in                                                                                                                                                  | 📄 ✅                                                            |
 
 Лимит текста в документации VK — 9000 символов, но umbot режет до 4096. Это консервативное
-ограничение: исторический лимит сообщений бота плюс безопасный запас. Это не нарушение, но если
-приложению нужны длинные сообщения, менять нужно и константу, и тесты, и эту таблицу.
+ограничение, а не нарушение контракта: до 4096 ограничен `messages.edit`, и отправленное
+umbot сообщение всегда получается отредактировать целиком. С кнопками так же: платформа
+принимает в клавиатуре чата до 40 кнопок, адаптер показывает первые 10. Если приложению нужны
+длинные сообщения или большие клавиатуры, менять нужно и адаптер, и тесты, и эту таблицу.
 
 `users.get` документирует только `user_ids` — строку со списком через запятую. Адаптер так и
 отправляет; `user_id` не используется, хотя старые примеры его упоминают. У VK Pay-кнопки
@@ -297,7 +303,7 @@ Telegram и VK адаптер ограничивает отдельные пол
 версия не ниже 7.
 
 Источник: [REST Bot API](https://developers.viber.com/docs/api/rest-bot-api/) ✅ — сверено с
-живой документацией 2026-08-29.
+живой документацией 2026-12-25.
 
 | Действие                    | Официальный контракт                                                                                                                | Что отправляет umbot                                                                                                                                                                                                                                      | Статус |
 | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
@@ -316,9 +322,10 @@ callback и ждёт HTTP 200: если ответить иначе, вебху�
 
 `rich_media` — сетка `ButtonsGroupColumns` × `ButtonsGroupRows` (6×7 по умолчанию).
 `Columns` и `Rows` кнопки — её размер внутри сетки, а не число карточек. Текст кнопки
-передаётся HTML с экранированием. Приветствие на `conversation_started` уходит телом вебхука:
-отправить `send_message` ещё не подписавшемуся пользователю нельзя. В проактивной рассылке
-эта ветка пропускается, и сообщение идёт обычным `send_message`.
+передаётся HTML с экранированием. Приветствие на `conversation_started` отправляется обычным
+`send_message` с обязательным `receiver` (`user.id`) в течение 5 минут после события: до подписки
+Viber разрешает одно приветственное сообщение, поэтому адаптер отправляет одно сообщение (текст с
+клавиатурой) через REST, а не телом ответа вебхука; ответ вебхука — `200 ok`.
 
 Клавиатура (`keyboard.Type: 'keyboard'`) по документации Viber — 6 колонок и до 24 рядов
 (`Columns` кнопки 1–6, `Rows` 1–2). Адаптер делит 6 колонок между кнопками ряда и отбрасывает
@@ -710,7 +717,10 @@ Telegram при старте polling один раз вызывает `getMe`: u
 Некоторые проверки umbot жёстче, чем требует документация. Это не нарушения, но при чтении
 таблиц их легко принять за ошибку, поэтому они собраны здесь.
 
-- VK `messages.send`: документация разрешает 9000 символов, umbot режет до 4096.
+- VK `messages.send`: документация разрешает 9000 символов, umbot режет до 4096 — по лимиту
+  `messages.edit`.
+- VK клавиатура: документация разрешает до 40 кнопок в клавиатуре чата (10 рядов по 5), umbot
+  показывает первые 10.
 - VK `event_data`: umbot проверяет 1000 символов, хотя на странице метода лимит не указан.
 - MAX `secret`: umbot принимает только `[A-Za-z0-9_-]{5,256}`, хотя обзорная страница API
   описывает секрет свободнее.
@@ -745,8 +755,10 @@ Telegram при старте polling один раз вызывает `getMe`: u
 неточность в типах отмечена в разделе ответов Алисы.
 
 Живьём 2026-08-29 сверены VK (`messages.send`, `users.get`, `sendMessageEventAnswer`), Viber
-(весь REST Bot API) и MAX (обзорная страница Bot API). По зафиксированной документации сверены
-Telegram Bot API, протокол Алисы, Маруся и SmartApp — страницы были временно недоступны.
+(весь REST Bot API) и MAX (обзорная страница Bot API). 27.12.2026 живьём перепроверены лимиты
+VK — клавиатура, типы кнопок, `messages.send` и `messages.edit`. По зафиксированной
+документации сверены Telegram Bot API, протокол Алисы, Маруся и SmartApp — страницы были
+временно недоступны.
 Когда они откроются, повторите сверку по ссылкам из этой статьи. Отдельно остаётся вопрос
 эха `session` у Алисы: обязательность поля не подтверждена, платформа принимает ответ без
 него. У Маруси не проверяется алгоритм подписи — перед включением
@@ -770,35 +782,35 @@ Telegram Bot API, протокол Алисы, Маруся и SmartApp — ст
 Таблица показывает, где живёт каждая часть контракта, чтобы при изменении не искать по всему
 `src/`. Пути указаны от корня репозитория.
 
-| Что проверяется                                              | Где смотреть                                                                                                                      |
-| ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| Транспорт и тайм-ауты Telegram                               | `src/plugins/platforms/API/TelegramRequest.ts` (`call`)                                                                           |
-| Разбор запроса и сборка ответа Telegram                      | `src/plugins/platforms/Telegram/Adapter.ts`                                                                                       |
-| Клавиатура Telegram: 40 кнопок, 8 в ряду, `callback_data` 64 | `src/plugins/platforms/Telegram/Button.ts`, `src/plugins/platforms/Telegram/constants.ts`                                         |
-| Текст Telegram: 4096 и снятие `parse_mode`                   | `src/plugins/platforms/API/TelegramRequest.ts` (`prepareTelegramMessageText`)                                                     |
-| Медиа и `file_id` Telegram                                   | `src/plugins/platforms/Telegram/Card.ts`, `src/plugins/platforms/Telegram/Sound.ts`                                               |
-| Транспорт и `random_id` VK                                   | `src/plugins/platforms/API/VkRequest.ts`                                                                                          |
-| Разбор и ответ VK, `confirmation` и `secret`                 | `src/plugins/platforms/Vk/Adapter.ts`                                                                                             |
-| Клавиатура VK: 10 кнопок, 5 в ряду, label 40, payload 255    | `src/plugins/platforms/Vk/Button.ts`                                                                                              |
-| Загрузка фото и документов VK                                | `src/plugins/platforms/Vk/Card.ts`, `src/plugins/platforms/Vk/attachments.ts`, `src/plugins/platforms/Vk/apiFacade.ts`            |
-| Транспорт Viber: 30 КБ, `status: 0`, `min_api_version`       | `src/plugins/platforms/API/ViberRequest.ts`                                                                                       |
-| Подпись Viber                                                | `src/plugins/platforms/Viber/Adapter.ts`, `src/plugins/platforms/Base/Base.ts`                                                    |
-| `rich_media` Viber                                           | `src/plugins/platforms/Viber/Card.ts`, `src/plugins/platforms/Viber/Button.ts`                                                    |
-| Транспорт, очередь и `/subscriptions` MAX                    | `src/plugins/platforms/API/MaxRequest.ts`                                                                                         |
-| Разбор MAX, `mid`, `webhookSecret`, дедупликация             | `src/plugins/platforms/Max/Adapter.ts`                                                                                            |
-| Клавиатура MAX: 30 рядов, 7/3 кнопки, URL 2048               | `src/plugins/platforms/Max/Button.ts`                                                                                             |
-| Ответ Алисы, состояние и health-check                        | `src/plugins/platforms/Alisa/Adapter.ts`                                                                                          |
-| Карточки и кнопки Алисы                                      | `src/plugins/platforms/Alisa/Card.ts`, `src/plugins/platforms/Alisa/Button.ts`, `src/plugins/platforms/Alisa/constants.ts`        |
-| Картинки, звуки и квота Алисы                                | `src/plugins/platforms/API/YandexImageRequest.ts`, `src/plugins/platforms/API/YandexSoundRequest.ts`                              |
-| TTS Алисы                                                    | `src/plugins/platforms/API/YandexSpeechKit.ts`                                                                                    |
-| Ответ Маруси, `session` и подпись                            | `src/plugins/platforms/Marusia/Adapter.ts`                                                                                        |
-| Карточки Маруси и числовой `image_id`                        | `src/plugins/platforms/Marusia/Card.ts`                                                                                           |
-| Исходящие запросы Маруси                                     | `src/plugins/platforms/API/MarusiaRequest.ts`                                                                                     |
-| Ответ и хранилище SmartApp                                   | `src/plugins/platforms/SmartApp/Adapter.ts`, `src/plugins/platforms/SmartApp/Card.ts`, `src/plugins/platforms/SmartApp/Button.ts` |
-| Общие проверки вложений и редиректы                          | `src/plugins/platforms/Base/attachmentFile.ts`                                                                                    |
-| Лимит и кэш исходящих документов                             | `src/plugins/platforms/Base/outgoingDocument.ts`                                                                                  |
-| Кнопочные лимиты и раскладка по рядам                        | `src/plugins/platforms/Base/utils.ts` (`pUtils.getCorrectButtons`, `pUtils.layoutButtonRows`)                                     |
-| Успех отправки для `bot.send()`                              | `src/plugins/platforms/Base/Base.ts` (`checkSendResult`)                                                                          |
+| Что проверяется                                                                  | Где смотреть                                                                                                                      |
+| -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Транспорт и тайм-ауты Telegram                                                   | `src/plugins/platforms/API/TelegramRequest.ts` (`call`)                                                                           |
+| Разбор запроса и сборка ответа Telegram                                          | `src/plugins/platforms/Telegram/Adapter.ts`                                                                                       |
+| Клавиатура Telegram: 40 кнопок, 8 в ряду, `callback_data` 64                     | `src/plugins/platforms/Telegram/Button.ts`, `src/plugins/platforms/Telegram/constants.ts`                                         |
+| Текст Telegram: 4096 и снятие `parse_mode`                                       | `src/plugins/platforms/API/TelegramRequest.ts` (`prepareTelegramMessageText`)                                                     |
+| Медиа и `file_id` Telegram                                                       | `src/plugins/platforms/Telegram/Card.ts`, `src/plugins/platforms/Telegram/Sound.ts`                                               |
+| Транспорт и `random_id` VK                                                       | `src/plugins/platforms/API/VkRequest.ts`                                                                                          |
+| Разбор и ответ VK, `confirmation` и `secret`                                     | `src/plugins/platforms/VK/Adapter.ts`                                                                                             |
+| Клавиатура VK: первые 10 кнопок (лимит VK — 40), 5 в ряду, label 40, payload 255 | `src/plugins/platforms/VK/Button.ts`                                                                                              |
+| Загрузка фото и документов VK                                                    | `src/plugins/platforms/VK/Card.ts`, `src/plugins/platforms/VK/attachments.ts`, `src/plugins/platforms/VK/apiFacade.ts`            |
+| Транспорт Viber: 30 КБ, `status: 0`, `min_api_version`                           | `src/plugins/platforms/API/ViberRequest.ts`                                                                                       |
+| Подпись Viber                                                                    | `src/plugins/platforms/Viber/Adapter.ts`, `src/plugins/platforms/Base/Base.ts`                                                    |
+| `rich_media` Viber                                                               | `src/plugins/platforms/Viber/Card.ts`, `src/plugins/platforms/Viber/Button.ts`                                                    |
+| Транспорт, очередь и `/subscriptions` MAX                                        | `src/plugins/platforms/API/MaxRequest.ts`                                                                                         |
+| Разбор MAX, `mid`, `webhookSecret`, дедупликация                                 | `src/plugins/platforms/Max/Adapter.ts`                                                                                            |
+| Клавиатура MAX: 30 рядов, 7/3 кнопки, URL 2048                                   | `src/plugins/platforms/Max/Button.ts`                                                                                             |
+| Ответ Алисы, состояние и health-check                                            | `src/plugins/platforms/Alisa/Adapter.ts`                                                                                          |
+| Карточки и кнопки Алисы                                                          | `src/plugins/platforms/Alisa/Card.ts`, `src/plugins/platforms/Alisa/Button.ts`, `src/plugins/platforms/Alisa/constants.ts`        |
+| Картинки, звуки и квота Алисы                                                    | `src/plugins/platforms/API/YandexImageRequest.ts`, `src/plugins/platforms/API/YandexSoundRequest.ts`                              |
+| TTS Алисы                                                                        | `src/plugins/platforms/API/YandexSpeechKit.ts`                                                                                    |
+| Ответ Маруси, `session` и подпись                                                | `src/plugins/platforms/Marusia/Adapter.ts`                                                                                        |
+| Карточки Маруси и числовой `image_id`                                            | `src/plugins/platforms/Marusia/Card.ts`                                                                                           |
+| Исходящие запросы Маруси                                                         | `src/plugins/platforms/API/MarusiaRequest.ts`                                                                                     |
+| Ответ и хранилище SmartApp                                                       | `src/plugins/platforms/SmartApp/Adapter.ts`, `src/plugins/platforms/SmartApp/Card.ts`, `src/plugins/platforms/SmartApp/Button.ts` |
+| Общие проверки вложений и редиректы                                              | `src/plugins/platforms/Base/attachmentFile.ts`                                                                                    |
+| Лимит и кэш исходящих документов                                                 | `src/plugins/platforms/Base/outgoingDocument.ts`                                                                                  |
+| Кнопочные лимиты и раскладка по рядам                                            | `src/plugins/platforms/Base/utils.ts` (`pUtils.getCorrectButtons`, `pUtils.layoutButtonRows`)                                     |
+| Успех отправки для `bot.send()`                                                  | `src/plugins/platforms/Base/Base.ts` (`checkSendResult`)                                                                          |
 
 Общие правила пути запроса — HTTP 200 на любое неизвестное событие и недоверенный `user_id`
 без подписи — закреплены тестами адаптеров и правилами проекта.

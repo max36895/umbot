@@ -207,8 +207,8 @@ export class StreamingReply {
     #deferredTimer: ReturnType<typeof setTimeout> | null = null;
     /** finish()/stop() уже вызваны: новые эффекты запрещены. */
     #closed = false;
-    /** finish() уже начат: повторный вызов не отправляет вторую копию текста. */
-    #finished = false;
+    /** Единственный промис финализации: параллельные finish() ждут его же. */
+    #finishPromise: Promise<IMessageRef | null> | null = null;
     /** Отмена сработала: новые эффекты запрещены. */
     #aborted = false;
     /** Таймер обновления «печатает» (unref, снимается при закрытии). */
@@ -339,17 +339,21 @@ export class StreamingReply {
      * @throws {BotPlatformError} Платформа отказала в финальной правке или
      *   отправке текста (включая часть длинного ответа)
      */
-    async finish(): Promise<IMessageRef | null> {
-        if (this.#finished) {
-            // Идемпотентность: у платформ без идентификатора сообщения (WeChat,
-            // Slack) повторный finish не увидел бы доставку и отправил бы текст
-            // второй раз.
-            return this.#postedRef;
+    finish(): Promise<IMessageRef | null> {
+        if (this.#finishPromise) {
+            // Идемпотентность и один результат для параллельных вызовов: у платформ
+            // без идентификатора сообщения (WeChat, Slack) повторный finish не должен
+            // отправить текст второй раз, а второй вызывающий — получить null, пока
+            // первый ещё доставляет.
+            return this.#finishPromise;
         }
-        this.#finished = true;
-        // Закрываем поток сразу: append/update после вызова finish() не должны
-        // попадать в финальный текст, пока finish() ждёт идущую правку.
         this.#closed = true;
+        this.#finishPromise = this.#finishInternal();
+        return this.#finishPromise;
+    }
+
+    /** Выполняет финализацию один раз (см. {@link finish}). */
+    async #finishInternal(): Promise<IMessageRef | null> {
         try {
             await this.#updating;
         } catch {

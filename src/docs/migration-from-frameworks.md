@@ -248,7 +248,7 @@ bot.addCommand('start', ['/start', 'заказать'], (_, ctx) => {
 напрямую. `@vk-io/session` и `@vk-io/scenes` не совместимы с `ctx.userData` и формами umbot;
 состояние нужно перенести. Карусель в umbot — карточки `ctx.card`, а не произвольная
 `Keyboard`-разметка. Лимит текста VK в адаптере — 4096 символов (строже платформенных 9000),
-лимит кнопок — 10, по 5 в ряду ([лимиты платформ](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration#лимиты-платформ)).
+лимит кнопок адаптера — 10, по 5 в ряду (платформа принимает до 40) ([лимиты платформ](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/platform-integration#лимиты-платформ)).
 
 ## yandex-dialogs-sdk
 

@@ -28,6 +28,16 @@ describe('sound', () => {
         expect(pUtils.removeSound(`${speakEffect}1${speakAudio}1${pause}`)).toEqual('11');
     });
 
+    it('разметка звуков не даёт квадратичного просмотра на <speaker без >', () => {
+        // Старый шаблон `<speaker[^>]*>` на цепочке из 32 000 символов
+        // блокировал поток на 3,8 с; с `[^<>]*` обход линеен.
+        const malformed = '<speaker'.repeat(20000);
+        const started = Date.now();
+        expect(pUtils.stripSoundMarkup(malformed)).toBe(malformed);
+        expect(pUtils.removeSound(malformed)).toBe(malformed);
+        expect(Date.now() - started).toBeLessThan(1000);
+    });
+
     it('soundProcessing без контроллера остаётся синхронной строкой', () => {
         const makeInfo = (): { text: string; usedStandardSound: boolean; sounds: [] } => ({
             text: 'Привет #game_win#',

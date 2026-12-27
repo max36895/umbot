@@ -34,7 +34,8 @@ import { stateWithinLimit } from '../Base/stateSize';
 type TState = 'user_state_update' | 'session_state';
 
 const MARUSIA_TTS_MAX_LENGTH = 1024;
-const MARUSIA_TTS_TAG_REGEXP = /<speaker\b[^>]*>|sil\s*<\[\d+\]>/gi;
+// `[^<>]*` вместо `[^>]*` — иначе `<speaker<speaker…` без `>` даёт O(n²) (см. Base/utils.ts).
+const MARUSIA_TTS_TAG_REGEXP = /<speaker\b[^<>]*>|sil\s*<\[\d+\]>/gi;
 
 /**
  * Допустимый объект состояния (не массив и не null) для fallback при пустых `{}`.

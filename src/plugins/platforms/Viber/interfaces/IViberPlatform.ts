@@ -99,15 +99,18 @@ export interface IViberMessage {
      */
     file_name?: string;
 
-    /** Размер вложения в байтах. */
+    /**
+     * Размер вложения в байтах (поле исходящего `send_message`; в callback
+     * Viber его не присылает — для файла используется `file_size`).
+     */
     size?: number;
     /**
-     * Размер файла в байтах.
+     * Размер файла в байтах (callback-поле `file_size`, type='file').
      * Используется при type='file'
      */
     file_size?: number;
     /**
-     * Длительность видео в секундах.
+     * Длительность видео в миллисекундах (callback-поле `duration`).
      * Используется при type='video'
      */
     duration?: number;
@@ -142,11 +145,19 @@ export interface IViberContent {
      */
     sender?: IViberUser;
     /**
-     * Информация о пользователе
-     * Для событий conversation_started / subscribed / unsubscribed
-     * содержит данные пользователя; для event='message' отправитель — в поле sender
+     * Информация о пользователе.
+     * Для событий conversation_started и subscribed содержит данные пользователя;
+     * для event='message' отправитель — в поле sender; unsubscribed присылает user_id
      */
     user?: IViberUser;
+    /**
+     * Уникальный идентификатор пользователя (верхнеуровневое поле unsubscribed)
+     */
+    user_id?: string;
+    /**
+     * Признак, что пользователь уже подписан (событие conversation_started)
+     */
+    subscribed?: boolean;
     /**
      * Информация о сообщении
      */

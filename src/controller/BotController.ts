@@ -2245,7 +2245,7 @@ export abstract class BotController<
         }
         // Слот-массив не пуст: проверено выше по command.slots.length в цикле,
         // но тип допускает undefined — сужаем с явным fallback.
-        const slots = command.regExp || command.slots;
+        const slots = command.regExp || command.__$patternSlots || command.slots;
         if (!slots) {
             return false;
         }
@@ -2456,7 +2456,8 @@ export abstract class BotController<
             this.#scheduleMatch(command.regExp, userCommand);
             return;
         }
-        const slotsList = command.slots as TPatternRegExp[] | undefined;
+        const slotsList = (command.__$patternSlots ?? command.slots) as
+            TPatternRegExp[] | undefined;
         if (!slotsList || slotsList.length === 0) {
             return;
         }

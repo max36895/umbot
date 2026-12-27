@@ -31,13 +31,10 @@ function makeConversationStarted(overrides?: Partial<IViberContent>): IViberCont
     return {
         event: 'conversation_started',
         timestamp: Date.now(),
-        message_token: undefined as unknown as number,
+        message_token: 555000111,
+        type: 'open',
+        subscribed: false,
         user: {
-            id: 'viber-user-1',
-            name: 'Иван Петров',
-            api_version: 8,
-        },
-        sender: {
             id: 'viber-user-1',
             name: 'Иван Петров',
             api_version: 8,
@@ -64,12 +61,8 @@ function makeUnsubscribed(overrides?: Partial<IViberContent>): IViberContent {
     return {
         event: 'unsubscribed',
         timestamp: Date.now(),
-        message_token: undefined as unknown as number,
-        user: {
-            id: 'viber-user-2',
-            name: 'Пётр Иванов',
-            api_version: 8,
-        },
+        message_token: 555000222,
+        user_id: 'viber-user-2',
         ...overrides,
     } as IViberContent;
 }
@@ -163,6 +156,23 @@ describe('ViberAdapter', () => {
                     timestamp: 10,
                 } as never),
             ).toBe('message:token-1:10');
+        });
+
+        it('дедуплицирует conversation_started, но не webhook', () => {
+            expect(
+                adapter.getDeliveryId({
+                    event: 'conversation_started',
+                    message_token: 7,
+                    timestamp: 1,
+                } as never),
+            ).toBe('conversation_started:7:1');
+            expect(
+                adapter.getDeliveryId({
+                    event: 'webhook',
+                    message_token: 7,
+                    timestamp: 1,
+                } as never),
+            ).toBeNull();
         });
     });
 
@@ -260,17 +270,27 @@ describe('ViberAdapter', () => {
             expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('подписался на бота'));
         });
 
-        it('обрабатывает unsubscribed с логированием', async () => {
+        it('обрабатывает unsubscribed с логированием по верхнеуровневому user_id', async () => {
             const logSpy = jest.spyOn(appContext, 'log');
-            const query = makeUnsubscribed({
-                user: { id: 'user-unsub', name: 'Бывший подписчик', api_version: 8 },
-            });
+            const query = makeUnsubscribed({ user_id: 'user-unsub' });
 
             const result = await adapter.setQueryData(query, controller);
 
             expect(result).toBe(true);
             expect(controller.userId).toBe('user-unsub');
+            expect(controller.skipAutoReply).toBe(true);
             expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('отписался от бота'));
+        });
+
+        it('conversation_started без user.id не падает и не задаёт пользователя', async () => {
+            const query = makeConversationStarted();
+            delete query.user;
+            delete query.user_id;
+
+            const result = await adapter.setQueryData(query, controller);
+
+            expect(result).toBe(true);
+            expect(controller.userId).toBeNull();
         });
 
         it('экранирует управляющие символы из id при логировании подписки', async () => {

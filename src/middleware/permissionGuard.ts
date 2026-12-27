@@ -22,7 +22,8 @@ export type TPermissionResolver = (ctx: BotController) => string[] | Promise<str
 export type TPermissionRequirement = string | readonly string[];
 
 /**
- * Вычисляет требуемые разрешения; `null`/`undefined` не ограничивают выполнение.
+ * Вычисляет требуемые разрешения; `null`, `undefined` и пустой список не ограничивают
+ * выполнение. Пустая строка `''` — разрешение с пустым именем, а не отсутствие требований.
  * @param ctx Контроллер текущего запроса
  * @param commandName Выбранное имя, только на стадии beforeCommand
  * @returns Разрешение или список обязательных разрешений, возможно асинхронно
@@ -49,6 +50,7 @@ export interface IPermissionGuardOptions {
      * Что требуется запросу или выбранной команде: разрешение, список или `null`
      * для запросов без ограничения (по умолчанию — ничего не требуется и всё
      * пропускается: включение guard'а само по себе ничего не запрещает).
+     * Пустая строка считается разрешением с пустым именем и запрос отклоняет.
      */
     required?: TPermissionRequirementFn;
     /**
@@ -153,7 +155,7 @@ function checkRequired(
     ctx: BotController,
     required: TPermissionRequirement | null | undefined,
 ): boolean | Promise<boolean> {
-    if (required == null || required.length === 0) {
+    if (required == null || (Array.isArray(required) && required.length === 0)) {
         return true;
     }
     const granted = options.getPermissions(ctx);

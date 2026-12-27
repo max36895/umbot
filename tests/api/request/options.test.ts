@@ -91,6 +91,24 @@ describe('Request: формирование параметров', () => {
         expect(options.method).toBe('POST');
     });
 
+    it('читает Headers-совместимый объект через forEach, а не как запись', async () => {
+        const httpClient = okClient();
+        const req = new Request(makeContext(httpClient));
+        req.url = 'https://example.com/api';
+        // Своя реализация Headers (polyfill, другой realm): конструктор Headers
+        // не распознаёт её и прочитал бы метод forEach как одноимённый заголовок.
+        req.header = {
+            forEach(callback: (value: string, key: string) => void): void {
+                callback('token', 'Authorization');
+            },
+        };
+
+        await req.send();
+
+        const [, options] = httpClient.mock.calls[0] as [string, RequestInit];
+        expect(options.headers).toEqual({ Authorization: 'token' });
+    });
+
     it('кладёт тело ошибочного ответа в err', async () => {
         const httpClient = jest
             .fn()

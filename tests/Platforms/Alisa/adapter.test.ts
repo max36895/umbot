@@ -445,6 +445,17 @@ describe('AlisaAdapter', () => {
             expect(result.response?.tts).not.toMatch(/<speaker[^>]*$/);
         });
 
+        it('не разрезает и не зацикливает TTS на цепочке <speaker без >', async () => {
+            controller.text = 'Ответ';
+            controller.tts = '<speaker'.repeat(12000);
+            const started = Date.now();
+
+            const result = (await adapter.getContent(controller)) as IAlisaWebhookResponse;
+
+            expect(Date.now() - started).toBeLessThan(1000);
+            expect(result.response?.tts?.length).toBeLessThanOrEqual(1024);
+        });
+
         it('предупреждает, если stateData передан без выбранного хранилища', async () => {
             controller.text = 'Ответ';
             const logWarn = jest.spyOn(appContext, 'logWarn').mockImplementation(() => {});

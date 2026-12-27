@@ -278,6 +278,58 @@ describe('rateLimiter middleware', () => {
         expect(next).toHaveBeenCalledTimes(3);
     });
 
+    it('валидирует параметры при создании middleware', () => {
+        expect(() => rateLimiter(NaN)).toThrow(RangeError);
+        expect(() => rateLimiter(-1)).toThrow(RangeError);
+        expect(() => rateLimiter(1.5)).toThrow(RangeError);
+        expect(() => rateLimiter(Infinity)).toThrow(RangeError);
+        expect(() => rateLimiter(10, 0)).toThrow(RangeError);
+        expect(() => rateLimiter(10, -1)).toThrow(RangeError);
+        expect(() => rateLimiter(10, NaN)).toThrow(RangeError);
+        expect(() => rateLimiter(10, 60000, undefined, NaN)).toThrow(RangeError);
+        expect(() => rateLimiter(10, 60000, undefined, 1.5)).toThrow(RangeError);
+        expect(() => rateLimiter(10, 60000, undefined, -1.5)).toThrow(RangeError);
+        expect(() => rateLimiter(10, 60000, 'not-fn' as never)).toThrow(TypeError);
+    });
+
+    it('maxQueueSize = 0 отклоняет запрос сверх лимита без очереди', async () => {
+        const middleware = rateLimiter(0);
+        await middleware(ctx, next);
+        await middleware(ctx, next);
+        await expect(middleware(ctx, next)).rejects.toBeInstanceOf(RateLimitQueueOverflowError);
+    });
+
+    it('дробный limit адаптера не вешает очередь: 0.5 округляется до 1', async () => {
+        ctx.appContext.platforms[T_TELEGRAM]!.limit = 0.5;
+        const middleware = rateLimiter(10);
+        await middleware(ctx, next);
+        const queued = middleware(ctx, next);
+        expect(next).toHaveBeenCalledTimes(1);
+        jest.advanceTimersByTime(1000);
+        await queued;
+        expect(next).toHaveBeenCalledTimes(2);
+    });
+
+    it('свежий запрос на границе окна не даёт очереди второй лимит', async () => {
+        const middleware = rateLimiter(10);
+        await middleware(ctx, next); // окно 1: 1
+        await middleware(ctx, next); // окно 1: 2 — лимит
+        const p1 = middleware(ctx, next);
+        const p2 = middleware(ctx, next);
+        expect(next).toHaveBeenCalledTimes(2);
+
+        jest.advanceTimersByTime(1000);
+        // Свежий запрос в новом окне сбрасывает счётчик и занимает первый слот.
+        const fresh = middleware(ctx, next);
+        expect(next).toHaveBeenCalledTimes(3);
+        await jest.advanceTimersByTimeAsync(0);
+        // Пачка берёт только оставшийся слот окна: выполняется p1, p2 ждёт.
+        expect(next).toHaveBeenCalledTimes(4);
+        await jest.advanceTimersByTimeAsync(1000);
+        await Promise.all([p1, p2, fresh]);
+        expect(next).toHaveBeenCalledTimes(5);
+    });
+
     it('таймер ожидания очереди удерживает процесс и снимается при destroyRateLimiter', async () => {
         jest.useRealTimers();
         const user = new BaseBotController(ctx.appContext);

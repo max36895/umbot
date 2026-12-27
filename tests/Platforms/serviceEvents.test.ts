@@ -130,7 +130,7 @@ describe('Служебные события платформ', () => {
 
         expect(
             await adapter.setQueryData(
-                { event: 'unsubscribed', timestamp: 1, user: { id: 'user-1' } } as never,
+                { event: 'unsubscribed', timestamp: 1, user_id: 'user-1' } as never,
                 controller,
             ),
         ).toBe(true);

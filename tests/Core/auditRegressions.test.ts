@@ -209,6 +209,26 @@ describe('CommandReg/BotController: смешанные слоты и match', () 
         controller.run();
         expect(captured?.[0]).toBe('заказ');
     });
+
+    it('RegExp-слот pattern-команды из нескольких слотов ищет с флагами ium', () => {
+        const context = new AppContext();
+        context.setLogger(logger);
+        context.command.setCommandGroupMode('group');
+        let captured: RegExpExecArray | null | undefined;
+        context.command.addCommand(
+            'multi',
+            [/^ABC(\d+)$/, 'zzz'] as never,
+            (_text, ctx) => {
+                captured = ctx.match;
+            },
+            true,
+        );
+        context.command.addCommand('other', ['^q$'] as never, () => {}, true);
+        const controller = new BaseBotController(context);
+        controller.userCommand = 'abc42';
+        controller.run();
+        expect(captured?.[1]).toBe('42');
+    });
 });
 
 describe('BotController.match: левая альтернатива grouped pattern-команды', () => {

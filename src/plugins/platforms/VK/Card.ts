@@ -213,24 +213,6 @@ function alignElementButtons(
 }
 
 /**
- * Получает карточку для отображения в VK.
- * Асинхронный процессор — вызывать с `await` (см. Card.getCards).
- * @param cardInfo Информация о карточке
- * @param controller Контроллер приложения
- * @returns {Promise<IVkCard | string[]>} Шаблон карусели (IVkCard) либо массив строк-вложений (attachment ID), либо пустой массив, если нечего отобразить
- * @example
- * ```ts
- * // Одиночная картинка -> массив вложений (string[]);
- * // 2+ картинок -> шаблон карусели (IVkCard). Обязательно await:
- * const result = await cardProcessing(cardInfo, controller);
- * if (!Array.isArray(result)) {
- *     params.template = result; // carousel
- * } else {
- *     params.attachments = result;
- * }
- * ```
- */
-/**
  * Собирает одиночную карточку VK: с кнопкой — карусель из одного элемента,
  * иначе — фото-вложение.
  * @param cardInfo Информация о карточке
@@ -279,6 +261,24 @@ async function processSingleCard(
     return [firstImage.imageToken];
 }
 
+/**
+ * Получает карточку для отображения в VK.
+ * Асинхронный процессор — вызывать с `await` (см. Card.getCards).
+ * @param cardInfo Информация о карточке
+ * @param controller Контроллер приложения
+ * @returns {Promise<IVkCard | string[]>} Шаблон карусели (IVkCard) либо массив строк-вложений (attachment ID), либо пустой массив, если нечего отобразить
+ * @example
+ * ```ts
+ * // Одиночная картинка -> массив вложений (string[]);
+ * // 2+ картинок -> шаблон карусели (IVkCard). Обязательно await:
+ * const result = await cardProcessing(cardInfo, controller);
+ * if (!Array.isArray(result)) {
+ *     params.template = result; // carousel
+ * } else {
+ *     params.attachments = result;
+ * }
+ * ```
+ */
 export async function cardProcessing(
     cardInfo: ICardInfo,
     controller: BotController,

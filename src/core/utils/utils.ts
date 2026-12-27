@@ -642,6 +642,11 @@ interface IQuantifierInfo {
      */
     isUnbounded: boolean;
     /**
+     * Минимальное число повторов: 0 у `*`/`?`/`{0,m}` (атом может совпасть
+     * с пустой строкой), 1 у `+` и n у `{n,...}`.
+     */
+    min: number;
+    /**
      * Индекс первого символа ПОСЛЕ квантификатора.
      */
     next: number;
@@ -654,28 +659,33 @@ interface IQuantifierInfo {
  */
 function readQuantifier(pattern: string, i: number): IQuantifierInfo {
     if (i >= pattern.length) {
-        return { isQuantified: false, isUnbounded: false, next: i };
+        return { isQuantified: false, isUnbounded: false, min: 0, next: i };
     }
     const q = pattern[i];
-    if (q === '+' || q === '*') {
+    if (q === '+') {
         const lazy = pattern[i + 1] === '?' ? 1 : 0;
-        return { isQuantified: true, isUnbounded: true, next: i + 1 + lazy };
+        return { isQuantified: true, isUnbounded: true, min: 1, next: i + 1 + lazy };
+    }
+    if (q === '*') {
+        const lazy = pattern[i + 1] === '?' ? 1 : 0;
+        return { isQuantified: true, isUnbounded: true, min: 0, next: i + 1 + lazy };
     }
     if (q === '?') {
         const lazy = pattern[i + 1] === '?' ? 1 : 0;
-        return { isQuantified: true, isUnbounded: false, next: i + 1 + lazy };
+        return { isQuantified: true, isUnbounded: false, min: 0, next: i + 1 + lazy };
     }
     if (q === '{') {
         const close = skipInterval(pattern, i);
         if (close === i) {
-            return { isQuantified: false, isUnbounded: false, next: i };
+            return { isQuantified: false, isUnbounded: false, min: 0, next: i };
         }
         // {n,} без верхней границы — неограниченный; {n}/{n,m} — ограниченные.
         // Единственная форма, где перед закрывающей `}` стоит запятая — {n,}
         const isUnbounded = pattern[close - 2] === ',' && pattern[close - 1] === '}';
-        return { isQuantified: true, isUnbounded, next: close };
+        const min = Number(pattern.slice(i + 1).split(/[},]/, 1)[0]) || 0;
+        return { isQuantified: true, isUnbounded, min, next: close };
     }
-    return { isQuantified: false, isUnbounded: false, next: i };
+    return { isQuantified: false, isUnbounded: false, min: 0, next: i };
 }
 
 /**
@@ -848,19 +858,23 @@ function scanQuantifierChain(pattern: string, depth: number, ignoreCase: boolean
         return { dangerous: false, tailRun: 0, tailAtom: null, tailHasUnbounded: false };
     }
     const state: IChainState = {
-        run: 0,
-        runHasUnbounded: false,
-        prevAtom: null,
-        prevPreciseAtom: null,
+        branches: [],
         gapLiteral: null,
     };
     let i = 0;
     while (i < pattern.length) {
+        // \b и \B — единственные zero-width escape в JS: символ не потребляют,
+        // поэтому цепочку не рвут. `a+\Ba+a+x` без этого проходил проверку.
+        // \A/\G/\Z/\z в JS — identity-escape (литералы) и цепочку рвут.
+        if (isWordBoundaryAssertion(pattern, i)) {
+            i += 2;
+            continue;
+        }
         const parsed = parseAtom(pattern, i, ignoreCase);
         if (!parsed) {
             // Якорь конца строки детонирует цепочку с неограниченным повтором:
             // `a+a+$` и `\w+\w+\w+$` перебирают все разбиения до конца текста.
-            if (state.run >= 2 && state.runHasUnbounded && isEndTextAnchor(pattern, i)) {
+            if (hasUnsafeChain(state) && isEndTextAnchor(pattern, i)) {
                 return dangerousChain();
             }
             // Не атом: квантификатор без атома, якорь, `|`, `)`. Альтернатива
@@ -870,63 +884,220 @@ function scanQuantifierChain(pattern: string, depth: number, ignoreCase: boolean
             continue;
         }
         i = parsed.next;
-        // Backreference — два вектора: после неограниченного квантификатора
-        // (`([a-z]+)[^]*\1z` — \1 повторяет группу амбивалентной длины и
-        // завершает перебор разбиений) и квантифицированный сам по себе
-        // (`(\w+)z\1{2,}` — квадратичный бэктрекинг, см. isQuantifiedBackreference).
-        if (parsed.isBackreference && (state.run >= 1 || isQuantifiedBackreference(pattern, i))) {
+        if (isDangerousBackreference(parsed, pattern, i, state)) {
             return dangerousChain();
         }
-        // Тело группы анализируем рекурсивно: лестница внутри `(?:a*a*)`
-        // невидима, если парсить группу как один непрозрачный атом. Хвост
-        // цепочки (tailRun) склеивается с внешними атомами — именно так
-        // ловится `(?:a*a*)c`: пара внутри группы + хвост снаружи.
-        const context: IAtomContext = {
-            atom: parsed.atom,
-            preciseAtom:
-                parsed.innerBody !== undefined
-                    ? groupSingleCharAtom(parsed.innerBody, ignoreCase)
-                    : precisePatternAtom(parsed.atom),
-            groupTailRun: 0,
-            groupTailAtom: null,
-            groupTailHasUnbounded: false,
-        };
-        if (parsed.innerBody !== undefined) {
-            const inner = scanQuantifierChain(parsed.innerBody, depth + 1, ignoreCase);
-            if (inner.dangerous) {
-                return dangerousChain();
-            }
-            context.groupTailRun = inner.tailRun;
-            context.groupTailAtom = inner.tailAtom;
-            context.groupTailHasUnbounded = inner.tailHasUnbounded;
+        const nested = nestedGroupContext(parsed, depth, ignoreCase);
+        if (nested.dangerous) {
+            return dangerousChain();
         }
-        const quantStart = i;
-        const quant = readQuantifier(pattern, quantStart);
-        i = quant.next;
-        if (quant.isQuantified) {
-            if (
-                consumeQuantifiedAtom(state, context, quant, getIntervalBounds(pattern, quantStart))
-            ) {
-                return dangerousChain();
-            }
-        } else if (consumePlainAtom(state, context)) {
+        const context = nested.context;
+        if (!context) {
+            // Группа-просмотр нулевой ширины: внешнюю цепочку не рвёт и не меняет.
+            continue;
+        }
+        const step = stepChainAtom(pattern, i, state, context);
+        i = step.next;
+        if (step.dangerous) {
             return dangerousChain();
         }
     }
+    const tail = bestBranch(state.branches);
     return {
         dangerous: false,
-        tailRun: state.run,
-        tailAtom: state.prevAtom,
-        tailHasUnbounded: state.runHasUnbounded,
+        tailRun: tail?.run ?? 0,
+        tailAtom: tail?.atom ?? null,
+        tailHasUnbounded: tail?.hasUnbounded ?? false,
     };
+}
+
+/**
+ * Стоит ли в позиции граница слова `\b` или `\B` (единственные zero-width
+ * escape, которые поддерживает JavaScript).
+ * @param pattern Паттерн
+ * @param i Позиция обратного слэша
+ * @returns true для `\b`/`\B`
+ */
+function isWordBoundaryAssertion(pattern: string, i: number): boolean {
+    if (pattern[i] !== '\\') {
+        return false;
+    }
+    const esc = pattern[i + 1];
+    return esc === 'b' || esc === 'B';
+}
+
+/**
+ * Опасен ли backreference: после цепочки повторов или сам по себе квантифицированный.
+ * @param parsed Разобранный атом
+ * @param pattern Паттерн
+ * @param i Позиция после атома
+ * @param state Состояние цепочки
+ * @returns true, если backreference опасен
+ */
+function isDangerousBackreference(
+    parsed: TParsedAtom,
+    pattern: string,
+    i: number,
+    state: IChainState,
+): boolean {
+    return (
+        parsed.isBackreference === true &&
+        (state.branches.length >= 1 || isQuantifiedBackreference(pattern, i))
+    );
+}
+
+/**
+ * Обрабатывает очередной атом паттерна: квантифицированный или обычный.
+ * @param pattern Паттерн
+ * @param quantStart Позиция квантификатора/атома
+ * @param state Состояние цепочки
+ * @param context Атом и хвост его группы
+ * @returns Признак опасности и следующая позиция
+ */
+function stepChainAtom(
+    pattern: string,
+    quantStart: number,
+    state: IChainState,
+    context: IAtomContext,
+): { dangerous: boolean; next: number } {
+    const quant = readQuantifier(pattern, quantStart);
+    const dangerous = quant.isQuantified
+        ? consumeQuantifiedAtom(state, context, quant, getIntervalBounds(pattern, quantStart))
+        : consumePlainAtom(state, context);
+    return { dangerous, next: quant.next };
+}
+
+/**
+ * Разбирает вложенную цепочку группы атома. Для lookaround тело проверяется
+ * отдельно, но не склеивается с внешней цепочкой (context = null).
+ * @param parsed Разобранный атом
+ * @param depth Текущая глубина рекурсии
+ * @param ignoreCase Учитывать флаг `i`
+ * @returns Признак опасности и контекст атома (null — группа нулевой ширины)
+ */
+function nestedGroupContext(
+    parsed: TParsedAtom,
+    depth: number,
+    ignoreCase: boolean,
+): { dangerous: boolean; context: IAtomContext | null } {
+    if (parsed.innerBody === undefined) {
+        return {
+            dangerous: false,
+            context: {
+                atom: parsed.atom,
+                preciseAtom: precisePatternAtom(parsed.atom),
+                groupTailRun: 0,
+                groupTailAtom: null,
+                groupTailHasUnbounded: false,
+                groupNullable: false,
+            },
+        };
+    }
+    if (isLookaroundGroup(parsed.innerBody)) {
+        const innerStart = parsed.innerBody.startsWith('?<') ? 3 : 2;
+        const inner = scanQuantifierChain(
+            parsed.innerBody.slice(innerStart),
+            depth + 1,
+            ignoreCase,
+        );
+        // Конец тела lookbehind — фиксированная граница, как якорь конца строки:
+        // цепочка повторов перед ней перебирает разбиения.
+        const lookbehindTail =
+            parsed.innerBody[1] === '<' && inner.tailRun >= 2 && inner.tailHasUnbounded;
+        return { dangerous: inner.dangerous || lookbehindTail, context: null };
+    }
+    const inner = scanQuantifierChain(parsed.innerBody, depth + 1, ignoreCase);
+    if (inner.dangerous) {
+        return { dangerous: true, context: null };
+    }
+    const bodyStart = skipGroupPrefix(parsed.innerBody);
+    return {
+        dangerous: false,
+        context: {
+            atom: parsed.atom,
+            preciseAtom: groupSingleCharAtom(parsed.innerBody, ignoreCase),
+            groupTailRun: inner.tailRun,
+            groupTailAtom: inner.tailAtom,
+            groupTailHasUnbounded: inner.tailHasUnbounded,
+            groupNullable: isNullableFragment(parsed.innerBody.slice(bodyStart), ignoreCase),
+        },
+    };
+}
+
+/**
+ * Может ли фрагмент регулярки совпасть с пустой строкой: все его элементы
+ * необязательны, нулевой ширины или являются вложенной nullable-группой.
+ * @param fragment Фрагмент без внешних скобок
+ * @param ignoreCase Учитывать флаг `i`
+ * @returns true, если пустое совпадение возможно
+ */
+function isNullableFragment(fragment: string, ignoreCase: boolean): boolean {
+    const branches = splitTopLevelBranches(fragment, 0);
+    return branches !== null && branches.some((branch) => isNullableSequence(branch, ignoreCase));
+}
+
+/**
+ * Проверяет одну ветвь альтернативы на возможность пустого совпадения.
+ * @param sequence Ветвь без внешних скобок
+ * @param ignoreCase Учитывать флаг `i`
+ * @returns true, если вся ветвь может совпасть с пустой строкой
+ */
+function isNullableSequence(sequence: string, ignoreCase: boolean): boolean {
+    let i = 0;
+    while (i < sequence.length) {
+        // \b и \B — zero-width escape: пустое совпадение возможно, символ не нужен.
+        // \A/\G/\Z/\z parseAtom вернёт null (в JS это литералы) — не nullable.
+        if (isWordBoundaryAssertion(sequence, i)) {
+            i += 2;
+            continue;
+        }
+        const ch = sequence.charAt(i);
+        if (ch === '^' || ch === '$') {
+            i++;
+            continue;
+        }
+        const parsed = parseAtom(sequence, i, ignoreCase);
+        if (!parsed) {
+            return false;
+        }
+        i = parsed.next;
+        const quant = readQuantifier(sequence, i);
+        if (quant.isQuantified) {
+            i = quant.next;
+        }
+        if (quant.isQuantified && quant.min === 0) {
+            continue;
+        }
+        if (parsed.innerBody !== undefined) {
+            if (isLookaroundGroup(parsed.innerBody)) {
+                continue;
+            }
+            const bodyStart = skipGroupPrefix(parsed.innerBody);
+            if (isNullableFragment(parsed.innerBody.slice(bodyStart), ignoreCase)) {
+                continue;
+            }
+        }
+        return false;
+    }
+    return true;
+}
+
+/** Одна активная ветвь цепочки: последний атом, длина цепочки и признак бесконечности. */
+interface IChainBranch {
+    atom: TPatternAtom;
+    preciseAtom: TPatternAtom | null;
+    run: number;
+    hasUnbounded: boolean;
 }
 
 /** Накопительное состояние разбора цепочки квантификаторов. */
 interface IChainState {
-    run: number;
-    runHasUnbounded: boolean;
-    prevAtom: TPatternAtom | null;
-    prevPreciseAtom: TPatternAtom | null;
+    /**
+     * Активные ветви. Необязательные атомы (`?`, `*`, `{0,m}`) могут совпасть
+     * с пустой строкой, поэтому не рвут предыдущие ветви, а добавляют свою;
+     * обязательный квантифицированный атом заменяет ветви одной новой.
+     */
+    branches: IChainBranch[];
     gapLiteral: TPatternAtom | null;
 }
 
@@ -937,6 +1108,8 @@ interface IAtomContext {
     groupTailRun: number;
     groupTailAtom: TPatternAtom | null;
     groupTailHasUnbounded: boolean;
+    /** Группа может совпасть с пустой строкой (`(?:b?)`, `(?:b*)`). */
+    groupNullable: boolean;
 }
 
 /** Результат «цепочка опасна»: единая форма для всех ранних выходов. */
@@ -944,12 +1117,38 @@ function dangerousChain(): IChainScan {
     return { dangerous: true, tailRun: 0, tailAtom: null, tailHasUnbounded: false };
 }
 
+/**
+ * Самая длинная ветвь цепочки (при равенстве — с неограниченным повтором):
+ * она продолжается за пределы фрагмента/группы.
+ * @param branches Ветви цепочки
+ * @returns Ветвь или null
+ */
+function bestBranch(branches: readonly IChainBranch[]): IChainBranch | null {
+    let best: IChainBranch | null = null;
+    for (const branch of branches) {
+        if (
+            !best ||
+            branch.run > best.run ||
+            (branch.run === best.run && branch.hasUnbounded && !best.hasUnbounded)
+        ) {
+            best = branch;
+        }
+    }
+    return best;
+}
+
+/**
+ * Есть ли в цепочке опасная пара повторов (две единицы и неограниченный повтор).
+ * @param state Состояние цепочки
+ * @returns true для опасной цепочки
+ */
+function hasUnsafeChain(state: IChainState): boolean {
+    return state.branches.some((branch) => branch.run >= 2 && branch.hasUnbounded);
+}
+
 /** Сбрасывает цепочку; gap сохраняется, если литерал остаётся разделителем. */
 function resetChain(state: IChainState, gap: TPatternAtom | null = null): void {
-    state.run = 0;
-    state.runHasUnbounded = false;
-    state.prevAtom = null;
-    state.prevPreciseAtom = null;
+    state.branches = [];
     state.gapLiteral = gap;
 }
 
@@ -969,38 +1168,129 @@ function consumeQuantifiedAtom(
 ): boolean {
     const isVariableInterval = bounds !== null && bounds.max > bounds.min && bounds.max >= 2;
     if (!quant.isUnbounded && !isVariableInterval) {
-        // Фиксированный интервал не масштабируется с длиной входа.
-        resetChain(state);
-        return false;
+        if (quant.min === 0) {
+            // Необязательный ограниченный атом (`a?`, `a{0,2}`) сам не масштабируется
+            // с длиной входа, но может совпасть с пустой строкой — цепочку не рвёт.
+            return false;
+        }
+        // Фиксированный непустой интервал сам не масштабируется с длиной входа,
+        // но между перекрывающимися повторами не рвёт разбиение (`a+a{1}a+X`).
+        return consumePlainAtom(state, context);
     }
-    // Литерал между двумя неограниченными повторами: обе стороны
-    // претендуют на один и тот же символ — перебор разбиений.
-    if (
-        state.gapLiteral !== null &&
-        quant.isUnbounded &&
-        context.preciseAtom !== null &&
-        atomsOverlap(state.gapLiteral, context.preciseAtom)
-    ) {
+    if (isGapLiteralDanger(state, context, quant)) {
         return true;
     }
-    if (state.prevAtom && atomsOverlap(state.prevAtom, context.atom)) {
-        state.run++;
-        state.runHasUnbounded = state.runHasUnbounded || quant.isUnbounded;
-    } else {
-        state.run = 1;
-        state.runHasUnbounded = quant.isUnbounded;
-    }
+    const base = findOverlappingBranch(state.branches, context.atom);
+    let run = base ? base.run + 1 : 1;
+    let hasUnbounded = (base?.hasUnbounded ?? false) || quant.isUnbounded;
     // Незаквантифицированная группа несёт хвост цепочки изнутри;
     // для квантифицированной группы внутренняя цепочка умножается
     // внешним повтором — складываем один раз.
     if (context.groupTailRun > 0) {
-        state.run += context.groupTailRun;
-        state.runHasUnbounded = state.runHasUnbounded || context.groupTailHasUnbounded;
+        run += context.groupTailRun;
+        hasUnbounded = hasUnbounded || context.groupTailHasUnbounded;
     }
-    state.prevAtom = context.atom;
-    state.prevPreciseAtom = context.preciseAtom;
+    const branch: IChainBranch = {
+        atom: context.atom,
+        preciseAtom: context.preciseAtom,
+        run,
+        hasUnbounded,
+    };
+    if (quant.min === 0) {
+        // Вариант, совпадающий с пустой строкой, не запрещает разбиение по
+        // предыдущим ветвям — сохраняем их и добавляем свою.
+        state.branches.push(branch);
+    } else {
+        state.branches = [branch];
+    }
     state.gapLiteral = null;
     return false;
+}
+
+/**
+ * Опасен ли литерал-разделитель между двумя неограниченными повторами:
+ * обе стороны претендуют на один и тот же символ.
+ * @param state Состояние цепочки
+ * @param context Атом и хвост его группы
+ * @param quant Прочитанный квантификатор
+ * @returns true, если найден перебор разбиений
+ */
+function isGapLiteralDanger(
+    state: IChainState,
+    context: IAtomContext,
+    quant: IQuantifierInfo,
+): boolean {
+    return (
+        state.gapLiteral !== null &&
+        quant.isUnbounded &&
+        context.preciseAtom !== null &&
+        atomsOverlap(state.gapLiteral, context.preciseAtom)
+    );
+}
+
+/**
+ * Ищет самую длинную ветвь цепочки, чей атом пересекается с новым.
+ * @param branches Ветви цепочки
+ * @param atom Новый атом
+ * @returns Ветвь или null
+ */
+function findOverlappingBranch(
+    branches: readonly IChainBranch[],
+    atom: TPatternAtom,
+): IChainBranch | null {
+    let base: IChainBranch | null = null;
+    for (const branch of branches) {
+        if (
+            atomsOverlap(branch.atom, atom) &&
+            (!base ||
+                branch.run > base.run ||
+                (branch.run === base.run && branch.hasUnbounded && !base.hasUnbounded))
+        ) {
+            base = branch;
+        }
+    }
+    return base;
+}
+
+/**
+ * Ищет атом-разделитель для обычного атома: последний символ ветви-повтора
+ * или продолжение уже идущего разделителя того же класса.
+ * @param state Накопленное состояние цепочки
+ * @param context Атом и хвост его группы
+ * @returns Атом-разделитель или null
+ */
+function findPlainGap(state: IChainState, context: IAtomContext): TPatternAtom | null {
+    const precise = context.preciseAtom;
+    if (precise === null) {
+        return null;
+    }
+    for (const branch of state.branches) {
+        if (
+            branch.hasUnbounded &&
+            branch.preciseAtom !== null &&
+            atomsOverlap(branch.preciseAtom, precise)
+        ) {
+            return precise;
+        }
+    }
+    // Несколько подряд литералов/фиксированных интервалов одного класса
+    // между повторами (`a+aaa+X`) — разбиение не привязано к одному символу.
+    return state.gapLiteral !== null && atomsOverlap(state.gapLiteral, precise) ? precise : null;
+}
+
+/**
+ * Опасен ли повтор внутри группы сразу после литерала-разделителя (`a+a(?:a+)X`).
+ * @param state Состояние цепочки
+ * @param context Атом и хвост его группы
+ * @returns true, если найден перебор разбиений
+ */
+function isGroupTailGapDanger(state: IChainState, context: IAtomContext): boolean {
+    return (
+        state.gapLiteral !== null &&
+        context.groupTailHasUnbounded &&
+        context.groupTailAtom !== null &&
+        atomsOverlap(state.gapLiteral, context.groupTailAtom)
+    );
 }
 
 /**
@@ -1011,17 +1301,16 @@ function consumeQuantifiedAtom(
  * @returns true, если цепочка опасна
  */
 function consumePlainAtom(state: IChainState, context: IAtomContext): boolean {
-    const nextGap =
-        state.runHasUnbounded &&
-        state.prevPreciseAtom !== null &&
-        context.preciseAtom !== null &&
-        atomsOverlap(state.prevPreciseAtom, context.preciseAtom)
-            ? context.preciseAtom
-            : null;
-    if (
-        state.run + context.groupTailRun >= 2 &&
-        (state.runHasUnbounded || context.groupTailHasUnbounded)
-    ) {
+    const nextGap = findPlainGap(state, context);
+    const maxRun = state.branches.reduce((max, branch) => Math.max(max, branch.run), 0);
+    const hasUnbounded = state.branches.some((branch) => branch.hasUnbounded);
+    if (context.groupNullable && context.groupTailRun === 0) {
+        // Необязательная группа без собственной цепочки (`(?:b?)`) может совпасть
+        // с пустой строкой — не рвёт цепочку соседних повторов (`a+(?:b?)a+X`).
+        state.gapLiteral = nextGap ?? state.gapLiteral;
+        return false;
+    }
+    if (maxRun + context.groupTailRun >= 2 && (hasUnbounded || context.groupTailHasUnbounded)) {
         // Атом без квантификатора — «хвост», который может несовпасть и
         // запустить перебор разбиений. Цепочка может быть набрана и из
         // внешних атомов, и из хвоста внутри незаквантифицированной группы:
@@ -1029,17 +1318,22 @@ function consumePlainAtom(state: IChainState, context: IAtomContext): boolean {
         return true;
     }
     if (context.groupTailRun > 0) {
+        if (isGroupTailGapDanger(state, context)) {
+            // Повтор внутри группы после литерала-разделителя: `a+a(?:a+)X`.
+            return true;
+        }
         // Группа с одиночной цепочкой внутри + внешний атом без
         // квантификатора: хвост группы «перезапускает» внешнюю цепочку
-        state.run = context.groupTailRun;
-        state.runHasUnbounded = context.groupTailHasUnbounded;
-        state.prevAtom = context.groupTailAtom ?? context.atom;
-        state.prevPreciseAtom = context.groupTailAtom ?? context.preciseAtom;
+        state.branches = [
+            {
+                atom: context.groupTailAtom ?? context.atom,
+                preciseAtom: context.groupTailAtom ?? context.preciseAtom,
+                run: context.groupTailRun,
+                hasUnbounded: context.groupTailHasUnbounded,
+            },
+        ];
     } else {
-        state.run = 0;
-        state.runHasUnbounded = false;
-        state.prevAtom = null;
-        state.prevPreciseAtom = null;
+        state.branches = [];
     }
     state.gapLiteral = nextGap;
     return false;
@@ -1407,7 +1701,7 @@ function tokenizeLoopBody(body: string): ILoopAtom[] | null {
  * интервалом (`(a{1,3})`) даёт несколько непустых вариантов длины —
  * неоднозначен (трибоначчи под 100 повторами).
  */
-function isAmbiguousLoopBody(body: string): boolean {
+function isAmbiguousLoopBody(body: string, ignoreCase: boolean): boolean {
     const atoms = tokenizeLoopBody(body);
     if (!atoms) {
         return true;
@@ -1442,7 +1736,10 @@ function isAmbiguousLoopBody(body: string): boolean {
     if (!prev || !next) {
         return true;
     }
-    return prev.char === atom.char || next.char === atom.char;
+    // При флаге `i` «a» и «A» — один и тот же класс символов.
+    const same = (left: string, right: string): boolean =>
+        ignoreCase ? left.toLowerCase() === right.toLowerCase() : left === right;
+    return same(prev.char, atom.char) || same(next.char, atom.char);
 }
 
 /**
@@ -1470,7 +1767,7 @@ function isAmbiguousLoopBody(body: string): boolean {
  *
  * Простые `(abc)+` и `(.{2})` с фиксированным интервалом безопасны.
  */
-function hasDangerousQuantifiedGroup(pattern: string): boolean {
+function hasDangerousQuantifiedGroup(pattern: string, ignoreCase: boolean): boolean {
     for (let i = 0; i < pattern.length; i++) {
         if (pattern[i] === '\\') {
             i++;
@@ -1508,7 +1805,7 @@ function hasDangerousQuantifiedGroup(pattern: string): boolean {
         }
         // Неоднозначное разбиение строки под неограниченным внешним квантификатором:
         // (?:a?b?)+ (~2^n), (?:\d\d?)+ (числа Фибоначчи — 40 символов ~20 с).
-        if (quant.isUnbounded && isAmbiguousLoopBody(body)) {
+        if (quant.isUnbounded && isAmbiguousLoopBody(body, ignoreCase)) {
             return true;
         }
         // Фиксированный или открытый внешний интервал с max >= 10 и неоднозначным
@@ -1516,7 +1813,7 @@ function hasDangerousQuantifiedGroup(pattern: string): boolean {
         // экспоненциально по числу повторов. Проверка однозначности, а не
         // «есть переменный атом»: литеральный якорь в теле ((a{1,3}b){20})
         // разбиение привязывает — такой паттерн остаётся разрешённым.
-        if (outer && outer.max >= 10 && isAmbiguousLoopBody(body)) {
+        if (outer && outer.max >= 10 && isAmbiguousLoopBody(body, ignoreCase)) {
             return true;
         }
     }
@@ -1641,14 +1938,15 @@ export function isRegexLikelySafe(pattern: string, isRegex: boolean, flags?: str
 
         // 2. Основные ReDoS-эвристики
 
+        const ignoreCase = typeof flags === 'string' && flags.includes('i');
+
         // Квантифицированная группа с «взрывным» содержимым: (a+)+, (a|aa)+, (.*x)+
-        if (hasDangerousQuantifiedGroup(pattern)) {
+        if (hasDangerousQuantifiedGroup(pattern, ignoreCase)) {
             return false;
         }
 
         // Лестница квантифицированных атомов с пересекающимися классами:
         // .*.*.*x, x+x+y, \w*\w*\w*! — источник n²–n³ бэктрекинга без групп
-        const ignoreCase = typeof flags === 'string' && flags.includes('i');
         if (hasSequentialQuantifierChain(pattern, ignoreCase)) {
             return false;
         }

@@ -140,33 +140,67 @@ const ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const ENV_REF_PATTERN = /\{\{env\.([^{}]*)\}\}/g;
 
 /**
- * Имена переменных окружения, которые сценарий из flow.json не должен читать через
- * `{{env.NAME}}`: это секреты фреймворка/платформ/БД (flow.json приходит из внешнего
- * редактора, а HTTP-запрос сценария мог бы отправить такой секрет на чужой адрес).
- * Собственные секреты запроса генератор выносит под префикс `HTTP_` — они разрешены.
+ * Пространство переменных окружения, доступное сценарию из flow.json: только
+ * HTTP_* в верхнем регистре (секреты http_request, которые генератор пишет в .env).
+ * Так недоверенный flow.json не прочитает токены платформ, БД, прокси и прочие
+ * переменные хоста.
  */
-const RESTRICTED_ENV_NAMES = new Set([
-    ...KNOWN_ENV_NAMES,
-    'DB_HOST',
-    'DB_USER',
-    'DB_PASSWORD',
-    'DB_NAME',
-    'MAX_WEBHOOK_SECRET',
-    'TELEGRAM_WEBHOOK_SECRET',
+const SCENARIO_ENV_PREFIX = 'HTTP_';
+const SCENARIO_ENV_NAME_PATTERN = /^HTTP_[A-Z0-9_]+$/;
+
+/** Стандартные переменные хоста/прокси с префиксом HTTP_: не пространство сценария. */
+const RESERVED_HOST_ENV_NAMES = new Set([
+    'HTTP_PROXY',
+    'HTTP_HOST',
+    'HTTP_ORIGIN',
+    'HTTP_REFERER',
+    'HTTP_USER_AGENT',
+    'HTTP_FORWARDED',
+    'HTTP_X_FORWARDED_FOR',
+    'HTTP_X_FORWARDED_HOST',
+    'HTTP_X_FORWARDED_PROTO',
+    'HTTP_X_FORWARDED_PORT',
+    'HTTP_X_REAL_IP',
+    'HTTP_X_REQUEST_ID',
+    'HTTP_ACCEPT',
+    'HTTP_ACCEPT_ENCODING',
+    'HTTP_ACCEPT_LANGUAGE',
+    'HTTP_ACCEPT_CHARSET',
+    'HTTP_CACHE_CONTROL',
+    'HTTP_CONNECTION',
+    'HTTP_CONTENT_TYPE',
+    'HTTP_CONTENT_LENGTH',
 ]);
-const RESTRICTED_ENV_NAME_PATTERN =
-    /(?:^|_)(?:TOKEN|SECRET|PASS|PASSWD|PASSWORD|AUTH|AUTHORIZATION|CREDENTIAL|CREDENTIALS|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|KEY)(?:$|_)/i;
+
+/**
+ * Имена, которые генератор сам переносит из литеральных заголовков Authorization/Cookie:
+ * ручная ссылка на них читала бы одноимённое хостовое значение вместо .env.
+ */
+const MANUAL_RESERVED_ENV_NAMES = new Set(['HTTP_AUTHORIZATION', 'HTTP_COOKIE']);
+
+/**
+ * Имя переменной окружения из пространства сценария: префикс HTTP_ и не
+ * зарезервированное имя хоста.
+ * @param {string} name — имя из `{{env.NAME}}`
+ * @returns {boolean} true, если имя допустимо для сценария
+ */
+function isScenarioEnvName(name) {
+    const value = String(name);
+    return (
+        SCENARIO_ENV_NAME_PATTERN.test(value) &&
+        value.startsWith(SCENARIO_ENV_PREFIX) &&
+        !RESERVED_HOST_ENV_NAMES.has(value)
+    );
+}
 
 /**
  * Запрещено ли сценарию читать переменную окружения с таким именем.
  * @param {string} name — имя из `{{env.NAME}}`
- * @returns {boolean} true, если имя похоже на секрет, кроме HTTP_* из http_request
+ * @returns {boolean} true, если имя не из пространства HTTP_* или зарезервировано
  */
 function isRestrictedEnvName(name) {
-    if (String(name).startsWith('HTTP_')) {
-        return false;
-    }
-    return RESTRICTED_ENV_NAMES.has(name) || RESTRICTED_ENV_NAME_PATTERN.test(name);
+    const value = String(name);
+    return !isScenarioEnvName(value) || MANUAL_RESERVED_ENV_NAMES.has(value);
 }
 
 /**
@@ -534,8 +568,12 @@ function textExpr(text, options = {}) {
         // Заменяем {{var}} на ${...} — поддерживаем как identifier, так и dotted path (user.name)
         const converted = escaped.replace(/\{\{([\w.]+)\}\}/g, (_, name) => {
             if (options.env && name.startsWith('env.')) {
+                const envName = name.slice(4);
+                if (!isScenarioEnvName(envName)) {
+                    throw new Error('Недопустимое имя переменной окружения');
+                }
                 // Значение окружения задаёт разработчик — подставляется как есть, без кодирования.
-                return `\${env('${escapeStr(name.slice(4))}')}`;
+                return `\${env('${escapeStr(envName)}')}`;
             }
             if (isSystemVar(name)) {
                 return options.encodeVars
@@ -649,6 +687,62 @@ function forEachHttpAction(doc, callback) {
             if (action && action.type === 'http_request') callback(action, node);
         }
     }
+}
+
+/**
+ * Собирает строки значения, которые генератор реально превращает в шаблон:
+ * рекурсивно по массивам и значениям объектов (ключи не подставляются).
+ * @param {unknown} value — значение JSON-тела
+ * @param {string[]} out — накопитель строк
+ */
+function collectTemplateStrings(value, out) {
+    if (typeof value === 'string') {
+        out.push(value);
+    } else if (Array.isArray(value)) {
+        for (const item of value) collectTemplateStrings(item, out);
+    } else if (value && typeof value === 'object') {
+        for (const item of Object.values(value)) collectTemplateStrings(item, out);
+    }
+}
+
+/**
+ * Тексты http_request, которые попадут в генерацию шаблонов с `{{env.NAME}}`:
+ * URL, значения заголовков и строки тела после того же JSON-разбора, который
+ * делает генератор. Без разбора экранированные `\u007b\u007b` обходили validate.
+ * @param {Object} action — действие http_request
+ * @returns {string[]} тексты для проверки и сбора env-ссылок
+ */
+function collectHttpActionEnvTexts(action) {
+    const texts = [];
+    if (typeof action.url === 'string') {
+        texts.push(action.url);
+    }
+    let headers = action.headers;
+    if (typeof headers === 'string') {
+        try {
+            headers = JSON.parse(headers);
+        } catch {
+            headers = null;
+        }
+    }
+    if (headers && typeof headers === 'object' && !Array.isArray(headers)) {
+        for (const value of Object.values(headers)) {
+            if (typeof value === 'string' || typeof value === 'number') {
+                texts.push(String(value));
+            }
+        }
+    }
+    if (typeof action.body === 'string') {
+        try {
+            collectTemplateStrings(JSON.parse(action.body), texts);
+        } catch {
+            // Не-JSON тело уходит в шаблонную строку как есть.
+            texts.push(action.body);
+        }
+    } else if (action.body && typeof action.body === 'object') {
+        collectTemplateStrings(action.body, texts);
+    }
+    return texts;
 }
 
 /** decodeURIComponent без броска: битая последовательность остаётся как есть. */
@@ -802,9 +896,8 @@ function extractHttpSecrets(doc) {
 
     const envNames = new Set();
     forEachHttpAction(doc, (action) => {
-        const texts = [action.url, action.body, ...Object.values(action.headers || {})];
-        for (const text of texts) {
-            for (const match of String(text ?? '').matchAll(ENV_REF_PATTERN)) {
+        for (const text of collectHttpActionEnvTexts(action)) {
+            for (const match of text.matchAll(ENV_REF_PATTERN)) {
                 envNames.add(match[1]);
             }
         }
@@ -1481,9 +1574,11 @@ function generateCardCode(card, indent, doc = null) {
         ];
         if (img.button && String(img.button.title || '').trim()) {
             const actionName = getButtonActionName(doc, img.button);
-            args.push(
-                `{ title: ${textExpr(img.button.title)}${actionName ? `, payload: { command: '${escapeStr(actionName)}' }` : ''}, options: { inline: true } }`,
-            );
+            const buttonFields =
+                img.button.type === 'link'
+                    ? `url: ${textExpr(img.button.url || '')}, options: { inline: true }`
+                    : `${actionName ? `payload: { command: '${escapeStr(actionName)}' }, ` : ''}options: { inline: true }`;
+            args.push(`{ title: ${textExpr(img.button.title)}, ${buttonFields} }`);
         }
         lines.push(`${indent}ctrl.card.addImage(${args.join(', ')});`);
     }
@@ -2681,7 +2776,7 @@ function generateReadme(doc, useCloud, httpEnvNames = []) {
     out.push('');
     if (httpEnvNames.length > 0) {
         out.push(
-            'HTTP-запросы сценария читают переменные окружения (сначала окружение процесса, затем `.env`):',
+            'HTTP-запросы сценария читают только перечисленные переменные `HTTP_*` (сначала непустое значение из `.env`, затем окружение процесса):',
         );
         out.push('');
         for (const name of httpEnvNames) {
@@ -2767,21 +2862,26 @@ function generateReadme(doc, useCloud, httpEnvNames = []) {
 /**
  * Генерирует src/utils.ts с setText, setTTS, fetchWithTimeout и — если запросы используют
  * `{{env.NAME}}` — хелпером env().
- * @param {{needsEnv?: boolean}} [options] — нужен ли хелпер env()
+ * @param {{needsEnv?: boolean, envNames?: string[]}} [options] — нужен ли хелпер env() и имена переменных из flow
  * @returns {string} содержимое файла
  */
 function generateUtils(options = {}) {
+    const allowedEnvNames = (options.envNames || []).filter(isScenarioEnvName);
     const envHelper = options.needsEnv
         ? `
 /** Переменные из .env проекта: файл читается один раз при запуске тем же разбором, что в umbot. */
 const envFile = loadEnvFile('./.env').data ?? {};
+/** Имена переменных, на которые ссылается flow.json: env() читает только их. */
+const scenarioEnvNames = new Set(${JSON.stringify(allowedEnvNames)});
 
 /**
- * Значение переменной окружения для HTTP-запросов сценария: сначала окружение процесса
- * (Docker, serverless), затем .env. Пустая строка — переменная не задана.
+ * Значение переменной окружения для HTTP-запросов сценария: только имена с префиксом
+ * HTTP_ из flow.json. Сначала непустое значение из .env (его пишет генератор), затем
+ * окружение процесса (Docker, serverless). Пустая строка — переменная не задана.
  */
 export function env(name: string): string {
-    return process.env[name] || envFile[name] || '';
+    if (!scenarioEnvNames.has(name)) return '';
+    return envFile[name] || process.env[name] || '';
 }
 `
         : '';
@@ -3042,7 +3142,7 @@ function generateFromFlow(flowJsonPath, outputPath, options = {}) {
         writeFile(
             outputPath,
             path.join(srcDir, 'utils.ts'),
-            generateUtils({ needsEnv: httpEnv.envNames.length > 0 }),
+            generateUtils({ needsEnv: httpEnv.envNames.length > 0, envNames: httpEnv.envNames }),
         );
         writeFile(
             outputPath,
@@ -3948,22 +4048,15 @@ function validateFlowDocument(doc) {
                         const originError = getUrlOriginError(action.url);
                         if (originError) errors.push(`${where}: ${sanitizeLogValue(originError)}`);
                     }
-                    const texts = [
-                        action.url,
-                        typeof action.body === 'object' ? JSON.stringify(action.body) : action.body,
-                        typeof action.headers === 'object'
-                            ? JSON.stringify(action.headers)
-                            : action.headers,
-                    ];
-                    for (const text of texts) {
-                        for (const match of String(text ?? '').matchAll(ENV_REF_PATTERN)) {
+                    for (const text of collectHttpActionEnvTexts(action)) {
+                        for (const match of text.matchAll(ENV_REF_PATTERN)) {
                             if (!ENV_NAME_PATTERN.test(match[1])) {
                                 errors.push(
                                     `${where}: {{env.${sanitizeLogValue(match[1])}}} — некорректное имя переменной окружения (латиница, цифры, _)`,
                                 );
                             } else if (isRestrictedEnvName(match[1])) {
                                 errors.push(
-                                    `${where}: {{env.${sanitizeLogValue(match[1])}}} — секретные переменные платформ и БД недоступны сценарию; перенесите секрет запроса в HTTP_* или используйте {{env.HTTP_…}}`,
+                                    `${where}: {{env.${sanitizeLogValue(match[1])}}} — сценарию доступны только переменные с префиксом HTTP_ (например, {{env.HTTP_API_KEY}}); секретные и хостовые переменные недоступны`,
                                 );
                             }
                         }

@@ -278,7 +278,9 @@ export class ViberRequest {
 
     /**
      * Отправляет сообщение пользователю
-     * Сообщение можно отправить только после того, как пользователь подпишется на бота
+     * Обычно сообщение можно отправить только после подписки пользователя на бота;
+     * исключение — одно приветствие в течение 5 минут после `conversation_started`
+     * с обязательным `receiver`.
      *
      * text обрезается до 7000 символов (Text.resize с warn).
      *
@@ -334,26 +336,27 @@ export class ViberRequest {
     }
 
     /**
-     * Собирает тело приветственного сообщения (welcome message) для ответа
-     * на событие `conversation_started` — без отправки через REST API.
+     * Собирает тело в формате `send_message` без отправки HTTP-запроса.
      *
-     * `conversation_started` приходит до подписки пользователя, и
-     * `send_message` для неподписанного пользователя Viber отклоняет.
-     * Единственный документированный канал приветствия — JSON в теле
-     * HTTP-ответа на этот webhook: те же параметры, что у `send_message`,
-     * `receiver` не обязателен. Лимиты (sender 28 символов, текст 7000,
-     * тело 30 КБ, `min_api_version`) применяются те же, что при отправке.
+     * Viber не принимает приветствие JSON-телом ответа на webhook:
+     * `conversation_started` позволяет отправить одно сообщение обычным
+     * `send_message` с обязательным `receiver` в течение 5 минут.
+     * Для реальной отправки используйте {@link sendMessage}.
      *
+     * @deprecated Метод оставлен для обратной совместимости и не используется
+     *   адаптером; используйте {@link sendMessage}.
      * @param sender Отправитель (имя/объект); если не задан — из конфигурации
      * @param text Текст сообщения; для type=text пустой или пробельный не отправляется
-     * @param params Дополнительные параметры (клавиатура, tracking_data и т.д.)
-     * @returns Тело ответа webhook либо `null`, если sender не задан, текст приветствия пустой
+     * @param params Дополнительные параметры (клавиатура, `receiver` для запроса `send_message`)
+     * @returns Тело `send_message` либо `null`, если sender не задан, текст пустой
      *   или тело превышает 30 КБ
      *
      * @example
      * ```ts
-     * const body = new ViberRequest(appContext).buildWelcomeMessage(null, 'Добро пожаловать!');
-     * // вернуть body в ответ на webhook conversation_started
+     * const body = new ViberRequest(appContext).buildWelcomeMessage('Бот', 'Добро пожаловать!', {
+     *     receiver: 'user-id',
+     * });
+     * // body — не тело ответа вебхука: для отправки используйте sendMessage().
      * ```
      */
     public buildWelcomeMessage(

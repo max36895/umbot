@@ -827,9 +827,9 @@ class CounterController extends BotController {
 #### Контроллер: адрес запроса `chatId`, `threadId`, `messageRef`
 
 `chatId` — адрес ответа, `threadId` — тема внутри чата, `messageRef` — ссылка на сообщение
-запроса. Первые два поля заполняет адаптер, `messageRef` — фреймворк; в личном диалоге
-`chatId` совпадает с `userId` (у Viber остаётся `null`). Полные описания полей — в таблице
-свойств ниже.
+запроса. Первые два поля заполняет адаптер, `messageRef` — фреймворк; в личном диалоге `chatId`
+совпадает с `userId` у Telegram, VK и MAX, а у Viber, Алисы, Маруси и SmartApp остаётся `null`.
+Полные описания полей — в таблице свойств ниже.
 
 Из пары «пользователь + чат» фреймворк строит **ключ разговорной сессии**: в личных чатах это
 `userId`, в группах и тредах — `userId_chatId[_threadId]`. Если строковый id платформы содержит
@@ -853,24 +853,24 @@ class CounterController extends BotController {
 
 **Запрос и адресация**
 
-| Свойство            | Тип                                                      | Описание                                                                                                                                        |
-| ------------------- | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| userId              | string \| number \| null                                 | Идентификатор пользователя (заполняет адаптер)                                                                                                  |
-| chatId              | string \| number \| null                                 | Адрес чата ответа: Telegram `chat.id`, VK `peer_id`, MAX `chat_id`; в личном диалоге совпадает с `userId` (у Viber — `null`)                    |
-| threadId            | string \| number \| null                                 | Тред внутри чата (Telegram forum topics); вне форумов — `null` (заполняет адаптер)                                                              |
-| messageRef          | IMessageRef \| null                                      | Ссылка на сообщение запроса; `null` вне сообщения (заполняет фреймворк)                                                                         |
-| userToken           | string \| null                                           | Токен авторизации пользователя (если платформа его предоставляет)                                                                               |
-| userMeta            | unknown                                                  | Доп. информация о пользователе (зависит от платформы)                                                                                           |
-| messageId           | number \| string \| null                                 | Номер сообщения. `0` — начало новой сессии на голосовых платформах (по нему подставляется welcome)                                              |
-| userCommand         | string \| null                                           | Команда пользователя в нижнем регистре                                                                                                          |
-| originalUserCommand | string \| null                                           | Оригинальная команда пользователя                                                                                                               |
-| payload             | Record\<string, unknown\> \| string \| null \| undefined | Дополнительные параметры запроса (payload)                                                                                                      |
-| eventType           | TEventType                                               | Универсальный тип события (`'message'`, `'photo'`, `'callback'`, `'start'`, …). Заполняется адаптером платформы; основа роутинга `bot.addEvent` |
-| nlu                 | Nlu                                                      | Данные NLU запроса (инициализируется лениво через getter)                                                                                       |
-| match               | RegExpExecArray \| null                                  | Совпадение команды с регуляркой (лениво): группы в `match[1]`, `match.groups`. `null` для строковых команд                                      |
-| userEvents          | IUserEvent \| null                                       | События пользователя (авторизация/оценка), если платформа присылает                                                                             |
-| isScreen            | boolean                                                  | Есть ли экран у пользователя (если платформа сообщает)                                                                                          |
-| requestObject       | unknown                                                  | Оригинальный объект запроса от платформы; только для чтения (проверьте форму и приведите к своему интерфейсу)                                   |
+| Свойство            | Тип                                                      | Описание                                                                                                                                               |
+| ------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| userId              | string \| number \| null                                 | Идентификатор пользователя (заполняет адаптер)                                                                                                         |
+| chatId              | string \| number \| null                                 | Адрес чата ответа: Telegram `chat.id`, VK `peer_id`, MAX `chat_id`; в личном диалоге совпадает с `userId` (у Viber, Алисы, Маруси и SmartApp — `null`) |
+| threadId            | string \| number \| null                                 | Тред внутри чата (Telegram forum topics); вне форумов — `null` (заполняет адаптер)                                                                     |
+| messageRef          | IMessageRef \| null                                      | Ссылка на сообщение запроса; `null` вне сообщения (заполняет фреймворк)                                                                                |
+| userToken           | string \| null                                           | Токен авторизации пользователя (если платформа его предоставляет)                                                                                      |
+| userMeta            | unknown                                                  | Доп. информация о пользователе (зависит от платформы)                                                                                                  |
+| messageId           | number \| string \| null                                 | Номер сообщения. `0` — начало новой сессии на голосовых платформах (по нему подставляется welcome)                                                     |
+| userCommand         | string \| null                                           | Команда пользователя в нижнем регистре                                                                                                                 |
+| originalUserCommand | string \| null                                           | Оригинальная команда пользователя                                                                                                                      |
+| payload             | Record\<string, unknown\> \| string \| null \| undefined | Дополнительные параметры запроса (payload)                                                                                                             |
+| eventType           | TEventType                                               | Универсальный тип события (`'message'`, `'photo'`, `'callback'`, `'start'`, …). Заполняется адаптером платформы; основа роутинга `bot.addEvent`        |
+| nlu                 | Nlu                                                      | Данные NLU запроса (инициализируется лениво через getter)                                                                                              |
+| match               | RegExpExecArray \| null                                  | Совпадение команды с регуляркой (лениво): группы в `match[1]`, `match.groups`. `null` для строковых команд                                             |
+| userEvents          | IUserEvent \| null                                       | События пользователя (авторизация/оценка), если платформа присылает                                                                                    |
+| isScreen            | boolean                                                  | Есть ли экран у пользователя (если платформа сообщает)                                                                                                 |
+| requestObject       | unknown                                                  | Оригинальный объект запроса от платформы; только для чтения (проверьте форму и приведите к своему интерфейсу)                                          |
 
 **Ответ пользователю**
 
@@ -1781,7 +1781,8 @@ bot.addForm('support', {
 Компонент для работы с кнопками интерфейса. Кнопка заменяет ручной ввод нажатием:
 callback-кнопка возвращает свой payload новым запросом, кнопка-ссылка открывает URL на
 стороне платформы. Ряды задаются `row()`: без него каждая кнопка попадёт в отдельную строку.
-Лимиты платформ различаются: Telegram — 8 кнопок в ряд и до 40, VK — 5 в ряд и до 10, MAX —
+Лимиты платформ различаются: Telegram — 8 кнопок в ряд и до 40, VK — 5 в ряд и до 10 в umbot
+(сама платформа принимает до 40 кнопок в клавиатуре чата — 10 рядов по 5), MAX —
 7 в ряд (3 с `link`/`open_app`/`request_geo_location`/`request_contact`) и до 30 рядов (до 210
 кнопок с `row()`; без `row()` каждая кнопка — отдельный ряд, поэтому до 30), Viber — 6 колонок
 и до 24 рядов (до 144 кнопок), карточки `rich_media` — 6×7 (до 7 рядов). Ряды сверх лимита или
@@ -2242,9 +2243,10 @@ interface IAppParam {
 ```
 
 Интенты — альтернатива командам, когда текст нужно сопоставлять регуляркой или набором
-слов. `is_pattern: true` включает режим регулярных выражений; в `strict_prod` опасные слоты
-(ReDoS) отбрасываются с записью в лог, интент остаётся с безопасными слотами, а если опасны
-все — не сохраняется.
+слов. `is_pattern: true` включает режим регулярных выражений. В `strict_prod` опасные слоты
+(ReDoS) отбрасываются с записью в лог: у интента с `is_pattern: true` проверяются все слоты,
+без флага — только слоты-`RegExp`; интент остаётся с безопасными слотами, а если опасны все —
+не сохраняется.
 
 ```ts
 bot.setPlatformParams({
@@ -2659,23 +2661,23 @@ bot.addCommand('weather', ['погода'], async (_, ctx) => {
 
 #### Поля (настройка одного вызова)
 
-| Поле                 | Тип                                           | По умолчанию | Описание                                                                                                                                                                                                    |
-| -------------------- | --------------------------------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `url`                | `string \| null`                              | `null`       | Адрес; можно передать в `send(url)`                                                                                                                                                                         |
-| `get`                | `Record<string, string> \| null`              | `null`       | Параметры строки запроса (кодируются)                                                                                                                                                                       |
-| `post`               | `Record<string, unknown> \| FormData \| null` | `null`       | Тело: объект уходит JSON (`Content-Type: application/json` подставляется сам), `FormData` — multipart. С телом метод — POST                                                                                 |
-| `postInString`       | `string \| null`                              | `null`       | Тело готовой строкой (приоритетнее `post`)                                                                                                                                                                  |
-| `header`             | `HeadersInit \| null`                         | `null`       | Заголовки (`Authorization` и т.п.)                                                                                                                                                                          |
-| `customRequest`      | `string \| null`                              | `null`       | Свой HTTP-метод: `'PUT'`, `'DELETE'`, …                                                                                                                                                                     |
-| `attach`             | `string \| null`                              | `null`       | Путь к файлу для multipart-загрузки (или содержимое при `isAttachContent: true`)                                                                                                                            |
-| `attachName`         | `string`                                      | `'file'`     | Имя поля файла                                                                                                                                                                                              |
-| `isAttachContent`    | `boolean`                                     | `false`      | `attach` — содержимое файла, а не путь                                                                                                                                                                      |
-| `isConvertJson`      | `boolean`                                     | `true`       | Разобрать ответ как JSON; `false` — текст (или `ArrayBuffer` при `isBinaryResponse`)                                                                                                                        |
-| `isBinaryResponse`   | `boolean`                                     | `false`      | Вернуть ответ как `ArrayBuffer` (при `isConvertJson: false`)                                                                                                                                                |
-| `signal`             | `AbortSignal \| null`                         | `null`       | Внешняя отмена, действует вместе с таймаутом                                                                                                                                                                |
-| `redirect`           | `'manual' \| 'follow'`                        | `'manual'`   | `'follow'` — переходить по `Location`, но только на адреса из `allowRedirectHosts`; при смене origin снимаются `Authorization`/`Cookie`/`Proxy-Authorization`/`Referer`; по умолчанию 3xx считается ошибкой |
-| `allowRedirectHosts` | `readonly string[] \| null`                   | `null`       | Точные `hostname` (порт протокола по умолчанию) или `host:port` для `redirect: 'follow'`; без непустого списка follow отклоняется до запроса                                                                |
-| `maxTimeQuery`       | `number \| null`                              | `2000`       | Таймаут, мс. **Сохраняется** между вызовами — это настройка клиента                                                                                                                                         |
+| Поле                 | Тип                                                               | По умолчанию | Описание                                                                                                                                                                                                    |
+| -------------------- | ----------------------------------------------------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `url`                | `string \| null`                                                  | `null`       | Адрес; можно передать в `send(url)`                                                                                                                                                                         |
+| `get`                | `Record<string, string> \| null`                                  | `null`       | Параметры строки запроса (кодируются)                                                                                                                                                                       |
+| `post`               | `Record<string, unknown> \| FormData \| null`                     | `null`       | Тело: объект уходит JSON (`Content-Type: application/json` подставляется сам), `FormData` — multipart. С телом метод — POST                                                                                 |
+| `postInString`       | `string \| null`                                                  | `null`       | Тело готовой строкой (приоритетнее `post`)                                                                                                                                                                  |
+| `header`             | `Record<string, string> \| [string, string][] \| Headers \| null` | `null`       | Заголовки (`Authorization` и т.п.): объект, список пар или fetch-совместимый `Headers`; собственный тип вместо DOM-алиаса `HeadersInit`, чтобы `.d.ts` собирались без `lib: ["DOM"]`                        |
+| `customRequest`      | `string \| null`                                                  | `null`       | Свой HTTP-метод: `'PUT'`, `'DELETE'`, …                                                                                                                                                                     |
+| `attach`             | `string \| null`                                                  | `null`       | Путь к файлу для multipart-загрузки (или содержимое при `isAttachContent: true`)                                                                                                                            |
+| `attachName`         | `string`                                                          | `'file'`     | Имя поля файла                                                                                                                                                                                              |
+| `isAttachContent`    | `boolean`                                                         | `false`      | `attach` — содержимое файла, а не путь                                                                                                                                                                      |
+| `isConvertJson`      | `boolean`                                                         | `true`       | Разобрать ответ как JSON; `false` — текст (или `ArrayBuffer` при `isBinaryResponse`)                                                                                                                        |
+| `isBinaryResponse`   | `boolean`                                                         | `false`      | Вернуть ответ как `ArrayBuffer` (при `isConvertJson: false`)                                                                                                                                                |
+| `signal`             | `AbortSignal \| null`                                             | `null`       | Внешняя отмена, действует вместе с таймаутом                                                                                                                                                                |
+| `redirect`           | `'manual' \| 'follow'`                                            | `'manual'`   | `'follow'` — переходить по `Location`, но только на адреса из `allowRedirectHosts`; при смене origin снимаются `Authorization`/`Cookie`/`Proxy-Authorization`/`Referer`; по умолчанию 3xx считается ошибкой |
+| `allowRedirectHosts` | `readonly string[] \| null`                                       | `null`       | Точные `hostname` (порт протокола по умолчанию) или `host:port` для `redirect: 'follow'`; без непустого списка follow отклоняется до запроса                                                                |
+| `maxTimeQuery`       | `number \| null`                                                  | `2000`       | Таймаут, мс. **Сохраняется** между вызовами — это настройка клиента                                                                                                                                         |
 
 Все поля, кроме `maxTimeQuery` и `url`, сбрасываются после `send()`: один экземпляр можно
 переиспользовать последовательно, настройки одного запроса не попадут в следующий. Параллельные

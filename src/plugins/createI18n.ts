@@ -404,7 +404,7 @@ export function createI18n(options: II18nOptions): II18nPlugin {
             // сам ключ», поэтому t() не бросает TypeError на такой записи.
             return null;
         }
-        const count = params && Object.hasOwn(params, 'count') ? Number(params.count) : Number.NaN;
+        const count = readCountParam(params);
         const category = Number.isFinite(count) ? pluralCategory(locale, count) : 'other';
         // Выбранной категории в каталоге может не быть (автор описал только
         // основные формы) — всегда остаётся обязательная `other`.
@@ -483,11 +483,34 @@ function interpolate(template: string, params: Record<string, unknown> | undefin
         return template;
     }
     // Object.hasOwn, а не `in`: ключи прототипа (toString и др.) не подстановки.
-    return template.replace(PLACEHOLDER_PATTERN, (placeholder, name: string) =>
-        Object.hasOwn(params, name) && params[name] !== undefined
-            ? String(params[name])
-            : placeholder,
-    );
+    return template.replace(PLACEHOLDER_PATTERN, (placeholder, name: string) => {
+        if (!Object.hasOwn(params, name) || params[name] === undefined) {
+            return placeholder;
+        }
+        try {
+            // Объект с бросающим toString() не должен ронять t(): оставляем placeholder.
+            return String(params[name]);
+        } catch {
+            return placeholder;
+        }
+    });
+}
+
+/**
+ * Безопасно читает `params.count` для выбора формы множественного числа.
+ * @param params Параметры перевода
+ * @returns Число или NaN, если count не передан или не преобразуется в число
+ */
+function readCountParam(params: Record<string, unknown> | undefined): number {
+    if (!params || !Object.hasOwn(params, 'count')) {
+        return Number.NaN;
+    }
+    try {
+        // Number(Symbol) и объект с бросающим valueOf() не должны ронять t().
+        return Number(params.count);
+    } catch {
+        return Number.NaN;
+    }
 }
 
 /**
@@ -496,17 +519,23 @@ function interpolate(template: string, params: Record<string, unknown> | undefin
  * пропускаются.
  */
 function localeChain(locale: string, defaultLocale: string, fallbackLocale: string): string[] {
-    const chain = [locale];
-    // split всегда даёт хотя бы один элемент; ?? для типов без noUncheckedIndexedAccess.
-    const base = locale.split('-')[0] ?? locale;
-    if (base !== locale) {
-        chain.push(base);
-    }
-    for (const candidate of [fallbackLocale, defaultLocale]) {
-        if (!chain.includes(candidate)) {
-            chain.push(candidate);
+    const chain: string[] = [];
+    const add = (code: string): void => {
+        if (!code) {
+            return;
         }
-    }
+        if (!chain.includes(code)) {
+            chain.push(code);
+        }
+        // split всегда даёт хотя бы один элемент; ?? для типов без noUncheckedIndexedAccess.
+        const base = code.split('-')[0] ?? code;
+        if (base !== code && !chain.includes(base)) {
+            chain.push(base);
+        }
+    };
+    add(locale);
+    add(fallbackLocale);
+    add(defaultLocale);
     return chain;
 }
 

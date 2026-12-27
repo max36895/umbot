@@ -406,19 +406,33 @@ describe('getAttachments: Viber', () => {
         expect(file?.byteLength).toBe(7);
     });
 
-    it('file — имя и размер из payload', () => {
+    it('file — имя и размер из payload (file_name, file_size)', () => {
         const { controller } = makeController('viber', {
             message: {
                 type: 'file',
                 media: 'https://viber-cdn.example/doc.pdf',
                 file_name: 'doc.pdf',
-                size: 2048,
+                file_size: 2048,
             },
         });
         const [document] = getAttachments(controller);
         expect(document?.kind).toBe('document');
         expect(document?.fileName).toBe('doc.pdf');
         expect(document?.fileSize).toBe(2048);
+    });
+
+    it('video — размер в callback не документирован: fileSize null, size игнорируется', () => {
+        const { controller } = makeController('viber', {
+            message: {
+                type: 'video',
+                media: 'https://viber-cdn.example/clip.mp4',
+                duration: 12_000,
+                size: 999,
+            },
+        });
+        const [video] = getAttachments(controller);
+        expect(video?.kind).toBe('video');
+        expect(video?.fileSize).toBeNull();
     });
 
     it('текстовое сообщение Viber — пустой список', () => {

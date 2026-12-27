@@ -25,7 +25,10 @@ import { getApiErrorLogMeta, getErrorMsg, getErrorToken } from './constants';
  * Версия VK API по умолчанию
  */
 const VK_API_VERSION = '5.199';
-/** Предел текста одного сообщения VK. */
+/**
+ * Потолок текста одного сообщения в umbot: 4096 — лимит `messages.edit`;
+ * сам `messages.send` принимает до 9000 символов.
+ */
 export const VK_MESSAGE_MAX_LENGTH = 4096;
 /**
  * Тайм-аут загрузки файлов на сервера VK.

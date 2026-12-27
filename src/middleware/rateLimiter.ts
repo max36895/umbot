@@ -155,6 +155,35 @@ const limiterInstances = new Set<IRateLimiterInstance>();
 /** Текст ошибки отклонения задачи вытесненной записи. */
 const EVICTION_ERROR = 'rateLimiter: eviction due to overflow';
 
+/** Длина окна лимита, мс. */
+const WINDOW_MS = 1000;
+
+/**
+ * Сбрасывает счётчик окна, только если окно действительно истекло. Единственное
+ * место сброса: и вход middleware, и очередь видят одно и то же состояние окна,
+ * поэтому свежий запрос и пачка не получают по полному лимиту дважды.
+ * @param st Запись пользователя
+ * @param now Текущее время, мс
+ */
+function resetWindowIfElapsed(st: PlatformState, now: number): void {
+    if (now - st.lastReset >= WINDOW_MS) {
+        st.count = 0;
+        st.lastReset = now;
+    }
+}
+
+/**
+ * Нормализует лимит из адаптера платформы: целое число ≥ 1, иначе 0 (отключено).
+ * @param raw Значение `platforms[platform].limit`
+ * @returns Лимит запросов в секунду или 0
+ */
+function normalizeAdapterLimit(raw: unknown): number {
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+        return 0;
+    }
+    return Math.max(1, Math.floor(raw));
+}
+
 /**
  * Пауза перед следующим окном лимита. Таймер остаётся ref'd: пока в очереди
  * есть задачи, процесс не должен завершиться, не выполнив ожидающие запросы.
@@ -237,6 +266,8 @@ async function processBatch(
             if (st.dead) {
                 break;
             }
+            // Задача могла выполняться дольше окна — счётчик мог уже устареть.
+            resetWindowIfElapsed(st, Date.now());
             // Свежие запросы, приходящие параллельно с пачкой, занимают тот же
             // счётчик. Без проверки за окно исполнялось до limit задач из пачки +
             // до limit свежих — реальный rps вдвое превышал лимит платформы.
@@ -256,9 +287,10 @@ async function processBatch(
                 );
             }
             touch(store, st);
-            if (st.queue.length > 0) {
+            const pause = Math.ceil(WINDOW_MS / limit) - 1;
+            if (st.queue.length > 0 && pause > 0) {
                 // -1 для подстраховки
-                await waitQueue(st, Math.ceil(1000 / limit) - 1);
+                await waitQueue(st, pause);
             }
         }
     } finally {
@@ -289,18 +321,21 @@ async function processQueue(
     try {
         while (st.queue.length > 0 && !st.dead) {
             const now = Date.now();
-            const timePassed = now - st.lastReset;
-            // Если текущая секунда ещё не закончилась, ждём её окончания
-            if (timePassed < 1000) {
-                await waitQueue(st, 1000 - timePassed);
+            resetWindowIfElapsed(st, now);
+            if (st.count >= limit) {
+                // Окно исчерпано (в том числе свежими запросами): ждём его конца
+                // и пересчитываем состояние — его мог сбросить свежий запрос.
+                await waitQueue(st, Math.max(1, WINDOW_MS - (now - st.lastReset)));
+                if (st.dead) {
+                    return;
+                }
+                continue;
             }
-            if (st.dead) {
-                return;
+            const free = limit - st.count;
+            const batch = st.queue.splice(0, Math.min(free, st.queue.length));
+            if (batch.length === 0) {
+                continue;
             }
-            st.count = 0;
-            st.lastReset = Date.now();
-            // Счётчик только что обнулён: в этом окне доступен весь лимит.
-            const batch = st.queue.splice(0, Math.min(limit, st.queue.length));
             await processBatch(store, st, batch, limit, appContext);
         }
     } finally {
@@ -342,7 +377,7 @@ function startCleanupFn(
                 st = next;
             }
         },
-        Math.min(inactivityTimeout / 2, 30000),
+        Math.max(1, Math.min(inactivityTimeout / 2, 30000)),
     ).unref();
 }
 
@@ -441,6 +476,41 @@ function getOrCreateState(store: IStateStore, platform: string, key: string): Pl
 }
 
 /**
+ * Проверяет параметры rateLimiter на корректность до создания состояния.
+ * @param maxQueueSize Максимальный размер очереди
+ * @param inactivityTimeout Время жизни неактивной записи, мс
+ * @param getKey Резолвер ключа лимита
+ * @param limit Явный лимит запросов в секунду
+ */
+function validateRateLimiterOptions(
+    maxQueueSize: number,
+    inactivityTimeout: number,
+    getKey: ((ctx: BotController) => string) | undefined,
+    limit: number | null | undefined,
+): void {
+    if (!Number.isInteger(maxQueueSize) || maxQueueSize < 0) {
+        throw new RangeError('rateLimiter: maxQueueSize должен быть целым числом >= 0.');
+    }
+    if (
+        typeof inactivityTimeout !== 'number' ||
+        !Number.isFinite(inactivityTimeout) ||
+        inactivityTimeout <= 0
+    ) {
+        throw new RangeError(
+            'rateLimiter: inactivityTimeout должен быть положительным конечным числом миллисекунд.',
+        );
+    }
+    if (getKey !== undefined && getKey !== null && typeof getKey !== 'function') {
+        throw new TypeError('rateLimiter: getKey должен быть функцией.');
+    }
+    if (limit !== undefined && limit !== null && !Number.isInteger(limit)) {
+        throw new RangeError(
+            'rateLimiter: limit должен быть целым положительным числом; 0, null или отрицательное отключают ограничение.',
+        );
+    }
+}
+
+/**
  * Создаёт middleware для ограничения частоты входящих запросов (rate limiting) на уровне платформы.
  *
  * **Для чего используется:**
@@ -478,17 +548,22 @@ function getOrCreateState(store: IStateStore, platform: string, key: string): Pl
  *   таймер очистки использует `unref()` и не блокирует выход процесса в простое.
  *
  * @param maxQueueSize - Максимальное количество ожидающих запросов в очереди для одного ключа (по умолчанию 100).
- *                       При превышении очередь перестаёт принимать новые запросы и выбрасывается исключение.
+ *                       Целое число ≥ 0; при превышении очередь перестаёт принимать новые запросы
+ *                       и выбрасывается исключение. Иначе — `RangeError`.
  * @param inactivityTimeout - Время в миллисекундах, после которого запись (очередь + счётчик) удаляется,
- *                            если не было активности. По умолчанию 60000 (1 минута).
+ *                            если не было активности. Положительное конечное число, по умолчанию 60000 (1 минута).
+ *                            Иначе — `RangeError`.
  * @param getKey - Ключ счётчика для запроса. По умолчанию `{platform}:{userId}`. На платформах
  *                 без подписи вебхука (Алиса, Маруся, SmartApp) и без заданного секрета `userId`
  *                 задаёт отправитель: меняя его, атакующий обходит лимит на пользователя. Ключ
  *                 `ctx => ctx.appType ?? ''` ограничивает суммарную нагрузку на платформу.
+ *                 Не функция — `TypeError`.
  * @param limit - Явный лимит запросов в секунду, перекрывающий `limit` адаптера платформы.
  *                Нужен для платформ, у которых адаптер не задаёт исходящий лимит API
  *                (Алиса, Маруся, SmartApp): без него middleware такие запросы не ограничивает.
- *                `0`, `null` или отрицательное значение отключают ограничение.
+ *                Целое положительное число; `0`, `null` или отрицательное отключают ограничение.
+ *                Дробное, `NaN` и `Infinity` отклоняются с `RangeError`. Дробный `limit` из адаптера
+ *                платформы округляется вниз до целого ≥ 1, некорректный — отключает ограничение.
  * @returns Middleware-функцию для использования в `bot.use()`.
  *
  * @example
@@ -526,6 +601,7 @@ export function rateLimiter(
     getKey?: (ctx: BotController) => string,
     limit?: number | null,
 ): (ctx: BotController, next: MiddlewareNext) => Promise<void> {
+    validateRateLimiterOptions(maxQueueSize, inactivityTimeout, getKey, limit);
     const store: IStateStore = { byPlatform: new Map(), size: 0, head: null, tail: null };
     const instance: IRateLimiterInstance = {
         store,
@@ -543,18 +619,18 @@ export function rateLimiter(
         }
 
         const effectiveLimit =
-            limit !== undefined ? limit : ctx.appContext.platforms[platform]?.limit;
-        if (!effectiveLimit || effectiveLimit <= 0) {
+            limit !== undefined
+                ? typeof limit === 'number' && limit > 0
+                    ? limit
+                    : 0
+                : normalizeAdapterLimit(ctx.appContext.platforms[platform]?.limit);
+        if (effectiveLimit <= 0) {
             return next();
         }
 
         const st = getOrCreateState(store, platform, getKey ? getKey(ctx) : String(userId));
         touch(store, st);
-        const now = st.lastActivity;
-        if (now - st.lastReset >= 1000) {
-            st.count = 0;
-            st.lastReset = now;
-        }
+        resetWindowIfElapsed(st, st.lastActivity);
         if (st.count < effectiveLimit) {
             st.count++;
             return next();

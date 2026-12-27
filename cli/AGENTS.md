@@ -69,7 +69,7 @@ my-bot/
 | `escapeStr(s)`                                 | Экранирует строки (кавычки, бэктики, $, переносы).                                                                                                                 |
 | `isValidJSIdentifier(name)`                    | Проверяет, является ли строка валидным JS-идентификатором.                                                                                                         |
 | `userDataAccess(name)`                         | Безопасное обращение к userData: `ctrl.userData.x` или `ctrl.userData['x']`.                                                                                       |
-| `textExpr(text, options?)`                     | `{{var}}` → `` `${ctrl.userData.var}` ``; `options.env` — `{{env.NAME}}` → `env('NAME')` (только http_request), `options.encodeVars` — `encodeURIComponent` (URL). |
+| `textExpr(text, options?)`                     | `{{var}}` → `` `${ctrl.userData.var}` ``; `options.env` — `{{env.NAME}}` → `env('NAME')` (только http_request, имя проверяется на пространство `HTTP_*`), `options.encodeVars` — `encodeURIComponent` (URL). |
 | `extractHttpSecrets(doc)`                      | До генерации переносит секреты http_request (заголовки, параметры URL, ключи JSON-тела) в `.env` как `HTTP_*`, в doc — `{{env.HTTP_*}}`.                           |
 | `getUrlOriginError(url)`                       | Ошибка `validate`, если переменная сценария стоит в адресе сервера URL (SSRF).                                                                                     |
 | `httpHeadersExpr(headers)`                     | Литерал заголовков с шаблонами значений.                                                                                                                           |
@@ -79,7 +79,7 @@ my-bot/
 | `generateConditionFunc(cond, ...)`             | Генерирует `if/else` из условия (7 параметров).                                                                                                                    |
 | `slotLiteral(slot, isPattern)`                 | Литерал слота команды: строковый слот — в нижнем регистре, слот-регулярка — как есть.                                                                              |
 | `generateButtonCode(buttons, indent, shuffle)` | Генерирует `addBtn()` / `addLink()`.                                                                                                                               |
-| `generateCardCode(card, indent)`               | Генерирует `card.addImage()`.                                                                                                                                      |
+| `generateCardCode(card, indent)`               | Генерирует `card.addImage()`; кнопка с `type: "link"` сохраняет `url`.                                                                                             |
 | `generateBlockFunc(block, ...)`                | Генерирует функцию `__name(ctrl)` из блока (5 параметров).                                                                                                         |
 | `findNextNonBlockNode(doc, fromId)`            | Ищет следующий command/step в цепочке без лимита 20 (защита от циклов — множество посещённых узлов).                                                              |
 | `platformAdapterNames(platforms)`              | Имена адаптеров только по собственным ключам `PLATFORM_ADAPTERS` (без `__proto__`), без повторов.                                                                  |
@@ -197,6 +197,11 @@ Cloud-режим `from-flow --usecloud` оставляет обычную сбо
     `HTTP_*` и `platformEntries`. Весь `.env` передавать нельзя. Пользовательское имя добавляется
     в `extraEnv` сгенерированного скрипта; `serverless.yml` перечисляет тот же набор. Тесты —
     `deploySanitize.test.ts`, сторонний ключ пропущен с предупреждением.
+    **Пространство env сценария.** `validate` пропускает `{{env.NAME}}` только с префиксом `HTTP_`
+    в верхнем регистре и отклоняет зарезервированные хостовые имена (`HTTP_PROXY`, `HTTP_HOST`,
+    `HTTP_AUTHORIZATION`, `HTTP_COOKIE` и т.п.), включая ссылки внутри JSON-строк `headers`/`body`
+    (проверяются после `JSON.parse`, как при генерации). Сгенерированный `env()` читает только имена
+    из `flow.json` (`isScenarioEnvName`) и сначала непустое значение из `.env`, затем `process.env`.
 23. **Запись проектных файлов проверяет границу каталога.** `utils.writeProjectFile`/`ensureDir`
     и публикация каркаса используют `lstat` (симлинк,
     включая висячий) и `realpath` ближайшего существующего пути: запись не должна уходить из проекта

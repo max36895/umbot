@@ -14,8 +14,12 @@ import { MAX_USER_COMMAND_LENGTH } from '../../../core/Bot';
 export { encodePathSegment } from './path';
 export { resolveUploadFile } from './uploadFile';
 
-/** Разметка голосовых звуков: теги speaker, паузы sil и #pause_<[N]>#. */
-const SOUND_MARKUP_REGEXP = /<speaker[^>]*>|sil\s*<\[\d+]>|#pause_<\[\d+]>#/gi;
+/**
+ * Разметка голосовых звуков: теги speaker, паузы sil и #pause_<[N]>#.
+ * `[^<>]*` вместо `[^>]*`: на цепочке `<speaker<speaker…` без `>` шаблон
+ * с `[^>]*` заново просматривал остаток строки от каждого тега (O(n²)).
+ */
+const SOUND_MARKUP_REGEXP = /<speaker[^<>]*>|sil\s*<\[\d+]>|#pause_<\[\d+]>#/gi;
 /** Горизонтальные пробелы, остающиеся после удаления маркеров звука. */
 const HORIZONTAL_SPACES_REGEXP = /[ \t]+/g;
 
@@ -276,7 +280,7 @@ export function replaceSound(key: string, value: string | string[], text: string
  */
 export function removeSound(text: string): string {
     if (text.includes('speaker') || text.includes('sil')) {
-        return text.replace(/<speaker[^>]*>|sil\s*<\[\d+]>/gi, '');
+        return text.replace(/<speaker[^<>]*>|sil\s*<\[\d+]>/gi, '');
     }
     return text;
 }

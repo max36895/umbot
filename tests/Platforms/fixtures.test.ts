@@ -276,9 +276,14 @@ describe('Viber: фикстуры', () => {
     it('conversation_started с context → start, context в payload', async () => {
         const { adapter } = setup();
         const controller = new TestController(createContext());
-        await adapter.setQueryData(fixture('viber', 'conversation-started') as never, controller);
+        const payload = fixture('viber', 'conversation-started');
+        await adapter.setQueryData(payload as never, controller);
         expect(controller.eventType).toBe('start');
         expect(controller.payload).toBe('K7M2QX');
+        expect(String(controller.userId)).toBe('uViber42424200000000000000000000==');
+        expect(adapter.getDeliveryId(payload as never)).toBe(
+            'conversation_started:59876543210003:1761724820000',
+        );
     });
 
     it('webhook (регистрация) → 200 без контента', async () => {

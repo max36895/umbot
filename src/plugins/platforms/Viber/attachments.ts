@@ -22,13 +22,7 @@ export function viberAttachments(controller: BotController): IAttachment[] {
         case 'picture':
             return [makeAttachment(T_VIBER, { kind: 'photo', native: message, url }, loader)];
         case 'video':
-            return [
-                makeAttachment(
-                    T_VIBER,
-                    { kind: 'video', native: message, url, fileSize: asNumber(message.size) },
-                    loader,
-                ),
-            ];
+            return [makeAttachment(T_VIBER, { kind: 'video', native: message, url }, loader)];
         case 'file':
             return [
                 makeAttachment(
@@ -38,7 +32,7 @@ export function viberAttachments(controller: BotController): IAttachment[] {
                         native: message,
                         url,
                         fileName: asString(message.file_name),
-                        fileSize: asNumber(message.size),
+                        fileSize: asNumber(message.file_size),
                     },
                     loader,
                 ),

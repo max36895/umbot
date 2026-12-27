@@ -41,6 +41,8 @@ const DEFAULT_RETRY_MAX_DELAY_MS = 8000;
 const DEFAULT_TYPING_INTERVAL_MS = 4000;
 const BUDGET_MAX_CONVERSATIONS = 10_000;
 const BUDGET_CONVERSATION_TTL_MS = 24 * 60 * 60 * 1000;
+/** Предел задержки setTimeout/setInterval в Node (2^31 − 1 мс): большее значение срабатывает через 1 мс. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /** Нормализованные настройки коннектора. */
 interface IResolvedLlmOptions {
@@ -480,6 +482,23 @@ function resolveBudget(budget: unknown): {
 }
 
 /**
+ * Нормализует `timeoutMs`: 0 и бесконечность — без дедлайна, отрицательное и `NaN` —
+ * значение по умолчанию, положительная дробь округляется вниз до целого ≥ 1,
+ * слишком большое значение ограничивается пределом таймера Node.
+ * @param raw Значение из настроек
+ * @returns Таймаут в мс (0 — без дедлайна)
+ */
+function resolveTimeoutMs(raw: number | undefined): number {
+    if (typeof raw !== 'number' || Number.isNaN(raw) || raw < 0) {
+        return DEFAULT_TIMEOUT_MS;
+    }
+    if (raw === 0 || !Number.isFinite(raw)) {
+        return 0;
+    }
+    return Math.min(Math.max(1, Math.floor(raw)), MAX_TIMER_MS);
+}
+
+/**
  * Нормализует настройки.
  * @param options Настройки фабрики
  * @returns Полные настройки
@@ -500,15 +519,24 @@ function resolveOptions(options: ILlmConnectorOptions): IResolvedLlmOptions {
         tools: options.tools ?? [],
         maxIterations: numberOr(options.maxIterations, DEFAULT_MAX_ITERATIONS, 1),
         maxToolCalls: numberOr(options.maxToolCalls, DEFAULT_MAX_TOOL_CALLS, 0),
-        timeoutMs: numberOr(options.timeoutMs, DEFAULT_TIMEOUT_MS, 0),
+        timeoutMs: resolveTimeoutMs(options.timeoutMs),
         maxOutputTokens: options.maxOutputTokens,
         maxToolResultChars: numberOr(options.maxToolResultChars, DEFAULT_MAX_TOOL_RESULT_CHARS, 1),
         toolError: options.toolError === 'throw' ? 'throw' : 'result',
         retryAttempts: numberOr(retry.attempts, DEFAULT_RETRY_ATTEMPTS, 1),
-        retryBaseDelayMs: numberOr(retry.baseDelayMs, DEFAULT_RETRY_BASE_DELAY_MS, 1),
-        retryMaxDelayMs: numberOr(retry.maxDelayMs, DEFAULT_RETRY_MAX_DELAY_MS, 1),
+        retryBaseDelayMs: Math.min(
+            numberOr(retry.baseDelayMs, DEFAULT_RETRY_BASE_DELAY_MS, 1),
+            MAX_TIMER_MS,
+        ),
+        retryMaxDelayMs: Math.min(
+            numberOr(retry.maxDelayMs, DEFAULT_RETRY_MAX_DELAY_MS, 1),
+            MAX_TIMER_MS,
+        ),
         typing: options.typing !== false,
-        typingIntervalMs: numberOr(options.typingIntervalMs, DEFAULT_TYPING_INTERVAL_MS, 1000),
+        typingIntervalMs: Math.min(
+            numberOr(options.typingIntervalMs, DEFAULT_TYPING_INTERVAL_MS, 1000),
+            MAX_TIMER_MS,
+        ),
         recordToolMessages: options.recordToolMessages === true,
         preLlmGuard: options.preLlmGuard,
         toolsAllow: options.toolsAllow,
@@ -1216,11 +1244,15 @@ class LlmConnector implements ILlmConnector {
         if (allowedTools !== null && !allowedTools.has(call.name)) {
             // Защита в глубину: определения запрещённых инструментов уже не уходили
             // провайдеру, но модель может назвать имя сама — выполнять нельзя.
-            output = JSON.stringify({ error: `Инструмент "${call.name}" не разрешён.` });
+            output = this.#truncate(
+                JSON.stringify({ error: `Инструмент "${call.name}" не разрешён.` }),
+            );
         } else {
             const tool = tools.find((item) => item.name === call.name);
             if (!tool) {
-                output = JSON.stringify({ error: `Инструмент "${call.name}" не найден.` });
+                output = this.#truncate(
+                    JSON.stringify({ error: `Инструмент "${call.name}" не найден.` }),
+                );
             } else {
                 this.#throwIfAborted(deadline);
                 try {
@@ -1323,7 +1355,15 @@ class LlmConnector implements ILlmConnector {
      */
     #truncate(text: string): string {
         const limit = this.#options.maxToolResultChars;
-        return text.length > limit ? text.slice(0, limit) : text;
+        if (text.length <= limit) {
+            return text;
+        }
+        let end = limit;
+        const last = text.charCodeAt(end - 1);
+        if (last >= 0xd800 && last <= 0xdbff) {
+            end--;
+        }
+        return text.slice(0, end);
     }
 
     /**

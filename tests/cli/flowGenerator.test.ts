@@ -550,6 +550,43 @@ describe('flowGenerator', () => {
                 "ctrl.card.addImage('url1.jpg', 'iPhone', '999₽', { title: 'Купить', options: { inline: true } })",
             );
         });
+
+        it('генерирует кнопку-ссылку карточки с url', () => {
+            const code = writeJsonAndGenerate('p8-link', {
+                name: 'test',
+                nodes: [
+                    {
+                        type: 'command',
+                        id: 'c1',
+                        name: 'gallery',
+                        slots: ['галерея'],
+                        response: {
+                            text: 'Выберите:',
+                            buttons: [],
+                            card: {
+                                type: 'gallery',
+                                images: [
+                                    {
+                                        src: 'url1.jpg',
+                                        title: 'iPhone',
+                                        description: '999₽',
+                                        button: {
+                                            title: 'Сайт',
+                                            type: 'link',
+                                            url: 'https://example.com/item',
+                                        },
+                                    },
+                                ],
+                            },
+                        },
+                    },
+                ],
+                edges: [],
+            });
+            expect(code).toContain(
+                "ctrl.card.addImage('url1.jpg', 'iPhone', '999₽', { title: 'Сайт', url: 'https://example.com/item', options: { inline: true } })",
+            );
+        });
     });
 
     describe('Pattern 9: Command with TTS', () => {
@@ -755,11 +792,13 @@ describe('flowGenerator', () => {
         });
 
         it('адрес сервера из {{env.NAME}} подставляется без кодирования', () => {
-            const code = generateHttp('url_env', { url: '{{env.API_BASE}}/items/{{id}}' });
+            const code = generateHttp('url_env', {
+                url: '{{env.HTTP_API_BASE}}/items/{{id}}',
+            });
             expect(code).toContain(
-                "fetchWithTimeout(`${env('API_BASE')}/items/${encodeURIComponent(String(ctrl.userData.id ?? ''))}`)",
+                "fetchWithTimeout(`${env('HTTP_API_BASE')}/items/${encodeURIComponent(String(ctrl.userData.id ?? ''))}`)",
             );
-            expect(readGenerated('url_env', '.env')).toMatch(/^API_BASE=$/m);
+            expect(readGenerated('url_env', '.env')).toMatch(/^HTTP_API_BASE=$/m);
         });
 
         it.each([

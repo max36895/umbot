@@ -377,6 +377,18 @@ describe('MarusiaAdapter', () => {
             expect(result.response?.tts).not.toMatch(/<speaker[^>]*$/);
         });
 
+        it('не зацикливает TTS на цепочке <speaker без >', async () => {
+            adapter.setQueryData(makeMarusiaRequest(), controller);
+            controller.text = 'Ответ';
+            controller.tts = '<speaker'.repeat(12000);
+            const started = Date.now();
+
+            const result = await adapter.getContent(controller);
+
+            expect(Date.now() - started).toBeLessThan(1000);
+            expect(result.response?.tts?.length).toBeLessThanOrEqual(1024);
+        });
+
         it('не считает служебные теги в лимите TTS', async () => {
             // Регрессия: лимит 1024 считался вместе с тегами, поэтому разметка
             // «съедала» часть видимого текста. Как и у Алисы, теги в лимит не входят.

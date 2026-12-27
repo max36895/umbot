@@ -408,6 +408,13 @@ export interface ICommandParam<TBotController extends BotController = BotControl
      * @private
      */
     __$singleStatelessRegExp?: RegExp;
+    /**
+     * Исходные слоты pattern-команды с явным `isPattern: true` и несколькими
+     * слотами: RegExp-слоты заменены строкой (source) и проверяются с флагами
+     * `ium`, как и объединённое выражение команды.
+     * @private
+     */
+    __$patternSlots?: TSlots;
 }
 
 /**
@@ -846,7 +853,7 @@ export class CommandReg {
      *   подстроки нет (такую команду проверяем всегда)
      */
     #commandLiterals(command: ICommandParam): string[] | null {
-        const slots = command.slots;
+        const slots = command.__$patternSlots ?? command.slots;
         if (!slots?.length) {
             return null;
         }
@@ -1734,6 +1741,7 @@ export class CommandReg {
                 regExp,
                 groupName,
                 isExact,
+                isPattern,
             );
             this.commands.set(commandName, commandParam);
             if (overwrittenStringSlots) {
@@ -1955,6 +1963,7 @@ export class CommandReg {
      * @param regExp Скомпилированное выражение (если есть)
      * @param groupName Имя группы регулярок (если есть)
      * @param isExact Команда ищется только по точному совпадению (действия кнопок)
+     * @param explicitPattern Явный флаг isPattern при регистрации
      * @returns Готовая запись ICommandParam
      */
     #buildCommandParam<TBotController extends BotController>(
@@ -1964,6 +1973,7 @@ export class CommandReg {
         regExp: RegExp | undefined,
         groupName: string | null | undefined,
         isExact: boolean,
+        explicitPattern: boolean,
     ): ICommandParam {
         const commandParam: ICommandParam = {
             slots,
@@ -1984,6 +1994,13 @@ export class CommandReg {
         const singleStatelessRegExp = this.#getSingleStatelessRegExp(slots);
         if (singleStatelessRegExp !== undefined) {
             commandParam.__$singleStatelessRegExp = singleStatelessRegExp;
+        }
+        // Явный isPattern с несколькими слотами компилируется с ium; RegExp-слоты
+        // при проверке участника группы должны идти с теми же флагами.
+        if (explicitPattern && slots.length > 1 && slots.some((slot) => isRegex(slot))) {
+            commandParam.__$patternSlots = slots.map((slot) =>
+                typeof slot === 'string' ? slot : slot.source,
+            );
         }
         return commandParam;
     }

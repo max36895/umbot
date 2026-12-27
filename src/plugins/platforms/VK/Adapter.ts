@@ -362,7 +362,8 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
     }
 
     /**
-     * Предел текста одного сообщения для разбиения длинного ответа.
+     * Потолок текста одного сообщения для разбиения длинного ответа — лимит umbot, а не
+     * платформы: `messages.send` принимает до 9000 символов.
      * @returns 4096 символов
      */
     getMessageTextLimit(): number {

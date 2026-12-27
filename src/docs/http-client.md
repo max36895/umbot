@@ -51,7 +51,7 @@ URL, заголовки и тело и передаёт запрос в `Request
 Клиент описывается типом `THttpClient` из `umbot`:
 
 ```ts
-type THttpClient = (url: URL | RequestInfo, init?: RequestInit) => Promise<Response>;
+type THttpClient = (url: URL | string | Request, init?: RequestInit) => Promise<Response>;
 ```
 
 Сигнатура повторяет `fetch`: на входе адрес и необязательные параметры запроса, на выходе —

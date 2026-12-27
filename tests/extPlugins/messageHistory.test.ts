@@ -916,6 +916,88 @@ describe('createMessageHistory: правила хранения на ручно�
         expect(updated?.text).toBe('очень');
     });
 
+    it('maxTextChars не разрезает суррогатную пару', async () => {
+        const history = createMessageHistory({
+            store: new MemoryMessageHistoryStore(),
+            maxTextChars: 2,
+        });
+        bot.use(history.plugin);
+        await history.append(SCOPE, { role: 'user', text: 'a😀b' });
+
+        const [stored] = await history.latest(SCOPE, 1);
+        expect(stored?.text).toBe('a');
+    });
+
+    it('maxTextChars: Infinity даёт значение по умолчанию 4096, а не безграничный текст', async () => {
+        const history = createMessageHistory({
+            store: new MemoryMessageHistoryStore(),
+            maxTextChars: Infinity,
+        });
+        bot.use(history.plugin);
+        await history.append(SCOPE, { role: 'user', text: 'x'.repeat(5000) });
+
+        const [stored] = await history.latest(SCOPE, 1);
+        expect(stored?.text).toHaveLength(4096);
+    });
+
+    it('maxTextChars: положительная дробь округляется до 1, а не обнуляет текст', async () => {
+        const history = createMessageHistory({
+            store: new MemoryMessageHistoryStore(),
+            maxTextChars: 0.5,
+        });
+        bot.use(history.plugin);
+        await history.append(SCOPE, { role: 'user', text: 'abc' });
+
+        const [stored] = await history.latest(SCOPE, 1);
+        expect(stored?.text).toBe('a');
+    });
+
+    it('storeTimeoutMs: Infinity означает без таймаута, а не 1 мс', async () => {
+        const logError = jest.fn();
+        bot.setLogger({ error: logError, warn: () => {}, log: () => {} });
+        let releaseAppend: (() => void) | null = null;
+        const store: IMessageHistoryStore = {
+            append: () =>
+                new Promise<void>((resolve) => {
+                    releaseAppend = resolve;
+                }),
+            list: async () => ({ messages: [], hasMore: false, nextBefore: null }),
+            trim: () => {},
+        };
+        const history = createMessageHistory({ store, storeTimeoutMs: Infinity });
+        bot.use(history.plugin);
+        let settled = false;
+        const pending = history.append(SCOPE, { role: 'user', text: 'hi' }).then(() => {
+            settled = true;
+        });
+
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        expect(settled).toBe(false);
+        expect(logError).not.toHaveBeenCalled();
+
+        releaseAppend!();
+        await pending;
+    });
+
+    it('storeTimeoutMs: положительная дробь округляется до 1 мс, а не отключает таймаут', async () => {
+        const logError = jest.fn();
+        bot.setLogger({ error: logError, warn: () => {}, log: () => {} });
+        const store: IMessageHistoryStore = {
+            append: () => new Promise<void>(() => {}),
+            list: async () => ({ messages: [], hasMore: false, nextBefore: null }),
+            trim: () => {},
+        };
+        const history = createMessageHistory({ store, storeTimeoutMs: 0.5 });
+        bot.use(history.plugin);
+
+        await expect(history.append(SCOPE, { role: 'user', text: 'hi' })).rejects.toThrow(
+            'не ответил за 1 мс',
+        );
+        expect(
+            logError.mock.calls.some((call) => String(call[0]).includes('не ответил за 1 мс')),
+        ).toBe(true);
+    });
+
     it('list не отдаёт сообщения старше maxAgeMs без ожидания trim', async () => {
         const history = createMessageHistory({
             store: new MemoryMessageHistoryStore(),

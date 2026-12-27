@@ -42,6 +42,8 @@ const DEFAULT_STORE_TIMEOUT_MS = 5000;
 const DEFAULT_MAX_PENDING_WRITES = 1000;
 const DEFAULT_MAX_TEXT_CHARS = 4096;
 const DEFAULT_MAX_CONVERSATIONS = 1000;
+/** Предел задержки setTimeout/setInterval в Node (2^31 − 1 мс): большее значение срабатывает через 1 мс. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 const DEFAULT_EVENTS: readonly string[] = [
     'message',
     'photo',
@@ -101,6 +103,36 @@ interface IResolvedHistoryOptions {
 }
 
 /**
+ * Нормализует `storeTimeoutMs`: 0 и бесконечность — без таймаута, отрицательное
+ * и NaN — значение по умолчанию, слишком большое ограничивается пределом таймера.
+ * @param raw Значение из настроек
+ * @returns Таймаут в мс (0 — без таймаута)
+ */
+function resolveStoreTimeout(raw: number | undefined): number {
+    if (typeof raw !== 'number' || Number.isNaN(raw) || raw < 0) {
+        return DEFAULT_STORE_TIMEOUT_MS;
+    }
+    if (raw === 0 || !Number.isFinite(raw)) {
+        return 0;
+    }
+    return Math.min(Math.max(1, Math.floor(raw)), MAX_TIMER_MS);
+}
+
+/**
+ * Нормализует положительный целочисленный лимит: дробь округляется вниз до целого ≥ 1,
+ * нечисловое, неконечное и неположительное значение даёт значение по умолчанию.
+ * @param raw Значение из настроек
+ * @param fallback Значение по умолчанию
+ * @returns Целое число ≥ 1
+ */
+function resolvePositiveInt(raw: number | undefined, fallback: number): number {
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+        return fallback;
+    }
+    return Math.max(1, Math.floor(raw));
+}
+
+/**
  * Приводит пользовательские настройки к значениям по умолчанию.
  * @param options Настройки `createMessageHistory`
  * @returns Полные настройки
@@ -116,23 +148,11 @@ function resolveOptions(options: IMessageHistoryOptions): IResolvedHistoryOption
                 : DEFAULT_MAX_MESSAGES,
         maxAgeMs:
             typeof options.maxAgeMs === 'number' && options.maxAgeMs > 0 ? options.maxAgeMs : 0,
-        trimEvery:
-            typeof trimEvery === 'number' && trimEvery > 0
-                ? Math.floor(trimEvery)
-                : DEFAULT_TRIM_EVERY,
+        trimEvery: resolvePositiveInt(trimEvery, DEFAULT_TRIM_EVERY),
         awaitWrites: options.awaitWrites !== false,
-        storeTimeoutMs:
-            typeof options.storeTimeoutMs === 'number' && options.storeTimeoutMs >= 0
-                ? options.storeTimeoutMs
-                : DEFAULT_STORE_TIMEOUT_MS,
-        maxPendingWrites:
-            typeof options.maxPendingWrites === 'number' && options.maxPendingWrites > 0
-                ? Math.floor(options.maxPendingWrites)
-                : DEFAULT_MAX_PENDING_WRITES,
-        maxTextChars:
-            typeof options.maxTextChars === 'number' && options.maxTextChars > 0
-                ? Math.floor(options.maxTextChars)
-                : DEFAULT_MAX_TEXT_CHARS,
+        storeTimeoutMs: resolveStoreTimeout(options.storeTimeoutMs),
+        maxPendingWrites: resolvePositiveInt(options.maxPendingWrites, DEFAULT_MAX_PENDING_WRITES),
+        maxTextChars: resolvePositiveInt(options.maxTextChars, DEFAULT_MAX_TEXT_CHARS),
         maxConversations:
             typeof options.maxConversations === 'number' &&
             Number.isFinite(options.maxConversations) &&
@@ -343,9 +363,16 @@ class MessageHistory implements IMessageHistory {
         if (value.length === 0) {
             return '';
         }
-        return value.length > this.#options.maxTextChars
-            ? value.slice(0, this.#options.maxTextChars)
-            : value;
+        if (value.length <= this.#options.maxTextChars) {
+            return value;
+        }
+        // Не разрезаем суррогатную пару: одиночный суррогат портит Unicode в истории и БД.
+        let end = this.#options.maxTextChars;
+        const last = value.charCodeAt(end - 1);
+        if (last >= 0xd800 && last <= 0xdbff) {
+            end--;
+        }
+        return value.slice(0, end);
     }
 
     /**

@@ -388,14 +388,14 @@ describe('getDeliveryId адаптеров', () => {
         expect(max.getDeliveryId({ update_type: 'bot_started' })).toBeNull();
     });
 
-    it('Viber — событие и message_token, кроме событий с содержимым в ответе', () => {
+    it('Viber — событие и message_token, кроме webhook', () => {
         const viber = new ViberAdapter();
         expect(viber.getDeliveryId({ event: 'message', message_token: 7, timestamp: 1 })).toBe(
             'message:7:1',
         );
         expect(
             viber.getDeliveryId({ event: 'conversation_started', message_token: 7, timestamp: 1 }),
-        ).toBeNull();
+        ).toBe('conversation_started:7:1');
         expect(
             viber.getDeliveryId({ event: 'webhook', message_token: 7, timestamp: 1 }),
         ).toBeNull();

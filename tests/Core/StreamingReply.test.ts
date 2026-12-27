@@ -933,6 +933,46 @@ describe('Bot.streaming/typing с контроллером вместо адре
         expect(await stream.finish()).toBeNull();
         expect(adapter.sent).toEqual([{ text: 'один раз', chatId: 'c' }]);
     });
+
+    it('параллельные finish() ждут один результат и не возвращают null раньше времени', async () => {
+        const adapter = makeAdapter({ name: 'finish-parallel', canEdit: true });
+        let releaseEdit: (() => void) | null = null;
+        (adapter as unknown as { editMessage: unknown }).editMessage = (
+            ref: IMessageAdapterLike,
+            controller: BotControllerLike,
+        ): Promise<IMessageAdapterLike> => {
+            adapter.edits.push(controller.text);
+            return new Promise((resolve) => {
+                releaseEdit = (): void => {
+                    resolve(ref);
+                };
+            });
+        };
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
+        const stream = bot.streaming(
+            { platform: 'finish-parallel', chatId: 'c' },
+            { updateIntervalMs: 10_000, typing: false },
+        );
+        stream.append('A');
+        await flush();
+        stream.append('B');
+
+        const first = stream.finish();
+        await flush();
+        let secondSettled = false;
+        const second = stream.finish().then((ref) => {
+            secondSettled = true;
+            return ref;
+        });
+        await flush(5);
+        expect(secondSettled).toBe(false);
+
+        expect(releaseEdit).not.toBeNull();
+        releaseEdit!();
+        const [r1, r2] = await Promise.all([first, second]);
+        expect(r1).toEqual({ platform: 'finish-parallel', messageId: 1, chatId: 'c' });
+        expect(r2).toEqual(r1);
+    });
 });
 
 describe('Bot.typing', () => {

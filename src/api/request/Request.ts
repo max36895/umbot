@@ -31,6 +31,29 @@ const MAX_RESPONSE_TEXT_BYTES = 5 * 1024 * 1024;
 const MAX_ERROR_BODY_BYTES = 4096;
 
 /**
+ * Заголовки HTTP-запроса: объект, список пар или fetch-совместимый `Headers`
+ * (метод `forEach`). Свой тип вместо DOM-алиаса `HeadersInit`, чтобы публичный
+ * `.d.ts` собирался у потребителей без `lib: ["DOM"]`.
+ */
+type TRequestHeaders =
+    | Record<string, string>
+    | [string, string][]
+    | { forEach(callback: (value: string, key: string) => void): void };
+
+/**
+ * Является ли значение Headers-совместимым объектом (а не списком пар или записью).
+ * @param headers Проверяемые заголовки
+ * @returns true для объекта с методом `forEach`
+ */
+function isHeadersLike(
+    headers: TRequestHeaders,
+): headers is { forEach(callback: (value: string, key: string) => void): void } {
+    return (
+        !Array.isArray(headers) && typeof (headers as { forEach?: unknown }).forEach === 'function'
+    );
+}
+
+/**
  * Отрезает незавершённую UTF-8-последовательность в конце буфера: иначе
  * TextDecoder заменит её на U+FFFD при обрезке тела ошибки.
  * @param bytes Прочитанные байты
@@ -111,9 +134,9 @@ export class Request {
     public postInString: string | null;
 
     /**
-     * HTTP-заголовки запроса
+     * HTTP-заголовки запроса: объект, список пар или fetch-совместимый `Headers`.
      */
-    public header: HeadersInit | null;
+    public header: TRequestHeaders | null;
 
     /**
      * Локальный путь к файлу или содержимое файла (isAttachContent = true); для URL используйте post
@@ -741,7 +764,7 @@ export class Request {
      * @param post Тело запроса
      * @returns Заголовки запроса или undefined, если тела и заголовков нет
      */
-    #buildHeaders(post: BodyInit | null): HeadersInit | undefined {
+    #buildHeaders(post: BodyInit | null): Record<string, string> | undefined {
         if (!post && !this.header) {
             return undefined;
         }
@@ -749,8 +772,14 @@ export class Request {
         // httpClient как есть, и подмена типа сломала бы кастомные реализации.
         const headers: Record<string, string> = {};
         if (this.header) {
-            if (this.header instanceof Headers || Array.isArray(this.header)) {
+            if (Array.isArray(this.header)) {
                 new Headers(this.header).forEach((value, name) => {
+                    headers[name] = value;
+                });
+            } else if (isHeadersLike(this.header)) {
+                // Свой Headers-совместимый объект (другая реализация fetch, другой realm):
+                // конструктор Headers его forEach не вызывает и читает как запись.
+                this.header.forEach((value, name) => {
                     headers[name] = value;
                 });
             } else {

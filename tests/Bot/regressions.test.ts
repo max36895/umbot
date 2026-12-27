@@ -3,7 +3,7 @@
  */
 global.fetch = jest.fn();
 
-import { Bot, BotController, AppContext, Card, ImageTokens } from '../../src';
+import { Bot, BotController, BaseBotController, AppContext, Card, ImageTokens } from '../../src';
 import {
     FileAdapter,
     TelegramAdapter,
@@ -168,7 +168,7 @@ describe('Viber: приветствие на conversation_started', () => {
         });
     });
 
-    it('возвращается телом webhook-ответа, без REST send_message', async () => {
+    it('отправляется через REST send_message с receiver, а вебхук отвечает ok', async () => {
         const bot = new Bot('viber');
         bot.setLogger(silentLogger);
         bot.initBotController(EchoController);
@@ -180,18 +180,25 @@ describe('Viber: приветствие на conversation_started', () => {
         const query = {
             event: 'conversation_started',
             timestamp: Date.now(),
+            message_token: 1001,
             user: { id: 'u-1', name: 'Иван Петров', api_version: 8 },
             subscribed: false,
         } as unknown as IViberContent;
 
-        const result = (await bot.run('viber', query)) as Record<string, unknown>;
+        const result = await bot.run('viber', query);
         await bot.close();
 
-        // Неподписанному пользователю send_message Viber отклоняет, поэтому
-        // приветствие уходит телом webhook-ответа, а не REST-вызовом.
-        expect(global.fetch).not.toHaveBeenCalled();
-        expect(result).toEqual(
+        // Viber разрешает неподписанному пользователю одно приветствие обычным
+        // POST /pa/send_message с обязательным receiver; тело вебхука — только ok.
+        expect(result).toBe('ok');
+        const call = (global.fetch as jest.Mock).mock.calls.find((c) =>
+            String(c[0]).includes('/pa/send_message'),
+        );
+        expect(call).toBeDefined();
+        const body = JSON.parse(String((call![1] as RequestInit).body)) as Record<string, unknown>;
+        expect(body).toEqual(
             expect.objectContaining({
+                receiver: 'u-1',
                 type: 'text',
                 text: 'Добро пожаловать!',
                 sender: { name: 'Бот' },
@@ -199,7 +206,61 @@ describe('Viber: приветствие на conversation_started', () => {
                 keyboard: expect.objectContaining({ Type: 'keyboard' }),
             }),
         );
-        expect(result.receiver).toBeUndefined();
+    });
+
+    it('без user.id: вебхук отвечает ok, send_message не вызывается, предупреждение в лог', async () => {
+        const warn = jest.fn();
+        const bot = new Bot('viber');
+        bot.setLogger({ ...silentLogger, warn });
+        bot.initBotController(EchoController);
+        bot.use(new ViberAdapter('viber-token', { viber_sender: 'Бот' }));
+        bot.addCommand('*', [], (_t, ctx) => {
+            ctx.text = 'Добро пожаловать!';
+        });
+        const query = {
+            event: 'conversation_started',
+            timestamp: Date.now(),
+            message_token: 1002,
+            // user.id нет: приветствие некому адресовать.
+        } as unknown as IViberContent;
+
+        const result = await bot.run('viber', query);
+        await bot.close();
+
+        expect(result).toBe('ok');
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(warn.mock.calls.some((call) => String(call[0]).includes('нет user.id'))).toBe(true);
+    });
+
+    it('отказ send_message: вебхук отвечает ok, отправка помечена неудачной', async () => {
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({ status: 1, status_message: 'invalid receiver' }),
+        });
+        const bot = new Bot('viber');
+        bot.setLogger(silentLogger);
+        bot.initBotController(EchoController);
+        const adapter = new ViberAdapter('viber-token', { viber_sender: 'Бот' });
+        bot.use(adapter);
+        const controller = new BaseBotController(bot.getAppContext());
+        controller.userId = 'u-1';
+        controller.text = 'Добро пожаловать!';
+        controller.requestObject = {
+            event: 'conversation_started',
+            timestamp: Date.now(),
+            message_token: 1003,
+            user: { id: 'u-1', name: 'Иван Петров', api_version: 8 },
+        } as unknown as IViberContent;
+
+        const result = await adapter.getContent(controller);
+        await bot.close();
+
+        expect(result).toBe('ok');
+        expect(controller.platformOptions.sendFailed).toBe(true);
+        const call = (global.fetch as jest.Mock).mock.calls.find((c) =>
+            String(c[0]).includes('/pa/send_message'),
+        );
+        expect(call).toBeDefined();
     });
 });
 

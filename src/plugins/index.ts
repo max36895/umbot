@@ -257,7 +257,7 @@ export type {
     IVkRequestObject,
 } from './platforms/VK/interfaces/IVkPlatform';
 /**
- * Построение клавиатуры VK: label до 40 символов, payload до 255 байт, цвета и группировка в ряды.
+ * Построение клавиатуры VK: label до 40 символов, payload до 255 символов, цвета и группировка в ряды.
  */
 export * as VkButton from './platforms/VK/Button';
 /**

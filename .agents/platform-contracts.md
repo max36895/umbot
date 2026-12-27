@@ -9,6 +9,25 @@
 Факты ниже сверены с официальной документацией и проверены в работе. Меняешь контракт — сначала
 перепроверь по источнику платформы и обнови этот файл тем же изменением.
 
+## Сверено с официальной документацией (2026-12)
+
+- **VK keyboard and text limits** — the chat keyboard (`"inline": false`, the kind umbot sends)
+  accepts **up to 40 buttons in 10 rows of 5**; the inline keyboard (`"inline": true`) — up to
+  10 buttons in 6 rows of 5. `label` is ≤40 characters; `payload` is ≤255 characters and must
+  be a JSON string in braces; `vkpay` must be the only button in its row; a row with
+  `location` may hold up to 2 buttons. `messages.send` takes a `message` of up to **9000**
+  characters (the `attachment` string too); `messages.edit` — up to **4096**. umbot is
+  stricter than the platform here: it shows only the first 10 buttons
+  (`getCorrectButtons(buttons, 10)`), never sends inline keyboards, keeps
+  location/vkpay/open_app alone in a row, and trims text to 4096 for both send and edit
+  (`VK_MESSAGE_MAX_LENGTH`) — so a sent message always fits the edit limit. These are adapter
+  caps, not platform limits: documents state both numbers (AGENTS.md §9,
+  `platform-integration.md` → «Лимиты платформ»). After a callback-button press the client
+  shows a progress indicator until `messages.sendMessageEventAnswer` arrives. Source:
+  dev.vk.com `/ru/api/bots/development/keyboard`, `/keyboard/key-types`,
+  `/keyboard/callback-keys`, `/ru/method/messages.send`, `/ru/method/messages.edit`, read in
+  a browser on 2026-12-27 (the site is a JS app: `curl` and archived HTML return a stub).
+
 ## Сверено с официальной документацией (2026-11)
 
 - **MAX webhook-secret** — имя заголовка `x-max-bot-api-secret` задаётся независимо от
@@ -29,8 +48,10 @@
   without extra API calls. `audio_message`/`doc`/`video` do NOT carry URLs in the webhook
   payload — `messages.getById` is required to resolve them (umbot's `download()` returns
   `null` there). Source: VKCOM/vk-api-schema messages attachments (5.199).
-  Viber: `picture`/`video`/`file` messages carry the direct URL in `media`, with `file_name`
-  and `size` (bytes) on `file`/`video`. Source: Viber Bot API message types.
+  Viber: `picture`/`video`/`file` messages carry the direct URL in `media`. `file` carries
+  `file_name` and `file_size` (bytes); `video` carries `duration` (ms) and no documented size
+  (incoming `size` is not a callback field — outgoing `send_message` uses `size`). Source:
+  Viber Bot API message callback parameters.
   MAX: webhook `message.body.attachments[]` with `{type, payload}`; the payload holds an upload
   `token` and sometimes a direct `url` — download works only via that `url`; token-based
   download needs the attachments API (not implemented). `file` attachments carry `filename`
@@ -207,18 +228,23 @@
 - **SpeechKit TTS** — body `application/x-www-form-urlencoded`, auth `Api-Key <key>` or
   `Bearer <IAM>`; the `OAuth` scheme belongs to the Dialogs API only.
 - **Telegram button `style`** — only `danger`, `success`, `primary`.
-- **Viber welcome** — the reply to `conversation_started` goes in the webhook response body;
-  REST `send_message` to a not-yet-subscribed user is rejected. In proactive `bot.send()` the welcome
-  branch is skipped (the getContent result is not a webhook body): the message goes via `send_message`,
-  and a rejection turns into `send()` === false.
+- **Viber welcome** — `conversation_started` grants one welcome message before subscribe: send it as
+  a regular `send_message` with mandatory `receiver` (`user.id`) within 5 minutes of the callback;
+  the webhook response is only `200 ok`. Do not send text + rich_media as separate messages (one
+  welcome message only); cards/sounds are dropped with a warning. In proactive `bot.send()` the same
+  `send_message` is used, and a rejection turns into `send()` === false. `conversation_started`
+  carries `message_token` and is deduplicated like `message`.
+- **Viber callbacks** — `subscribed` and `conversation_started` carry `user` with `id`; `unsubscribed`
+  carries top-level `user_id` with no `user`; official payloads include `message_token`.
 - **Viber** — тело исходящего запроса к API ограничено 30 КБ (проверяется в
   `ViberRequest.call()`); при переполнении по вине клавиатуры `ViberRequest` урезает последние
   ряды с предупреждением, чтобы текст сообщения не терялся. `rich_media` требует `min_api_version >= 7`.
   Bot API не поддерживает цитирование сообщений: `bot.replyTo` отправляет обычное сообщение и
   один раз пишет предупреждение; поля цитирования в `send_message` нет.
-  `ViberRequest.sendMessage`/`buildWelcomeMessage` не отправляют `type=text` с пустым или
-  пробельным `text` и возвращают `null` с предупреждением до запроса; адаптер на приветствии
-  отвечает `'ok'`.
+  `ViberRequest.sendMessage` не отправляет `type=text` с пустым или пробельным `text` и возвращает
+  `null` с предупреждением до запроса; адаптер на приветствии отвечает `'ok'`.
+  `ViberRequest.buildWelcomeMessage` — устаревший публичный сборщик тела без `receiver` (не
+  используется адаптером; Viber не принимает приветствие телом ответа вебхука).
 - **MAX обработка пустого текста** — `MaxRequest.#buildMessage` считает пустой и пробельный
   текст отсутствием текста (`text?.trim()`): без вложений/клавиатуры запрос не уходит (`null`
   с предупреждением), с ними сообщение уходит без поля `text`. Так же работают `messagesEdit`
@@ -245,7 +271,7 @@
 данные атакующего — в `AGENTS.md`, раздел 9. Здесь — то, что касается только адаптеров.
 
 - `Card.getCards(cardProcessing, controller)` возвращает результат `cardProcessing` как есть. У Telegram, VK, Алисы, Маруси и MAX процессоры асинхронные — их вызов обязан быть с `await`; у Viber и SmartApp — синхронные, и лишний `await` там не нужен. При добавлении платформы сначала определи, async ли твой `cardProcessing`, и не копируй вызов из чужого адаптера.
-- `getDeliveryId(query)` (дедупликация повторов вебхука) обязан возвращать `null` для событий, ответ на которые несёт содержимое и не может быть воспроизведён из дедупликации (VK `confirmation`, Viber `webhook`/`conversation_started`): повтор подтверждается пустым `ok`. Telegram `telegram_webhook_reply` дедуплицируется по `update_id` — ядро сохраняет ответ и отдаёт его повтору. У MAX нет ID обновления — ключ собирается из `update_type`, `timestamp` и объекта (`mid` одного сообщения приходит и в `message_created`, и в `message_edited`). При включённой подписи вебхука ядро использует ID как ключ без хэша тела — ID обязан однозначно определять доставку.
+- `getDeliveryId(query)` (дедупликация повторов вебхука) обязан возвращать `null` для событий, ответ на которые несёт содержимое и не может быть воспроизведён из дедупликации (VK `confirmation`, Viber `webhook`): повтор подтверждается пустым `ok`. `conversation_started` Viber дедуплицируется по `event`/`message_token`/`timestamp`, как `message`: приветствие отправляется через REST, повтор не должен отправить его второй раз. Telegram `telegram_webhook_reply` дедуплицируется по `update_id` — ядро сохраняет ответ и отдаёт его повтору. У MAX нет ID обновления — ключ собирается из `update_type`, `timestamp` и объекта (`mid` одного сообщения приходит и в `message_created`, и в `message_edited`). При включённой подписи вебхука ядро использует ID как ключ без хэша тела — ID обязан однозначно определять доставку.
 - Доступ к `button.options` в адаптерах — только через `?.` (или `?? {}`): компонент `Buttons` всегда задаёт `options`, но кнопка может прийти объектом, собранным вручную вне компонента (JS-потребители, тесты). Образец — Telegram/VK/Max/Viber.
 - `setQueryData`/`getContent` не объявляются `async`, если внутри нечего ждать: возвращай значение, а промис — только при сетевом вызове (VK: имя из кэша — синхронно, запрос `users.get` — промисом; `getContent` без автоответа — `'ok'` сразу). Каждый лишний async-метод — аллокации на каждом запросе.
 - Подпись в теле запроса (как `secret` у VK) проверяй по третьему аргументу `isCorrectQuery(query, headers, parsedQuery)` — тело уже разобрано ядром; повторный `JSON.parse` на каждом запросе не нужен.

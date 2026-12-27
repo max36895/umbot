@@ -752,4 +752,41 @@ describe('LLM-коннектор: budget', () => {
         expect(complete).toHaveBeenCalledTimes(1);
         expect(guard).not.toHaveBeenCalled();
     });
+
+    it('огромный timeoutMs не срабатывает через 1 мс из-за переполнения setTimeout', async () => {
+        let releaseProvider: (() => void) | null = null;
+        const provider: ILlmProvider = {
+            complete: () =>
+                new Promise<ILlmResponse>((resolve) => {
+                    releaseProvider = (): void => {
+                        resolve({ text: 'Ответ модели' });
+                    };
+                }),
+        };
+        const h = setup(provider, { timeoutMs: 3_000_000_000, retry: { attempts: 1 } });
+        const pending = h.ask();
+
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(h.error()).toBeUndefined();
+        expect(releaseProvider).not.toBeNull();
+
+        releaseProvider!();
+        const text = await pending;
+        await h.close();
+        expect(text).toBe('Ответ модели');
+    });
+
+    it('timeoutMs: положительная дробь даёт 1 мс, а не отключает дедлайн', async () => {
+        const provider: ILlmProvider = {
+            complete: () => new Promise<ILlmResponse>(() => {}),
+        };
+        const h = setup(provider, { timeoutMs: 0.5, retry: { attempts: 1 } });
+        const started = Date.now();
+        await h.ask();
+        await h.close();
+
+        expect(Date.now() - started).toBeLessThan(1000);
+        expect(h.error()).toBeInstanceOf(LlmError);
+        expect((h.error() as LlmError).kind).toBe('timeout');
+    });
 });

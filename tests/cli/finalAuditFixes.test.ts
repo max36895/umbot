@@ -4,6 +4,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as ts from 'typescript';
 import { generateFromFlow, validateFlowSchema } from '../../cli/flowGenerator';
 import { utils } from '../../cli/utils.js';
 import { main } from '../../cli/controllers/ConsoleController.js';
@@ -30,7 +31,7 @@ function writeFlow(dir: string, name: string, doc: unknown, bom = false): string
 }
 
 /** Документ с одним http_request-действием. */
-function httpDoc(headers: Record<string, string>): Record<string, unknown> {
+function httpDoc(headers: unknown, body?: unknown): Record<string, unknown> {
     return {
         name: 'http-bot',
         nodes: [
@@ -43,8 +44,9 @@ function httpDoc(headers: Record<string, string>): Record<string, unknown> {
                     {
                         type: 'http_request',
                         url: 'https://api.example.com/data',
-                        method: 'GET',
+                        method: body !== undefined ? 'POST' : 'GET',
                         headers,
+                        ...(body !== undefined ? { body } : {}),
                     },
                 ],
                 response: { text: 'ok', buttons: [] },
@@ -63,10 +65,37 @@ describe('CLI: flowGenerator — env-секреты и BOM', () => {
         await removeTestDir(dir);
     });
 
-    it('запрещает {{env.TELEGRAM_TOKEN}} и другие секретные переменные в flow', () => {
-        const file = writeFlow(dir, 'env-secret', httpDoc({ 'X-Key': '{{env.TELEGRAM_TOKEN}}' }));
+    it.each([
+        'TELEGRAM_TOKEN',
+        'DB_PASSWORD',
+        'DATABASE_URL',
+        'PGPASSWORD',
+        'MONGO_URI',
+        'REDIS_URL',
+        'SENTRY_DSN',
+        'API_BASE',
+        'http_proxy',
+        'HTTP_PROXY',
+        'HTTP_HOST',
+        'HTTP_COOKIE',
+        'HTTP_AUTHORIZATION',
+    ])('запрещает {{env.%s}} в flow', (name) => {
+        const file = writeFlow(dir, `env-${name}`, httpDoc({ 'X-Key': `{{env.${name}}}` }));
         const errors = validateFlowSchema(file).join('\n');
-        expect(errors).toContain('секретные переменные');
+        expect(errors).toContain('только переменные с префиксом HTTP_');
+        expect(() => generateFromFlow(file, path.join(dir, 'out'))).toThrow(
+            'Некорректный flow.json',
+        );
+        expect(fs.existsSync(path.join(dir, 'out'))).toBe(false);
+    });
+
+    it.each([
+        ['headers', '{"X-K":"\\u007b\\u007benv.TELEGRAM_TOKEN\\u007d\\u007d"}', undefined],
+        ['body', { 'X-Id': '1' }, '{"x":"\\u007b\\u007b\\u0065nv.TELEGRAM_TOKEN\\u007d\\u007d"}'],
+    ])('не обходит validate экранированным именем в JSON-строке %s', (_kind, headers, body) => {
+        const file = writeFlow(dir, 'env-escaped', httpDoc(headers, body));
+        const errors = validateFlowSchema(file).join('\n');
+        expect(errors).toContain('TELEGRAM_TOKEN');
         expect(() => generateFromFlow(file, path.join(dir, 'out'))).toThrow(
             'Некорректный flow.json',
         );
@@ -85,6 +114,61 @@ describe('CLI: flowGenerator — env-секреты и BOM', () => {
         }
         const code = fs.readFileSync(path.join(out, 'src', 'index.ts'), 'utf8');
         expect(code).toContain("env('HTTP_MY_KEY')");
+    });
+
+    it('сгенерированный env() читает только имена из flow с префиксом HTTP_', () => {
+        const file = writeFlow(
+            dir,
+            'env-runtime',
+            httpDoc(
+                { 'X-Key': '{{env.HTTP_MY_KEY}}' },
+                '{"x":"\\u007b\\u007b\\u0065nv.HTTP_BODY_KEY\\u007d\\u007d"}',
+            ),
+        );
+        const out = path.join(dir, 'out');
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            generateFromFlow(file, out);
+        } finally {
+            warn.mockRestore();
+        }
+        const source = fs.readFileSync(path.join(out, 'src', 'utils.ts'), 'utf8');
+        const js = ts.transpileModule(source, {
+            compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+        }).outputText;
+        const values: Record<string, string> = {
+            TELEGRAM_TOKEN: 'secret',
+            DATABASE_URL: 'postgres://user:pass@host/db',
+            HTTP_PROXY: 'http://proxy',
+            HTTP_MY_KEY: 'from-env',
+            HTTP_BODY_KEY: 'body',
+        };
+        const prevEnv = { ...process.env };
+        Object.assign(process.env, values);
+        try {
+            const envPath = path.join(dir, 'utils.cjs');
+            fs.writeFileSync(
+                envPath,
+                js.replace(
+                    /require\("umbot"\)/g,
+                    `{ loadEnvFile: () => ({ data: { HTTP_MY_KEY: 'from-file' } }) }`,
+                ),
+            );
+            const { env } = require(envPath) as { env: (name: string) => string };
+            expect(env('TELEGRAM_TOKEN')).toBe('');
+            expect(env('DATABASE_URL')).toBe('');
+            expect(env('HTTP_PROXY')).toBe('');
+            expect(env('HTTP_MY_KEY')).toBe('from-file');
+            expect(env('HTTP_BODY_KEY')).toBe('body');
+        } finally {
+            for (const key of Object.keys(values)) {
+                if (prevEnv[key] === undefined) {
+                    delete process.env[key];
+                } else {
+                    process.env[key] = prevEnv[key];
+                }
+            }
+        }
     });
 
     it('чтение flow.json с BOM не ломает validate и генерацию', () => {

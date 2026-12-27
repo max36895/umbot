@@ -388,8 +388,8 @@ npm start
 > Поле `type` учитывается: `single` выставляет `ctrl.card.isOne`, `gallery` — `ctrl.card.isUsedGallery`,
 > `list` — значение по умолчанию. Для каждого элемента `images` генерируется
 > `ctrl.card.addImage(src, title, description)`; при наличии кнопки четвёртым аргументом добавляется
-> `{ title, payload?, options: { inline: true } }`. Итоговый вид карточки (BigImage, ItemsList,
-> ImageGallery и т.п.) каждая платформа выбирает сама по числу изображений.
+> `{ title, payload?, options: { inline: true } }`, а для `type: "link"` — `{ title, url, options: { inline: true } }`.
+> Итоговый вид карточки (BigImage, ItemsList, ImageGallery и т.п.) каждая платформа выбирает сама по числу изображений.
 
 ### ActionBlock
 
@@ -426,8 +426,10 @@ npm start
 
 В HTTP-действии замените адрес сервиса и передайте полное значение заголовка
 `Authorization` через `HTTP_SERVICE_AUTHORIZATION`, включая схему авторизации, например `Bearer`.
-Префикс `HTTP_` обязателен: имена платформенных/БД-секретов и имена, похожие на секреты
-(`*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_KEY`), сценарию недоступны.
+Сценарию доступны только переменные окружения с префиксом `HTTP_` в верхнем регистре (секреты
+запросов); остальные имена, включая токены платформ и БД, `DATABASE_URL`, `PGPASSWORD`, `HTTP_PROXY`
+и прочие хостовые переменные, `validate` отклоняет. Служебные `HTTP_AUTHORIZATION` и `HTTP_COOKIE`
+генератор создаёт сам из литеральных заголовков — вручную их не указывайте.
 В тело запроса попадёт число `num`, полученное предыдущим действием.
 
 | Поле             | Тип              | Описание                                                                                                                |
@@ -902,13 +904,18 @@ ctrl.userData.result = data; // тип unknown, не Promise
   допустима только **после адреса сервера** — в пути и параметрах: `https://api.example.com/weather/{{city}}`.
   `https://{{host}}/…` или `{{url}}` — ошибка `validate`: иначе пользователь бота выбирал бы сервер, к которому
   ходит бот.
-- `{{env.NAME}}` — переменная окружения (имя: латиница, цифры, `_`). Значение подставляется как есть, в том числе в
-  адрес сервера: `{{env.API_BASE}}/items/{{id}}`. В коде это `env('NAME')` из `./utils`: сначала окружение процесса
-  (Docker, serverless), затем `.env` проекта. Переменная добавляется в `.env` пустой строкой, если её там нет.
-  Имена секретов платформ и БД (`TELEGRAM_TOKEN`, `DB_PASSWORD`, …) и имена, похожие на секреты
-  (`*_TOKEN`, `*_SECRET`, `*_KEY`, `*_AUTH`, …), из `flow.json` читать нельзя — `validate` отклонит
-  такую ссылку, чтобы недоверенный сценарий не отправил секрет на свой URL. Для секретов самого
-  запроса используйте префикс `HTTP_` (`{{env.HTTP_WEATHER_KEY}}`).
+- `{{env.NAME}}` — переменная окружения пространства сценария: только имя с префиксом `HTTP_` в верхнем
+  регистре (`HTTP_API_BASE`, `HTTP_WEATHER_KEY`). Значение подставляется как есть, в том числе в
+  адрес сервера: `{{env.HTTP_API_BASE}}/items/{{id}}`. В коде это `env('NAME')` из `./utils`: сгенерированный
+  хелпер читает только имена, на которые ссылается `flow.json`, сначала непустое значение из `.env`
+  (его пишет генератор), затем окружение процесса (Docker, serverless). Переменная добавляется в `.env`
+  пустой строкой, если её там нет.
+  Остальные переменные окружения сценарию недоступны: `validate` отклонит ссылку на токены платформ и БД
+  (`TELEGRAM_TOKEN`, `DB_PASSWORD`, `DATABASE_URL`, `PGPASSWORD`, `MONGO_URI`, …), прокси и прочие
+  хостовые переменные, а сгенерированный `env()` вернёт для них пустую строку. Так недоверенный
+  `flow.json` не отправит чужой секрет на свой URL. Для секретов самого запроса используйте префикс `HTTP_`
+  (`{{env.HTTP_WEATHER_KEY}}`); служебные `HTTP_AUTHORIZATION` и `HTTP_COOKIE` генератор создаёт сам из
+  литеральных заголовков.
 
 **Секреты не попадают в код.** Если значение заголовка, параметра URL или ключа JSON-тела с «секретным» именем
 (`Authorization`, `Cookie`, `token`, `secret`, `password`, `api_key`, `X-Api-Key`, `key` и т.п.) записано в
@@ -945,21 +952,21 @@ import { setText, setTTS, fetchWithTimeout } from './utils'; // условно
 import { FileAdapter, MongoAdapter } from 'umbot/plugins'; // по database.type
 ```
 
-| Условие                            | Импорт                                                            |
-| ---------------------------------- | ----------------------------------------------------------------- |
-| Есть TTS у любого узла             | `import { setText, setTTS } from './utils'`                       |
-| Нет TTS                            | `import { setText } from './utils'`                               |
-| Есть условия `eq`/`neq`            | `import { isEqual } from './utils'`                               |
-| Есть http_request действия         | `import { fetchWithTimeout } from './utils'` (генерируется cli)   |
-| Запросы используют `{{env.NAME}}`  | `import { env } from './utils'` (читает окружение и `.env`)       |
-| Есть isSayTrue/isSayFalse/isUrl    | `import { Text } from 'umbot'`                                    |
-| Есть random_number действия        | `import { rand } from 'umbot/utils'`                              |
-| database.type === 'file'           | `import { FileAdapter } from 'umbot/plugins'`                     |
-| database.type === 'mongo'          | `import { MongoAdapter } from 'umbot/plugins'`                    |
-| Все 7 платформ или `platforms: []` | `import { fullPlatforms } from 'umbot/plugins'`                   |
-| Весь набор голосовых платформ      | `import { voicePlatforms } from 'umbot/plugins'`                  |
-| Весь набор чат-платформ            | `import { botPlatforms } from 'umbot/plugins'`                    |
-| Любое подмножество платформ        | `import { TelegramAdapter, VkAdapter, ... } from 'umbot/plugins'` |
+| Условие                            | Импорт                                                                                           |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Есть TTS у любого узла             | `import { setText, setTTS } from './utils'`                                                      |
+| Нет TTS                            | `import { setText } from './utils'`                                                              |
+| Есть условия `eq`/`neq`            | `import { isEqual } from './utils'`                                                              |
+| Есть http_request действия         | `import { fetchWithTimeout } from './utils'` (генерируется cli)                                  |
+| Запросы используют `{{env.NAME}}`  | `import { env } from './utils'` (только имена `HTTP_*` из flow: сначала `.env`, затем окружение) |
+| Есть isSayTrue/isSayFalse/isUrl    | `import { Text } from 'umbot'`                                                                   |
+| Есть random_number действия        | `import { rand } from 'umbot/utils'`                                                             |
+| database.type === 'file'           | `import { FileAdapter } from 'umbot/plugins'`                                                    |
+| database.type === 'mongo'          | `import { MongoAdapter } from 'umbot/plugins'`                                                   |
+| Все 7 платформ или `platforms: []` | `import { fullPlatforms } from 'umbot/plugins'`                                                  |
+| Весь набор голосовых платформ      | `import { voicePlatforms } from 'umbot/plugins'`                                                 |
+| Весь набор чат-платформ            | `import { botPlatforms } from 'umbot/plugins'`                                                   |
+| Любое подмножество платформ        | `import { TelegramAdapter, VkAdapter, ... } from 'umbot/plugins'`                                |
 
 ## Валидация имён
 

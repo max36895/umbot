@@ -24,7 +24,7 @@ interface IHarness {
     ask(text: string): Promise<string | null>;
 }
 
-function createHarness(groupMode: 'auto' | 'group' = 'auto'): IHarness {
+function createHarness(groupMode: 'auto' | 'group' | 'no-group' = 'auto'): IHarness {
     const bot = new Bot();
     bot.setLogger({ error: () => {}, warn: () => {}, log: () => {} });
     bot.use(new VkAdapter('t', { vk_load_user_info: false }));
@@ -123,6 +123,27 @@ describe('План поиска команд', () => {
                 for (let i = 0; i < 3; i++) {
                     expect(await h.ask('sticky')).toBe('sticky');
                 }
+            } finally {
+                await h.bot.close();
+            }
+        },
+    );
+
+    it.each(['no-group', 'group', 'auto'] as const)(
+        'ранняя смешанная isPattern-команда с RegExp-слотом сохраняет приоритет (%s)',
+        async (mode) => {
+            const h = createHarness(mode);
+            try {
+                for (let i = 0; i < 310; i++) {
+                    h.add('pad' + i, [new RegExp('^pad' + i + '$')], true);
+                }
+                // RegExp-слот без ium в группе должен проверяться с ium, как и
+                // скомпилированное выражение команды (иначе early уступал late).
+                h.add('early', [/ABC/, 'zzz'], true);
+                h.add('late', ['xyz'], true);
+                await settle();
+                expect(await h.ask('xyz abc')).toBe('early');
+                expect(await h.ask('zzz')).toBe('early');
             } finally {
                 await h.bot.close();
             }
@@ -457,7 +478,14 @@ describe('Дифференциальный тест: план поиска пр�
                     if (reg.isPattern ? new RegExp(slot, 'ium').test(text) : text.includes(slot)) {
                         return reg.name;
                     }
-                } else if (slot.test(text)) {
+                } else if (
+                    // Явный isPattern с несколькими слотами компилирует RegExp-слоты с ium,
+                    // как и объединённое выражение (одиночный RegExp сохраняет свои флаги).
+                    (reg.isPattern && reg.slots.length > 1
+                        ? new RegExp(slot.source, 'ium')
+                        : slot
+                    ).test(text)
+                ) {
                     return reg.name;
                 }
             }
@@ -496,6 +524,16 @@ describe('Дифференциальный тест: план поиска пр�
                 isExact: false,
             });
         }
+        // Явный isPattern со смешанными слотами: RegExp-слот без флага `i` ищется
+        // с ium, как и объединённое выражение команды.
+        for (let i = 0; i < 6; i++) {
+            regs.push({
+                name: `mixed_${i}`,
+                slots: [new RegExp(`^СМЕШАН_${i}_\\d+$`), `лишний_${i}`],
+                isPattern: true,
+                isExact: false,
+            });
+        }
         // Перемешиваем порядок регистрации — среди кандидатов одного этапа побеждает зарегистрированная раньше
         for (let i = regs.length - 1; i > 0; i--) {
             const j = Math.floor(rnd() * (i + 1));
@@ -524,6 +562,9 @@ describe('Дифференциальный тест: план поиска пр�
         }
         for (let i = 0; i < 10; i++) {
             inputs.push(`число_${i}_4${i}`, `токен_${i}_7`);
+        }
+        for (let i = 0; i < 6; i++) {
+            inputs.push(`смешан_${i}_7`, `лишний_${i}`);
         }
         inputs.push('купить', 'а не купить ли нам', 'совершенно посторонняя фраза');
 
@@ -601,6 +642,14 @@ describe('Дифференциальный тест: план поиска пр�
                     isExact: false,
                 });
             }
+            // В режиме group команда попадает в общую группу с ium: член группы
+            // проверяется по __$patternSlots, а не по исходному RegExp без флага.
+            addReg({
+                name: 'mixed_0',
+                slots: [new RegExp('^СМЕШАН_\\d+$'), 'смесь'],
+                isPattern: true,
+                isExact: false,
+            });
 
             // Удаление победителя literal-слота, перерегистрация exact-команд и
             // смена слотов у существующей команды: позиция в реестре сохраняется.
@@ -638,6 +687,8 @@ describe('Дифференциальный тест: план поиска пр�
                 'код 123',
                 'число_1_9_new',
                 'число_2_5',
+                'смешан_7',
+                'сказать смесь',
                 'токен_2_7',
                 'токен_4_8',
                 'совершенно посторонняя фраза',
