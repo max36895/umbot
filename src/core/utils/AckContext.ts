@@ -1,4 +1,5 @@
 import type { IAckEarly } from '../interfaces/IBot';
+import { clampTimerMs } from './promise';
 
 /**
  * Запас до ack-дедлайна: подтверждение отправляется не по границе, а раньше —
@@ -58,7 +59,7 @@ export function createAckContext(deadlineMs: number | null, receiptMs: number): 
                     settled = true;
                     resolveAck(descriptor);
                 }
-            }, delay).unref();
+            }, clampTimerMs(delay)).unref();
         }
     }
     return {

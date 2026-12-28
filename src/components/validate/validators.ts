@@ -68,7 +68,11 @@ const num = (value: string): number | null => {
         .replace(/[\s\u00A0]/g, '')
         .replace(',', '.')
         .replace('−', '-');
-    return INT_RE.test(t) || DECIMAL_RE.test(t) ? Number(t) : null;
+    if (!INT_RE.test(t) && !DECIMAL_RE.test(t)) {
+        return null;
+    }
+    const number = Number(t);
+    return Number.isFinite(number) ? number : null;
 };
 
 const numberRule = (o: IMinMaxOptions = {}, int = false): Rule<number> => ({

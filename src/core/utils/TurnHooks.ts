@@ -18,6 +18,21 @@ import type {
 import type { BotController } from '../../controller';
 import { isPromise } from '../../utils/isPromise';
 
+/** Хранит исходное исключение только во время выполнения обработчика с хуками. */
+const handlerFailures = new WeakMap<BotController, { error: unknown } | null>();
+
+/**
+ * Передаёт хукам исключение, для которого контроллер формирует ответ.
+ * @param controller Контроллер текущего запроса
+ * @param error Исходное исключение
+ * @internal
+ */
+export function recordTurnHandlerError(controller: BotController, error: unknown): void {
+    if (handlerFailures.has(controller)) {
+        handlerFailures.set(controller, { error });
+    }
+}
+
 /**
  * Снимок реестра на входе turn: состав хуков и счётчики стадий не меняются,
  * пока turn выполняется. Подписка/отписка во время обработки действует только
@@ -265,12 +280,22 @@ export class TurnHookRun {
         });
     }
 
+    /** Начинает наблюдение за ошибками, которые обработает сам контроллер. */
+    startHandler(): void {
+        handlerFailures.set(this.#base.controller, null);
+    }
+
     /**
      * Стадия `afterHandler`.
      * @param skipped `true`, если middleware не передал управление handler'у
      * @returns Промис, если есть асинхронный хук
      */
     afterHandler(skipped: boolean): Promise<void> | null {
+        const failure = handlerFailures.get(this.#base.controller);
+        if (failure) {
+            return this.failed(false, failure.error);
+        }
+        handlerFailures.delete(this.#base.controller);
         this.#outcome = skipped ? 'skipped' : 'ok';
         if (this.#state.stages.afterHandler === 0) {
             return null;
@@ -311,6 +336,7 @@ export class TurnHookRun {
      * @returns Промис, если есть асинхронный хук
      */
     failed(afterHandlerDone: boolean, error: unknown): Promise<void> | null {
+        handlerFailures.delete(this.#base.controller);
         this.#outcome = 'error';
         this.#error = error;
         if (afterHandlerDone) {

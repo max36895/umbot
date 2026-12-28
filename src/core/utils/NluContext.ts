@@ -1,8 +1,7 @@
 /**
  * Контекст вызова асинхронного NLU-провайдера.
  *
- * Один объект на запрос: `signal` создаётся только при первом чтении, поэтому
- * провайдер, которому отмена не нужна, не платит за `AbortController`.
+ * Один объект на запрос: `signal` создаётся при первом чтении или при отмене.
  *
  * @internal
  */
@@ -16,13 +15,13 @@ import type { INluProviderContext } from '../interfaces/IAppContext';
 export class NluContext implements INluProviderContext {
     #controller: AbortController | null = null;
 
-    /** Сигнал отмены; `AbortController` создаётся при первом обращении. */
+    /** Сигнал провайдера, в том числе если отмена произошла до первого чтения. */
     get signal(): AbortSignal {
         return (this.#controller ??= new AbortController()).signal;
     }
 
-    /** Отменяет запрос провайдера, если он подписался на `signal`. */
+    /** Отменяет запрос провайдера и сохраняет отмену для позднего чтения сигнала. */
     abort(): void {
-        this.#controller?.abort();
+        (this.#controller ??= new AbortController()).abort();
     }
 }

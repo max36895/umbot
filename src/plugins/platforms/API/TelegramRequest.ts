@@ -11,6 +11,7 @@ import { Text } from '../../../utils/standard/Text';
 import { isFile, stripTags } from '../../../utils/standard/util';
 import { platformErrorFromRequest } from '../../../api/request/PlatformError';
 import type { BotPlatformError } from '../../../core/utils/errors';
+import { delayUnlessAborted } from '../../../core/utils/promise';
 import { T_TELEGRAM } from '../Telegram/constants';
 import { getApiErrorLogMeta, getErrorMsg, getErrorToken } from './constants';
 
@@ -308,11 +309,16 @@ export class TelegramRequest {
      * просит подождать не дольше {@link TELEGRAM_MAX_RETRY_AFTER} секунд. Более долгое
      * ожидание задержало бы ответ на вебхук — такое сообщение не отправляется (с логом).
      * @param url Полный URL метода
+     * @param signal Внешний дедлайн, общий для первой попытки и повтора
      * @returns Результат запроса (повторного, если он был)
      */
-    async #sendWithRetryAfter(url: string): Promise<IRequestSend<ITelegramResult>> {
+    async #sendWithRetryAfter(
+        url: string,
+        signal?: AbortSignal,
+    ): Promise<IRequestSend<ITelegramResult>> {
         // send() сбрасывает тело запроса — сохраняем его для повтора.
         const { post, attach, attachName } = this.#request;
+        this.#request.signal = signal ?? null;
         const data = await this.#request.send<ITelegramResult>(url);
         const retryAfterMs =
             !data.status && data.httpStatus === 429
@@ -321,12 +327,14 @@ export class TelegramRequest {
         if (retryAfterMs === null || retryAfterMs > TELEGRAM_MAX_RETRY_AFTER * 1000) {
             return data;
         }
-        // Без unref(): повтор ждут, и в скрипте без сервера (cron) процесс иначе
-        // завершился бы, не отправив сообщение. Пауза — не больше TELEGRAM_MAX_RETRY_AFTER.
-        await new Promise<void>((resolve) => setTimeout(resolve, retryAfterMs));
+        await delayUnlessAborted(retryAfterMs, signal);
+        if (signal?.aborted) {
+            return data;
+        }
         this.#request.post = post;
         this.#request.attach = attach;
         this.#request.attachName = attachName;
+        this.#request.signal = signal ?? null;
         return this.#request.send<ITelegramResult>(url);
     }
 
@@ -344,10 +352,31 @@ export class TelegramRequest {
      * await telegram.call('editMessageText', chatId, { message_id: messageId, text: 'Обновлено' });
      * ```
      */
-    public async call(
+    public call(
         method: string,
         userId: TTelegramChatId | null = null,
         params: Record<string, unknown> | null = null,
+    ): Promise<ITelegramResult | null> {
+        return this.#call(method, userId, params);
+    }
+
+    /**
+     * Получает описание вложения в пределах общего дедлайна его загрузки.
+     * @param fileId Идентификатор файла
+     * @param signal Сигнал дедлайна всей загрузки
+     * @returns Ответ getFile или null при отказе
+     * @internal
+     */
+    getAttachmentFile(fileId: string, signal: AbortSignal): Promise<ITelegramResult | null> {
+        return this.#call('getFile', null, { file_id: fileId }, signal);
+    }
+
+    /** Выполняет метод Bot API с внешним дедлайном, если он задан. */
+    async #call(
+        method: string,
+        userId: TTelegramChatId | null,
+        params: Record<string, unknown> | null,
+        signal?: AbortSignal,
     ): Promise<ITelegramResult | null> {
         this.#lastMethod = method;
         this.#lastFailure = null;
@@ -370,7 +399,7 @@ export class TelegramRequest {
         }
         if (this.token) {
             if (method) {
-                const data = await this.#sendWithRetryAfter(this._getUrl() + method);
+                const data = await this.#sendWithRetryAfter(this._getUrl() + method, signal);
                 if (data.status && data.data) {
                     if (!data.data.ok) {
                         this.#error = data;

@@ -13,6 +13,7 @@ import { fread, httpBuildQuery, IGetParams, isFile } from '../../utils';
 import { redactUrl, redactUrlsInText } from '../../utils/standard/redact';
 import { AppContext } from '../../core/AppContext';
 import { EMetric, type THttpClient } from '../../core/interfaces/IAppContext';
+import { clampTimerMs } from '../../core/utils/promise';
 import { IRequestSend } from '../interfaces/IRequest';
 import { basename } from 'path';
 
@@ -30,15 +31,27 @@ const MAX_RESPONSE_TEXT_BYTES = 5 * 1024 * 1024;
 /** Сколько байт тела ошибки читать: в лог попадает только начало ответа. */
 const MAX_ERROR_BODY_BYTES = 4096;
 
+/** Тайм-аут HTTP-вызова по умолчанию, мс. */
+const DEFAULT_MAX_TIME_QUERY_MS = 2000;
+
 /**
- * Заголовки HTTP-запроса: объект, список пар или fetch-совместимый `Headers`
- * (метод `forEach`). Свой тип вместо DOM-алиаса `HeadersInit`, чтобы публичный
- * `.d.ts` собирался у потребителей без `lib: ["DOM"]`.
+ * Заголовки HTTP-запроса: объект (значения — строки или массивы строк),
+ * список пар или fetch-совместимый `Headers` (метод `forEach`). Свой тип вместо
+ * DOM-алиаса `HeadersInit`, чтобы публичный `.d.ts` собирался без `lib: ["DOM"]`.
  */
 type TRequestHeaders =
-    | Record<string, string>
-    | [string, string][]
+    | Record<string, string | readonly string[]>
+    | readonly (readonly string[])[]
     | { forEach(callback: (value: string, key: string) => void): void };
+
+/**
+ * Является ли значение списком пар заголовков.
+ * @param headers Проверяемые заголовки
+ * @returns true для массива пар
+ */
+function isPairList(headers: TRequestHeaders): headers is readonly (readonly string[])[] {
+    return Array.isArray(headers);
+}
 
 /**
  * Является ли значение Headers-совместимым объектом (а не списком пар или записью).
@@ -48,9 +61,34 @@ type TRequestHeaders =
 function isHeadersLike(
     headers: TRequestHeaders,
 ): headers is { forEach(callback: (value: string, key: string) => void): void } {
-    return (
-        !Array.isArray(headers) && typeof (headers as { forEach?: unknown }).forEach === 'function'
-    );
+    return !isPairList(headers) && typeof (headers as { forEach?: unknown }).forEach === 'function';
+}
+
+/**
+ * Является ли значение заголовка списком значений.
+ * @param value Значение заголовка
+ * @returns true для массива строк
+ */
+function isHeaderValueList(value: string | readonly string[]): value is readonly string[] {
+    return Array.isArray(value);
+}
+
+/**
+ * Приводит `maxTimeQuery` к миллисекундам в допустимом диапазоне таймера Node.
+ * `0`, `null` и `Infinity` отключают тайм-аут; отрицательное и `NaN` дают
+ * значение по умолчанию; положительная дробь округляется вниз до целого ≥ 1,
+ * слишком большое значение ограничивается пределом `setTimeout`.
+ * @param raw Значение поля `maxTimeQuery`
+ * @returns Таймаут в мс (0 — без тайм-аута)
+ */
+function resolveMaxTimeQueryMs(raw: number | null): number {
+    if (raw === null || raw === 0 || raw === Number.POSITIVE_INFINITY) {
+        return 0;
+    }
+    if (typeof raw !== 'number' || Number.isNaN(raw) || raw < 0) {
+        return DEFAULT_MAX_TIME_QUERY_MS;
+    }
+    return clampTimerMs(raw);
 }
 
 /**
@@ -163,7 +201,10 @@ export class Request {
     public customRequest: string | null;
 
     /**
-     * Максимальное время ожидания ответа (мс). По умолчанию 2000 мс. Переопределить можно через свойство.
+     * Максимальное время ожидания ответа (мс). По умолчанию 2000 мс.
+     * `0`, `null` и `Infinity` отключают тайм-аут; отрицательное и `NaN` дают
+     * значение по умолчанию 2000; положительная дробь округляется вниз до целого
+     * ≥ 1, значения больше предела таймера Node (2^31−1 мс) ограничиваются им.
      */
     public maxTimeQuery: number | null;
 
@@ -772,8 +813,14 @@ export class Request {
         // httpClient как есть, и подмена типа сломала бы кастомные реализации.
         const headers: Record<string, string> = {};
         if (this.header) {
-            if (Array.isArray(this.header)) {
-                new Headers(this.header).forEach((value, name) => {
+            if (isPairList(this.header)) {
+                const pairs: [string, string][] = [];
+                for (const pair of this.header) {
+                    if (Array.isArray(pair)) {
+                        pairs.push([String(pair[0] ?? ''), String(pair[1] ?? '')]);
+                    }
+                }
+                new Headers(pairs).forEach((value, name) => {
                     headers[name] = value;
                 });
             } else if (isHeadersLike(this.header)) {
@@ -783,7 +830,10 @@ export class Request {
                     headers[name] = value;
                 });
             } else {
-                Object.assign(headers, this.header);
+                for (const [name, value] of Object.entries(this.header)) {
+                    // Массив значений заголовка (как в fetch) склеиваем через запятую.
+                    headers[name] = isHeaderValueList(value) ? value.join(',') : value;
+                }
             }
         }
         const contentTypeKey = Object.keys(headers).find(
@@ -856,10 +906,11 @@ export class Request {
         // запроса, что для фиксированных endpoint'ов корректно.
         options.redirect = 'manual';
 
+        const maxTimeQuery = resolveMaxTimeQueryMs(this.maxTimeQuery);
         if (this.signal) {
-            options.signal = this.#linkSignal(this.signal);
-        } else if (this.maxTimeQuery) {
-            options.signal = AbortSignal.timeout(this.maxTimeQuery);
+            options.signal = this.#linkSignal(this.signal, maxTimeQuery);
+        } else if (maxTimeQuery > 0) {
+            options.signal = AbortSignal.timeout(maxTimeQuery);
         }
 
         let post: BodyInit | null = null;
@@ -921,9 +972,10 @@ export class Request {
      * Не `AbortSignal.any()`: в Node 20 он копит память на долгоживущем внешнем сигнале
      * (сигнал long polling живёт всю сессию). Подписка снимается в `#run` после запроса.
      * @param external Внешний сигнал отмены
+     * @param maxTimeQuery Нормализованный тайм-аут, мс (0 — без тайм-аута)
      * @returns Сигнал для fetch
      */
-    #linkSignal(external: AbortSignal): AbortSignal {
+    #linkSignal(external: AbortSignal, maxTimeQuery: number): AbortSignal {
         const controller = new AbortController();
         if (external.aborted) {
             controller.abort(external.reason);
@@ -933,8 +985,8 @@ export class Request {
         external.addEventListener('abort', onAbort, { once: true });
         let timeout: AbortSignal | null = null;
         let onTimeout: (() => void) | null = null;
-        if (this.maxTimeQuery) {
-            timeout = AbortSignal.timeout(this.maxTimeQuery);
+        if (maxTimeQuery > 0) {
+            timeout = AbortSignal.timeout(maxTimeQuery);
             onTimeout = (): void => controller.abort(timeout?.reason);
             timeout.addEventListener('abort', onTimeout, { once: true });
         }

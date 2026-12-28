@@ -106,6 +106,70 @@ describe('Request: AbortSignal-таймаут', () => {
         expect(options.signal).toBeUndefined();
     });
 
+    it('Infinity отключает тайм-аут так же, как null', async () => {
+        const httpClient = jest.fn().mockResolvedValue({
+            ok: true,
+            json: async () => ({ ok: 1 }),
+        });
+        const req = new Request(makeContext(httpClient));
+        req.url = 'https://example.com/api';
+        req.maxTimeQuery = Number.POSITIVE_INFINITY;
+
+        await req.send();
+
+        const [, options] = httpClient.mock.calls[0] as [string, RequestInit];
+        expect(options.signal).toBeUndefined();
+    });
+
+    it('дробный и NaN/отрицательный maxTimeQuery не роняют запрос', async () => {
+        const timeoutSpy = jest.spyOn(AbortSignal, 'timeout');
+        const httpClient = jest.fn().mockResolvedValue({
+            ok: true,
+            json: async () => ({ ok: 1 }),
+        });
+        try {
+            const fractional = new Request(makeContext(httpClient));
+            fractional.url = 'https://example.com/api';
+            fractional.maxTimeQuery = 1500.5;
+            expect((await fractional.send()).status).toBe(true);
+            expect(timeoutSpy).toHaveBeenLastCalledWith(1500);
+
+            const invalid = new Request(makeContext(httpClient));
+            invalid.url = 'https://example.com/api';
+            invalid.maxTimeQuery = Number.NaN;
+            expect((await invalid.send()).status).toBe(true);
+            expect(timeoutSpy).toHaveBeenLastCalledWith(2000);
+
+            const negative = new Request(makeContext(httpClient));
+            negative.url = 'https://example.com/api';
+            negative.maxTimeQuery = -5;
+            expect((await negative.send()).status).toBe(true);
+            expect(timeoutSpy).toHaveBeenLastCalledWith(2000);
+        } finally {
+            timeoutSpy.mockRestore();
+        }
+    });
+
+    it('maxTimeQuery больше предела таймера Node не обрывает запрос через 1 мс', async () => {
+        let aborted = false;
+        const httpClient = jest.fn((_url: string, options: RequestInit) => {
+            options.signal?.addEventListener('abort', () => {
+                aborted = true;
+            });
+            return new Promise<Response>((resolve) => {
+                setTimeout(() => resolve(new Response('{"ok":1}', { status: 200 })), 25);
+            });
+        });
+        const req = new Request(makeContext(httpClient as unknown as jest.Mock));
+        req.url = 'https://example.com/api';
+        req.maxTimeQuery = 3_000_000_000;
+
+        const result = await req.send();
+
+        expect(result.status).toBe(true);
+        expect(aborted).toBe(false);
+    });
+
     it('maxTimeQuery задаёт собственный срок: 30 мс вместо дефолтных 2000', async () => {
         let capturedSignal: AbortSignal | undefined;
         const httpClient = makeAbortableClient((signal) => {

@@ -109,6 +109,28 @@ describe('Request: формирование параметров', () => {
         expect(options.headers).toEqual({ Authorization: 'token' });
     });
 
+    it('принимает список пар string[][] и запись с массивом значений заголовка', async () => {
+        const httpClient = okClient();
+        const req = new Request(makeContext(httpClient));
+        req.url = 'https://example.com/api';
+        const pairs: string[][] = [
+            ['X-Pair', 'one'],
+            ['X-Pair', 'two'],
+        ];
+        req.header = pairs;
+
+        await req.send();
+
+        const [, options] = httpClient.mock.calls[0] as [string, RequestInit];
+        expect(options.headers).toEqual({ 'x-pair': 'one, two' });
+
+        req.header = { 'X-Multi': ['a', 'b'] };
+        await req.send();
+
+        const [, secondOptions] = httpClient.mock.calls[1] as [string, RequestInit];
+        expect(secondOptions.headers).toEqual({ 'X-Multi': 'a,b' });
+    });
+
     it('кладёт тело ошибочного ответа в err', async () => {
         const httpClient = jest
             .fn()

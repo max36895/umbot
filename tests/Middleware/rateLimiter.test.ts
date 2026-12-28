@@ -290,6 +290,7 @@ describe('rateLimiter middleware', () => {
         expect(() => rateLimiter(10, 60000, undefined, 1.5)).toThrow(RangeError);
         expect(() => rateLimiter(10, 60000, undefined, -1.5)).toThrow(RangeError);
         expect(() => rateLimiter(10, 60000, 'not-fn' as never)).toThrow(TypeError);
+        expect(() => rateLimiter(10, Infinity)).not.toThrow();
     });
 
     it('maxQueueSize = 0 отклоняет запрос сверх лимита без очереди', async () => {

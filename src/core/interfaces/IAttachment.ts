@@ -22,7 +22,7 @@ export interface IAttachmentDownloadOptions {
      */
     maxBytes?: number;
     /**
-     * Тайм-аут загрузки в миллисекундах, включая ответ сервера и чтение тела.
+     * Общий тайм-аут загрузки в миллисекундах, включая получение URL файла, HTTP-запросы и чтение тела.
      * @defaultValue 30000
      */
     timeoutMs?: number;

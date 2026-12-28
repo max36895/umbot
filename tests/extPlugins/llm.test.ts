@@ -821,4 +821,60 @@ describe('createLlmConnector', () => {
         const toolMessage = requests[1]?.find((message) => message.role === 'tool');
         expect(toolMessage?.content).toBe('{"skipped":null,"kept":1}');
     });
+
+    it.each([7, 8, 9])(
+        'обрезка JSON-результата инструмента при лимите %i не разрезает суррогатную пару',
+        async (limit) => {
+            const value = { a: '😀😀' };
+            const requests: ILlmMessage[][] = [];
+            let call = 0;
+            const provider: ILlmProvider = {
+                complete: async (request) => {
+                    requests.push([...request.messages]);
+                    call += 1;
+                    return call === 1
+                        ? {
+                              text: '',
+                              toolCalls: [{ id: '1', name: 'emoji', arguments: {} }],
+                          }
+                        : { text: 'Ответ модели' };
+                },
+            };
+            const { bot, tempDir } = setup(provider, {
+                tools: [{ name: 'emoji', execute: async (): Promise<typeof value> => value }],
+                maxToolResultChars: limit,
+            });
+            try {
+                await bot.run(T_ALISA, getContent());
+            } finally {
+                await bot.close();
+                await removeTestDir(tempDir);
+            }
+
+            const content = requests[1]?.find((message) => message.role === 'tool')?.content ?? '';
+            expect(content.length).toBeLessThanOrEqual(limit);
+            expect(hasLoneSurrogate(content)).toBe(false);
+        },
+    );
 });
+
+/**
+ * Есть ли в строке одиночный суррогат UTF-16 (разорванная пара).
+ * @param value Проверяемая строка
+ * @returns true при одиночном старшем или младшем суррогате
+ */
+function hasLoneSurrogate(value: string): boolean {
+    for (let i = 0; i < value.length; i++) {
+        const code = value.charCodeAt(i);
+        if (code >= 0xd800 && code <= 0xdbff) {
+            const next = value.charCodeAt(i + 1);
+            if (next < 0xdc00 || next > 0xdfff) {
+                return true;
+            }
+            i++;
+        } else if (code >= 0xdc00 && code <= 0xdfff) {
+            return true;
+        }
+    }
+    return false;
+}

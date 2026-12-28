@@ -66,6 +66,7 @@ import { MenuFactory } from './utils/menu';
 import { ActionFactory } from './utils/actions';
 import { OutboundSender } from './utils/outbound';
 import { StreamingReply, type IStreamingReplyOptions } from './utils/StreamingReply';
+import { clampTimerMs } from './utils/promise';
 import { escapeLogText } from './utils/logText';
 import type { IncomingMessage, ServerResponse, Server } from 'node:http';
 import type { BotController, IControllerApi, IPlatformData, IUserData } from '../controller';
@@ -1994,10 +1995,10 @@ export class Bot<
     ): Promise<void> {
         const configured = this.#appContext.appConfig.nluTimeoutMs;
         // Infinity/NaN для setTimeout неоднозначны (Infinity превращается в 1 мс):
-        // ненулевой предел — только конечное положительное число.
+        // ненулевой предел — только конечное положительное число в пределах таймера Node.
         const timeoutMs =
             typeof configured === 'number' && Number.isFinite(configured) && configured > 0
-                ? configured
+                ? clampTimerMs(configured)
                 : 0;
         // Ссылки на контроллер и контекст живут в изменяемом state: реакция на
         // pending навсегда зависшего провайдера не должна удерживать их в памяти.
@@ -2596,6 +2597,7 @@ export class Bot<
         try {
             if (shouldProceed) {
                 this.#setOldIntentName(botController);
+                hookRun?.startHandler();
                 handler = botController.run();
             }
         } catch (error) {

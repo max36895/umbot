@@ -518,6 +518,28 @@ describe('Bot.streaming: длинный финальный текст', () => {
         ).toBe('abcdefghijkl');
     });
 
+    it('досылает остаток, если первая часть уже доставлена целиком', async () => {
+        const adapter = makeAdapter({
+            name: 'split-unchanged',
+            canEdit: true,
+            textLimit: 4096,
+            editResult: () => null,
+        });
+        const bot = new Bot().setLogger(quietLogger).use(adapter);
+        const stream = bot.streaming(
+            { platform: 'split-unchanged', chatId: 'c' },
+            { updateIntervalMs: 60_000, typing: false },
+        );
+        const first = 'x'.repeat(4096);
+        stream.append(first);
+        await flush();
+        stream.append('продолжение');
+
+        await expect(stream.finish()).resolves.toMatchObject({ messageId: 1 });
+        expect(adapter.edits).toEqual([]);
+        expect(adapter.sent.map((record) => record.text)).toEqual([first, 'продолжение']);
+    });
+
     it('делит 10 000 символов по лимиту Telegram 4096', async () => {
         const adapter = makeAdapter({ name: 'split-10k', canEdit: true, textLimit: 4096 });
         const bot = new Bot().setLogger(quietLogger).use(adapter);
@@ -973,6 +995,62 @@ describe('Bot.streaming/typing с контроллером вместо адре
         expect(r1).toEqual({ platform: 'finish-parallel', messageId: 1, chatId: 'c' });
         expect(r2).toEqual(r1);
     });
+
+    it.each([Number.POSITIVE_INFINITY, 3_000_000_000])(
+        'updateIntervalMs: %s ограничивается пределом таймера и не зацикливает обновления',
+        async (interval) => {
+            const adapter = makeAdapter({ name: 'interval-max', canEdit: true });
+            const bot = new Bot().setLogger(quietLogger).use(adapter);
+            const setTimeoutSpy = jest.spyOn(global, 'setTimeout');
+            try {
+                const stream = bot.streaming(
+                    { platform: 'interval-max', chatId: 'c' },
+                    { updateIntervalMs: interval, typing: false },
+                );
+                stream.append('раз');
+                await flush();
+                expect(adapter.sent).toHaveLength(1);
+                stream.append('два');
+                await flush(20);
+                expect(adapter.edits).toHaveLength(0);
+                const delays = setTimeoutSpy.mock.calls.map((call) => call[1]);
+                expect(
+                    delays.every(
+                        (delay) =>
+                            typeof delay !== 'number' ||
+                            (Number.isFinite(delay) && delay <= 2 ** 31 - 1),
+                    ),
+                ).toBe(true);
+                expect(await stream.finish()).toEqual({
+                    platform: 'interval-max',
+                    messageId: 1,
+                    chatId: 'c',
+                });
+                expect(adapter.edits).toEqual(['раздва']);
+            } finally {
+                setTimeoutSpy.mockRestore();
+            }
+        },
+    );
+
+    it.each([Number.NaN, -5])(
+        'updateIntervalMs: %s даёт значение по умолчанию 2000, а не отключает троттлинг',
+        async (interval) => {
+            const adapter = makeAdapter({ name: 'interval-default', canEdit: true });
+            const bot = new Bot().setLogger(quietLogger).use(adapter);
+            const stream = bot.streaming(
+                { platform: 'interval-default', chatId: 'c' },
+                { updateIntervalMs: interval, typing: false },
+            );
+            stream.append('раз');
+            await flush();
+            stream.append('два');
+            await flush(20);
+            expect(adapter.edits).toHaveLength(0);
+            await stream.finish();
+            expect(adapter.edits).toEqual(['раздва']);
+        },
+    );
 });
 
 describe('Bot.typing', () => {

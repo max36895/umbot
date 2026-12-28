@@ -14,6 +14,7 @@ import {
     WELCOME_INTENT_SLOTS,
 } from '../core/constants';
 import { isPromise } from '../utils/isPromise';
+import { recordTurnHandlerError } from '../core/utils/TurnHooks';
 import {
     IGroupData,
     IGroupMember,
@@ -2683,6 +2684,7 @@ export abstract class BotController<
      * @param error Исключение обработчика
      */
     #recordHandlerError(error: unknown): void {
+        recordTurnHandlerError(this, error);
         const message =
             error instanceof Error ? error.message : typeof error === 'string' ? error : '';
         this.platformOptions.handlerError =
@@ -2707,6 +2709,7 @@ export abstract class BotController<
 
     /** Сообщает об ошибке шага или формы до стандартного fallback. */
     #reportStepError(error: unknown): void {
+        recordTurnHandlerError(this, error);
         const diagnostics = this.appContext.diagnostics;
         const host = diagnostics?.host(this);
         diagnostics?.error(

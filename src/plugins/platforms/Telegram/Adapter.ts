@@ -391,7 +391,8 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
             );
             return false;
         }
-        const chatId = controller?.chatId ?? controller?.platformOptions.chatId ?? userId;
+        // Через platformOptions передаётся адрес проактивной отправки.
+        const chatId = controller?.platformOptions.chatId ?? controller?.chatId ?? userId;
         const params = this.#buildEphemeralParams(controller, receiver);
         const res = await new TelegramRequest(this.appContext).sendMessage(
             chatId as TTelegramChatId,

@@ -12,6 +12,7 @@ import type { BotController } from '../../controller';
 import type { IPluginFn } from '../../core/interfaces/IBot';
 import { BotPlatformError } from '../../core/utils/errors';
 import { MemorySessionStorage } from '../../core/utils/MemorySessionStorage';
+import { MAX_TIMER_MS, clampTimerMs } from '../../core/utils/promise';
 import { formatSessionKey } from '../../core/utils/sessionKey';
 import { createPlugin } from '../../core/plugin';
 import type { IMessageHistory } from '../messageHistory/types';
@@ -41,8 +42,6 @@ const DEFAULT_RETRY_MAX_DELAY_MS = 8000;
 const DEFAULT_TYPING_INTERVAL_MS = 4000;
 const BUDGET_MAX_CONVERSATIONS = 10_000;
 const BUDGET_CONVERSATION_TTL_MS = 24 * 60 * 60 * 1000;
-/** Предел задержки setTimeout/setInterval в Node (2^31 − 1 мс): большее значение срабатывает через 1 мс. */
-const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /** Нормализованные настройки коннектора. */
 interface IResolvedLlmOptions {
@@ -196,6 +195,27 @@ function appendJson(context: IJsonWriteContext, text: string): boolean {
 }
 
 /**
+ * Обрезает строку по границе символа UTF-16, не разрывая суррогатную пару.
+ * @param text Исходная строка
+ * @param limit Максимальная длина в code unit'ах
+ * @returns Строка не длиннее `limit` без одиночного старшего суррогата на конце
+ */
+function cutUtf16(text: string, limit: number): string {
+    if (limit <= 0) {
+        return '';
+    }
+    if (text.length <= limit) {
+        return text;
+    }
+    let end = limit;
+    const last = text.charCodeAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff) {
+        end--;
+    }
+    return text.slice(0, end);
+}
+
+/**
  * Строка для JSON с обрезкой до оставшегося бюджета. Без обрезки один большой
  * строковый результат занимал бы память целиком до финального `slice`.
  * @param context Состояние сериализации
@@ -204,7 +224,7 @@ function appendJson(context: IJsonWriteContext, text: string): boolean {
  */
 function jsonStringPrefix(context: IJsonWriteContext, text: string): string {
     const budget = Math.max(1, context.limit - context.size);
-    return JSON.stringify(text.length > budget ? text.slice(0, budget) : text);
+    return JSON.stringify(cutUtf16(text, budget));
 }
 
 /**
@@ -357,8 +377,7 @@ function serializeJsonLimited(value: unknown, limit: number): string {
         size: 0,
     };
     writeJsonValue(context, value, 0);
-    const text = context.parts.join('');
-    return text.length > limit ? text.slice(0, limit) : text;
+    return cutUtf16(context.parts.join(''), limit);
 }
 
 /**
@@ -495,7 +514,7 @@ function resolveTimeoutMs(raw: number | undefined): number {
     if (raw === 0 || !Number.isFinite(raw)) {
         return 0;
     }
-    return Math.min(Math.max(1, Math.floor(raw)), MAX_TIMER_MS);
+    return clampTimerMs(raw);
 }
 
 /**
@@ -1354,16 +1373,7 @@ class LlmConnector implements ILlmConnector {
      * @returns Текст в пределах `maxToolResultChars`
      */
     #truncate(text: string): string {
-        const limit = this.#options.maxToolResultChars;
-        if (text.length <= limit) {
-            return text;
-        }
-        let end = limit;
-        const last = text.charCodeAt(end - 1);
-        if (last >= 0xd800 && last <= 0xdbff) {
-            end--;
-        }
-        return text.slice(0, end);
+        return cutUtf16(text, this.#options.maxToolResultChars);
     }
 
     /**

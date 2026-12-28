@@ -4,7 +4,13 @@ import type {
     IAttachmentDownloadOptions,
     TAttachmentKind,
 } from '../../../core/interfaces/IAttachment';
-import { asNumber, asString, downloadAttachmentFile, makeAttachment } from '../Base/attachmentFile';
+import {
+    asNumber,
+    asString,
+    createAttachmentDownloadSignal,
+    downloadAttachmentFileWithSignal,
+    makeAttachment,
+} from '../Base/attachmentFile';
 import { T_TELEGRAM } from './constants';
 import type { ITelegramContent } from './interfaces/ITelegramPlatform';
 import { TelegramRequest } from '../API/TelegramRequest';
@@ -171,15 +177,20 @@ async function downloadTelegramFile(
     if (!telegram.token) {
         return null;
     }
-    const info = await telegram.call('getFile', null, { file_id: fileId });
+    const signal = createAttachmentDownloadSignal(appContext, options);
+    if (!signal) {
+        return null;
+    }
+    const info = await telegram.getAttachmentFile(fileId, signal);
     const file = info?.result;
     if (!file || !('file_path' in file) || typeof file.file_path !== 'string' || !file.file_path) {
         appContext.logWarn('getAttachments(): Telegram не вернул путь к файлу через getFile.');
         return null;
     }
-    return downloadAttachmentFile(
+    return downloadAttachmentFileWithSignal(
         appContext,
         `https://api.telegram.org/file/bot${telegram.token}/${file.file_path}`,
+        signal,
         options,
         // URL содержит токен: Location не должен переносить его даже на доверенный CDN.
         { redirect: 'error' },

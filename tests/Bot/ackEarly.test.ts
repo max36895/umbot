@@ -250,6 +250,25 @@ describe('раннее подтверждение ackEarly', () => {
         expect(trace).toEqual([]);
     });
 
+    it('webhookAckTimeout больше предела таймера Node не срабатывает через 1 мс', async () => {
+        jest.useFakeTimers({ doNotFake: ['nextTick'] });
+        try {
+            const adapter = new AckTestAdapter();
+            adapter.ackEarly = { when: 'deadline', body: { early: true } };
+            setHandlerDelay(50);
+            const bot = createBot(adapter, { webhookAckTimeout: 3_000_000_000 });
+            const res = createMockRes();
+            const handled = bot.webhookHandle(createMockReq(ackUpdate(1)), res);
+            await jest.advanceTimersByTimeAsync(10);
+            expect(res.writableEnded).toBe(false);
+            await jest.advanceTimersByTimeAsync(40);
+            await handled;
+            expect(res.ends).toEqual(['ok']);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
     it('непригодный webhookAckTimeout: предупреждение, срок отключён; 0 и undefined — без предупреждения', async () => {
         const cases: Array<[unknown, boolean]> = [
             [Number.NaN, true],

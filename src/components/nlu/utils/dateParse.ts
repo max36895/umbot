@@ -161,6 +161,15 @@ export function parseDate(text: string, today: string): string | null {
     if (candidate && candidate >= today) {
         return candidate;
     }
+    if (parsed.month === 2 && parsed.day === 29) {
+        const nextMultipleOfFour = Math.ceil((thisYear + 1) / 4) * 4;
+        // Годы, кратные 100, високосные только при делимости на 400.
+        const nextLeapYear =
+            nextMultipleOfFour % 100 === 0 && nextMultipleOfFour % 400 !== 0
+                ? nextMultipleOfFour + 4
+                : nextMultipleOfFour;
+        return toIso(nextLeapYear, 2, 29);
+    }
     return toIso(thisYear + 1, parsed.month, parsed.day);
 }
 

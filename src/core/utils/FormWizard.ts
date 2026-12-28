@@ -243,8 +243,8 @@ export class FormWizard {
 
     /**
      * Возврат к предыдущему полю по `back.command`: снимает текущий шаг с пути
-     * (`history`), очищает ответы полей после предыдущего и повторяет вопрос со
-     * старым значением — пользователь его редактирует, а не вводит заново.
+     * (`history`), очищает ответы полей вне оставшегося пути и повторяет вопрос
+     * со старым значением для редактирования.
      * В начале формы просто повторяет первый вопрос, дальше назад хода нет.
      * @param ctx Контроллер
      * @param runtime Форма
@@ -284,10 +284,10 @@ export class FormWizard {
         }
         const prevField = form.fields[prevIndex] as IAddFormField;
 
-        for (let i = prevIndex + 1; i < form.fields.length; i++) {
-            const fieldName = (form.fields[i] as IAddFormField).name;
-            if (answers[fieldName] !== undefined) {
-                delete answers[fieldName];
+        const visited = new Set(meta.history);
+        for (const [index, field] of form.fields.entries()) {
+            if (!visited.has(index)) {
+                delete answers[field.name];
             }
         }
         dataRec[`__formdata_${name}`] = answers;

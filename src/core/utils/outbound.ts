@@ -714,9 +714,7 @@ export class OutboundSender {
         if (destination.userId !== undefined) {
             controller.userId = destination.userId;
         }
-        if (destination.chatId !== undefined) {
-            platformOptions.chatId = destination.chatId;
-        }
+        platformOptions.chatId = destination.chatId ?? recipient;
         controller.threadId = destination.threadId ?? null;
         try {
             const diagnostics = this.#appContext.diagnostics;

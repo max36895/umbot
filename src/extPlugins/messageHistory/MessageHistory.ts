@@ -15,6 +15,7 @@ import type { AppContext } from '../../core/AppContext';
 import type { IPluginFn } from '../../core/interfaces/IBot';
 import type { IAfterSaveContext, IBeforeTurnContext } from '../../core/interfaces/ITurnHooks';
 import { BotUnsupportedError } from '../../core/utils/errors';
+import { clampTimerMs } from '../../core/utils/promise';
 import { formatSessionKey } from '../../core/utils/sessionKey';
 import { isPromise } from '../../utils/isPromise';
 import { getCrypto } from '../../utils/lazyModule';
@@ -42,8 +43,6 @@ const DEFAULT_STORE_TIMEOUT_MS = 5000;
 const DEFAULT_MAX_PENDING_WRITES = 1000;
 const DEFAULT_MAX_TEXT_CHARS = 4096;
 const DEFAULT_MAX_CONVERSATIONS = 1000;
-/** Предел задержки setTimeout/setInterval в Node (2^31 − 1 мс): большее значение срабатывает через 1 мс. */
-const MAX_TIMER_MS = 2 ** 31 - 1;
 const DEFAULT_EVENTS: readonly string[] = [
     'message',
     'photo',
@@ -115,7 +114,7 @@ function resolveStoreTimeout(raw: number | undefined): number {
     if (raw === 0 || !Number.isFinite(raw)) {
         return 0;
     }
-    return Math.min(Math.max(1, Math.floor(raw)), MAX_TIMER_MS);
+    return clampTimerMs(raw);
 }
 
 /**

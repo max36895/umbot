@@ -161,6 +161,32 @@ describe('Telegram: скрытые (ephemeral) сообщения', () => {
         });
     });
 
+    it.each([-200, undefined])(
+        'bot.ephemeral() использует явный адрес с chatId=%s при отправке контроллера',
+        async (chatId) => {
+            const { bot, calls } = makeBot();
+            const controller = makeController(bot);
+            controller.platformOptions.chatId = -300;
+            controller.text = 'Код 1234';
+
+            await expect(
+                bot.ephemeral(
+                    {
+                        platform: T_TELEGRAM,
+                        userId: 42,
+                        ...(chatId === undefined ? {} : { chatId }),
+                    },
+                    controller,
+                ),
+            ).resolves.toBe(true);
+            expect(calls[0]?.body.chat_id).toBe(chatId ?? 42);
+            expect(calls[0]?.body.message_thread_id).toBeUndefined();
+            expect(controller.chatId).toBe(-1001);
+            expect(controller.platformOptions.chatId).toBe(-300);
+            expect(controller.threadId).toBe(9);
+        },
+    );
+
     it('флаг platformOptions.ephemeral на синхронном ответе уходит скрыто', async () => {
         const { bot, adapter, calls } = makeBot();
         const controller = makeController(bot);

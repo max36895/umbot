@@ -949,6 +949,37 @@ describe('Bot.startForm и расширенные поля формы', () => {
         expect(completed).toBeNull();
     });
 
+    it('back: сохраняет пройденные поля, если next меняет порядок обхода', async () => {
+        const bot = makeBot();
+        const onComplete = jest.fn();
+        bot.addForm('route', {
+            fields: [
+                { name: 'a', prompt: 'A?', next: 'c' },
+                { name: 'b', prompt: 'B?', next: 'd' },
+                { name: 'c', prompt: 'C?', next: 'b' },
+                { name: 'd', prompt: 'D?' },
+            ],
+            back: { command: 'назад' },
+            onComplete,
+        });
+        const ctx = new BaseBotController(bot.getAppContext());
+        bot.startForm(ctx, 'route');
+
+        await reply(bot, ctx, 'ответ A');
+        await reply(bot, ctx, 'ответ C');
+        await reply(bot, ctx, 'ответ B');
+        await reply(bot, ctx, 'назад');
+        expect(ctx.text).toBe('(Текущее значение: ответ B)\nB?');
+        await reply(bot, ctx, 'новый B');
+        await reply(bot, ctx, 'ответ D');
+
+        expect(onComplete).toHaveBeenCalledWith(
+            ctx,
+            { a: 'ответ A', c: 'ответ C', b: 'новый B', d: 'ответ D' },
+            expect.any(Object),
+        );
+    });
+
     it('back: на первом поле повторяет вопрос без «Текущее значение»', async () => {
         const bot = makeBot();
         let completed: unknown = null;

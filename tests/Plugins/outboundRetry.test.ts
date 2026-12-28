@@ -275,6 +275,10 @@ describe('outboundRetry: сетевые сбои', () => {
 });
 
 describe('outboundRetry: подключение плагина', () => {
+    afterEach(() => {
+        jest.useRealTimers();
+    });
+
     it('повторное подключение не наслаивает retry и предупреждает', () => {
         const underlying = jest.fn();
         const { bot, warn } = makeBot(underlying);
@@ -321,6 +325,38 @@ describe('outboundRetry: подключение плагина', () => {
         expect(underlying).toHaveBeenCalledTimes(1);
         await jest.advanceTimersByTimeAsync(1);
         await pending;
+        expect(underlying).toHaveBeenCalledTimes(2);
+    });
+
+    it('огромная пауза повтора ограничивается пределом таймера, а не срабатывает через 1 мс', async () => {
+        jest.useFakeTimers({ doNotFake: ['nextTick'] });
+        const underlying = jest.fn().mockRejectedValue(networkTypeError('ECONNREFUSED'));
+        const { client } = makeBot(underlying, {
+            maxAttempts: 2,
+            baseDelayMs: 3_000_000_000,
+            maxDelayMs: 3_000_000_000,
+        });
+        const controller = new AbortController();
+        const pending = client('https://api.example.com/send', {
+            signal: controller.signal,
+        }).catch((error: unknown) => error);
+        await jest.advanceTimersByTimeAsync(10);
+        expect(underlying).toHaveBeenCalledTimes(1);
+        controller.abort();
+        expect(await pending).toBeInstanceOf(TypeError);
+    });
+
+    it('дробный maxAttempts округляется вниз до целого ≥ 1', async () => {
+        const underlying = jest.fn().mockRejectedValue(networkTypeError('ECONNREFUSED'));
+        const { client } = makeBot(underlying, {
+            maxAttempts: 2.9,
+            baseDelayMs: 0,
+            maxDelayMs: 0,
+        });
+        const result = await client('https://api.example.com/send').catch(
+            (error: unknown) => error,
+        );
+        expect(result).toBeInstanceOf(TypeError);
         expect(underlying).toHaveBeenCalledTimes(2);
     });
 });

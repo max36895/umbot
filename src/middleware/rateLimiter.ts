@@ -362,7 +362,10 @@ async function processQueue(
 function startCleanupFn(
     store: IStateStore,
     inactivityTimeout: number,
-): ReturnType<typeof setInterval> {
+): ReturnType<typeof setInterval> | null {
+    if (inactivityTimeout === Number.POSITIVE_INFINITY) {
+        return null;
+    }
     return setInterval(
         () => {
             const now = Date.now();
@@ -493,11 +496,11 @@ function validateRateLimiterOptions(
     }
     if (
         typeof inactivityTimeout !== 'number' ||
-        !Number.isFinite(inactivityTimeout) ||
+        Number.isNaN(inactivityTimeout) ||
         inactivityTimeout <= 0
     ) {
         throw new RangeError(
-            'rateLimiter: inactivityTimeout должен быть положительным конечным числом миллисекунд.',
+            'rateLimiter: inactivityTimeout должен быть положительным числом миллисекунд или Infinity (без очистки).',
         );
     }
     if (getKey !== undefined && getKey !== null && typeof getKey !== 'function') {
@@ -551,8 +554,8 @@ function validateRateLimiterOptions(
  *                       Целое число ≥ 0; при превышении очередь перестаёт принимать новые запросы
  *                       и выбрасывается исключение. Иначе — `RangeError`.
  * @param inactivityTimeout - Время в миллисекундах, после которого запись (очередь + счётчик) удаляется,
- *                            если не было активности. Положительное конечное число, по умолчанию 60000 (1 минута).
- *                            Иначе — `RangeError`.
+ *                            если не было активности. Положительное число или `Infinity` (без очистки),
+ *                            по умолчанию 60000 (1 минута). Отрицательное, `0`, `NaN` — `RangeError`.
  * @param getKey - Ключ счётчика для запроса. По умолчанию `{platform}:{userId}`. На платформах
  *                 без подписи вебхука (Алиса, Маруся, SmartApp) и без заданного секрета `userId`
  *                 задаёт отправитель: меняя его, атакующий обходит лимит на пользователя. Ключ
@@ -561,7 +564,7 @@ function validateRateLimiterOptions(
  * @param limit - Явный лимит запросов в секунду, перекрывающий `limit` адаптера платформы.
  *                Нужен для платформ, у которых адаптер не задаёт исходящий лимит API
  *                (Алиса, Маруся, SmartApp): без него middleware такие запросы не ограничивает.
- *                Целое положительное число; `0`, `null` или отрицательное отключают ограничение.
+ *                Целое число: положительное задаёт лимит, `0`, `null` или отрицательное отключают ограничение.
  *                Дробное, `NaN` и `Infinity` отклоняются с `RangeError`. Дробный `limit` из адаптера
  *                платформы округляется вниз до целого ≥ 1, некорректный — отключает ограничение.
  * @returns Middleware-функцию для использования в `bot.use()`.

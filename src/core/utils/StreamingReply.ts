@@ -16,9 +16,34 @@ import type {
 import type { BotController } from '../../controller/BotController';
 import type { ISendToOutcome, OutboundSender } from './outbound';
 import { BotPlatformError } from './errors';
+import { MAX_TIMER_MS } from './promise';
 
 /** Интервал обновления по умолчанию, мс: Telegram ограничивает частоту правок (~1/с на чат). */
 const DEFAULT_UPDATE_INTERVAL_MS = 2000;
+
+/**
+ * Нормализует `updateIntervalMs`: 0 — обновлять сразу, положительная дробь
+ * округляется вниз до целого ≥ 1, слишком большое значение ограничивается
+ * пределом таймера Node, `Infinity` — максимальный срок (без промежуточных правок),
+ * `NaN` и отрицательное дают значение по умолчанию.
+ * @param raw Значение из опций
+ * @returns Интервал в мс в диапазоне `[0, MAX_TIMER_MS]`
+ */
+function resolveUpdateIntervalMs(raw: number | undefined): number {
+    if (raw === undefined) {
+        return DEFAULT_UPDATE_INTERVAL_MS;
+    }
+    if (typeof raw !== 'number' || Number.isNaN(raw) || raw < 0) {
+        return DEFAULT_UPDATE_INTERVAL_MS;
+    }
+    if (!Number.isFinite(raw)) {
+        return MAX_TIMER_MS;
+    }
+    if (raw === 0) {
+        return 0;
+    }
+    return Math.max(1, Math.min(Math.floor(raw), MAX_TIMER_MS));
+}
 
 /** Период обновления индикатора «печатает», мс: действие Telegram живёт ~5 с. */
 const TYPING_REFRESH_MS = 4000;
@@ -117,6 +142,9 @@ export interface IStreamingReplyOptions {
      * Как часто платформе разрешено видеть изменения, мс: промежуточные правки
      * реже этого интервала не выполняются, финальный текст уходит всегда.
      * После серии отказов пауза между фоновыми попытками растёт экспоненциально.
+     * `0` — обновлять сразу; отрицательное и `NaN` дают 2000; `Infinity` и
+     * значения больше предела таймера Node (2^31−1 мс) ограничиваются этим пределом
+     * (промежуточных правок не будет до `finish()`).
      * @defaultValue 2000
      */
     updateIntervalMs?: number;
@@ -232,10 +260,7 @@ export class StreamingReply {
         this.#appContext = appContext;
         this.#destination = destination;
         this.#turnController = turnController;
-        this.#updateIntervalMs = Math.max(
-            0,
-            options.updateIntervalMs ?? DEFAULT_UPDATE_INTERVAL_MS,
-        );
+        this.#updateIntervalMs = resolveUpdateIntervalMs(options.updateIntervalMs);
         this.#typingEnabled = options.typing !== false;
         this.#onAbort = (): void => this.#cancel();
         this.#signal = options.signal;
@@ -494,14 +519,7 @@ export class StreamingReply {
             return;
         }
         const [first, ...tail] = chunks as [string, ...string[]];
-        if (this.#postedRef) {
-            const outcome: IPlatformOperationOutcome = {};
-            const updated = await this.#outbound.editMessage(this.#postedRef, first, outcome);
-            this.#lastEffectAt = Date.now();
-            if (!updated) {
-                throw this.#finalFailure(outcome.error, 'editMessage');
-            }
-        } else {
+        if (!this.#postedRef) {
             this.#stopTyping();
             const outcome: ISendToOutcome = { failed: false };
             const ref = await this.#outbound.sendToWithOutcome(this.#destination, first, outcome);
@@ -509,6 +527,13 @@ export class StreamingReply {
             this.#postedRef = ref;
             if (outcome.failed) {
                 throw this.#finalFailure(null, 'sendTo');
+            }
+        } else if (first !== this.#sentText) {
+            const outcome: IPlatformOperationOutcome = {};
+            const updated = await this.#outbound.editMessage(this.#postedRef, first, outcome);
+            this.#lastEffectAt = Date.now();
+            if (!updated) {
+                throw this.#finalFailure(outcome.error, 'editMessage');
             }
         }
         for (const chunk of tail) {

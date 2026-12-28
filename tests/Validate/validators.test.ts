@@ -41,6 +41,14 @@ describe('validators: number и int', () => {
         expect(parse('7,5', fakeCtx)).toEqual({ value: 7.5 });
     });
 
+    it.each([{}, { min: 0 }])('отклоняет переполнение числа с ограничениями %j', (options) => {
+        const { validate, parse } = validators.number(options);
+        const value = '9'.repeat(400);
+        const error = 'Введите число, например 12';
+        expect(validate(value)).toBe(error);
+        expect(parse(value, fakeCtx)).toEqual({ error });
+    });
+
     it('int отклоняет дробные числа', () => {
         const { validate, parse } = validators.int();
         expect(validate('12.5')).toBe('Нужно целое число, без дробной части');

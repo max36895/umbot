@@ -150,6 +150,34 @@ describe('асинхронный NLU-провайдер', () => {
         expect(String(logError.mock.calls[0]?.[0])).toContain('не ответил за 20 мс');
     });
 
+    it('возвращает отменённый signal, если провайдер запросил его после таймаута', async () => {
+        bot.setAppConfig({ nluTimeoutMs: 20 });
+        let release!: () => void;
+        const preparation = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        let aborted: boolean | undefined;
+        let pending: Promise<INlu> | undefined;
+        bot.getAppContext().plugins.nlu = (
+            _text,
+            _nlu,
+            _platform,
+            _request,
+            context,
+        ): Promise<INlu> => {
+            pending = preparation.then(() => {
+                aborted = context.signal.aborted;
+                return {};
+            });
+            return pending;
+        };
+
+        await bot.run(T_ALISA, getContent('привет'));
+        release();
+        await pending;
+        expect(aborted).toBe(true);
+    });
+
     it('сбой логгера при таймауте не роняет процесс и не подвешивает turn', async () => {
         bot.setAppConfig({ nluTimeoutMs: 20 });
         bot.setLogger({
@@ -287,6 +315,24 @@ describe('асинхронный NLU-провайдер', () => {
         await bot.run(T_ALISA, getContent('привет'));
 
         expect(seen?.entities).toEqual([{ type: 'late', value: 'ok' }]);
+    });
+
+    it('nluTimeoutMs больше предела таймера Node не обрывает NLU через 1 мс', async () => {
+        bot.setAppConfig({ nluTimeoutMs: 3_000_000_000 });
+        bot.getAppContext().plugins.nlu = async (...args): Promise<INlu> => {
+            await new Promise((resolve) => setTimeout(resolve, 30));
+            return { ...(args[1] as INlu), entities: [{ type: 'late', value: 'ok' }] };
+        };
+        let seen: INlu | undefined;
+        bot.addCommand('hello', ['привет'], (_, ctx) => {
+            seen = ctx.nlu.getNluValue();
+            ctx.text = 'Ответ';
+        });
+
+        await bot.run(T_ALISA, getContent('привет'));
+
+        expect(seen?.entities).toEqual([{ type: 'late', value: 'ok' }]);
+        expect(logError).not.toHaveBeenCalled();
     });
 
     it('повторные ошибки NLU не заливают лог', async () => {

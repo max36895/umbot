@@ -10,6 +10,7 @@
  * как неуспех.
  */
 import { createPlugin } from '../core/plugin';
+import { clampTimerMs } from '../core/utils/promise';
 import { extractRetryAfterSeconds, parseRetryAfterHeader } from '../api/request/PlatformError';
 import type { AppContext, IPluginFn, THttpClient } from '../core';
 
@@ -25,12 +26,17 @@ export interface IOutboundRetryOptions {
     /**
      * Сколько всего попыток отправки, включая первую.
      * 1 — повторов нет (плагин подключён, но ничего не делает).
+     * Значение округляется вниз до целого не меньше 1 (`0` и дробное меньше 1 дают 1);
+     * отрицательное, `NaN` и `Infinity` дают 3.
      * @defaultValue 3
      */
     maxAttempts?: number;
     /**
      * Пауза перед первым повтором (мс), когда платформа не назвала `Retry-After`.
      * Дальше пауза удваивается с каждой попыткой (500 → 1000 → 2000 …).
+     * `0` — без паузы; положительная дробь округляется вниз до целого ≥ 1;
+     * отрицательное, `NaN` и `Infinity` дают 500; значения больше предела таймера
+     * Node (2^31−1 мс) ограничиваются им.
      * @defaultValue 500
      */
     baseDelayMs?: number;
@@ -38,6 +44,9 @@ export interface IOutboundRetryOptions {
      * Потолок паузы повтора (мс). Экспоненциальная пауза не превышает его;
      * если платформа попросила в `Retry-After` ждать дольше потолка — повтор
      * не делается: повторить раньше просьбы платформы нельзя.
+     * `0` — без паузы; положительная дробь округляется вниз до целого ≥ 1;
+     * отрицательное, `NaN` и `Infinity` дают 8000; значения больше предела таймера
+     * Node (2^31−1 мс) ограничиваются им.
      * @defaultValue 8000
      */
     maxDelayMs?: number;
@@ -142,19 +151,14 @@ interface IResolvedRetryOptions {
 export function outboundRetry(options: IOutboundRetryOptions = {}): IPluginFn {
     return createPlugin((appContext) => {
         const resolved: IResolvedRetryOptions = {
-            maxAttempts: resolveOption(
-                appContext,
-                options.maxAttempts,
-                DEFAULT_MAX_ATTEMPTS,
-                'maxAttempts',
-            ),
-            baseDelayMs: resolveOption(
+            maxAttempts: resolveAttempts(appContext, options.maxAttempts, DEFAULT_MAX_ATTEMPTS),
+            baseDelayMs: resolveDelayMs(
                 appContext,
                 options.baseDelayMs,
                 DEFAULT_BASE_DELAY_MS,
                 'baseDelayMs',
             ),
-            maxDelayMs: resolveOption(
+            maxDelayMs: resolveDelayMs(
                 appContext,
                 options.maxDelayMs,
                 DEFAULT_MAX_DELAY_MS,
@@ -186,7 +190,49 @@ export function outboundRetry(options: IOutboundRetryOptions = {}): IPluginFn {
  * значение по умолчанию с предупреждением (опечатка в конфигурации не должна
  * молча отключать или искажать повтор).
  */
-function resolveOption(
+function invalidOption(
+    appContext: AppContext,
+    name: string,
+    value: number | undefined,
+    fallback: number,
+): number {
+    appContext.logWarn(
+        `outboundRetry: опция "${name}" должна быть конечным неотрицательным числом, получено "${String(value)}" — используется значение по умолчанию (${fallback}).`,
+    );
+    return fallback;
+}
+
+/**
+ * Нормализует число попыток: целое ≥ 1, иначе значение по умолчанию с предупреждением.
+ * @param appContext Контекст для предупреждения
+ * @param value Значение опции
+ * @param fallback Значение по умолчанию
+ * @returns Целое число попыток ≥ 1
+ */
+function resolveAttempts(
+    appContext: AppContext,
+    value: number | undefined,
+    fallback: number,
+): number {
+    if (value === undefined) {
+        return fallback;
+    }
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+        return invalidOption(appContext, 'maxAttempts', value, fallback);
+    }
+    return Math.max(1, Math.floor(value));
+}
+
+/**
+ * Нормализует задержку в мс: 0 сохраняется, положительная дробь округляется
+ * вниз до целого ≥ 1, значение ограничивается пределом таймера Node.
+ * @param appContext Контекст для предупреждения
+ * @param value Значение опции
+ * @param fallback Значение по умолчанию
+ * @param name Имя опции для предупреждения
+ * @returns Задержка в мс
+ */
+function resolveDelayMs(
     appContext: AppContext,
     value: number | undefined,
     fallback: number,
@@ -195,13 +241,10 @@ function resolveOption(
     if (value === undefined) {
         return fallback;
     }
-    if (!Number.isFinite(value) || value < 0) {
-        appContext.logWarn(
-            `outboundRetry: опция "${name}" должна быть неотрицательным числом, получено "${String(value)}" — используется значение по умолчанию (${fallback}).`,
-        );
-        return fallback;
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+        return invalidOption(appContext, name, value, fallback);
     }
-    return value;
+    return value === 0 ? 0 : clampTimerMs(value);
 }
 
 /**

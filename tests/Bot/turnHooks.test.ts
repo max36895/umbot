@@ -277,6 +277,32 @@ describe('хуки вокруг turn', () => {
         expect(outcomes).toEqual(['handler:error', 'save:error']);
     });
 
+    it.each(['throw', 'reject'])(
+        'передаёт перехваченную ошибку команды (%s) хукам и формирует ответ',
+        async (failure) => {
+            const error = failure === 'throw' ? new Error('command boom') : undefined;
+            const afterHandler = jest.fn();
+            const afterResponse = jest.fn();
+            const afterSave = jest.fn();
+            bot.onTurn({ afterHandler, afterResponse, afterSave });
+            bot.addCommand('hello', ['привет'], () => {
+                if (error) {
+                    throw error;
+                }
+                return Promise.reject(error);
+            });
+
+            await expect(bot.run(T_ALISA, getContent('привет'))).resolves.toMatchObject({
+                response: { text: 'Не удалось выполнить команду. Попробуйте ещё раз.' },
+            });
+            expect(afterHandler.mock.calls[0]?.[0].outcome).toBe('error');
+            expect(afterHandler.mock.calls[0]?.[0].error).toBe(error);
+            expect(afterResponse).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'ok' }));
+            expect(afterSave.mock.calls[0]?.[0].outcome).toBe('error');
+            expect(afterSave.mock.calls[0]?.[0].error).toBe(error);
+        },
+    );
+
     it('при исключении getContent вызывает afterResponse с outcome=error', async () => {
         const outcomes: string[] = [];
         bot.use(new FailingContentAdapter());

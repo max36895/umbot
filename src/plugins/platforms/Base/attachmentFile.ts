@@ -307,25 +307,61 @@ export async function downloadAttachmentFile(
     options?: IAttachmentDownloadOptions,
     requestInit?: Pick<RequestInit, 'headers' | 'redirect'>,
 ): Promise<Buffer | null> {
-    const maxBytes = options?.maxBytes ?? DEFAULT_MAX_BYTES;
+    const signal = createAttachmentDownloadSignal(appContext, options);
+    return signal
+        ? downloadAttachmentFileWithSignal(appContext, url, signal, options, requestInit)
+        : null;
+}
+
+/**
+ * Создаёт общий сигнал для всех запросов одной загрузки.
+ * @param appContext Контекст для диагностики ошибочных опций
+ * @param options Опции загрузки
+ * @returns Сигнал дедлайна или null при неправильном тайм-ауте
+ * @internal
+ */
+export function createAttachmentDownloadSignal(
+    appContext: AppContext,
+    options?: IAttachmentDownloadOptions,
+): AbortSignal | null {
     const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
-        appContext.logWarn('getAttachments(): maxBytes должен быть положительным целым числом.');
-        return null;
-    }
-    // Таймер Node не поддерживает задержки больше максимального значения int32.
     if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647) {
         appContext.logWarn(
             'getAttachments(): timeoutMs должен быть целым числом от 1 до 2147483647.',
         );
         return null;
     }
+    return AbortSignal.timeout(timeoutMs);
+}
+
+/**
+ * Загружает файл в пределах уже запущенного дедлайна.
+ * @param appContext HTTP-клиент и логгер приложения
+ * @param url URL файла, проверенный адаптером
+ * @param signal Сигнал всей загрузки, включая получение URL
+ * @param options Предел размера и разрешённые хосты редиректов
+ * @param requestInit Заголовки и режим редиректов
+ * @returns Содержимое файла или null при отказе
+ * @internal
+ */
+export async function downloadAttachmentFileWithSignal(
+    appContext: AppContext,
+    url: string,
+    signal: AbortSignal,
+    options?: IAttachmentDownloadOptions,
+    requestInit?: Pick<RequestInit, 'headers' | 'redirect'>,
+): Promise<Buffer | null> {
+    const maxBytes = options?.maxBytes ?? DEFAULT_MAX_BYTES;
+    if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
+        appContext.logWarn('getAttachments(): maxBytes должен быть положительным целым числом.');
+        return null;
+    }
     const initial = validateFileUrl(appContext, url, options);
     if (!initial) {
         return null;
     }
-    const signal = AbortSignal.timeout(timeoutMs);
     try {
+        signal.throwIfAborted();
         const client =
             appContext.attachmentHttpClient ??
             (options?.allowPrivateHosts ? appContext.httpClient : requestPublicAttachment);

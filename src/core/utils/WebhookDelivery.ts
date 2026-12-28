@@ -22,6 +22,7 @@ import { createAckContext, type IAckContext } from './AckContext';
 import { DeliveryDedup, type ISerializedDeliveryResponse } from './DeliveryDedup';
 import type { TraceHost } from './diagnostics/Diagnostics';
 import { BotBadRequestError } from './errors';
+import { clampTimerMs } from './promise';
 import {
     defaultSend,
     getBearerToken,
@@ -1001,7 +1002,7 @@ export class WebhookDelivery {
         // 0 — срок выключен. Другое непригодное значение (NaN, отрицательное, не число) срока
         // тоже не задаёт, но молча отключало подтверждение, разрешённое адаптером.
         if (typeof config === 'number' && Number.isFinite(config) && config > 0) {
-            deadline = receiptMs + config;
+            deadline = receiptMs + clampTimerMs(config);
         } else if (config !== 0 && config !== undefined && !this.#warnedAckTimeout) {
             this.#warnedAckTimeout = true;
             const shown = typeof config === 'string' ? `"${config}"` : String(config);
@@ -1012,9 +1013,9 @@ export class WebhookDelivery {
             );
         }
         const protocol = adapter?.getAckDeadline?.() ?? null;
-        if (protocol !== null && protocol > 0) {
-            deadline =
-                deadline === null ? receiptMs + protocol : Math.min(deadline, receiptMs + protocol);
+        if (typeof protocol === 'number' && Number.isFinite(protocol) && protocol > 0) {
+            const protocolDeadline = receiptMs + clampTimerMs(protocol);
+            deadline = deadline === null ? protocolDeadline : Math.min(deadline, protocolDeadline);
         }
         return deadline;
     }

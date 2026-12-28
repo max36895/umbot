@@ -50,6 +50,62 @@ function binaryResponse(bytes: number): Response {
 }
 
 describe('getAttachments: Telegram', () => {
+    it('прерывает getFile по общему тайм-ауту загрузки', async () => {
+        const { controller, ctx } = makeController('telegram', {
+            message: { document: { file_id: 'doc-1' } },
+        });
+        const getFile = jest.fn(
+            (_url, init: RequestInit | undefined) =>
+                new Promise<Response>((resolve, reject) => {
+                    const timer = setTimeout(
+                        () =>
+                            resolve(Response.json({ ok: true, result: { file_path: 'file.txt' } })),
+                        150,
+                    );
+                    init?.signal?.addEventListener(
+                        'abort',
+                        () => {
+                            clearTimeout(timer);
+                            reject(init.signal?.reason);
+                        },
+                        { once: true },
+                    );
+                }),
+        );
+        ctx.httpClient = getFile;
+        const downloadFile = jest.fn().mockResolvedValue(binaryResponse(3));
+        ctx.attachmentHttpClient = downloadFile;
+
+        await expect(
+            getAttachments(controller)[0]?.download({ timeoutMs: 20 }),
+        ).resolves.toBeNull();
+        expect(getFile).toHaveBeenCalledTimes(1);
+        expect(downloadFile).not.toHaveBeenCalled();
+    });
+
+    it('отменяет повтор getFile, если дедлайн истёк во время retry_after', async () => {
+        const { controller, ctx } = makeController('telegram', {
+            message: { document: { file_id: 'doc-1' } },
+        });
+        const getFile = jest
+            .fn()
+            .mockResolvedValueOnce(
+                Response.json(
+                    { ok: false, error_code: 429, parameters: { retry_after: 1 } },
+                    { status: 429 },
+                ),
+            );
+        ctx.httpClient = getFile;
+        const downloadFile = jest.fn();
+        ctx.attachmentHttpClient = downloadFile;
+
+        await expect(
+            getAttachments(controller)[0]?.download({ timeoutMs: 20 }),
+        ).resolves.toBeNull();
+        expect(getFile).toHaveBeenCalledTimes(1);
+        expect(downloadFile).not.toHaveBeenCalled();
+    });
+
     it('фото — kind, native и mimeType', () => {
         const { controller } = makeController('telegram', {
             message: {
