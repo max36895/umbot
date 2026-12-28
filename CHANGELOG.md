@@ -3,7 +3,7 @@
 Все значимые изменения в проекте `umbot` документируются в этом файле.
 Формат основан на [Keep a CHANGELOG](http://keepachangelog.com/).
 
-## [3.2.0]
+## [3.2.0] - 2026-12-29
 
 ### Миграция с 3.1.x
 
@@ -4078,10 +4078,12 @@ platformName, apiCalls)`; метод `consumeSendLimit` — для своих а
 
 Создание бета-версии инструмента
 
-[3.1.7]: https://github.com/max36895/umbot/compare/v-3.1.6...v-3.1.7
-[3.1.6]: https://github.com/max36895/umbot/compare/v-3.1.5...v-3.1.6
-[3.1.5]: https://github.com/max36895/umbot/compare/v-3.1.4...v-3.1.5
-[3.1.4]: https://github.com/max36895/umbot/compare/v-3.1.0...v-3.1.4
+[3.2.0]: https://github.com/max36895/umbot/compare/3.1.8...3.2.0
+[3.1.8]: https://github.com/max36895/umbot/compare/3.1.7...3.1.8
+[3.1.7]: https://github.com/max36895/umbot/compare/3.1.6...3.1.7
+[3.1.6]: https://github.com/max36895/umbot/compare/3.1.5...3.1.6
+[3.1.5]: https://github.com/max36895/umbot/compare/3.1.4...3.1.5
+[3.1.4]: https://github.com/max36895/umbot/compare/3.1.3...3.1.4
 [3.1.0]: https://github.com/max36895/umbot/compare/a89231e...v-3.1.0
 [3.0.14]: https://github.com/max36895/umbot/compare/83d4f92...a89231e
 [3.0.13]: https://github.com/max36895/umbot/compare/3.0.12...83d4f92
