@@ -8,12 +8,10 @@
  */
 global.fetch = jest.fn();
 
-import { createHash } from 'node:crypto';
 import { BaseBotController, Bot, BotController, BotUnsupportedError } from '../../src';
 import type { IControllerApi, ITokenPlatform } from '../../src';
 import type { TOutgoingDocument } from '../../src/plugins';
 import { FileAdapter, makePlatformApi, sendDocument } from '../../src/plugins';
-import { DocumentTokens } from '../../src/models/DocumentTokens';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
 const noopLogger = {
@@ -117,31 +115,25 @@ describe('sendDocument: исходящие документы', () => {
         });
 
         it('просроченный токен кэша не используется — файл загружается заново', async () => {
-            (global.fetch as jest.Mock).mockResolvedValueOnce(telegramDocument('file-id-old'));
-            const controller = makeController('telegram', tokens);
-            await sendDocument(controller, { buffer: PDF, filename: 'report.pdf' });
+            jest.useFakeTimers();
+            try {
+                jest.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+                (global.fetch as jest.Mock).mockResolvedValueOnce(telegramDocument('file-id-old'));
+                const controller = makeController('telegram', tokens);
+                await sendDocument(controller, { buffer: PDF, filename: 'report.pdf' });
 
-            // Ключ кэша — sha256 от платформы, получателя, имени и содержимого файла.
-            const key = createHash('sha256')
-                .update(JSON.stringify(['telegram', 'tg-token', 'report.pdf']))
-                .update(PDF)
-                .digest('hex');
-            const model = new DocumentTokens(controller.appContext, key);
-            const found = await model.selectOne();
-            expect(found.status).toBe(true);
-            model.init(found.data ?? null);
-            expect(model.expiresAt).not.toBeNull();
-            model.expiresAt = new Date(Date.now() - 1000);
-            await expect(model.update()).resolves.toBe(true);
+                jest.setSystemTime(Date.now() + 30 * 24 * 60 * 60 * 1000 + 1000);
+                (global.fetch as jest.Mock).mockResolvedValueOnce(telegramDocument('file-id-new'));
+                await expect(
+                    sendDocument(controller, { buffer: PDF, filename: 'report.pdf' }),
+                ).resolves.toBe(true);
 
-            (global.fetch as jest.Mock).mockResolvedValueOnce(telegramDocument('file-id-new'));
-            await expect(
-                sendDocument(controller, { buffer: PDF, filename: 'report.pdf' }),
-            ).resolves.toBe(true);
-
-            const calls = (global.fetch as jest.Mock).mock.calls as [string, RequestInit][];
-            expect(calls).toHaveLength(2);
-            expect(calls[1]?.[1]?.body).toBeInstanceOf(FormData);
+                const calls = (global.fetch as jest.Mock).mock.calls as [string, RequestInit][];
+                expect(calls).toHaveLength(2);
+                expect(calls[1]?.[1]?.body).toBeInstanceOf(FormData);
+            } finally {
+                jest.useRealTimers();
+            }
         });
 
         it('отклонённый сохранённый токен удаляется, файл загружается заново', async () => {
@@ -219,6 +211,23 @@ describe('sendDocument: исходящие документы', () => {
             const uploaded = (calls[0]?.[1]?.body as FormData).get('document');
             expect((uploaded as File).name).toBe('report.pdf');
             expect((uploaded as File).size).toBe(3);
+        });
+
+        it('URL с размером больше заявленного — false без отправки', async () => {
+            const download = jest
+                .fn()
+                .mockResolvedValueOnce(
+                    new Response(new Uint8Array([1, 2, 3, 4, 5]), { status: 200 }),
+                );
+            const controller = makeController('telegram', tokens);
+            controller.appContext.attachmentHttpClient = download;
+
+            await expect(
+                sendDocument(controller, { url: 'https://cdn.example/report.pdf', size: 3 }),
+            ).resolves.toBe(false);
+
+            expect(download).toHaveBeenCalledTimes(1);
+            expect(global.fetch).not.toHaveBeenCalled();
         });
 
         it('URL с приватного хоста по умолчанию не скачивается', async () => {

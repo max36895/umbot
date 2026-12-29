@@ -62,6 +62,45 @@ function setup(
 }
 
 describe('диагностика конвейера', () => {
+    it('связывает логи обёрток методов адаптера с запросом при выключенном trace', async () => {
+        const { bot } = setup();
+        const app = bot.getAppContext();
+        const adapter = app.platforms.telegram as TelegramAdapter;
+        const warn = jest.fn();
+        bot.setLogger({ log: jest.fn(), warn, error: jest.fn() });
+        bot.setAppConfig({ isLocalStorage: true });
+        jest.spyOn(adapter, 'isLocalStorage').mockReturnValue(true);
+        jest.spyOn(adapter, 'getLocalStorage').mockReturnValue({});
+        bot.addCommand('hello', ['hello'], (_, ctx) => {
+            ctx.skipAutoReply = true;
+            ctx.userData.flag = true;
+        });
+
+        for (const name of ['setQueryData', 'getContent', 'setLocalStorage'] as const) {
+            const method = adapter[name];
+            Object.defineProperty(adapter, name, {
+                get() {
+                    app.logWarn(name);
+                    return method;
+                },
+            });
+        }
+
+        try {
+            await bot.run('telegram', update());
+            expect(warn.mock.calls).toEqual([
+                ['setQueryData', { diagnostics: expect.objectContaining({ stage: 'parse' }) }],
+                ['getContent', { diagnostics: expect.objectContaining({ stage: 'response' }) }],
+                [
+                    'setLocalStorage',
+                    { diagnostics: expect.objectContaining({ stage: 'response' }) },
+                ],
+            ]);
+        } finally {
+            await bot.close();
+        }
+    });
+
     it('изолирует ошибки логгера без диагностики', async () => {
         const { bot } = setup(false);
         const fail = (): never => {
@@ -69,11 +108,15 @@ describe('диагностика конвейера', () => {
         };
         bot.setLogger({ log: fail, error: fail, warn: fail, metric: fail });
         const app = bot.getAppContext();
-        app.log('test');
-        app.logWarn('test');
-        app.logError('test');
-        await bot.run('telegram', update());
-        await bot.close();
+        try {
+            app.log('test');
+            app.logWarn('test');
+            app.logError('test');
+            // Упавший логгер не должен подменять ответ платформе или ронять запрос.
+            await expect(bot.run('telegram', update())).resolves.toBe('ok');
+        } finally {
+            await bot.close();
+        }
     });
 
     it('ограничивает длину после экранирования управляющих символов', () => {
@@ -83,16 +126,12 @@ describe('диагностика конвейера', () => {
     it('явный пустой ввод не переиспользует сохранённый запрос, auto выбирает адаптер', async () => {
         const { bot } = setup(false);
         bot.setContent(update());
-        await expect(bot.run('telegram', '')).rejects.toThrow(/пустое содержимое/);
-        await expect(bot.run('auto', update())).resolves.toBeDefined();
-        await bot.close();
-    });
-
-    it('пропускает служебные поля прототипа при сборке данных действия', () => {
-        const { bot } = setup(false);
-        const data = bot.defineAction('a').payload(JSON.parse('{"__proto__":{"bad":true},"x":1}'));
-        expect(Object.getPrototypeOf(data)).toBe(Object.prototype);
-        expect(data).toEqual({ action: 'a', x: 1 });
+        try {
+            await expect(bot.run('telegram', '')).rejects.toThrow(/пустое содержимое/);
+            await expect(bot.run('auto', update())).resolves.toBe('ok');
+        } finally {
+            await bot.close();
+        }
     });
 
     it('сообщает об исключении getUpdates до повторной попытки', async () => {

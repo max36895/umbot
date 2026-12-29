@@ -221,14 +221,14 @@ describe('Битые payload вебхуков не роняют адаптеры
                 data: 'buy',
             },
         };
-        expect(() => adapter.setQueryData(callbackQuery as never, callback)).not.toThrow();
+        expect(adapter.setQueryData(callbackQuery as never, callback)).toBe(true);
+        expect(callback.userCommand).toBe('buy');
 
         const inline = makeController(context);
         const inlineQuery = {
             update_id: 2,
             inline_query: { id: 'in', from: { id: 42 }, query: 123 },
         };
-        expect(() => adapter.setQueryData(inlineQuery as never, inline)).not.toThrow();
         expect(adapter.setQueryData(inlineQuery as never, inline)).toBe(true);
         expect(inline.userCommand).toBe('');
     });
@@ -236,6 +236,7 @@ describe('Битые payload вебхуков не роняют адаптеры
 
 describe('Telegram: проактивная отправка резервирует слоты на все вызовы API', () => {
     it('текст и карточка занимают два слота sendLimit', async () => {
+        jest.useFakeTimers({ doNotFake: ['nextTick'] });
         const bot = new Bot();
         bot.setLogger(logger);
         const times: number[] = [];
@@ -247,22 +248,29 @@ describe('Telegram: проактивная отправка резервируе
             return Response.json({ ok: true, result: { message_id: 1 } });
         };
         bot.use(new TelegramAdapter('1:test', { send_rate_limit: 10 }));
+        try {
+            const first = new BaseBotController(bot.getAppContext());
+            first.text = 'Текст';
+            // Карточка без изображения отправляется отдельным текстовым сообщением.
+            first.card.addImage('', 'Заголовок', 'Описание');
+            await bot.send(1, first, T_TELEGRAM);
+            expect(times).toHaveLength(2);
 
-        const first = new BaseBotController(bot.getAppContext());
-        first.text = 'Текст';
-        // Карточка без изображения отправляется отдельным текстовым сообщением.
-        first.card.addImage('', 'Заголовок', 'Описание');
-        await bot.send(1, first, T_TELEGRAM);
-
-        const second = new BaseBotController(bot.getAppContext());
-        second.text = 'Второе';
-        await bot.send(2, second, T_TELEGRAM);
-
-        // 1 слот базовой отправки + 1 слот дополнительного вызова карточки
-        // при лимите 10/с = не меньше ~200 мс до следующего send().
-        expect(times.length).toBeGreaterThanOrEqual(3);
-        expect(times[times.length - 1]! - times[0]!).toBeGreaterThanOrEqual(180);
-        await bot.close();
+            const second = new BaseBotController(bot.getAppContext());
+            second.text = 'Второе';
+            const pending = bot.send(2, second, T_TELEGRAM);
+            // 1 слот базовой отправки + 1 слот дополнительного вызова карточки
+            // при лимите 10/с = 200 мс до следующего send().
+            await jest.advanceTimersByTimeAsync(199);
+            expect(times).toHaveLength(2);
+            await jest.advanceTimersByTimeAsync(1);
+            await expect(pending).resolves.toBe('ok');
+            expect(times).toHaveLength(3);
+            expect(times[times.length - 1]! - times[0]!).toBeGreaterThanOrEqual(200);
+        } finally {
+            jest.useRealTimers();
+            await bot.close();
+        }
     });
 });
 

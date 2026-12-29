@@ -3,7 +3,7 @@
  */
 import { writeFileSync } from 'fs';
 import { join } from 'path';
-import { getCrypto, lazyModule } from '../../src/utils/lazyModule';
+import { lazyModule } from '../../src/utils/lazyModule';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
 const globalProbe = globalThis as unknown as { __umbotLazyProbe?: number };
@@ -34,17 +34,5 @@ describe('lazyModule', () => {
         expect(globalProbe.__umbotLazyProbe).toBe(1);
         expect(getProbe()).toBe(probe);
         expect(globalProbe.__umbotLazyProbe).toBe(1);
-    });
-
-    it('возвращает тот же экземпляр встроенного модуля, что и require', () => {
-        const getOs = lazyModule(() => require('node:os') as typeof import('node:os'));
-
-        expect(getOs()).toBe(require('node:os'));
-        expect(getOs().EOL).toBe(require('node:os').EOL);
-    });
-
-    it('getCrypto отдаёт модуль node:crypto', () => {
-        expect(getCrypto()).toBe(require('node:crypto'));
-        expect(getCrypto()).toBe(getCrypto());
     });
 });

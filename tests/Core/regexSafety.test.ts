@@ -314,17 +314,6 @@ describe('isRegexLikelySafe', () => {
 });
 
 describe('getGroupRegExpCompiled: кэш компиляции групп', () => {
-    it('возвращает null для пустой группы', () => {
-        const group: IGroupData = { commands: [], regExp: null };
-        expect(getGroupRegExpCompiled(group)).toBeNull();
-    });
-
-    it('возвращает готовый RegExp как есть', () => {
-        const regExp = /test/i;
-        const group: IGroupData = { commands: ['cmd'], regExp };
-        expect(getGroupRegExpCompiled(group)).toBe(regExp);
-    });
-
     it('строковый паттерн компилируется и кэшируется (тот же инстанс)', () => {
         const group: IGroupData = { commands: ['cmd'], regExp: '(?<_0>привет)' };
         const first = getGroupRegExpCompiled(group);

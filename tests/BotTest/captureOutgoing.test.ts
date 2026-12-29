@@ -155,36 +155,41 @@ describe('BotTest.simulate: captureOutgoing', () => {
         });
         const ctx = bot.getAppContext();
         const originalHttpClient = ctx.httpClient;
-        const fetchMock = jest.spyOn(globalThis, 'fetch');
+        const fetchMock = jest
+            .spyOn(globalThis, 'fetch')
+            .mockRejectedValue(new Error('сеть запрещена в тесте'));
+        try {
+            const details = await bot.simulate('меню', {
+                platform: 'telegram',
+                captureOutgoing: true,
+            });
 
-        const details = await bot.simulate('меню', {
-            platform: 'telegram',
-            captureOutgoing: true,
-        });
-
-        expect(details.result).toBe('ok');
-        expect(details.text).toBe('Ответ');
-        expect(details.outgoing).toHaveLength(1);
-        const request = details.outgoing[0]!;
-        expect(request.url).toContain('api.telegram.org');
-        expect(request.url).toContain('sendMessage');
-        expect(request.method).toBe('POST');
-        expect(request.headers['content-type']).toBe('application/json');
-        const body = JSON.parse(request.body as string) as {
-            chat_id?: unknown;
-            text?: string;
-            reply_markup?: string;
-        };
-        expect(body.chat_id).toBeDefined();
-        expect(body.text).toBe('Ответ');
-        const replyMarkup = JSON.parse(body.reply_markup ?? '{}') as {
-            keyboard?: { text?: string }[][];
-        };
-        expect(replyMarkup.keyboard?.[0]?.[0]?.text).toBe('Кнопка');
-        // Глобальный fetch не используется, клиент контекста восстановлен.
-        expect(fetchMock).not.toHaveBeenCalled();
-        expect(ctx.httpClient).toBe(originalHttpClient);
-        fetchMock.mockRestore();
+            expect(details.result).toBe('ok');
+            expect(details.text).toBe('Ответ');
+            expect(details.outgoing).toHaveLength(1);
+            const request = details.outgoing[0]!;
+            expect(request.url).toContain('api.telegram.org');
+            expect(request.url).toContain('sendMessage');
+            expect(request.method).toBe('POST');
+            expect(request.headers['content-type']).toBe('application/json');
+            const body = JSON.parse(request.body as string) as {
+                chat_id?: unknown;
+                text?: string;
+                reply_markup?: string;
+            };
+            expect(body.chat_id).toBe('test_user');
+            expect(body.text).toBe('Ответ');
+            const replyMarkup = JSON.parse(body.reply_markup ?? '{}') as {
+                keyboard?: { text?: string }[][];
+            };
+            expect(replyMarkup.keyboard?.[0]?.[0]?.text).toBe('Кнопка');
+            // Глобальный fetch не используется, клиент контекста восстановлен.
+            expect(fetchMock).not.toHaveBeenCalled();
+            expect(ctx.httpClient).toBe(originalHttpClient);
+        } finally {
+            fetchMock.mockRestore();
+            await bot.close();
+        }
     });
 
     it('восстанавливает httpClient, если отправка ответа упала', async () => {
@@ -196,12 +201,15 @@ describe('BotTest.simulate: captureOutgoing', () => {
         });
         const ctx = bot.getAppContext();
         const originalHttpClient = ctx.httpClient;
+        try {
+            await expect(
+                bot.simulate('меню', { platform: 'telegram', captureOutgoing: true }),
+            ).rejects.toThrow('getContent упал');
 
-        await expect(
-            bot.simulate('меню', { platform: 'telegram', captureOutgoing: true }),
-        ).rejects.toThrow('getContent упал');
-
-        expect(ctx.httpClient).toBe(originalHttpClient);
+            expect(ctx.httpClient).toBe(originalHttpClient);
+        } finally {
+            await bot.close();
+        }
     });
 
     it('обычный withDetails не добавляет outgoing и не трогает клиент', async () => {
@@ -210,13 +218,16 @@ describe('BotTest.simulate: captureOutgoing', () => {
         });
         const ctx = bot.getAppContext();
         const originalHttpClient = ctx.httpClient;
+        try {
+            const details = await bot.simulate('меню', {
+                platform: 'telegram',
+                withDetails: true,
+            });
 
-        const details = await bot.simulate('меню', {
-            platform: 'telegram',
-            withDetails: true,
-        });
-
-        expect(details.outgoing).toBeUndefined();
-        expect(ctx.httpClient).toBe(originalHttpClient);
+            expect(details.outgoing).toBeUndefined();
+            expect(ctx.httpClient).toBe(originalHttpClient);
+        } finally {
+            await bot.close();
+        }
     });
 });

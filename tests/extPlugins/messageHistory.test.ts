@@ -566,46 +566,41 @@ describe('createMessageHistory: автоматическая запись turn',
         expect(older.messages.map((item) => item.text)).toEqual(['привет', 'Ответ привет']);
     });
 
-    it('ограничивает счётчики при потоке коротких разговоров на разных платформах', async () => {
+    it('ограничивает счётчики при потоке коротких разговоров и вытесняет старые', async () => {
+        const trim = jest.fn();
         const history = createMessageHistory({
             store: {
                 append: () => {},
-                trim: () => {},
+                trim,
                 list: async () => ({ messages: [], hasMore: false, nextBefore: null }),
             },
             maxConversations: 4,
+            trimEvery: 3,
         });
         bot.use(history.plugin);
-        const counters = new Set<Map<unknown, unknown>>();
-        const platforms = new Set<Map<unknown, unknown>>();
-        const originalSet = Map.prototype.set;
-        const spy = jest.spyOn(Map.prototype, 'set').mockImplementation(function (
-            this: Map<unknown, unknown>,
-            key: unknown,
-            value: unknown,
-        ) {
-            if (typeof key === 'string' && key.startsWith('short-') && typeof value === 'number') {
-                counters.add(this);
-            }
-            if (typeof key === 'string' && key.startsWith('platform-') && value instanceof Map) {
-                platforms.add(this);
-            }
-            return originalSet.call(this, key, value);
-        });
-        try {
-            for (let i = 0; i < 100; i++) {
-                await history.append(
-                    { ...SCOPE, platform: `platform-${i}`, conversationKey: `short-${i}` },
-                    { role: 'user', text: 'hello' },
-                );
-            }
-            expect([...counters].reduce((sum, map) => sum + map.size, 0)).toBeLessThanOrEqual(4);
-            expect([...platforms].every((map) => map.size <= 4)).toBe(true);
-            await history.close();
-            expect([...platforms].every((map) => map.size === 0)).toBe(true);
-        } finally {
-            spy.mockRestore();
+        for (let i = 0; i < 100; i++) {
+            await history.append(
+                { ...SCOPE, conversationKey: `short-${i}` },
+                { role: 'user', text: 'hello' },
+            );
         }
+        // Каждый новый разговор сразу получает retention.
+        expect(trim).toHaveBeenCalledTimes(100);
+
+        const before = trim.mock.calls.length;
+        await history.append(
+            { ...SCOPE, conversationKey: 'short-0' },
+            { role: 'user', text: 'again' },
+        );
+        // Старый разговор вытеснен из кольца: снова считается новым и получает trim.
+        expect(trim).toHaveBeenCalledTimes(before + 1);
+        await history.append(
+            { ...SCOPE, conversationKey: 'short-0' },
+            { role: 'user', text: 'again' },
+        );
+        // Теперь счётчик живой (1 из trimEvery=3): повтор trim не запускает.
+        expect(trim).toHaveBeenCalledTimes(before + 1);
+        await history.close();
     });
 
     it('flush ждёт снимок очереди и не зависает при новых записях', async () => {
@@ -639,17 +634,50 @@ describe('createMessageHistory: автоматическая запись turn',
         await Promise.all([first, second]);
     });
 
+    it('дробный maxConversations округляется вниз: 2.9 сохраняет только два разговора', async () => {
+        const trim = jest.fn();
+        const store: IMessageHistoryStore = {
+            append: () => {},
+            trim,
+            list: async () => ({ messages: [], hasMore: false, nextBefore: null }),
+        };
+        const history = createMessageHistory({ store, maxConversations: 2.9, trimEvery: 3 });
+        bot.use(history.plugin);
+        for (const key of ['a', 'b', 'c']) {
+            await history.append({ ...SCOPE, conversationKey: key }, { role: 'user', text: key });
+        }
+        const before = trim.mock.calls.length;
+        await history.append({ ...SCOPE, conversationKey: 'a' }, { role: 'user', text: 'again' });
+        // При лимите 2 разговор «a» вытеснен третьим и снова считается новым.
+        expect(trim).toHaveBeenCalledTimes(before + 1);
+        await history.close();
+    });
+
     it.each([0.5, Number.POSITIVE_INFINITY])(
-        'использует конечный ненулевой лимит счётчиков при maxConversations=%s',
+        'невалидный maxConversations=%s даёт конечный предел 1000, а не безграничное кольцо',
         async (maxConversations) => {
-            const error = jest.fn();
-            bot.setLogger({ log: () => {}, warn: () => {}, error });
-            const store = new MemoryMessageHistoryStore();
-            const history = createMessageHistory({ store, maxConversations });
+            const trim = jest.fn();
+            const store: IMessageHistoryStore = {
+                append: () => {},
+                trim,
+                list: async () => ({ messages: [], hasMore: false, nextBefore: null }),
+            };
+            const history = createMessageHistory({ store, maxConversations, trimEvery: 10 });
             bot.use(history.plugin);
-            await history.append(SCOPE, { role: 'user', text: 'hello' });
-            expect((await history.latest(SCOPE, 1))[0]?.text).toBe('hello');
-            expect(error).not.toHaveBeenCalled();
+            for (let i = 0; i <= 1000; i++) {
+                await history.append(
+                    { ...SCOPE, conversationKey: `k-${i}` },
+                    { role: 'user', text: 'hello' },
+                );
+            }
+            const before = trim.mock.calls.length;
+            await history.append(
+                { ...SCOPE, conversationKey: 'k-0' },
+                { role: 'user', text: 'again' },
+            );
+            // Первый разговор вытеснен из кольца на 1000 записей — trim срабатывает снова.
+            expect(trim).toHaveBeenCalledTimes(before + 1);
+            await history.close();
         },
     );
 

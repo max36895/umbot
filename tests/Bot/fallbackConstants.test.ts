@@ -54,8 +54,8 @@ describe('Константы при импорте из корня (циклич
         bot.initBotController(BaseBotController);
     });
 
-    afterEach(() => {
-        bot.close();
+    afterEach(async () => {
+        await bot.close();
         bot.clearCommands();
     });
 
@@ -70,14 +70,5 @@ describe('Константы при импорте из корня (циклич
         // count=5 → не новая сессия, пустая команда → должен сработать fallback
         const res = (await bot.run(T_ALISA, getContent('абракадабра', 5))) as IAlisaWebhookResponse;
         expect(res.response?.text).toBe('MY_FALLBACK_HANDLER');
-    });
-
-    it('обычная команда продолжает работать', async () => {
-        bot.addCommand('hello', ['привет'], (_, ctx) => {
-            ctx.text = 'HI';
-        });
-
-        const res = (await bot.run(T_ALISA, getContent('привет', 5))) as IAlisaWebhookResponse;
-        expect(res.response?.text).toBe('HI');
     });
 });

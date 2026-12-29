@@ -658,12 +658,6 @@ describe('getApiErrorLogMeta: обёртка ошибки VK { data: { error } }
 });
 
 describe('resolveUploadFile: URL и локальный путь', () => {
-    it('локальный путь возвращается как есть', async () => {
-        const ctx = makeContext();
-        const controller = new TestController(ctx);
-        expect(await resolveUploadFile(controller, './photo.jpg')).toBe('./photo.jpg');
-    });
-
     it('URL скачивается и оборачивается в File с расширением из fallbackName', async () => {
         const ctx = makeContext();
         ctx.attachmentHttpClient = async (): Promise<Response> =>

@@ -1,6 +1,6 @@
 import { Bot } from '../../src';
 import { BotController } from '../../src/controller';
-import { T_ALISA, AlisaAdapter, FileAdapter } from '../../src/plugins';
+import { T_ALISA, AlisaAdapter } from '../../src/plugins';
 import { IAlisaWebhookResponse } from '../../src/plugins/platforms/Alisa/interfaces/IAlisaPlatform';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
@@ -38,35 +38,27 @@ function getContent(query: string, count = 0): string {
 
 describe('Middleware', () => {
     let bot: Bot;
+    let tempDir: string;
 
-    beforeAll(() => {
+    beforeEach(() => {
         bot = new Bot();
         // Дефолтные пути записи (json/, logs/) указывают в cwd — в корень
         // репозитория. Перенаправляем в тестовую папку (tests/.tmp) —
         // артефакты в репо не попадают, а путь при отладке известен.
+        tempDir = createTestDir('middleware');
         bot.setAppConfig({
-            json: createTestDir('middleware'),
+            json: tempDir,
         });
         bot.setLogger({
+            log: () => {},
             error: () => {},
             warn: () => {},
         });
         bot.use(new AlisaAdapter());
-        bot.use(new FileAdapter());
     });
-    beforeEach(() => {
-        bot.use(new AlisaAdapter());
-    });
-    afterEach(() => {
-        bot.clearSteps();
-        bot.clearCommands();
-        bot.clearUse();
-    });
-    afterAll(async () => {
-        // close() флашит таблицы FileAdapter в json/: без await removeTestDir
-        // удалит папку раньше, чем асинхронная запись пересоздаст её с файлами.
+    afterEach(async () => {
         await bot.close();
-        await removeTestDir(bot.getAppContext().appConfig.json);
+        await removeTestDir(tempDir);
     });
 
     it('should call global middleware', async () => {
@@ -208,6 +200,7 @@ describe('Middleware', () => {
             expect.stringContaining('Произошла ошибка при обработке middleware'),
             expect.anything(),
         );
+        expect(result.response?.text).toBe('');
         expect(result).toHaveProperty('response');
     });
 

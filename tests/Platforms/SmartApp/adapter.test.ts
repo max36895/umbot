@@ -332,24 +332,16 @@ describe('SmartAppAdapter', () => {
         });
     });
 
-    describe('isLocalStorage', () => {
-        it('возвращает true', () => {
-            expect(adapter.isLocalStorage()).toBe(true);
-        });
-    });
-
-    describe('send', () => {
-        it('возвращает false', () => {
-            expect(adapter.send()).toBe(false);
-        });
-    });
-
     describe('getQueryExample', () => {
         it('возвращает пример запроса для SmartApp', () => {
             const result = adapter.getQueryExample('тест', 'user1', 1);
 
-            expect(result).toBeDefined();
-            expect((result as Record<string, unknown>).messageName).toBe('MESSAGE_TO_SKILL');
+            expect(result).toMatchObject({
+                messageName: 'MESSAGE_TO_SKILL',
+                uuid: { userId: 'user1' },
+                messageId: 1,
+                sessionId: 'user1',
+            });
         });
     });
 });

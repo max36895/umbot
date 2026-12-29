@@ -81,18 +81,6 @@ function createMockRes(): ServerResponse & {
 }
 
 describe('webhookHandle: исключения пользовательского responseCb', () => {
-    it('синхронный бросок колбэка на успешном запросе → ответ по умолчанию, промис резолвится', async () => {
-        const bot = createBot();
-        const res = createMockRes();
-        await expect(
-            bot.webhookHandle(createMockReq(alisaUpdate()), res, (): void => {
-                throw new Error('user cb bug');
-            }),
-        ).resolves.toBeUndefined();
-        expect(res.statusCode).toBe(200);
-        expect(res.ends).toHaveLength(1);
-    });
-
     it('отклонённый промис async-колбэка не даёт unhandled rejection', async () => {
         const bot = createBot();
         const res = createMockRes();

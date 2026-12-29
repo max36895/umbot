@@ -147,19 +147,38 @@ describe('Bot: ensureSchema после подключения', () => {
             return originalSelect(...args);
         };
         const originalEnsure = adapter.ensureSchema.bind(adapter);
-        /** Задержка нужна, чтобы второй запрос гарантированно ждал схему. */
+        let releaseSchema!: () => void;
+        const schemaGate = new Promise<void>((resolve) => {
+            releaseSchema = resolve;
+        });
+        let markSchemaStarted!: () => void;
+        const schemaStarted = new Promise<void>((resolve) => {
+            markSchemaStarted = resolve;
+        });
         adapter.ensureSchema = (async (tables: readonly IDbTableSchema[]): Promise<boolean> => {
-            await new Promise((resolve) => setTimeout(resolve, 10));
+            markSchemaStarted();
+            await schemaGate;
             order.push('schema');
             return originalEnsure(tables);
         }) as unknown as typeof adapter.ensureSchema;
         const { bot } = makeBot(adapter);
-        await Promise.all([bot.run(T_ALISA, request(1)), bot.run(T_ALISA, request(2))]);
-        // Схема готовится один раз и до первого select; оба запроса дошли до БД.
-        expect(order[0]).toBe('schema');
-        expect(order.filter((item) => item === 'schema')).toHaveLength(1);
-        expect(order.filter((item) => item === 'select').length).toBeGreaterThanOrEqual(2);
-        await bot.close();
+        const runs = Promise.all([bot.run(T_ALISA, request(1)), bot.run(T_ALISA, request(2))]);
+        try {
+            await schemaStarted;
+            // Второй запрос обязан ждать общую подготовку, а не идти к select параллельно.
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            expect(order).toEqual([]);
+            releaseSchema();
+            await runs;
+            // Схема готовится один раз и до первого select; оба запроса дошли до БД.
+            expect(order[0]).toBe('schema');
+            expect(order.filter((item) => item === 'schema')).toHaveLength(1);
+            expect(order.filter((item) => item === 'select').length).toBeGreaterThanOrEqual(2);
+        } finally {
+            releaseSchema();
+            await runs.catch(() => undefined);
+            await bot.close();
+        }
     });
 
     it('сбой подготовки схемы логируется, но работа с БД продолжается', async () => {

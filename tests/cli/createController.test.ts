@@ -8,19 +8,16 @@ const itDirLink = canSymlinkDir ? it : it.skip;
 
 const CreateController = require('../../cli/controllers/CreateController.js').create;
 
-const TEST_DIR = path.join(__dirname, '__create_output__');
+let TEST_DIR: string;
 
 beforeEach(() => {
-    if (fs.existsSync(TEST_DIR)) {
-        fs.rmSync(TEST_DIR, { recursive: true });
-    }
-    fs.mkdirSync(TEST_DIR, { recursive: true });
+    // Не hidden-каталог (tests/.tmp): prettier CLI пропускает файлы внутри точечных папок
+    // и не подхватил бы .prettierrc проекта. Уникальное имя изолирует параллельные прогоны.
+    TEST_DIR = fs.mkdtempSync(path.join(__dirname, '__create_output__-'));
 });
 
 afterEach(() => {
-    if (fs.existsSync(TEST_DIR)) {
-        fs.rmSync(TEST_DIR, { recursive: true });
-    }
+    fs.rmSync(TEST_DIR, { recursive: true, force: true });
 });
 
 describe('CreateController', () => {

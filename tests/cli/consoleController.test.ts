@@ -8,6 +8,11 @@ import {
     getDefaultOutputDir,
     main,
 } from '../../cli/controllers/ConsoleController.js';
+import { createTestDir, removeTestDir } from '../helpers/tmpDir';
+
+afterEach(() => {
+    jest.restoreAllMocks();
+});
 
 /**
  * main() в CLI не типизирован (JS): TS вывел param из значения по умолчанию,
@@ -36,19 +41,15 @@ function readGeneratedConfig(projectDir: string, fileName: string): string {
 }
 
 describe('CLI stats (computeLogStats)', () => {
-    const tmpDir = path.join(__dirname, '__stats_tmp__');
-    const logFile = path.join(tmpDir, 'app.log');
+    let tmpDir: string;
+    let logFile: string;
 
     beforeEach(() => {
-        if (fs.existsSync(tmpDir)) {
-            fs.rmSync(tmpDir, { recursive: true });
-        }
-        fs.mkdirSync(tmpDir, { recursive: true });
+        tmpDir = createTestDir('cli-stats');
+        logFile = path.join(tmpDir, 'app.log');
     });
-    afterEach(() => {
-        if (fs.existsSync(tmpDir)) {
-            fs.rmSync(tmpDir, { recursive: true });
-        }
+    afterEach(async () => {
+        await removeTestDir(tmpDir);
     });
 
     /** Пишет реальные файлы логов встроенного AppContext в tmpDir. */
@@ -545,16 +546,18 @@ describe('CLI stats (computeLogStats)', () => {
         const errorSpy = jest.spyOn(console, 'error').mockImplementation();
         const originalExitCode = process.exitCode;
         process.exitCode = undefined;
+        try {
+            await runMain(
+                { command: 'create', appName: null, mode: 'prod', hostname: '0.0.0.0', port: 3000 },
+                ['node', 'umbot', 'create', 'from-flow', path.join(tmpDir, 'missing-flow.json')],
+            );
 
-        await runMain(
-            { command: 'create', appName: null, mode: 'prod', hostname: '0.0.0.0', port: 3000 },
-            ['node', 'umbot', 'create', 'from-flow', path.join(tmpDir, 'missing-flow.json')],
-        );
-
-        expect(process.exitCode).toBe(1);
-        expect(errorSpy).toHaveBeenCalled();
-        process.exitCode = originalExitCode;
-        errorSpy.mockRestore();
+            expect(process.exitCode).toBe(1);
+            expect(errorSpy).toHaveBeenCalled();
+        } finally {
+            process.exitCode = originalExitCode;
+            errorSpy.mockRestore();
+        }
     });
 
     it('принимает flow.json после флагов в create from-flow', async () => {
@@ -586,31 +589,32 @@ describe('CLI stats (computeLogStats)', () => {
         const errorSpy = jest.spyOn(console, 'error').mockImplementation();
         const originalExitCode = process.exitCode;
         process.exitCode = undefined;
+        try {
+            await runMain(
+                { command: 'create', appName: null, mode: 'prod', hostname: '0.0.0.0', port: 3000 },
+                ['node', 'umbot', 'create', 'from-flow', '--output', outputDir, flowPath],
+            );
 
-        await runMain(
-            { command: 'create', appName: null, mode: 'prod', hostname: '0.0.0.0', port: 3000 },
-            ['node', 'umbot', 'create', 'from-flow', '--output', outputDir, flowPath],
-        );
-
-        expect(fs.existsSync(path.join(outputDir, 'src', 'index.ts'))).toBe(true);
-        expect(process.exitCode ?? 0).toBe(0);
-        process.exitCode = originalExitCode;
-        logSpy.mockRestore();
-        warnSpy.mockRestore();
-        errorSpy.mockRestore();
+            expect(fs.existsSync(path.join(outputDir, 'src', 'index.ts'))).toBe(true);
+            expect(process.exitCode ?? 0).toBe(0);
+        } finally {
+            process.exitCode = originalExitCode;
+            logSpy.mockRestore();
+            warnSpy.mockRestore();
+            errorSpy.mockRestore();
+        }
     });
 });
 
 describe('CLI umbot.js: разбор аргументов', () => {
-    const tmpDir = path.join(__dirname, '__umbot_entry_tmp__');
+    let tmpDir: string;
     const cliPath = path.join(__dirname, '..', '..', 'cli', 'umbot.js');
 
     beforeEach(() => {
-        fs.rmSync(tmpDir, { recursive: true, force: true });
-        fs.mkdirSync(tmpDir, { recursive: true });
+        tmpDir = createTestDir('cli-entry');
     });
-    afterEach(() => {
-        fs.rmSync(tmpDir, { recursive: true, force: true });
+    afterEach(async () => {
+        await removeTestDir(tmpDir);
     });
 
     it('validate сам сообщает об ошибках flow.json, а не как create об «имени проекта»', () => {
@@ -647,16 +651,17 @@ describe('CLI umbot.js: разбор аргументов', () => {
     });
 
     it.each([
-        ['create без имени', ['create']],
-        ['from-flow без пути', ['create', 'from-flow']],
-        ['validate без пути', ['validate']],
-        ['stats без пути', ['stats']],
-    ])('usage-ошибка: %s — код 1', (_label, args) => {
+        ['create без имени', ['create'], 'Не указано имя проекта'],
+        ['from-flow без пути', ['create', 'from-flow'], 'Укажите путь к flow.json'],
+        ['validate без пути', ['validate'], 'Укажите путь к flow.json'],
+        ['stats без пути', ['stats'], 'Укажите путь к log-файлу'],
+    ])('usage-ошибка: %s — код 1 и сообщение', (_label, args, message) => {
         const result = spawnSync(process.execPath, [cliPath, ...args], {
             cwd: tmpDir,
             encoding: 'utf8',
         });
         expect(result.status).toBe(1);
+        expect(`${result.stdout}${result.stderr}`).toContain(message);
     });
 });
 
@@ -671,9 +676,8 @@ describe('CLI from-flow: безопасное авто-имя выходной �
     });
 
     it('...json не пишет проект в родительский каталог', async () => {
-        const root = path.join(__dirname, '__flow_output_tmp__');
+        const root = createTestDir('cli-flow-output');
         const child = path.join(root, 'child');
-        fs.rmSync(root, { recursive: true, force: true });
         fs.mkdirSync(child, { recursive: true });
         fs.writeFileSync(
             path.join(child, '...json'),
@@ -707,7 +711,7 @@ describe('CLI from-flow: безопасное авто-имя выходной �
             logSpy.mockRestore();
             warnSpy.mockRestore();
             errorSpy.mockRestore();
-            fs.rmSync(root, { recursive: true, force: true });
+            await removeTestDir(root);
         }
     });
 });

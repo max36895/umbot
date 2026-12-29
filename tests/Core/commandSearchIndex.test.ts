@@ -212,7 +212,6 @@ describe('foldCode / foldString', () => {
         expect(String.fromCharCode(foldCode(0x17f))).toBe('s');
         // Старое начертание «в» (U+1C80): /в/iu совпадает с ним.
         expect(String.fromCharCode(foldCode(0x1c80))).toBe('в');
-        expect(/k/iu.test('K')).toBe(true);
     });
 });
 

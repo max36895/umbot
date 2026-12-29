@@ -280,13 +280,13 @@ describe('хуки вокруг turn', () => {
     it.each(['throw', 'reject'])(
         'передаёт перехваченную ошибку команды (%s) хукам и формирует ответ',
         async (failure) => {
-            const error = failure === 'throw' ? new Error('command boom') : undefined;
+            const error = new Error(failure === 'throw' ? 'command boom' : 'command reject');
             const afterHandler = jest.fn();
             const afterResponse = jest.fn();
             const afterSave = jest.fn();
             bot.onTurn({ afterHandler, afterResponse, afterSave });
             bot.addCommand('hello', ['привет'], () => {
-                if (error) {
+                if (failure === 'throw') {
                     throw error;
                 }
                 return Promise.reject(error);
@@ -297,6 +297,8 @@ describe('хуки вокруг turn', () => {
             });
             expect(afterHandler.mock.calls[0]?.[0].outcome).toBe('error');
             expect(afterHandler.mock.calls[0]?.[0].error).toBe(error);
+            expect(afterHandler.mock.calls[0]?.[0].error).toBeInstanceOf(Error);
+            expect((afterHandler.mock.calls[0]?.[0].error as Error).message).toBe(error.message);
             expect(afterResponse).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'ok' }));
             expect(afterSave.mock.calls[0]?.[0].outcome).toBe('error');
             expect(afterSave.mock.calls[0]?.[0].error).toBe(error);

@@ -51,6 +51,9 @@ function makeController(bot: Bot): BaseBotController {
     controller.userId = 42;
     controller.chatId = -1001;
     controller.threadId = 9;
+    controller.platformOptions.requestData = {
+        [T_TELEGRAM]: { chatId: -1001 },
+    };
     controller.setApiFactory((current) => makeTelegramApi(current));
     return controller;
 }
@@ -79,6 +82,7 @@ describe('Telegram: тема форума в исходящих вызовах',
 
         expect(calls[0]?.body).toMatchObject({
             photo: 'AgACAgIAAxk-file',
+            chat_id: -1001,
             caption: 'фото',
             message_thread_id: 9,
             reply_parameters: JSON.stringify({ message_id: 55 }),
@@ -96,7 +100,7 @@ describe('Telegram: тема форума в исходящих вызовах',
 
         const sent = calls.find((call) => call.url.endsWith('/sendDocument'));
         expect(sent?.form).toMatchObject({
-            chat_id: '42',
+            chat_id: '-1001',
             message_thread_id: '9',
             reply_parameters: JSON.stringify({ message_id: 55 }),
         });
@@ -122,6 +126,8 @@ describe('Telegram: editMessage без текста', () => {
     it('без текста и кнопок возвращает null с предупреждением', async () => {
         const { bot, adapter, calls } = makeBot();
         const controller = makeController(bot);
+        const warn = jest.fn();
+        bot.setLogger({ log: () => {}, error: () => {}, warn });
         const result = await adapter.editMessage(
             { platform: T_TELEGRAM, chatId: -1001, messageId: 55 },
             controller,
@@ -129,6 +135,7 @@ describe('Telegram: editMessage без текста', () => {
 
         expect(result).toBeNull();
         expect(calls).toHaveLength(0);
+        expect(warn.mock.calls[0]?.[0]).toContain('не заданы ни текст');
     });
 });
 
@@ -212,7 +219,9 @@ describe('Telegram: скрытые (ephemeral) сообщения', () => {
         await adapter.getContent(controller);
 
         expect(calls).toHaveLength(1);
-        expect(calls[0]?.body.ephemeral_message_parameters).toBeDefined();
+        expect(calls[0]?.url).toContain('/sendMessage');
+        expect(calls[0]?.body.chat_id).toBe(-1001);
+        expect(calls[0]?.body.ephemeral_message_parameters).toEqual({ receiver_user_id: 42 });
         expect(controller.platformOptions.sendFailed).toBe(true);
     });
 

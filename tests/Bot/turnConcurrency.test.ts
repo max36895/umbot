@@ -100,6 +100,9 @@ function failUpdate(): object {
     };
 }
 
+/** Даёт конвейеру дойти до ожидающей задвижки handler'а без реального времени. */
+const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
 describe('turnConcurrency: режимы очереди разговоров', () => {
     it('latest освобождает отменённые запросы до завершения занятого handler и дренирует последний', async () => {
         const { bot, executions, release } = makeBot('latest');
@@ -132,18 +135,25 @@ describe('turnConcurrency: режимы очереди разговоров', ()
         }
     });
     it('wait (default): после истечения maxWait запрос выполняется параллельно', async () => {
-        const { bot, executions, release } = makeBot('wait', { maxWait: 40 });
-        const run1 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 1)));
-        // Обработчик первого запроса уже ждёт задвижку.
-        await new Promise((r) => setTimeout(r, 10));
-        expect(executions.length).toBe(1);
-        const run2 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 2)));
-        // maxWait=40: второй запрос не дожидается первого и выполняется параллельно.
-        await new Promise((r) => setTimeout(r, 120));
-        expect(executions.length).toBe(2);
-        release();
-        await Promise.all([run1, run2]);
-        await bot.close();
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+        try {
+            const { bot, executions, release } = makeBot('wait', { maxWait: 40 });
+            const run1 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 1)));
+            // Обработчик первого запроса уже ждёт задвижку.
+            await jest.advanceTimersByTimeAsync(0);
+            expect(executions.length).toBe(1);
+            const run2 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 2)));
+            // maxWait=40: до истечения второй ждёт, после — выполняется параллельно.
+            await jest.advanceTimersByTimeAsync(39);
+            expect(executions.length).toBe(1);
+            await jest.advanceTimersByTimeAsync(1);
+            expect(executions.length).toBe(2);
+            release();
+            await Promise.all([run1, run2]);
+            await bot.close();
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     it('время синхронного разбора вычитается из срока ответа до ожидания очереди', async () => {
@@ -182,9 +192,9 @@ describe('turnConcurrency: режимы очереди разговоров', ()
     it('serial: строгая очередь — второй запрос выполняется после первого', async () => {
         const { bot, executions, release } = makeBot('serial');
         const run1 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 1)));
-        await new Promise((r) => setTimeout(r, 10));
+        await tick();
         const run2 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 2)));
-        await new Promise((r) => setTimeout(r, 40));
+        await tick();
         // Второй запрос ждёт, а не выполняется параллельно.
         expect(executions.length).toBe(1);
         release();
@@ -195,18 +205,25 @@ describe('turnConcurrency: режимы очереди разговоров', ()
     });
 
     it('опечатка в mode: предупреждение и режим wait, а не молчаливая подмена', async () => {
-        const { bot, executions, release, warnings } = makeBot('serail' as never, { maxWait: 40 });
-        const run1 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 1)));
-        await new Promise((r) => setTimeout(r, 10));
-        const run2 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 2)));
-        // Неизвестный режим заменён стандартным wait: после maxWait параллельно.
-        await new Promise((r) => setTimeout(r, 120));
-        expect(executions.length).toBe(2);
-        expect(warnings.filter((text) => text.includes('turnConcurrency'))).toHaveLength(1);
-        expect(warnings.some((text) => text.includes('"serail"'))).toBe(true);
-        release();
-        await Promise.all([run1, run2]);
-        await bot.close();
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+        try {
+            const { bot, executions, release, warnings } = makeBot('serail' as never, {
+                maxWait: 40,
+            });
+            const run1 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 1)));
+            await jest.advanceTimersByTimeAsync(0);
+            const run2 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 2)));
+            // Неизвестный режим заменён стандартным wait: после maxWait параллельно.
+            await jest.advanceTimersByTimeAsync(40);
+            expect(executions.length).toBe(2);
+            expect(warnings.filter((text) => text.includes('turnConcurrency'))).toHaveLength(1);
+            expect(warnings.some((text) => text.includes('"serail"'))).toBe(true);
+            release();
+            await Promise.all([run1, run2]);
+            await bot.close();
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     it('неверные maxWait и maxQueue: предупреждение и стандартные пределы', async () => {
@@ -215,9 +232,9 @@ describe('turnConcurrency: режимы очереди разговоров', ()
             maxQueue: 1.9,
         });
         const run1 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 1)));
-        await new Promise((r) => setTimeout(r, 10));
+        await tick();
         const run2 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 2)));
-        await new Promise((r) => setTimeout(r, 40));
+        await tick();
         // Пределы заменены стандартными: serial ждёт, а не бросает запрос.
         expect(executions.length).toBe(1);
         expect(warnings.some((text) => text.includes('maxWait'))).toBe(true);
@@ -230,10 +247,10 @@ describe('turnConcurrency: режимы очереди разговоров', ()
     it('конфигурация не объект: предупреждение и стандартные значения', async () => {
         const { bot, executions, release, warnings } = makeBotWithConfig('serial' as never);
         const run1 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 1)));
-        await new Promise((r) => setTimeout(r, 10));
+        await tick();
         const run2 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 2)));
+        await tick();
         // Строку из JS/JSON-конфига прочитать нельзя: действует стандартный wait (10 с).
-        await new Promise((r) => setTimeout(r, 40));
         expect(executions.length).toBe(1);
         expect(warnings.filter((text) => text.includes('turnConcurrency'))).toHaveLength(1);
         expect(warnings.some((text) => text.includes('"serial"'))).toBe(true);
@@ -249,7 +266,7 @@ describe('turnConcurrency: режимы очереди разговоров', ()
             bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 3))),
             bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 5))),
         ];
-        await new Promise((r) => setTimeout(r, 30));
+        await tick();
         release();
         await Promise.all(runs);
         expect(answers).toEqual(['готов 1', 'готов 3', 'готов 5']);
@@ -300,9 +317,9 @@ describe('turnConcurrency: режимы очереди разговоров', ()
     it('serial: переполнение maxQueue возвращает пустое подтверждение', async () => {
         const { bot, executions, release } = makeBot('serial', { maxQueue: 1 });
         const run1 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 1)));
-        await new Promise((r) => setTimeout(r, 10));
+        await tick();
         const run2 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 2)));
-        await new Promise((r) => setTimeout(r, 10));
+        await tick();
         // Третий запрос: очередь занята первым ожидающим — drop с телом 'ok'.
         const run3 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 3)));
         await expect(run3).resolves.toBe('ok');
@@ -373,7 +390,7 @@ describe('turnConcurrency: режимы очереди разговоров', ()
     it('drop: запрос не обрабатывается, пока разговор занят', async () => {
         const { bot, executions, release } = makeBot('drop');
         const run1 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 1)));
-        await new Promise((r) => setTimeout(r, 10));
+        await tick();
         const run2 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 2)));
         await expect(run2).resolves.toBe('ok');
         expect(executions.length).toBe(1);
@@ -385,11 +402,11 @@ describe('turnConcurrency: режимы очереди разговоров', ()
     it('latest: ожидающие запросы отменяются, выполняется самый свежий', async () => {
         const { bot, executions, release } = makeBot('latest');
         const run1 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 1)));
-        await new Promise((r) => setTimeout(r, 10));
+        await tick();
         const run2 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 2)));
-        await new Promise((r) => setTimeout(r, 10));
+        await tick();
         const run3 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 3)));
-        await new Promise((r) => setTimeout(r, 10));
+        await tick();
         expect(executions.length).toBe(1);
         release();
         // Отменённый запрос возвращает пустое подтверждение, когда доходит его очередь.
@@ -404,9 +421,9 @@ describe('turnConcurrency: режимы очереди разговоров', ()
     it('разные чаты одного пользователя выполняются параллельно', async () => {
         const { bot, executions, release } = makeBot('serial');
         const run1 = bot.run(null, JSON.stringify(groupUpdate(-1001, 42, 1)));
-        await new Promise((r) => setTimeout(r, 10));
+        await tick();
         const run2 = bot.run(null, JSON.stringify(groupUpdate(-1002, 42, 2)));
-        await new Promise((r) => setTimeout(r, 20));
+        await tick();
         // Другой разговор не ждёт занятый — ключ очереди раздельный.
         expect(executions.length).toBe(2);
         release();
@@ -491,8 +508,14 @@ describe('UserQueues: latest и busy-ответ', () => {
             release();
             return 'ok';
         };
-        await queues.run(context, task);
-        await queues.run(context, task);
+        const first = queues.run(context, task);
+        // Быстрый путь: задача стартует синхронно, без постановки в очередь.
+        expect(runs).toBe(1);
+        await first;
+        // Освобождённая запись обязана снова идти быстрым путём, а не через
+        // wait/serial/latest: иначе задача стартовала бы только в микрозадаче.
+        const second = queues.run(context, task);
         expect(runs).toBe(2);
+        await second;
     });
 });

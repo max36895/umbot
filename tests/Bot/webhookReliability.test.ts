@@ -76,23 +76,52 @@ describe('Очередь запросов одного пользователя'
     it('запросы разных пользователей не ждут друг друга', async () => {
         const bot = createBot();
         const started: number[] = [];
+        let releaseBoth!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            releaseBoth = resolve;
+        });
+        let markBothStarted!: () => void;
+        const bothStarted = new Promise<void>((resolve) => {
+            markBothStarted = resolve;
+        });
         class SlowController extends BotController {
             async action(): Promise<void> {
                 started.push(Date.now());
-                await new Promise((resolve) => setTimeout(resolve, 200));
+                if (started.length === 2) {
+                    markBothStarted();
+                }
+                await gate;
                 this.skipAutoReply = true;
             }
         }
         bot.initBotController(SlowController);
 
-        await Promise.all([
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const requests = Promise.all([
             bot.webhookEvent(tgUpdate(1, 1), {}),
             bot.webhookEvent(tgUpdate(2, 2), {}),
         ]);
-
-        expect(started).toHaveLength(2);
-        // Второй пользователь стартовал, не дожидаясь 200 мс первого
-        expect(Math.abs((started[1] ?? 0) - (started[0] ?? 0))).toBeLessThan(150);
+        try {
+            await Promise.race([
+                bothStarted,
+                new Promise<never>((_, reject) => {
+                    timer = setTimeout(
+                        () => reject(new Error('второй пользователь ждёт первого')),
+                        2000,
+                    );
+                    timer.unref();
+                }),
+            ]);
+            expect(started).toHaveLength(2);
+            releaseBoth();
+            await requests;
+        } finally {
+            if (timer) {
+                clearTimeout(timer);
+            }
+            releaseBoth();
+            await requests.catch(() => undefined);
+        }
     });
 
     it('при сроке ответа платформы запрос не ждёт зависший предыдущий дольше половины срока', async () => {

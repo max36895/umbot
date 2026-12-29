@@ -50,8 +50,8 @@ describe('umbot doctor', () => {
         }
     });
 
-    afterEach(() => {
-        removeTestDir(dir);
+    afterEach(async () => {
+        await removeTestDir(dir);
         for (const key of ENV_KEYS) {
             if (savedEnv[key] === undefined) {
                 delete process.env[key];

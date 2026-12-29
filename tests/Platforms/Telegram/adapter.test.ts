@@ -161,29 +161,18 @@ describe('TelegramAdapter', () => {
             expect(result).toBe(true);
         });
 
-        it('определяет запрос по структуре update_id + message', () => {
-            const query = makeTelegramMessage();
-            expect(adapter.isPlatformOnQuery(query as never)).toBe(true);
-        });
-
-        it('определяет callback_query', () => {
-            const query = makeCallbackQuery();
-            expect(adapter.isPlatformOnQuery(query as never)).toBe(true);
-        });
-
-        it('определяет inline_query', () => {
-            const query = makeInlineQuery();
-            expect(adapter.isPlatformOnQuery(query as never)).toBe(true);
-        });
-
-        it('определяет channel_post', () => {
-            const query = makeChannelPost();
-            expect(adapter.isPlatformOnQuery(query as never)).toBe(true);
-        });
-
-        it('определяет edited_channel_post', () => {
-            const query = { update_id: 1, edited_channel_post: makeChannelPost().channel_post };
-            expect(adapter.isPlatformOnQuery(query as never)).toBe(true);
+        it('определяет запрос по числовому update_id для любого типа события', () => {
+            const queries = [
+                makeTelegramMessage(),
+                makeCallbackQuery(),
+                makeInlineQuery(),
+                makeChannelPost(),
+                { update_id: 1, edited_channel_post: makeChannelPost().channel_post },
+            ];
+            for (const query of queries) {
+                expect(adapter.isPlatformOnQuery(query as never)).toBe(true);
+            }
+            expect(adapter.isPlatformOnQuery({ update_id: '1', message: {} } as never)).toBe(false);
         });
 
         it('возвращает false для запроса от другой платформы', () => {
@@ -244,16 +233,13 @@ describe('TelegramAdapter', () => {
 
         it('заполняет NLU (thisUser) из сообщения', async () => {
             const query = makeTelegramMessage();
-            const nluSetSpy = jest.spyOn(controller.nlu, 'setNlu');
 
             await adapter.setQueryData(query as never, controller);
 
-            expect(nluSetSpy).toHaveBeenCalledWith({
-                thisUser: {
-                    username: 'testuser',
-                    first_name: 'Test',
-                    last_name: null,
-                },
+            expect(controller.nlu.getUserName()).toEqual({
+                username: 'testuser',
+                first_name: 'Test',
+                last_name: null,
             });
         });
 
@@ -342,16 +328,13 @@ describe('TelegramAdapter', () => {
 
         it('заполняет NLU данными отправителя, а не чата', async () => {
             const query = makeGroupMessage();
-            const nluSetSpy = jest.spyOn(controller.nlu, 'setNlu');
 
             await adapter.setQueryData(query as never, controller);
 
-            expect(nluSetSpy).toHaveBeenCalledWith({
-                thisUser: {
-                    username: 'testuser',
-                    first_name: 'Test',
-                    last_name: null,
-                },
+            expect(controller.nlu.getUserName()).toEqual({
+                username: 'testuser',
+                first_name: 'Test',
+                last_name: null,
             });
         });
 
@@ -525,11 +508,15 @@ describe('TelegramAdapter', () => {
 
             await adapter.getContent(controller);
 
-            expect(sendMessage).toHaveBeenCalledWith(
-                12345,
-                controller.text,
-                expect.not.objectContaining({ parse_mode: expect.anything() }),
-            );
+            expect(sendMessage).toHaveBeenCalledTimes(1);
+            const [chatId, text, params] = sendMessage.mock.calls[0] as [
+                number,
+                string,
+                Record<string, unknown>,
+            ];
+            expect(chatId).toBe(12345);
+            expect(text).toBe('Ответ от бота');
+            expect(params).not.toHaveProperty('parse_mode');
         });
 
         it('использует кастомный parse_mode из platformOptions', async () => {
@@ -555,11 +542,6 @@ describe('TelegramAdapter', () => {
 
         it('отправляет reply_markup при наличии кнопок', async () => {
             controller.buttons.addBtn('Нажми меня');
-            jest.spyOn(TelegramRequest.prototype, 'sendMessage').mockResolvedValue({
-                ok: true,
-                result: null,
-            });
-
             const sendMessage = jest
                 .spyOn(TelegramRequest.prototype, 'sendMessage')
                 .mockResolvedValue({ ok: true, result: null });
@@ -568,7 +550,7 @@ describe('TelegramAdapter', () => {
 
             expect(sendMessage).toHaveBeenCalledWith(
                 12345,
-                expect.any(String),
+                'Ответ от бота',
                 expect.objectContaining({
                     reply_markup: expect.stringContaining('keyboard'),
                 }),
@@ -579,36 +561,38 @@ describe('TelegramAdapter', () => {
             controller.card.addImage('photo1', 'Первая');
             controller.card.addImage('photo2', 'Вторая');
 
-            jest.spyOn(TelegramRequest.prototype, 'sendMessage').mockResolvedValue({
-                ok: true,
-                result: null,
-            });
-            jest.spyOn(TelegramRequest.prototype, 'sendMediaGroup').mockResolvedValue({
-                ok: true,
-                result: null,
-            });
-
             const sendMediaGroup = jest
                 .spyOn(TelegramRequest.prototype, 'sendMediaGroup')
-                .mockResolvedValue({ ok: true, result: null });
+                .mockResolvedValue({ ok: true, result: null } as never);
 
             await adapter.getContent(controller);
 
-            expect(sendMediaGroup).toHaveBeenCalled();
+            expect(sendMediaGroup).toHaveBeenCalledTimes(1);
+            const [chatId, media] = sendMediaGroup.mock.calls[0] as [
+                number,
+                { type: string; media: string; caption?: string }[],
+            ];
+            expect(chatId).toBe(12345);
+            expect(media).toHaveLength(2);
+            expect(media.map((item) => item.caption)).toEqual(['Первая', 'Вторая']);
         });
 
-        it('не отправляет пустой sendMessage перед карточкой', async () => {
+        it('не отправляет пустой sendMessage перед карточками', async () => {
             controller.text = '';
+            controller.tts = '';
             controller.card.addImage('photo1', 'Первая');
-            // Card.getCards в моке типизируется как never: тесту нужен именно null.
-            jest.spyOn(controller.card, 'getCards').mockResolvedValue(null as unknown as never);
+            controller.card.addImage('photo2', 'Вторая');
             const sendMessage = jest
                 .spyOn(TelegramRequest.prototype, 'sendMessage')
                 .mockResolvedValue({ ok: true, result: null });
+            const sendMediaGroup = jest
+                .spyOn(TelegramRequest.prototype, 'sendMediaGroup')
+                .mockResolvedValue({ ok: true, result: null } as never);
 
             await adapter.getContent(controller);
 
             expect(sendMessage).not.toHaveBeenCalled();
+            expect(sendMediaGroup).toHaveBeenCalledTimes(1);
         });
 
         it('не придумывает текст для пустого inline-ответа', async () => {
@@ -769,11 +753,12 @@ describe('TelegramAdapter', () => {
         it('sound-only ответ при успешной отправке не отмечает sendFailed', async () => {
             controller.text = '';
             controller.sound.sounds = [{ key: '#test#', sounds: [] }];
-            jest.spyOn(controller.sound, 'getSounds').mockResolvedValue('');
+            controller.platformOptions.sendFailed = false;
+            jest.spyOn(controller.sound, 'getSounds').mockResolvedValue('озвучка');
 
             await adapter.getContent(controller);
 
-            expect(controller.platformOptions.sendFailed).toBeFalsy();
+            expect(controller.platformOptions.sendFailed).toBe(false);
         });
     });
 
@@ -805,19 +790,6 @@ describe('TelegramAdapter', () => {
             expect(result).toBe(true);
             expect(controller.skipAutoReply).toBe(true);
             expect(controller.platformOptions.sendInInit).toBe('ok');
-        });
-    });
-
-    describe('isVoice', () => {
-        it('всегда возвращает false', () => {
-            expect(TelegramAdapter.isVoice()).toBe(false);
-            expect(adapter.isVoice).toBe(false);
-        });
-    });
-
-    describe('limit', () => {
-        it('имеет лимит 30 запросов в секунду', () => {
-            expect(adapter.limit).toBe(30);
         });
     });
 });

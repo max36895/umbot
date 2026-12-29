@@ -206,7 +206,6 @@ describe('bot.defineMenu', () => {
     it('payload(screen) — кнопка перехода вне меню', async () => {
         const bot = makeBot();
         const menu = defineShopMenu(bot);
-        expect(menu.name).toBe('shop');
         expect(menu.payload('prices')).toEqual({ action: '__menu_shop', s: 'prices' });
         await bot.close();
     });

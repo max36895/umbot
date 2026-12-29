@@ -1,11 +1,15 @@
 import { MyController } from './MyController';
 import { AppContext, EMetric, WELCOME_INTENT_SLOTS } from '../../src';
 
-const appContext = new AppContext();
-appContext.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
-
 describe('Controller', () => {
-    const uController = new MyController(appContext);
+    let appContext: AppContext;
+    let uController: MyController;
+
+    beforeEach(() => {
+        appContext = new AppContext();
+        appContext.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
+        uController = new MyController(appContext);
+    });
 
     it('метрика поиска содержит имя интента без слотов', () => {
         const context = new AppContext();
@@ -19,22 +23,22 @@ describe('Controller', () => {
     });
 
     it('MyController default intents', () => {
-        expect(uController.testIntents()).toEqual(appContext.platformParams.intents);
-        expect(uController.testIntent('привет') === 'welcome').toBe(true);
-        expect(uController.testIntent('помощь') === 'help').toBe(true);
-        expect(uController.testIntent('test') === null).toBe(true);
-        expect(uController.testIntent('start') === null).toBe(true);
-        expect(uController.testIntent('go') === null).toBe(true);
-        expect(uController.testIntent('by') === null).toBe(true);
+        expect(uController.testIntents().map((intent) => intent.name)).toEqual(['welcome', 'help']);
+        expect(uController.testIntent('привет')).toBe('welcome');
+        expect(uController.testIntent('помощь')).toBe('help');
+        expect(uController.testIntent('test')).toBeNull();
+        expect(uController.testIntent('start')).toBeNull();
+        expect(uController.testIntent('go')).toBeNull();
+        expect(uController.testIntent('by')).toBeNull();
     });
 
     it('MyController null intents', () => {
         appContext.platformParams.intents = null;
         expect(uController.testIntents()).toEqual([]);
-        expect(uController.testIntent('test') === null).toBe(true);
-        expect(uController.testIntent('start') === null).toBe(true);
-        expect(uController.testIntent('go') === null).toBe(true);
-        expect(uController.testIntent('by') === null).toBe(true);
+        expect(uController.testIntent('test')).toBeNull();
+        expect(uController.testIntent('start')).toBeNull();
+        expect(uController.testIntent('go')).toBeNull();
+        expect(uController.testIntent('by')).toBeNull();
     });
 
     it('MyController user intents', () => {
@@ -51,11 +55,11 @@ describe('Controller', () => {
         ];
         appContext.platformParams.intents = intents;
         expect(uController.testIntents()).toEqual(intents);
-        expect(uController.testIntent('test') === null).toBe(true);
-        expect(uController.testIntent('start') === 'start').toBe(true);
-        expect(uController.testIntent('go') === 'start').toBe(true);
-        expect(uController.testIntent('by') === 'by').toBe(true);
-        expect(uController.testIntent('bye') === 'by').toBe(true);
+        expect(uController.testIntent('test')).toBeNull();
+        expect(uController.testIntent('start')).toBe('start');
+        expect(uController.testIntent('go')).toBe('start');
+        expect(uController.testIntent('by')).toBe('by');
+        expect(uController.testIntent('bye')).toBe('by');
     });
 
     it('MyController addCommand minimum params', () => {
@@ -64,9 +68,7 @@ describe('Controller', () => {
 
         uController.userCommand = 'start';
         uController.run();
-        expect(uController.actionName).toEqual('test');
-
-        appContext.command.removeCommand('test');
+        expect(uController.actionName).toBe('test');
     });
 
     it('MyController addCommand cb used', () => {
@@ -79,7 +81,7 @@ describe('Controller', () => {
         uController.userCommand = 'go cb used';
         uController.run();
         expect(isUsed).toBe(true);
-        expect(uController.actionName).toEqual('cb');
+        expect(uController.actionName).toBe('cb');
 
         isUsed = false;
         appContext.command.removeCommand('cb');
@@ -96,10 +98,8 @@ describe('Controller', () => {
 
         uController.userCommand = 'text case';
         uController.run();
-        expect(uController.text).toEqual('test');
-        expect(uController.actionName).toEqual('text');
-
-        appContext.command.removeCommand('text');
+        expect(uController.text).toBe('test');
+        expect(uController.actionName).toBe('text');
     });
 
     it('clearStoreData сбрасывает технические данные платформы и кэш NLU', () => {

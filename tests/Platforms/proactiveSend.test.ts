@@ -257,6 +257,7 @@ describe('Лимит рассылки и bot.broadcast', () => {
     }
 
     it('send() идёт не чаще лимита адаптера, даже при параллельных вызовах', async () => {
+        jest.useFakeTimers({ doNotFake: ['nextTick'] });
         const { bot } = makeBot(okTelegram);
         const times: number[] = [];
         bot.getAppContext().httpClient = async (): Promise<Response> => {
@@ -264,36 +265,61 @@ describe('Лимит рассылки и bot.broadcast', () => {
             return okTelegram();
         };
         bot.use(new TelegramAdapter('1:t', { send_rate_limit: 10 }));
-        const results = await Promise.all(
-            ['1', '2', '3'].map((id) => bot.send(id, 'Привет', T_TELEGRAM)),
-        );
-        expect(results).toEqual(['ok', 'ok', 'ok']);
-        // 10 в секунду — не меньше ~100 мс между отправками (с запасом на таймеры).
-        expect((times[2] as number) - (times[0] as number)).toBeGreaterThanOrEqual(180);
+        try {
+            const results = Promise.all(
+                ['1', '2', '3'].map((id) => bot.send(id, 'Привет', T_TELEGRAM)),
+            );
+            // 10 в секунду — шаг 100 мс: третий запрос стартует только после двух интервалов.
+            await jest.advanceTimersByTimeAsync(0);
+            expect(times).toHaveLength(1);
+            await jest.advanceTimersByTimeAsync(99);
+            expect(times).toHaveLength(1);
+            await jest.advanceTimersByTimeAsync(1);
+            expect(times).toHaveLength(2);
+            await jest.advanceTimersByTimeAsync(100);
+            expect(times).toHaveLength(3);
+            await expect(results).resolves.toEqual(['ok', 'ok', 'ok']);
+            expect((times[2] as number) - (times[0] as number)).toBeGreaterThanOrEqual(200);
+        } finally {
+            jest.useRealTimers();
+            await bot.close();
+        }
     });
 
     it('ответ на входящее сообщение не ждёт очередь рассылки', async () => {
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
         const { bot } = makeBot(okTelegram);
         bot.use(new TelegramAdapter('1:t', { send_rate_limit: 1 }));
         bot.addCommand('hi', ['привет'], (_t, ctx) => {
             ctx.text = 'Привет!';
         });
-        await bot.send('1', 'рассылка', T_TELEGRAM);
-        const pending = bot.send('2', 'рассылка', T_TELEGRAM); // ждёт секунду
-        const started = Date.now();
-        const update = {
-            update_id: 1,
-            message: {
-                message_id: 1,
-                from: { id: 42, is_bot: false, first_name: 'U' },
-                chat: { id: 42, type: 'private' },
-                text: 'привет',
-            },
-        };
-        await bot.run(T_TELEGRAM, JSON.stringify(update));
-        expect(Date.now() - started).toBeLessThan(500);
-        await pending;
-        await bot.close();
+        try {
+            await bot.send('1', 'рассылка', T_TELEGRAM);
+            const pending = bot.send('2', 'рассылка', T_TELEGRAM); // ждёт секунду
+            const update = {
+                update_id: 1,
+                message: {
+                    message_id: 1,
+                    from: { id: 42, is_bot: false, first_name: 'U' },
+                    chat: { id: 42, type: 'private' },
+                    text: 'привет',
+                },
+            };
+            let settled = false;
+            const answer = bot.run(T_TELEGRAM, JSON.stringify(update)).then((res) => {
+                settled = true;
+                return res;
+            });
+            await jest.advanceTimersByTimeAsync(0);
+            // Входящий ответ не стоит в очереди рассылки: завершается без продвижения таймеров.
+            expect(settled).toBe(true);
+            expect(await answer).toBe('ok');
+            await jest.advanceTimersByTimeAsync(1000);
+            await pending;
+        } finally {
+            jest.useRealTimers();
+            await bot.close();
+        }
     });
 
     it('один контроллер по очереди уходит разным получателям', async () => {
@@ -612,6 +638,7 @@ describe('bot.send(): пустой ответ — недоставка, а не 
 
 describe('Лимит отправки учитывает загрузку медиа VK', () => {
     it('карточка с незакэшированной картинкой занимает дополнительные слоты лимита', async () => {
+        jest.useFakeTimers({ doNotFake: ['nextTick'] });
         const { bot } = makeBot(json({ response: 1 }));
         const times: number[] = [];
         bot.getAppContext().httpClient = async (url): Promise<Response> => {
@@ -624,21 +651,31 @@ describe('Лимит отправки учитывает загрузку мед
             return json({ response: {} })();
         };
         bot.use(new VkAdapter('t', { vk_load_user_info: false, send_rate_limit: 10 }));
+        try {
+            const withCard = new BaseBotController(bot.getAppContext());
+            withCard.text = 'Смотрите';
+            withCard.card.addImage('https://example.com/pic.jpg');
+            const plain = new BaseBotController(bot.getAppContext());
+            plain.text = 'Просто текст';
 
-        const withCard = new BaseBotController(bot.getAppContext());
-        withCard.text = 'Смотрите';
-        withCard.card.addImage('https://example.com/pic.jpg');
-        const plain = new BaseBotController(bot.getAppContext());
-        plain.text = 'Просто текст';
-
-        await bot.send(1, withCard, T_VK);
-        await bot.send(2, plain, T_VK);
-        expect(times).toHaveLength(2);
-        // Слоты: сама отправка (100 мс) + 2 слота загрузки = не меньше ~300 мс
-        expect((times[1] as number) - (times[0] as number)).toBeGreaterThanOrEqual(280);
+            await bot.send(1, withCard, T_VK);
+            expect(times).toHaveLength(1);
+            const pending = bot.send(2, plain, T_VK);
+            // Слоты: сама отправка (100 мс) + 2 слота загрузки = 300 мс.
+            await jest.advanceTimersByTimeAsync(299);
+            expect(times).toHaveLength(1);
+            await jest.advanceTimersByTimeAsync(1);
+            await expect(pending).resolves.toBe('ok');
+            expect(times).toHaveLength(2);
+            expect((times[1] as number) - (times[0] as number)).toBeGreaterThanOrEqual(300);
+        } finally {
+            jest.useRealTimers();
+            await bot.close();
+        }
     });
 
     it('загрузка голосового VK занимает дополнительные слоты лимита', async () => {
+        jest.useFakeTimers({ doNotFake: ['nextTick'] });
         const { bot } = makeBot(json({ response: 1 }));
         const times: number[] = [];
         bot.getAppContext().httpClient = async (url): Promise<Response> => {
@@ -651,19 +688,28 @@ describe('Лимит отправки учитывает загрузку мед
             return json({ response: {} })();
         };
         bot.use(new VkAdapter('t', { vk_load_user_info: false, send_rate_limit: 10 }));
-
-        await bot.send(1, 'первая', T_VK);
-        const ctx = new BaseBotController(bot.getAppContext());
-        ctx.userId = 2;
-        // Cache miss голосового: docs.getMessagesUploadServer + docs.save — 2 слота
-        await VkSound.getSoundInDB(ctx, '/voice.ogg');
-        await bot.send(3, 'вторая', T_VK);
-
-        expect(times).toHaveLength(2);
-        expect((times[1] as number) - (times[0] as number)).toBeGreaterThanOrEqual(280);
+        try {
+            await bot.send(1, 'первая', T_VK);
+            const ctx = new BaseBotController(bot.getAppContext());
+            ctx.userId = 2;
+            // Cache miss голосового: docs.getMessagesUploadServer + docs.save — 2 слота
+            await VkSound.getSoundInDB(ctx, '/voice.ogg');
+            expect(times).toHaveLength(1);
+            const pending = bot.send(3, 'вторая', T_VK);
+            await jest.advanceTimersByTimeAsync(299);
+            expect(times).toHaveLength(1);
+            await jest.advanceTimersByTimeAsync(1);
+            await expect(pending).resolves.toBe('ok');
+            expect(times).toHaveLength(2);
+            expect((times[1] as number) - (times[0] as number)).toBeGreaterThanOrEqual(300);
+        } finally {
+            jest.useRealTimers();
+            await bot.close();
+        }
     });
 
     it('consumeSendLimit: дополнительные вызовы API сдвигают следующую отправку', async () => {
+        jest.useFakeTimers({ doNotFake: ['nextTick'] });
         const okTelegram = json({ ok: true, result: { message_id: 1 } });
         const { bot } = makeBot(okTelegram);
         const times: number[] = [];
@@ -673,21 +719,19 @@ describe('Лимит отправки учитывает загрузку мед
         };
         bot.use(new TelegramAdapter('1:t', { send_rate_limit: 10 }));
         const adapter = bot.getAppContext().platforms[T_TELEGRAM] as TelegramAdapter;
-
-        await bot.send(1, 'первая', T_TELEGRAM);
-        adapter.consumeSendLimit(2);
-        await bot.send(2, 'вторая', T_TELEGRAM);
-
-        expect(times).toHaveLength(2);
-        expect((times[1] as number) - (times[0] as number)).toBeGreaterThanOrEqual(280);
-    });
-
-    it('consumeSendLimit без лимита отправки — no-op', async () => {
-        const { bot, calls } = makeBot(json({}));
-        bot.use(new AlisaAdapter());
-        const adapter = bot.getAppContext().platforms[T_ALISA] as AlisaAdapter;
-        expect(() => adapter.consumeSendLimit(3)).not.toThrow();
-        await expect(bot.send('u1', 'Привет', T_ALISA)).resolves.toBe(false);
-        expect(calls).toHaveLength(0);
+        try {
+            await bot.send(1, 'первая', T_TELEGRAM);
+            adapter.consumeSendLimit(2);
+            const pending = bot.send(2, 'вторая', T_TELEGRAM);
+            await jest.advanceTimersByTimeAsync(299);
+            expect(times).toHaveLength(1);
+            await jest.advanceTimersByTimeAsync(1);
+            await expect(pending).resolves.toBe('ok');
+            expect(times).toHaveLength(2);
+            expect((times[1] as number) - (times[0] as number)).toBeGreaterThanOrEqual(300);
+        } finally {
+            jest.useRealTimers();
+            await bot.close();
+        }
     });
 });

@@ -550,24 +550,47 @@ describe('createLlmConnector', () => {
         expect((error() as LlmError).kind).toBe('budget');
     });
 
-    it('запускает «печатает» на время ответа', async () => {
+    it('запускает «печатает» до ответа провайдера и останавливает его после', async () => {
         const tempDir = createTestDir('llmTyping');
         const bot = new Bot();
         bot.setAppConfig({ isLocalStorage: true, json: tempDir });
         bot.setLogger({ error: () => {}, warn: () => {}, log: () => {} });
         bot.use(new AlisaAdapter());
+        let releaseProvider!: (value: ILlmResponse) => void;
+        const provider: ILlmProvider = {
+            complete: () =>
+                new Promise<ILlmResponse>((resolve) => {
+                    releaseProvider = resolve;
+                }),
+        };
         const typing = jest.spyOn(bot, 'typing').mockResolvedValue(true);
-        const llm = createLlmConnector({ provider: PROVIDER_OK, typing: true });
+        const llm = createLlmConnector({
+            provider,
+            typing: true,
+            typingIntervalMs: 10,
+        });
         bot.use(llm.plugin);
         bot.addCommand('ask', ['спроси'], async (_, ctx) => {
             ctx.text = await llm.reply(ctx);
         });
 
-        await bot.run(T_ALISA, getContent());
-        await bot.close();
-        await removeTestDir(tempDir);
-
-        expect(typing).toHaveBeenCalled();
+        const running = bot.run(T_ALISA, getContent());
+        try {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            // Индикатор запущен, пока провайдер ещё не ответил.
+            expect(typing).toHaveBeenCalledTimes(1);
+            releaseProvider({ text: 'Готово' });
+            await running;
+            const calls = typing.mock.calls.length;
+            // Интервал остановлен: повторных «печатает» после ответа нет.
+            await new Promise((resolve) => setTimeout(resolve, 40));
+            expect(typing).toHaveBeenCalledTimes(calls);
+        } finally {
+            releaseProvider?.({ text: 'Готово' });
+            await running.catch(() => undefined);
+            await bot.close();
+            await removeTestDir(tempDir);
+        }
     });
 
     it('внешняя отмена даёт LlmError(aborted)', async () => {

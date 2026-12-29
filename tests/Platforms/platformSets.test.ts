@@ -49,20 +49,21 @@ describe('isVoice: классификация платформ по полю э�
     it('botPlatforms подключает чат-платформы, voicePlatforms — голосовые', () => {
         const chatContext = createContext();
         botPlatforms(chatContext);
-        expect(Object.keys(chatContext.platforms).sort()).toEqual([
-            'max_app',
-            'telegram',
-            'viber',
-            'vk',
-        ]);
+        for (const name of ['max_app', 'telegram', 'viber', 'vk']) {
+            expect(chatContext.platforms[name]).toBeDefined();
+        }
+        for (const name of ['alisa', 'marusia', 'smart_app']) {
+            expect(chatContext.platforms[name]).toBeUndefined();
+        }
 
         const voiceContext = createContext();
         voicePlatforms(voiceContext);
-        expect(Object.keys(voiceContext.platforms).sort()).toEqual([
-            'alisa',
-            'marusia',
-            'smart_app',
-        ]);
+        for (const name of ['alisa', 'marusia', 'smart_app']) {
+            expect(voiceContext.platforms[name]).toBeDefined();
+        }
+        for (const name of ['max_app', 'telegram', 'viber', 'vk']) {
+            expect(voiceContext.platforms[name]).toBeUndefined();
+        }
     });
 
     it('адаптер с isVoice = false только полем попадает в botPlatforms, а не в voicePlatforms', () => {

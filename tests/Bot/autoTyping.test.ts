@@ -57,11 +57,18 @@ function makeAdapter(
     return { adapter };
 }
 
+const createdBots: Bot[] = [];
+
 function makeBot(adapter: ITypingAdapter): Bot {
     const bot = new Bot().use(adapter);
     bot.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
+    createdBots.push(bot);
     return bot;
 }
+
+afterEach(async () => {
+    await Promise.all(createdBots.splice(0).map((bot) => bot.close()));
+});
 
 describe('autoTyping', () => {
     it('включённая опция показывает «печатает» до обработки каждого запроса', async () => {

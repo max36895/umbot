@@ -79,6 +79,10 @@ describe('DeliveryDedup: ожидания и протокольный ack', () =
 });
 
 describe('DeliveryDedup: TTL и вытеснение', () => {
+    afterEach(() => {
+        jest.useRealTimers();
+    });
+
     function eventOf(id: number): { body: string; event: unknown } {
         const body = ackUpdate(id);
         return { body, event: JSON.parse(body) as object };

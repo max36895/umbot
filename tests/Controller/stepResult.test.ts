@@ -29,13 +29,20 @@ const request = (intents?: Record<string, unknown>, stateStep?: string): string 
         version: '1.0',
     });
 
+const createdBots: Bot[] = [];
+
 function makeBot(): Bot {
     const bot = new Bot();
     bot.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
     bot.setAppConfig({ isLocalStorage: true });
     bot.use(new AlisaAdapter()).initBotController(BaseBotController);
+    createdBots.push(bot);
     return bot;
 }
+
+afterEach(async () => {
+    await Promise.all(createdBots.splice(0).map((bot) => bot.close()));
+});
 
 describe('BotController: результат шага', () => {
     it('строка из синхронного шага становится текстом ответа', async () => {

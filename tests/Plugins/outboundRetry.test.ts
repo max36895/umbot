@@ -279,12 +279,28 @@ describe('outboundRetry: подключение плагина', () => {
         jest.useRealTimers();
     });
 
-    it('повторное подключение не наслаивает retry и предупреждает', () => {
-        const underlying = jest.fn();
-        const { bot, warn } = makeBot(underlying);
-        bot.use(outboundRetry());
+    it('повторное подключение не наслаивает retry и предупреждает', async () => {
+        jest.useFakeTimers({ doNotFake: ['nextTick'] });
+        try {
+            const underlying = jest
+                .fn()
+                .mockResolvedValueOnce(rate429Response({ retryAfterHeader: '1' }))
+                .mockResolvedValueOnce(okResponse());
+            const { bot, client, warn } = makeBot(underlying);
+            bot.use(outboundRetry());
 
-        expect(warnTexts(warn).some((text) => text.includes('уже обёрнут auto-retry'))).toBe(true);
+            expect(warnTexts(warn).some((text) => text.includes('уже обёрнут auto-retry'))).toBe(
+                true,
+            );
+            const pending = client('https://api.example.com/send');
+            await jest.advanceTimersByTimeAsync(1000);
+            const res = await pending;
+            // Одна обёртка: ровно один повтор, а не каскад вложенных retry.
+            expect(res.ok).toBe(true);
+            expect(underlying).toHaveBeenCalledTimes(2);
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     it('destroy восстанавливает клиент, который был до подключения', () => {
@@ -305,27 +321,36 @@ describe('outboundRetry: подключение плагина', () => {
 
     it('невалидные опции — предупреждение и значения по умолчанию', async () => {
         jest.useFakeTimers({ doNotFake: ['nextTick'] });
-        const underlying = jest
-            .fn()
-            .mockResolvedValueOnce(rate429Response({ retryAfterHeader: '1' }))
-            .mockResolvedValueOnce(okResponse());
-        const { client, warn } = makeBot(underlying, {
-            maxAttempts: Number.NaN,
-            baseDelayMs: -5,
-            maxDelayMs: Number.POSITIVE_INFINITY,
-        });
-        const texts = warnTexts(warn);
-        expect(texts.some((text) => text.includes('"maxAttempts"'))).toBe(true);
-        expect(texts.some((text) => text.includes('"baseDelayMs"'))).toBe(true);
-        expect(texts.some((text) => text.includes('"maxDelayMs"'))).toBe(true);
+        try {
+            const underlying = jest.fn().mockResolvedValue(rate429Response({}));
+            const { client, warn } = makeBot(underlying, {
+                maxAttempts: Number.NaN,
+                baseDelayMs: -5,
+                maxDelayMs: Number.POSITIVE_INFINITY,
+            });
+            const texts = warnTexts(warn);
+            expect(texts.some((text) => text.includes('"maxAttempts"'))).toBe(true);
+            expect(texts.some((text) => text.includes('"baseDelayMs"'))).toBe(true);
+            expect(texts.some((text) => text.includes('"maxDelayMs"'))).toBe(true);
 
-        // Дефолты применены (maxDelayMs 8000), пауза взята из Retry-After — 1000 мс.
-        const pending = client('https://api.example.com/send');
-        await jest.advanceTimersByTimeAsync(999);
-        expect(underlying).toHaveBeenCalledTimes(1);
-        await jest.advanceTimersByTimeAsync(1);
-        await pending;
-        expect(underlying).toHaveBeenCalledTimes(2);
+            const pending = client('https://api.example.com/send');
+            await jest.advanceTimersByTimeAsync(499);
+            expect(underlying).toHaveBeenCalledTimes(1);
+            // baseDelayMs по умолчанию — 500 мс.
+            await jest.advanceTimersByTimeAsync(1);
+            expect(underlying).toHaveBeenCalledTimes(2);
+            // Вторая пауза — экспоненциально 1000 мс.
+            await jest.advanceTimersByTimeAsync(999);
+            expect(underlying).toHaveBeenCalledTimes(2);
+            await jest.advanceTimersByTimeAsync(1);
+            expect(underlying).toHaveBeenCalledTimes(3);
+            // maxAttempts по умолчанию — 3: дальше повторов нет.
+            await jest.advanceTimersByTimeAsync(5000);
+            expect(underlying).toHaveBeenCalledTimes(3);
+            expect((await pending).status).toBe(429);
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     it('огромная пауза повтора ограничивается пределом таймера, а не срабатывает через 1 мс', async () => {
@@ -346,10 +371,13 @@ describe('outboundRetry: подключение плагина', () => {
         expect(await pending).toBeInstanceOf(TypeError);
     });
 
-    it('дробный maxAttempts округляется вниз до целого ≥ 1', async () => {
+    it.each([
+        [2.9, 2],
+        [0.5, 1],
+    ])('дробный maxAttempts=%s округляется вниз до целого ≥ 1', async (attempts, expectedCalls) => {
         const underlying = jest.fn().mockRejectedValue(networkTypeError('ECONNREFUSED'));
         const { client } = makeBot(underlying, {
-            maxAttempts: 2.9,
+            maxAttempts: attempts,
             baseDelayMs: 0,
             maxDelayMs: 0,
         });
@@ -357,7 +385,7 @@ describe('outboundRetry: подключение плагина', () => {
             (error: unknown) => error,
         );
         expect(result).toBeInstanceOf(TypeError);
-        expect(underlying).toHaveBeenCalledTimes(2);
+        expect(underlying).toHaveBeenCalledTimes(expectedCalls);
     });
 });
 
@@ -471,6 +499,9 @@ describe('outboundRetry: интеграция с Request.send', () => {
         const { bot } = makeBot(underlying, { maxAttempts: 3 });
 
         const request = new Request(bot.getAppContext());
+        // Свой бюджет выше суммы пауз: иначе исчерпание попыток совпало бы
+        // с тайм-аутом Request на границе 2000 мс.
+        request.maxTimeQuery = 10_000;
         const pending = request.send('https://api.example.com/send');
         // Две паузы по секунде между тремя попытками.
         await jest.advanceTimersByTimeAsync(2000);

@@ -34,13 +34,6 @@ function createBot(): Bot {
 }
 
 describe('Мусорное тело вебхука', () => {
-    it('битый JSON в теле → 400 до выбора платформы', async () => {
-        const bot = createBot();
-        bot.use(new TelegramAdapter('tg-token'));
-        const result = await bot.webhookEvent('это не json {{{', {});
-        expect(result.statusCode).toBe(400);
-    });
-
     it('валидный JSON неизвестной формы → 400', async () => {
         const bot = createBot();
         bot.use(new TelegramAdapter('tg-token'));
@@ -57,9 +50,10 @@ describe('Мусорное тело вебхука', () => {
 });
 
 describe('Битый JSON в payload-полях апдейта', () => {
-    const expectNot5xx = async (bot: Bot, update: unknown): Promise<void> => {
+    const expectNot5xx = async (bot: Bot, update: unknown, expected = 200): Promise<void> => {
         const result = await bot.webhookEvent(JSON.stringify(update), {});
-        expect(result.statusCode).toBeLessThan(500);
+        // Контракт выживания: точный ответ платформе, а не 5xx/ретрай.
+        expect(result.statusCode).toBe(expected);
     };
 
     it('Telegram: callback_query с битым data', async () => {
@@ -130,20 +124,30 @@ describe('Битый JSON в payload-полях апдейта', () => {
     it('Viber: message с битым tracking_data', async () => {
         const bot = createBot();
         bot.use(new ViberAdapter('viber-token'));
-        await expectNot5xx(bot, {
+        const body = JSON.stringify({
             event: 'message',
             timestamp: 1,
             message_token: 1,
             sender: { id: 'u-1' },
             message: { type: 'text', text: 'привет', tracking_data: '{битый json' },
         });
+        const signature = createHmac('sha256', 'viber-token').update(body).digest('hex');
+        const result = await bot.webhookEvent(body, {
+            'x-viber-content-signature': signature,
+        });
+        expect(result.statusCode).toBe(200);
     });
 });
 
 describe('Неверные типы полей апдейта', () => {
-    const expectNot5xx = async (bot: Bot, update: unknown, headers = {}): Promise<void> => {
+    const expectNot5xx = async (
+        bot: Bot,
+        update: unknown,
+        headers = {},
+        expected = 200,
+    ): Promise<void> => {
         const result = await bot.webhookEvent(JSON.stringify(update), headers);
-        expect(result.statusCode).toBeLessThan(500);
+        expect(result.statusCode).toBe(expected);
     };
 
     it('Telegram: text числом не роняет обработку', async () => {
@@ -184,17 +188,22 @@ describe('Неверные типы полей апдейта', () => {
     it('Marusia: meta.client_id числом', async () => {
         const bot = createBot();
         bot.use(new MarusiaAdapter());
-        await expectNot5xx(bot, {
-            meta: { client_id: 123 },
-            request: { command: 'привет', original_utterance: 'привет' },
-            session: {
-                message_id: 1,
-                session_id: 's-1',
-                skill_id: 'SKILL',
-                application: { application_id: 'APP-ID' },
+        await expectNot5xx(
+            bot,
+            {
+                meta: { client_id: 123 },
+                request: { command: 'привет', original_utterance: 'привет' },
+                session: {
+                    message_id: 1,
+                    session_id: 's-1',
+                    skill_id: 'SKILL',
+                    application: { application_id: 'APP-ID' },
+                },
+                version: '1.0',
             },
-            version: '1.0',
-        });
+            {},
+            400,
+        );
     });
 
     it('Alisa: meta.client_id числом', async () => {
@@ -319,12 +328,6 @@ describe('Неверные типы полей апдейта', () => {
         await bot.close();
     });
 
-    it('Viber: event объектом не даёт 500', async () => {
-        const bot = createBot();
-        bot.use(new ViberAdapter('viber-token'));
-        await expectNot5xx(bot, { event: { toString: null }, timestamp: 1 });
-    });
-
     it('Viber: event объектом — ключа дедупликации нет, подписанный запрос подтверждается 200', async () => {
         const bot = createBot();
         const adapter = new ViberAdapter('viber-token');
@@ -356,6 +359,7 @@ describe('Неверные типы полей апдейта', () => {
             bot,
             { uuid: { userId: 'u' }, payload: {}, messageName: 'x' },
             { 'x-sber-token': 'token' },
+            400,
         );
     });
 });

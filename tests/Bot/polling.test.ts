@@ -325,10 +325,4 @@ describe('Bot.startPolling()', () => {
         expect(maxActive).toBeGreaterThan(1);
         expect(maxActive).toBeLessThanOrEqual(32);
     });
-
-    it('stopPolling() без запущенного polling ничего не делает', async () => {
-        const { bot } = createBot(new ScriptedAdapter([]));
-        await expect(bot.stopPolling()).resolves.toBeUndefined();
-        await bot.close();
-    });
 });

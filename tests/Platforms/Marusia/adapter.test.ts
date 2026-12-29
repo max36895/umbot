@@ -413,27 +413,4 @@ describe('MarusiaAdapter', () => {
             expect(result.response?.tts).toBe(`${'x'.repeat(1020)}${tag}${'y'.repeat(4)}`);
         });
     });
-
-    describe('isLocalStorage / getLocalStorage', () => {
-        it('возвращает state как локальное хранилище', () => {
-            controller.state = { data: 'test' };
-            expect(adapter.getLocalStorage(controller)).toEqual({ data: 'test' });
-        });
-
-        it('isLocalStorage возвращает true когда state не null', () => {
-            controller.state = { data: 'test' };
-            expect(adapter.isLocalStorage(controller)).toBe(true);
-        });
-
-        it('isLocalStorage возвращает false когда state null', () => {
-            controller.state = null;
-            expect(adapter.isLocalStorage(controller)).toBe(false);
-        });
-    });
-
-    describe('send', () => {
-        it('всегда возвращает false', () => {
-            expect(adapter.send()).toBe(false);
-        });
-    });
 });

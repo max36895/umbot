@@ -338,14 +338,20 @@ describe('CLI: create config.json — частичный db, лишние пол
     });
 
     it('длинное имя проекта укорачивается без потери уникальности', async () => {
-        const ctrl = new CreateController();
-        const out = path.join(dir, 'long-name');
-        ctrl.params = { path: out };
-        const longName = `${'a'.repeat(120)}_bot`;
-        await ctrl.init(longName, CreateController.T_DEFAULT);
-        const configs = fs.readdirSync(path.join(out, 'src', 'config'));
-        expect(configs.length).toBeGreaterThan(0);
-        expect(Math.max(...configs.map((name) => name.length))).toBeLessThanOrEqual(75);
+        const longPrefix = 'a'.repeat(120);
+        const initLong = async (suffix: string): Promise<string[]> => {
+            const ctrl = new CreateController();
+            const out = path.join(dir, `long-name-${suffix}`);
+            ctrl.params = { path: out };
+            await ctrl.init(`${longPrefix}_${suffix}`, CreateController.T_DEFAULT);
+            return fs.readdirSync(path.join(out, 'src', 'config'));
+        };
+        const configsOne = await initLong('one');
+        const configsTwo = await initLong('two');
+        expect(configsOne.length).toBeGreaterThan(0);
+        expect(Math.max(...configsOne.map((name) => name.length))).toBeLessThanOrEqual(75);
+        // Хэш-суффикс сохраняет различие имён с одинаковым длинным префиксом.
+        expect(configsOne).not.toEqual(configsTwo);
     });
 
     itFileSymlink('отклоняет .env-симлинк до создания проекта', async () => {

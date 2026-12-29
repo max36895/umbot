@@ -163,7 +163,8 @@ describe('MongoAdapter: санитизация NoSQL-инъекций', () => {
         });
 
         it('_select отвергает вложенность глубже 10 уровней', async () => {
-            let where: Record<string, unknown> = { $where: 'x' };
+            // Лист безопасный — отказ обязан дать именно предел глубины, а не $where.
+            let where: Record<string, unknown> = { safe: 1 };
             for (let i = 0; i < 12; i++) {
                 where = { nested: where };
             }
@@ -172,7 +173,10 @@ describe('MongoAdapter: санитизация NoSQL-инъекций', () => {
                 where as never,
                 true,
             );
-            expect(res.status).toBe(false);
+            expect(res).toEqual({
+                status: false,
+                error: 'Запрос содержит запрещённые ключи (NoSQL-инъекция)',
+            });
             expect(collectionCalls).toHaveLength(0);
         });
 
@@ -219,25 +223,21 @@ describe('MongoAdapter: санитизация NoSQL-инъекций', () => {
             expect(collectionCalls).toEqual(['UsersData']);
         });
 
-        it('_select пропускает $in/$nin/$or/$and/$elemMatch', async () => {
-            for (const where of [
-                { city: { $in: ['Moscow', 'Sochi'] } },
-                { $or: [{ a: 1 }, { b: 2 }] },
-                { tags: { $elemMatch: { $gt: 5 } } },
-            ]) {
-                const res = await adapter._select(
-                    { tableName: 'UsersData', primaryKeyName: 'userId' } as unknown as IQuery,
-                    where as never,
-                    true,
-                );
-                // запись не найдена (дефолтная заглушка), но запрос дошёл до
-                // «драйвера» — не отвергнут защитой
-                expect(collectionCalls).toContain('UsersData');
-                expect(res).not.toEqual({
-                    status: false,
-                    error: 'Запрос содержит запрещённые ключи (NoSQL-инъекция)',
-                });
-            }
+        it.each([
+            ['$in', { city: { $in: ['Moscow', 'Sochi'] } }],
+            ['$nin', { city: { $nin: ['Moscow'] } }],
+            ['$or', { $or: [{ a: 1 }, { b: 2 }] }],
+            ['$and', { $and: [{ a: 1 }, { b: 2 }] }],
+            ['$elemMatch', { tags: { $elemMatch: { $gt: 5 } } }],
+        ])('_select пропускает оператор %s', async (_operator, where) => {
+            const res = await adapter._select(
+                { tableName: 'UsersData', primaryKeyName: 'userId' } as unknown as IQuery,
+                where as never,
+                true,
+            );
+            // Запрос дошёл до драйвера (пустая коллекция — «не найдено», не ошибка защиты).
+            expect(collectionCalls).toEqual(['UsersData']);
+            expect(res).toEqual({ status: false });
         });
 
         it('_remove пропускает оператор сравнения в where', async () => {

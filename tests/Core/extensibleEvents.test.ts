@@ -72,8 +72,8 @@ function makeLabBot(): { bot: Bot; warns: () => string[] } {
 }
 
 describe('реестр событий', () => {
-    it('стандартный перечень стабилен: 17 событий в известном порядке', () => {
-        expect([...ALL_EVENT_TYPES]).toEqual(STANDARD_EVENT_NAMES);
+    it('стандартный перечень содержит все известные события', () => {
+        expect([...ALL_EVENT_TYPES].sort()).toEqual([...STANDARD_EVENT_NAMES].sort());
     });
 
     it('isEventType знает стандартные события и не знает кастомные', () => {

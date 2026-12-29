@@ -882,7 +882,7 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
 
     /**
      * Заполняет контроллер данными из поста в канале (channel_post / edited_channel_post).
-     * Для каналов «пользователь» — сам канал, поэтому userId = chat.id.
+     * Для каналов «пользователь» — сам канал, поэтому `userId = chat.id`.
      */
     #setPost(
         post: NonNullable<ITelegramContent['channel_post']>,
@@ -1369,7 +1369,7 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
     /**
      * Формирует пример webhook-запроса Telegram для локального тестирования (BotTest).
      * @param query Текст команды пользователя
-     * @param userId Идентификатор пользователя (chat.id)
+     * @param userId Идентификатор пользователя (`chat.id`)
      * @param count Номер сообщения (подставляется в update_id и message_id)
      * @returns Заготовка update-запроса в формате webhook Telegram
      */

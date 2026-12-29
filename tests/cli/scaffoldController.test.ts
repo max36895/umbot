@@ -462,6 +462,9 @@ describe('umbot add: каркас компилируется и его тест�
         addScaffold('platform', 'my-chat', { cwd: dir });
         addScaffold('db', 'Postgres', { cwd: dir });
         addScaffold('middleware', 'guard', { cwd: dir });
+        // Сборка один раз на сьют: тесты ниже запускают сгенерированный dist
+        // и не должны зависеть от порядка выполнения тестов.
+        buildProject(dir);
     });
 
     afterAll(async () => {
@@ -473,7 +476,6 @@ describe('umbot add: каркас компилируется и его тест�
     });
 
     it('тесты каркасов зелёные сразу после генерации', () => {
-        buildProject(dir);
         for (const testFile of [
             'dist/platforms/MyChatAdapter.test.js',
             'dist/db/PostgresDbAdapter.test.js',

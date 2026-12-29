@@ -1,16 +1,12 @@
-import { join } from 'node:path';
-import { AppContext, UsersData, unlinkSync, IQueryData, ImageTokens, SoundTokens } from '../../src';
+import { AppContext, UsersData, IQueryData, ImageTokens, SoundTokens } from '../../src';
 
 import { FileAdapter, MongoAdapter, T_ALISA, T_TELEGRAM, TFileData } from '../../src/plugins';
 
-const FILE_NAME = 'UsersData.json';
 const appContext = new AppContext();
 appContext.setLogger({
     error: () => {},
     warn: () => {},
 });
-
-const FILE_PATH = join(__dirname, FILE_NAME);
 
 const imageData: TFileData = {
     123: {
@@ -60,7 +56,6 @@ describe('Db file connect', () => {
     const userData = new UsersData(appContext);
 
     beforeEach(async () => {
-        unlinkSync(FILE_PATH);
         const fileAdapter = new FileAdapter();
 
         // Грубый мок для того, чтобы мы явно не читали и не писали никакой файл, так как это в тесте проверять не нужно.
@@ -86,7 +81,6 @@ describe('Db file connect', () => {
         fileAdapter.init(appContext);
         fileAdapter.connect();
         appContext.platformParams.utm_text = '';
-        appContext.appConfig.json = __dirname;
         appContext.setLogger({
             error: () => {},
             warn: () => {},
@@ -125,24 +119,23 @@ describe('Db file connect', () => {
     afterEach(() => {
         (appContext.saveFileData as jest.Mock).mockClear();
         userData.destroy();
-        unlinkSync(FILE_PATH);
         appContext.close();
     });
 
     it('Where string', async () => {
         let query = '`userId`="userId1"';
         let uData = (await userData.where(query)).data as Record<string, unknown>[];
-        expect(uData.length === 1).toBe(true);
+        expect(uData).toHaveLength(1);
         expect(uData[0]).toEqual(data.userId1);
 
         query = '`userId`="userId13" AND `meta`="user meta 1"';
         uData = (await userData.where(query)).data as Record<string, unknown>[];
-        expect(uData.length === 1).toBe(true);
+        expect(uData).toHaveLength(1);
         expect(uData[0]).toEqual(data.userId13);
 
         query = '`meta`="user meta 1"';
         uData = (await userData.where(query)).data as Record<string, unknown>[];
-        expect(uData.length === 2).toBe(true);
+        expect(uData).toHaveLength(2);
         expect(uData[0]).toEqual(data.userId1);
         expect(uData[1]).toEqual(data.userId13);
 
@@ -154,7 +147,7 @@ describe('Db file connect', () => {
             userId: 'userId1',
         };
         let uData = (await userData.where(query)).data as Record<string, unknown>[];
-        expect(uData.length === 1).toBe(true);
+        expect(uData).toHaveLength(1);
         expect(uData[0]).toEqual(data.userId1);
 
         query = {
@@ -162,21 +155,21 @@ describe('Db file connect', () => {
             meta: 'user meta 1',
         };
         uData = (await userData.where(query)).data as Record<string, unknown>[];
-        expect(uData.length === 1).toBe(true);
+        expect(uData).toHaveLength(1);
         expect(uData[0]).toEqual(data.userId13);
 
         query = {
             meta: 'user meta 1',
         };
         uData = (await userData.where(query)).data as Record<string, unknown>[];
-        expect(uData.length === 2).toBe(true);
+        expect(uData).toHaveLength(2);
         expect(uData[0]).toEqual(data.userId1);
         expect(uData[1]).toEqual(data.userId13);
 
         query = {
             userId: 'NotFound',
         };
-        expect((await userData.where(query)).status === false).toBe(true);
+        expect((await userData.where(query)).status).toBe(false);
     });
 
     it('Where one', async () => {

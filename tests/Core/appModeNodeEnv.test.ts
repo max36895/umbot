@@ -11,7 +11,11 @@ describe('режим по умолчанию и NODE_ENV', () => {
     const originalNodeEnv = process.env.NODE_ENV;
 
     afterEach(() => {
-        process.env.NODE_ENV = originalNodeEnv;
+        if (originalNodeEnv === undefined) {
+            delete process.env.NODE_ENV;
+        } else {
+            process.env.NODE_ENV = originalNodeEnv;
+        }
     });
 
     it('NODE_ENV=production — strict_prod со строгой проверкой регулярок', () => {

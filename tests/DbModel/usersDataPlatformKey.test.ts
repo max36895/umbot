@@ -14,24 +14,31 @@ import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 const noopLogger = { log: (): void => {}, error: (): void => {}, warn: (): void => {} };
 
 it('UsersData сохраняет прежние данные, если новое состояние нельзя сериализовать', async () => {
+    const dir = createTestDir('usersDataSerialize');
     const appContext = new AppContext();
     appContext.setLogger(noopLogger);
+    appContext.appConfig.json = dir;
     const adapter = new FileAdapter();
     adapter.init(appContext);
-    const update = jest.spyOn(adapter, 'update');
-    const userData = new UsersData(appContext);
-    const readOptional = jest.fn(() => {
-        throw new Error('поле недоступно');
-    });
-    userData.data = Object.defineProperty({ visits: 12 }, 'optional', {
-        enumerable: true,
-        get: readOptional,
-    });
+    try {
+        const update = jest.spyOn(adapter, 'update');
+        const userData = new UsersData(appContext);
+        const readOptional = jest.fn(() => {
+            throw new Error('поле недоступно');
+        });
+        userData.data = Object.defineProperty({ visits: 12 }, 'optional', {
+            enumerable: true,
+            get: readOptional,
+        });
 
-    await expect(userData.update()).rejects.toThrow('поле недоступно');
-    expect(update).not.toHaveBeenCalled();
-    expect(readOptional).toHaveBeenCalledTimes(1);
-    expect(userData.data.visits).toBe(12);
+        await expect(userData.update()).rejects.toThrow('поле недоступно');
+        expect(update).not.toHaveBeenCalled();
+        expect(readOptional).toHaveBeenCalledTimes(1);
+        expect(userData.data.visits).toBe(12);
+    } finally {
+        await adapter.destroy();
+        await removeTestDir(dir);
+    }
 });
 
 it('UsersData хранит общие ссылки как значения и заменяет только циклы', () => {
@@ -186,6 +193,10 @@ describe('UsersData: ключ записи — userId + platform', () => {
         sentBodies.length = 0;
         await bot.webhookEvent(JSON.stringify(tgUpdate('покажи')), {});
         expect(sentBodies.join('\n')).toContain('вижу: секрет telegram');
+        sentBodies.length = 0;
+        await bot.webhookEvent(JSON.stringify(vkUpdate('покажи')), {});
+        const vkBody = decodeURIComponent(sentBodies.join('&')).replace(/\+/g, ' ');
+        expect(vkBody).toContain('вижу: секрет vk');
     });
 });
 

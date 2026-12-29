@@ -45,21 +45,29 @@ describe('Bot: graceful shutdown', () => {
         expect(seen).toContain('shutdown.error');
     });
 
-    it('не завершает процесс принудительно после чистого shutdown', async () => {
+    it('после чистого shutdown страховка выходит с кодом 0, а не с ошибкой', async () => {
+        bot.setAppConfig({ shutdownTimeoutMs: 200 });
         const server = bot.start('127.0.0.1', 0);
         await once(server, 'listening');
+        const closed = once(server, 'close');
 
-        process.emit('SIGTERM');
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+        try {
+            process.emit('SIGTERM');
+            await closed;
+            // Даём finally graceful shutdown взвести финальную страховку.
+            await new Promise((resolve) => setImmediate(resolve));
 
-        // Ждём завершения shutdown: сервер перестал слушать порт.
-        for (let i = 0; i < 200 && server.listening; i++) {
-            await new Promise((resolve) => setTimeout(resolve, 10));
+            expect(exitSpy).not.toHaveBeenCalled();
+            jest.advanceTimersByTime(500);
+            // Очистка завершилась успешно: остаточные чужие дескрипторы не маскируются
+            // под ошибку — код выхода 0, а не 1.
+            expect(exitSpy).toHaveBeenCalledWith(0);
+            expect(exitSpy).not.toHaveBeenCalledWith(1);
+        } finally {
+            jest.useRealTimers();
+            await bot.close();
         }
-        expect(server.listening).toBe(false);
-        // Страховка настроена на секунды: сразу после завершения принудительного
-        // выхода быть не должно — при чистом цикле процесс выйдет сам.
-        await new Promise((resolve) => setTimeout(resolve, 600));
-        expect(exitSpy).not.toHaveBeenCalled();
     }, 15000);
 
     it('close() закрывает idle keep-alive соединения, не ожидая keepAliveTimeout', async () => {
@@ -150,22 +158,24 @@ describe('ShutdownSignals: страховка принудительного в�
 
     it('снятие подписок сохраняет таймер, явная отмена снимает страховку', () => {
         const exitSpy = mockExit();
-        const signals = new ShutdownSignals(() => {});
+        try {
+            const signals = new ShutdownSignals(() => {});
 
-        signals.armForceExit(5000);
-        signals.remove();
-        jest.advanceTimersByTime(4999);
-        expect(exitSpy).not.toHaveBeenCalled();
-        jest.advanceTimersByTime(1);
-        // По умолчанию страховка — для незавершённой остановки, поэтому код 1.
-        expect(exitSpy).toHaveBeenCalledWith(1);
+            signals.armForceExit(5000);
+            signals.remove();
+            jest.advanceTimersByTime(4999);
+            expect(exitSpy).not.toHaveBeenCalled();
+            jest.advanceTimersByTime(1);
+            // По умолчанию страховка — для незавершённой остановки, поэтому код 1.
+            expect(exitSpy).toHaveBeenCalledWith(1);
 
-        exitSpy.mockClear();
-        signals.armForceExit(5000);
-        signals.cancelForceExit();
-        jest.advanceTimersByTime(5000);
-        expect(exitSpy).not.toHaveBeenCalled();
-
-        exitSpy.mockRestore();
+            exitSpy.mockClear();
+            signals.armForceExit(5000);
+            signals.cancelForceExit();
+            jest.advanceTimersByTime(5000);
+            expect(exitSpy).not.toHaveBeenCalled();
+        } finally {
+            exitSpy.mockRestore();
+        }
     });
 });

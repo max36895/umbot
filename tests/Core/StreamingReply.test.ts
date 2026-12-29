@@ -209,28 +209,33 @@ describe('Bot.streaming: платформа с правкой сообщений
     });
 
     it('неудачный пост ретраится по темпу, а не на каждом append', async () => {
-        const adapter = makeAdapter({ name: 'post-fail', canEdit: true });
-        let attempts = 0;
-        (adapter as unknown as { send: unknown }).send = (): boolean => {
-            attempts++;
-            return false; // пост всегда отклоняется
-        };
-        const bot = new Bot().setLogger(quietLogger).use(adapter);
-        const stream = bot.streaming(
-            { platform: 'post-fail', chatId: 'c' },
-            { updateIntervalMs: 200 },
-        );
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+        try {
+            const adapter = makeAdapter({ name: 'post-fail', canEdit: true });
+            let attempts = 0;
+            (adapter as unknown as { send: unknown }).send = (): boolean => {
+                attempts++;
+                return false; // пост всегда отклоняется
+            };
+            const bot = new Bot().setLogger(quietLogger).use(adapter);
+            const stream = bot.streaming(
+                { platform: 'post-fail', chatId: 'c' },
+                { updateIntervalMs: 200, typing: false },
+            );
 
-        stream.append('раз');
-        await flush();
-        stream.append('два');
-        await flush();
-        expect(attempts).toBe(1); // ретрай в окне темпа не выполняется
+            stream.append('раз');
+            await jest.advanceTimersByTimeAsync(0);
+            stream.append('два');
+            await jest.advanceTimersByTimeAsync(0);
+            expect(attempts).toBe(1); // ретрай в окне темпа не выполняется
 
-        await flush(220);
-        expect(attempts).toBe(2); // после интервала — ровно один повтор
-        // Финальная отправка тоже отклонена: поток обязан сообщить об отказе.
-        await expect(stream.finish()).rejects.toThrow('не удалось доставить финальный текст');
+            await jest.advanceTimersByTimeAsync(220);
+            expect(attempts).toBe(2); // после интервала — ровно один повтор
+            // Финальная отправка тоже отклонена: поток обязан сообщить об отказе.
+            await expect(stream.finish()).rejects.toThrow('не удалось доставить финальный текст');
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     it('отказ правки (rate limit) не роняет поток — полный текст уходит при finish', async () => {
@@ -440,21 +445,27 @@ describe('Bot.streaming: платформа с правкой сообщений
     });
 
     it('stop() гасит «печатает» и закрывает поток', async () => {
-        const adapter = makeAdapter({ name: 'edit-stop', canEdit: true, canTyping: true });
-        const bot = new Bot().setLogger(quietLogger).use(adapter);
-        const stream = bot.streaming({ platform: 'edit-stop', chatId: 'c' });
-        await flush();
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+        try {
+            const adapter = makeAdapter({ name: 'edit-stop', canEdit: true, canTyping: true });
+            const bot = new Bot().setLogger(quietLogger).use(adapter);
+            const stream = bot.streaming({ platform: 'edit-stop', chatId: 'c' });
+            await jest.advanceTimersByTimeAsync(0);
+            expect(adapter.typings).toEqual(['c']);
 
-        stream.stop();
-        const typingsAfterStop = adapter.typings.length;
-        stream.append('не уйдёт');
-        await flush();
-        expect(stream.stopped).toBe(true);
-        expect(adapter.sent).toHaveLength(0);
-        // Таймер «печатает» снят: новых показов нет.
-        await flush(60);
-        expect(adapter.typings.length).toBe(typingsAfterStop);
-        expect(await stream.finish()).toBeNull();
+            stream.stop();
+            const typingsAfterStop = adapter.typings.length;
+            stream.append('не уйдёт');
+            await jest.advanceTimersByTimeAsync(0);
+            expect(stream.stopped).toBe(true);
+            expect(adapter.sent).toHaveLength(0);
+            // Таймер «печатает» снят: после полного интервала обновления новых показов нет.
+            await jest.advanceTimersByTimeAsync(5000);
+            expect(adapter.typings.length).toBe(typingsAfterStop);
+            expect(await stream.finish()).toBeNull();
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     it('append после finish() во время идущей правки не попадает в итоговый текст', async () => {
@@ -1036,19 +1047,33 @@ describe('Bot.streaming/typing с контроллером вместо адре
     it.each([Number.NaN, -5])(
         'updateIntervalMs: %s даёт значение по умолчанию 2000, а не отключает троттлинг',
         async (interval) => {
-            const adapter = makeAdapter({ name: 'interval-default', canEdit: true });
-            const bot = new Bot().setLogger(quietLogger).use(adapter);
-            const stream = bot.streaming(
-                { platform: 'interval-default', chatId: 'c' },
-                { updateIntervalMs: interval, typing: false },
-            );
-            stream.append('раз');
-            await flush();
-            stream.append('два');
-            await flush(20);
-            expect(adapter.edits).toHaveLength(0);
-            await stream.finish();
-            expect(adapter.edits).toEqual(['раздва']);
+            jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+            try {
+                const adapter = makeAdapter({ name: 'interval-default', canEdit: true });
+                const bot = new Bot().setLogger(quietLogger).use(adapter);
+                const setTimeoutSpy = jest.spyOn(global, 'setTimeout');
+                try {
+                    const stream = bot.streaming(
+                        { platform: 'interval-default', chatId: 'c' },
+                        { updateIntervalMs: interval, typing: false },
+                    );
+                    stream.append('раз');
+                    await jest.advanceTimersByTimeAsync(0);
+                    stream.append('два');
+                    await jest.advanceTimersByTimeAsync(0);
+                    expect(setTimeoutSpy.mock.calls.map((call) => call[1])).toContain(2000);
+
+                    await jest.advanceTimersByTimeAsync(1999);
+                    expect(adapter.edits).toHaveLength(0);
+                    await jest.advanceTimersByTimeAsync(1);
+                    expect(adapter.edits).toEqual(['раздва']);
+                    await stream.finish();
+                } finally {
+                    setTimeoutSpy.mockRestore();
+                }
+            } finally {
+                jest.useRealTimers();
+            }
         },
     );
 });

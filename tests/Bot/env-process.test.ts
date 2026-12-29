@@ -46,6 +46,11 @@ describe('AppContext: токены из process.env без настроенно�
         });
     });
 
+    afterEach(() => {
+        // Упавший до delete тест не должен оставлять токен следующему.
+        ENV_KEYS.forEach((key) => delete process.env[key]);
+    });
+
     const createBot = (): Bot => {
         const bot = new Bot();
         bot.setLogger({ error: () => {}, warn: () => {} });

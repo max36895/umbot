@@ -56,20 +56,13 @@ describe('getAttachments: Telegram', () => {
         });
         const getFile = jest.fn(
             (_url, init: RequestInit | undefined) =>
-                new Promise<Response>((resolve, reject) => {
-                    const timer = setTimeout(
-                        () =>
-                            resolve(Response.json({ ok: true, result: { file_path: 'file.txt' } })),
-                        150,
-                    );
-                    init?.signal?.addEventListener(
-                        'abort',
-                        () => {
-                            clearTimeout(timer);
-                            reject(init.signal?.reason);
-                        },
-                        { once: true },
-                    );
+                new Promise<Response>((_resolve, reject) => {
+                    const signal = init?.signal;
+                    if (signal?.aborted) {
+                        reject(signal.reason);
+                        return;
+                    }
+                    signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
                 }),
         );
         ctx.httpClient = getFile;
@@ -77,7 +70,7 @@ describe('getAttachments: Telegram', () => {
         ctx.attachmentHttpClient = downloadFile;
 
         await expect(
-            getAttachments(controller)[0]?.download({ timeoutMs: 20 }),
+            getAttachments(controller)[0]?.download({ timeoutMs: 150 }),
         ).resolves.toBeNull();
         expect(getFile).toHaveBeenCalledTimes(1);
         expect(downloadFile).not.toHaveBeenCalled();
@@ -99,9 +92,12 @@ describe('getAttachments: Telegram', () => {
         const downloadFile = jest.fn();
         ctx.attachmentHttpClient = downloadFile;
 
+        const started = Date.now();
         await expect(
-            getAttachments(controller)[0]?.download({ timeoutMs: 20 }),
+            getAttachments(controller)[0]?.download({ timeoutMs: 150 }),
         ).resolves.toBeNull();
+        // Не ждём retry_after в 1 с: бюджет исчерпан, повтор не планируется.
+        expect(Date.now() - started).toBeLessThan(900);
         expect(getFile).toHaveBeenCalledTimes(1);
         expect(downloadFile).not.toHaveBeenCalled();
     });
@@ -273,10 +269,25 @@ describe('getAttachments: Telegram', () => {
             JSON.stringify({ ok: true, result: { file_path: 'docs/big.bin' } }),
             { status: 200 },
         );
+        let pulls = 0;
+        let cancelled = false;
+        const stream = new ReadableStream<Uint8Array>({
+            pull(controller): void {
+                pulls++;
+                if (pulls > 20) {
+                    controller.close();
+                    return;
+                }
+                controller.enqueue(new Uint8Array(60).fill(1));
+            },
+            cancel(): void {
+                cancelled = true;
+            },
+        });
         const httpClient = jest
             .fn()
             .mockResolvedValueOnce(getFileResponse)
-            .mockResolvedValueOnce(binaryResponse(1000));
+            .mockResolvedValueOnce(new Response(stream, { status: 200 }));
         const { controller, ctx } = makeController('telegram', {
             message: { document: { file_id: 'doc-id' } },
         });
@@ -294,6 +305,9 @@ describe('getAttachments: Telegram', () => {
         expect(warns.mock.calls.some((call) => String(call[0]).includes('больше предела'))).toBe(
             true,
         );
+        // Поток остановлен на лимите: лишние чанки не вычитываются, чтение отменено.
+        expect(pulls).toBeLessThanOrEqual(3);
+        expect(cancelled).toBe(true);
     });
 
     it('некорректный maxBytes — файл не читается, только getFile', async () => {
