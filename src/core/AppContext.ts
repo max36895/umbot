@@ -66,6 +66,7 @@ import { escapeLogText } from './utils/logText';
 import { DEFAULT_SHUTDOWN_TIMEOUT_MS } from './utils/ShutdownSignals';
 import { IEnvConfig, loadEnvFile } from '../utils/EnvConfig';
 import { saveData, safeStringify } from '../utils';
+import { redactUrlsInText } from '../utils/standard/redact';
 import { isRegex } from '../utils/standard/RegExp';
 import {
     WELCOME_INTENT_NAME,
@@ -153,6 +154,24 @@ const PATTERNS = [
     { regex: regToken, minLength: 32, replacement: '"***"' },
     { regex: regToken2, minLength: 40, replacement: '***' },
 ];
+
+const ERROR_LOG_FIELDS = [
+    'name',
+    'message',
+    'stack',
+    'code',
+    'errno',
+    'syscall',
+    'cause',
+    'errors',
+] as const;
+
+// Повторные ссылки в AggregateError могут сделать развёрнутое дерево намного больше исходного.
+const LOG_ERROR_VALUE_LIMIT = 256;
+
+interface IErrorLogBudget {
+    remaining: number;
+}
 
 /**
  * Сколько подряд неудачных попыток записи файловых логов допускается
@@ -1024,13 +1043,14 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      * Текст и метаданные маскируются от секретов (если у логгера не задано
      * `maskSecrets: false`); запись буферизуется для `error.log`, а без своего
      * логгера вне `dev` дополнительно выводится в stderr.
+     * Чтобы сохранить цепочку причин, передавайте объект Error в метаданных.
      *
      * @param {string} str - Текст ошибки
      * @param {Record<string, unknown>} [meta] - Дополнительные метаданные
      *
      * @example
      * ```ts
-     * appContext.logError('Ошибка подключения к БД', { host: 'localhost', error: err.message });
+     * appContext.logError('Ошибка подключения к БД', { host: 'localhost', error: err });
      * ```
      */
     public logError(str: string, meta?: Record<string, unknown>): void {
@@ -1452,16 +1472,26 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
 
     /**
      * Рекурсивно создаёт безопасную для логирования копию неизвестного значения.
+     * В деталях ошибки очищает URL и приводит bigint к строке для JSON.
      */
-    #maskUnknown(value: unknown, parents: Set<object>): unknown {
+    #maskUnknown(value: unknown, parents: Set<object>, errorBudget?: IErrorLogBudget): unknown {
+        if (errorBudget) {
+            errorBudget.remaining--;
+            if (typeof value === 'bigint') {
+                return value.toString();
+            }
+            if (typeof value === 'function') {
+                return '[unserializable]';
+            }
+        }
         if (typeof value === 'string') {
-            return this.#maskSecrets(value);
+            return this.#maskSecrets(errorBudget ? redactUrlsInText(value) : value);
         }
         if (value === null || typeof value !== 'object') {
             return value;
         }
         if (value instanceof Date) {
-            return value.toISOString();
+            return errorBudget ? Date.prototype.toISOString.call(value) : value.toISOString();
         }
         if (parents.has(value)) {
             return '[Circular]';
@@ -1470,14 +1500,19 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
         parents.add(value);
         try {
             if (value instanceof Error) {
-                return {
-                    name: value.name,
-                    message: this.#maskSecrets(value.message),
-                    ...(value.stack ? { stack: this.#maskSecrets(value.stack) } : {}),
-                };
+                return this.#maskError(
+                    value,
+                    parents,
+                    errorBudget ?? { remaining: LOG_ERROR_VALUE_LIMIT },
+                );
             }
             if (Array.isArray(value)) {
-                return value.map((item) => this.#maskUnknown(item, parents));
+                return errorBudget
+                    ? this.#maskErrorList(value, parents, errorBudget)
+                    : value.map((item) => this.#maskUnknown(item, parents));
+            }
+            if (errorBudget) {
+                return this.#maskErrorRecord(value, parents, errorBudget);
             }
 
             const result: Record<string, unknown> = {};
@@ -1495,6 +1530,83 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
         } finally {
             parents.delete(value);
         }
+    }
+
+    /**
+     * Ограничивает число прочитанных элементов общим лимитом для ошибки.
+     */
+    #maskErrorList(
+        values: readonly unknown[],
+        parents: Set<object>,
+        budget: IErrorLogBudget,
+    ): unknown[] {
+        const result: unknown[] = [];
+        for (let index = 0; index < values.length; index++) {
+            if (budget.remaining === 0) {
+                result.push('[truncated]');
+                break;
+            }
+            result.push(this.#maskUnknown(values[index], parents, budget));
+        }
+        return result;
+    }
+
+    /**
+     * Читает значения полей причины по одному, чтобы соблюдать общий лимит.
+     */
+    #maskErrorRecord(
+        value: object,
+        parents: Set<object>,
+        budget: IErrorLogBudget,
+    ): Record<string, unknown> {
+        const result = Object.create(null) as Record<string, unknown>;
+        for (const key of Object.keys(value)) {
+            if (budget.remaining === 0) {
+                result[key] = '[truncated]';
+                break;
+            }
+            if (SECRET_KEY_PATTERN.test(key)) {
+                budget.remaining--;
+                result[key] = '***';
+                continue;
+            }
+            const item: unknown = Reflect.get(value, key);
+            result[key] = this.#maskUnknown(item, parents, budget);
+        }
+        return result;
+    }
+
+    /**
+     * Создаёт безопасную для логирования копию Error: базовые поля, диагностические
+     * code/errno/syscall, errors у AggregateError и цепочку cause.
+     */
+    #maskError(
+        error: Error,
+        parents: Set<object>,
+        budget: IErrorLogBudget,
+    ): Record<string, unknown> {
+        const result: Record<string, unknown> = {};
+        for (const key of ERROR_LOG_FIELDS) {
+            try {
+                if (budget.remaining === 0) {
+                    result[key] = '[truncated]';
+                    break;
+                }
+                const value: unknown = Reflect.get(error, key);
+                if (
+                    value === undefined ||
+                    (key === 'stack' && value === '') ||
+                    (key === 'errors' && !Array.isArray(value))
+                ) {
+                    continue;
+                }
+                result[key] = this.#maskUnknown(value, parents, budget);
+            } catch {
+                // Геттер поля может бросить исключение, даже когда остальная ошибка доступна.
+                result[key] = '[unserializable]';
+            }
+        }
+        return result;
     }
 
     /**

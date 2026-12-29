@@ -148,6 +148,71 @@ describe('AppContext: JSON-логи (logFormat: json)', () => {
         });
     });
 
+    it('пишет cause с bigint в JSON-записи stderr и error.log без потери точности', async () => {
+        const ctx = makeJsonContext('prod');
+        const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+        const cause = 9_007_199_254_740_993n;
+
+        ctx.logError('Сбой запроса', {
+            error: new Error('fetch failed', { cause }),
+            traceId: 'request-1',
+        });
+        await ctx.close();
+
+        const lines = stderrLines(stderr);
+        expect(lines).toHaveLength(1);
+        const record = JSON.parse(lines[0]!) as Record<string, unknown>;
+        expect(record).toMatchObject({
+            level: 'error',
+            msg: 'Сбой запроса',
+            meta: {
+                error: { message: 'fetch failed', cause: '9007199254740993' },
+                traceId: 'request-1',
+            },
+        });
+        expect(readJsonRecords(ctx.appConfig.error_log, 'error.log')).toEqual([record]);
+    });
+
+    it('сохраняет JSON-запись без вызова toJSON из объекта причины', async () => {
+        const ctx = makeJsonContext('prod');
+        const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+        const toJSON = jest.fn(() => {
+            throw new Error('Причина не сериализуется');
+        });
+        const cause = { code: 'ECONNRESET', toJSON };
+
+        ctx.logError('Сбой запроса', { error: new Error('fetch failed', { cause }) });
+        await ctx.close();
+
+        expect(toJSON).not.toHaveBeenCalled();
+        const lines = stderrLines(stderr);
+        expect(lines).toHaveLength(1);
+        const record = JSON.parse(lines[0]!) as Record<string, unknown>;
+        expect(record).toMatchObject({
+            msg: 'Сбой запроса',
+            meta: { error: { cause: { code: 'ECONNRESET' } } },
+        });
+        expect(readJsonRecords(ctx.appConfig.error_log, 'error.log')).toEqual([record]);
+    });
+
+    it('пишет cause в текстовый error.log, оставляя в stderr краткое сообщение', async () => {
+        const ctx = new AppContext();
+        ctx.appMode = 'prod';
+        ctx.appConfig.error_log = makeTestDir();
+        const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+        const cause = Object.assign(new Error('getaddrinfo ENOTFOUND example.test'), {
+            code: 'ENOTFOUND',
+        });
+
+        ctx.logError('Сбой запроса', { error: new Error('fetch failed', { cause }) });
+        await ctx.close();
+
+        const log = fs.readFileSync(path.join(ctx.appConfig.error_log, 'error.log'), 'utf8');
+        expect(log).toContain('"cause": {');
+        expect(log).toContain('"code": "ENOTFOUND"');
+        expect(stderrLines(stderr)).toEqual(['[umbot] Сбой запроса']);
+    });
+
     it('маскирование секретов работает в JSON-режиме', async () => {
         const ctx = makeJsonContext('prod');
         const stderr = jest
