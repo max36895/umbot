@@ -549,7 +549,8 @@ export class Bot<
      * и сохраняется только последний. По умолчанию — in-memory `UserQueues`,
      * заменяется через {@link Bot.setCoordination}.
      */
-    #turnQueue: ITurnQueue;
+    readonly #defaultTurnQueue = new UserQueues();
+    #turnQueue: ITurnQueue = this.#defaultTurnQueue;
 
     /**
      * Фабрики API-фасада по адаптеру: одна на адаптер, а не новое замыкание
@@ -673,7 +674,6 @@ export class Bot<
                     true,
                 ),
         );
-        this.#turnQueue = this.#createDefaultQueue();
         this.#defaultAppType = type || T_AUTO;
     }
 
@@ -1709,14 +1709,14 @@ export class Bot<
         }
         if (providers === null) {
             this.#webhooks.setDedup(null);
-            this.#turnQueue = this.#createDefaultQueue();
+            this.#turnQueue = this.#defaultTurnQueue;
             return this;
         }
         if (providers.deliveryDedup !== undefined) {
             this.#webhooks.setDedup(providers.deliveryDedup);
         }
         if (providers.turnQueue !== undefined) {
-            this.#turnQueue = providers.turnQueue ?? this.#createDefaultQueue();
+            this.#turnQueue = providers.turnQueue ?? this.#defaultTurnQueue;
         }
         return this;
     }
@@ -2614,8 +2614,8 @@ export class Bot<
             );
         }
         return handler
-            ? handler.then(() =>
-                  this.#getPlatformContent(botController, platformClass, shouldProceed),
+            ? handler.then(
+                  this.#getPlatformContent.bind(this, botController, platformClass, shouldProceed),
               )
             : this.#getPlatformContent(botController, platformClass, shouldProceed);
     }
@@ -3224,10 +3224,15 @@ export class Bot<
         if (botController.isSendRating) {
             const rating = platformClass.getRatingContext(botController);
             return isPromise(rating)
-                ? (rating as Promise<string | object>).then((r) =>
-                      this.#finishPlatformContent(botController, platformClass, r, stateData),
+                ? (rating as Promise<string | object>).then(
+                      this.#finishPlatformContent.bind(
+                          this,
+                          botController,
+                          platformClass,
+                          stateData,
+                      ),
                   )
-                : this.#finishPlatformContent(botController, platformClass, rating, stateData);
+                : this.#finishPlatformContent(botController, platformClass, stateData, rating);
         }
         if (botController.state && userDataLength === 0) {
             // При isLocalStorage=true state и userData могут совпадать.
@@ -3240,25 +3245,39 @@ export class Bot<
         const diagnostics = this.#appContext.diagnostics;
         diagnostics?.stage(diagnostics.host(botController), 'response');
         const raw = diagnostics
-            ? diagnostics.run(diagnostics.host(botController), () =>
-                  platformClass.getContent(botController, stateData),
-              )
+            ? this.#getContentWithDiagnostics(diagnostics, botController, platformClass, stateData)
             : platformClass.getContent(botController, stateData);
-        if (isPromise(raw)) {
-            return (raw as Promise<string | object>).then((r) =>
-                this.#finishPlatformContent(
-                    botController,
-                    platformClass,
-                    this.#validateAdapterResult(r, botController),
-                    stateData,
-                ),
-            );
-        }
+        return isPromise(raw)
+            ? (raw as Promise<string | object>).then(
+                  this.#finishAdapterResponse.bind(this, botController, platformClass, stateData),
+              )
+            : this.#finishAdapterResponse(botController, platformClass, stateData, raw);
+    }
+
+    /** Читает и вызывает метод адаптера внутри контекста ответа. */
+    #getContentWithDiagnostics(
+        diagnostics: Diagnostics,
+        botController: BotController<TUserData, TPlatformState>,
+        platformClass: IPlatformAdapter,
+        stateData: Record<string, unknown> | undefined,
+    ): ReturnType<IPlatformAdapter['getContent']> {
+        return diagnostics.run(diagnostics.host(botController), () =>
+            platformClass.getContent(botController, stateData),
+        );
+    }
+
+    /** Проверяет ответ адаптера до сохранения состояния. */
+    #finishAdapterResponse(
+        botController: BotController<TUserData, TPlatformState>,
+        platformClass: IPlatformAdapter,
+        stateData: Record<string, unknown> | undefined,
+        content: string | object,
+    ): string | object | Promise<string | object> {
         return this.#finishPlatformContent(
             botController,
             platformClass,
-            this.#validateAdapterResult(raw, botController),
             stateData,
+            this.#validateAdapterResult(content, botController),
         );
     }
 
@@ -3266,30 +3285,38 @@ export class Bot<
      * Сохраняет состояние в локальное хранилище платформы после готового ответа.
      * @param botController Контроллер текущего запроса
      * @param platformClass Адаптер платформы
-     * @param content Готовый ответ платформы
      * @param stateData Состояние для сохранения
+     * @param content Готовый ответ платформы
      * @returns Ответ платформы (промис — если хранилище асинхронное)
      */
     #finishPlatformContent(
         botController: BotController<TUserData, TPlatformState>,
         platformClass: IPlatformAdapter,
-        content: string | object,
         stateData: Record<string, unknown> | undefined,
+        content: string | object,
     ): string | object | Promise<string | object> {
         // Пустое состояние сохранять нечего: у платформ с внешним хранилищем
         // (SmartApp) такой вызов уходил лишним HTTP-запросом на каждый ответ.
         if (botController.platformOptions.usedLocalStorage && stateData) {
-            const diagnostics = this.#appContext.diagnostics;
-            const res = diagnostics
-                ? diagnostics.run(diagnostics.host(botController), () =>
-                      platformClass.setLocalStorage(stateData, botController),
-                  )
-                : platformClass.setLocalStorage(stateData, botController);
-            if (res) {
-                return res.then(() => content);
-            }
+            return this.#savePlatformState(botController, platformClass, stateData, content);
         }
         return content;
+    }
+
+    /** Возвращает ответ после сохранения непустого состояния на платформе. */
+    #savePlatformState(
+        botController: BotController<TUserData, TPlatformState>,
+        platformClass: IPlatformAdapter,
+        stateData: Record<string, unknown>,
+        content: string | object,
+    ): string | object | Promise<string | object> {
+        const diagnostics = this.#appContext.diagnostics;
+        const res = diagnostics
+            ? diagnostics.run(diagnostics.host(botController), () =>
+                  platformClass.setLocalStorage(stateData, botController),
+              )
+            : platformClass.setLocalStorage(stateData, botController);
+        return res ? res.then(() => content) : content;
     }
 
     /**
@@ -3696,21 +3723,21 @@ export class Bot<
             platformClass.updateTimeStart(botController);
             const diagnostics = this.#appContext.diagnostics;
             const res = diagnostics
-                ? diagnostics.run(host, () =>
-                      platformClass.setQueryData(correctContent, botController),
+                ? this.#parseQueryWithDiagnostics(
+                      diagnostics,
+                      host,
+                      platformClass,
+                      correctContent,
+                      botController,
                   )
                 : platformClass.setQueryData(correctContent, botController);
             if (isPromise(res)) {
-                return this.#operations.track(
-                    res.then((parsed) =>
-                        this.#afterQueryData(
-                            parsed,
-                            botController,
-                            platformClass,
-                            onAckEarly,
-                            onEnqueued,
-                        ),
-                    ),
+                return this.#afterAsyncQueryData(
+                    res,
+                    botController,
+                    platformClass,
+                    onAckEarly,
+                    onEnqueued,
                 );
             }
             return this.#afterQueryData(res, botController, platformClass, onAckEarly, onEnqueued);
@@ -3719,6 +3746,32 @@ export class Bot<
             'Не удалось определить платформу, от которой пришел запрос. Дальнейшая обработка невозможна.';
         this.#appContext.logError(msg);
         throw new BotBadRequestError(msg);
+    }
+
+    /** Читает и вызывает метод адаптера внутри контекста разбора. */
+    #parseQueryWithDiagnostics(
+        diagnostics: Diagnostics,
+        host: TraceHost | undefined,
+        platformClass: IPlatformAdapter,
+        content: NonNullable<TBotContent>,
+        botController: BotController<TUserData, TPlatformState>,
+    ): boolean | Promise<boolean> {
+        return diagnostics.run(host, () => platformClass.setQueryData(content, botController));
+    }
+
+    /** Учитывает асинхронный разбор до постановки запроса в очередь. */
+    #afterAsyncQueryData(
+        parsed: Promise<boolean>,
+        botController: BotController<TUserData, TPlatformState>,
+        platformClass: IPlatformAdapter,
+        onAckEarly?: (ack: IAckEarly) => void,
+        onEnqueued?: () => void,
+    ): Promise<TRunResult> {
+        return this.#operations.track(
+            parsed.then((ok) =>
+                this.#afterQueryData(ok, botController, platformClass, onAckEarly, onEnqueued),
+            ),
+        );
     }
 
     /**
@@ -3768,26 +3821,32 @@ export class Bot<
             const sessionKey = this.#getSessionKey(botController);
             const appType = botController.appType as string;
             this.#turnQueueUsed = true;
-            if (sessionKey === null || sessionKey === '') {
-                if (diagnostics === null) {
-                    return this.#runAppCore(
-                        botController,
-                        platformClass,
-                        appType,
-                        null,
-                        sessionKey,
-                    );
+            let entry: IUserQueueEntry | null = null;
+            if (sessionKey !== null && sessionKey !== '') {
+                if (this.#turnQueue === this.#defaultTurnQueue) {
+                    entry = this.#defaultTurnQueue.tryAcquire(appType, sessionKey, botController);
                 }
-                return this.#runAppDiag(
-                    diagnostics,
-                    botController,
-                    platformClass,
-                    appType,
-                    null,
-                    sessionKey,
-                );
+                if (entry === null) {
+                    return this.#enqueueTurn(botController, platformClass, appType, sessionKey);
+                }
             }
-            return this.#enqueueTurn(botController, platformClass, appType, sessionKey);
+            // Пользовательский conversationKey может перенастроить диагностику перед запуском.
+            const turnDiagnostics = entry === null ? diagnostics : this.#appContext.diagnostics;
+            const run =
+                turnDiagnostics === null
+                    ? this.#runAppCore(botController, platformClass, appType, entry, sessionKey)
+                    : this.#runAppDiag(
+                          turnDiagnostics,
+                          botController,
+                          platformClass,
+                          appType,
+                          entry,
+                          sessionKey,
+                      );
+            if (entry !== null) {
+                entry.run = run;
+            }
+            return run;
         } finally {
             onEnqueued?.();
         }
@@ -3847,30 +3906,7 @@ export class Bot<
     }
 
     /**
-     * Создаёт встроенную очередь с готовым раннером: замыкание одно на бота,
-     * а не на запрос.
-     * @returns In-memory очередь разговоров
-     */
-    #createDefaultQueue(): UserQueues {
-        return new UserQueues((controller, platformClass, appType, entry, sessionKey) => {
-            const botController = controller as BotController<TUserData, TPlatformState>;
-            const diagnostics = this.#appContext.diagnostics;
-            if (diagnostics === null) {
-                return this.#runAppCore(botController, platformClass, appType, entry, sessionKey);
-            }
-            return this.#runAppDiag(
-                diagnostics,
-                botController,
-                platformClass,
-                appType,
-                entry,
-                sessionKey,
-            );
-        });
-    }
-
-    /**
-     * Ставит запрос в очередь разговора. Режим и пределы считаются здесь:
+     * Ставит запрос в занятую или пользовательскую очередь. Режим и пределы считаются здесь:
      * голосовая поправка зависит от адаптера, а очередь остаётся заменяемой.
      * @param botController Контроллер запроса
      * @param platformClass Адаптер платформы
@@ -3884,20 +3920,6 @@ export class Bot<
         appType: TAppType,
         sessionKey: string,
     ): Promise<TRunResult> {
-        // Свободный разговор встроенной очереди идёт напрямую, без контекста
-        // и замыканий. Занятый вернёт null — ниже общий путь с ожиданием,
-        // поэтому семантика режимов не меняется.
-        if (this.#turnQueue instanceof UserQueues) {
-            const direct = this.#turnQueue.runDirect(
-                botController,
-                platformClass,
-                appType,
-                sessionKey,
-            );
-            if (direct !== null) {
-                return direct;
-            }
-        }
         const concurrency = this.#resolveTurnConcurrency();
         // Срок ответа читается один раз: голосовые адаптеры возвращают константу,
         // но повторный вызов в #getTurnWait — лишняя работа на каждом запросе.

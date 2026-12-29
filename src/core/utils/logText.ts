@@ -9,7 +9,8 @@
  */
 
 /** Управляющие символы и разделители строк/абзацев. */
-const LOG_UNSAFE = /[\p{Cc}\u2028\u2029]/gu;
+const LOG_UNSAFE = /[\p{Cc}\u2028\u2029]/u;
+const LOG_UNSAFE_GLOBAL = new RegExp(LOG_UNSAFE, 'gu');
 
 const escapeLogChar = (char: string): string =>
     `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`;
@@ -36,5 +37,6 @@ function toLogText(value: unknown): string {
  * @internal
  */
 export function escapeLogText(value: unknown): string {
-    return toLogText(value).replace(LOG_UNSAFE, escapeLogChar);
+    const text = toLogText(value);
+    return LOG_UNSAFE.test(text) ? text.replace(LOG_UNSAFE_GLOBAL, escapeLogChar) : text;
 }

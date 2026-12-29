@@ -59,7 +59,7 @@ import { localDate, parseDateTime, parseDate, parseTime } from './utils/datePars
  * 4. Контактная информация:
  * - Email: "user@example.com"
  * - Телефоны: "+7 (999) 123-45-67", "8-800-555-35-35"
- * - Ссылки (только со схемой http:// или https://): "http://localhost.ru", "https://site.ru"
+ * - Ссылки (только со схемой http:// или https://): `"http://localhost.ru"`, `"https://site.ru"`
  *
  * @example
  * ```ts

@@ -26,7 +26,7 @@ describe('formatSessionKey', () => {
         expect(formatSessionKey('["1", "2"]', null, null, true)).toBe('["1", "2"]');
     });
 
-    it('свойство: быстрый путь совпадает с JSON.stringify для любых символов', () => {
+    it('сохраняет JSON-формат для id с разделителем или зарезервированным префиксом', () => {
         // Детерминированный генератор: воспроизводимо и без внешних зависимостей.
         let seed = 20261220;
         const rnd = (): number => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;

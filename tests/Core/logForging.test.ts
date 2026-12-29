@@ -41,4 +41,17 @@ describe('AppContext: защита текста лога от подделки �
 
         expect(errorSpy.mock.calls[0]?.[0]).toBe('Ошибка подключения к БД');
     });
+
+    it('экранирует C1 и Unicode-разделители во всех вызовах logWarn', () => {
+        const ctx = new AppContext();
+        const warnSpy = jest.fn();
+        ctx.setLogger({ warn: warnSpy, maskSecrets: false });
+
+        const text = 'А\u007f\u0085\u009f\u2028\u2029\u00a0я😀';
+        ctx.logWarn(text);
+        ctx.logWarn(text);
+
+        const escaped = 'А\\u007f\\u0085\\u009f\\u2028\\u2029\u00a0я😀';
+        expect(warnSpy.mock.calls.map(([message]) => message)).toEqual([escaped, escaped]);
+    });
 });

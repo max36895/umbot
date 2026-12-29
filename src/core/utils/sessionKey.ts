@@ -8,34 +8,6 @@
  */
 
 /**
- * Символы, которые `JSON.stringify` экранирует: кавычка, обратный слеш,
- * управляющие и одиночные суррогаты. Класс накрывает и парные суррогаты
- * (кодовые единицы эмодзи) с запасом — они идут медленным путём, результат тот же.
- */
-// eslint-disable-next-line no-control-regex -- JSON.stringify экранирует именно эти символы
-const JSON_ESCAPED = /["\\\u0000-\u001f\ud800-\udfff]/;
-
-/**
- * Строка в форме JSON-массива из одного элемента — как `JSON.stringify([key])`.
- * Строка без экранируемых символов собирается конкатенацией.
- * @param key Часть ключа
- * @returns `["key"]`
- */
-function singleJsonKey(key: string): string {
-    return JSON_ESCAPED.test(key) ? JSON.stringify([key]) : `["${key}"]`;
-}
-
-/**
- * Ключ личного диалога: строковый id с «_» собирается в JSON-массив.
- * @param userId Идентификатор пользователя
- * @param userKey Он же строкой
- * @returns Ключ разговорной сессии
- */
-function personalSessionKey(userId: string | number, userKey: string): string {
-    return typeof userId === 'string' && userId.includes('_') ? singleJsonKey(userKey) : userKey;
-}
-
-/**
  * Нужен ли JSON-ключ: «_» в любой строковой части делает склейку неоднозначной.
  * @param userId Идентификатор пользователя
  * @param chatId Идентификатор чата
@@ -77,14 +49,13 @@ export function formatSessionKey(
         if (!persistent && threadId != null) {
             return JSON.stringify([userKey, userKey, String(threadId)]);
         }
-        return reserved ? singleJsonKey(userKey) : personalSessionKey(userId, userKey);
+        // JSON сразу даёт непрерывную строку для хэширования ключа в Map.
+        return reserved || (typeof userId === 'string' && userId.includes('_'))
+            ? JSON.stringify([userKey])
+            : userKey;
     }
     const threadKey =
-        threadId === null || threadId === undefined
-            ? null
-            : typeof threadId === 'string'
-              ? threadId
-              : String(threadId);
+        threadId == null ? null : typeof threadId === 'string' ? threadId : String(threadId);
     if (!reserved && !needsJsonSessionKey(userId, chatId, threadId)) {
         return threadKey === null ? `${userKey}_${chatKey}` : `${userKey}_${chatKey}_${threadKey}`;
     }

@@ -392,8 +392,8 @@ MAX может ответить `attachment.not.ready` — `MaxRequest` повт
 потому что отдельного сообщения с ID у платформы нет. Исходящие запросы есть только у картинок
 и озвучки — их разберём после таблицы.
 
-Источники: [протокол](https://yandex.ru/dev/dialogs/alice/doc/ru/protocol-docpage/),
-[ItemsList](https://yandex.ru/dev/dialogs/alice/doc/ru/response-card-itemslist-docpage/) ✅ —
+Источники: [протокол](https://yandex.ru/dev/dialogs/alice/doc/ru/protocol),
+[ItemsList](https://yandex.ru/dev/dialogs/alice/doc/ru/response-card-itemslist) ✅ —
 сверено ранее, в августе 2026: лимиты и `footer.button` подтверждены. Страница общего формата
 ответа в день сверки отдавала 404 — поля ниже взяты из зафиксированной документации 📄.
 
@@ -622,7 +622,7 @@ API ✅. `MaxRequest.call()` возвращает `data.data` как есть.
 ### Ответы Алисы
 
 Конверт: `{<resource>: {...}}` без общего error-поля; ошибка — HTTP-код и `{message...}` по
-документации [resource-upload](https://yandex.ru/dev/dialogs/alice/doc/ru/resource-upload-docpage/)
+документации [resource-upload](https://yandex.ru/dev/dialogs/alice/doc/ru/resource-upload)
 📄.
 
 | Запрос                                | Ответ платформы                                                                     | Что читает umbot                                                     | Статус |

@@ -1,6 +1,6 @@
 import { TurnQueueContext } from './TurnQueueContext';
 import type { BotController } from '../../controller';
-import type { IPlatformAdapter, TRunResult } from '../interfaces/IBot';
+import type { TRunResult } from '../interfaces/IBot';
 import type { ITurnQueue, ITurnQueueContext, TTurnTask } from '../interfaces/ICoordination';
 import { EMetric } from '../interfaces/IAppContext';
 import { waitWithLimit } from './promise';
@@ -66,18 +66,6 @@ export interface IUserQueueEntry {
     latest?: ILatestTurn | undefined;
 }
 
-/**
- * Запуск обработки запроса встроенной очередью. Создаётся один раз при
- * создании очереди — на горячем пути нет замыкания на запрос.
- */
-export type TQueueRunner = (
-    botController: BotController,
-    platformClass: IPlatformAdapter,
-    appType: string,
-    entry: IUserQueueEntry | null,
-    sessionKey: string | null,
-) => Promise<TRunResult>;
-
 /** Уже выполненный промис — начальное значение `IUserQueueEntry.run`. */
 const RESOLVED_QUEUE: Promise<unknown> = Promise.resolve();
 
@@ -92,9 +80,8 @@ const RESOLVED_QUEUE: Promise<unknown> = Promise.resolve();
  * Режим и пределы приходят в {@link ITurnQueueContext} из ядра: очередью можно
  * заменить через `bot.setCoordination`, не меняя поведение режимов.
  *
- * Запись очереди освобождает задача через `release` (ядро вызывает его в
- * `finally` запроса) — без `.finally` у промиса и без удаления из Map на каждый
- * запрос; свободные записи удаляются пакетно — {@link UserQueues.sweep}.
+ * Ядро освобождает запись в `finally` обработки. Свободные записи остаются в
+ * Map для повторного использования и удаляются пакетно — {@link UserQueues.sweep}.
  *
  * Горячий путь (очередь свободна) не зависит от режима: одна проверка `owner`,
  * запуск без ожидания. Логика режимов выполняется только когда разговор занят.
@@ -129,16 +116,6 @@ export class UserQueues implements ITurnQueue {
     #lastPlatform = '';
     #lastPlatformQueues: Map<string, IUserQueueEntry> | null = null;
 
-    /** Запуск обработки запроса; `null` — очередь создана без раннера. */
-    readonly #runner: TQueueRunner | null;
-
-    /**
-     * @param runner Запуск обработки запроса (создаётся один раз ядром)
-     */
-    constructor(runner: TQueueRunner | null = null) {
-        this.#runner = runner;
-    }
-
     /**
      * Карта очередей платформы с кэшем последней платформы.
      * @param platform Тип платформы
@@ -158,6 +135,22 @@ export class UserQueues implements ITurnQueue {
         return queues;
     }
 
+    /** Возвращает запись разговора, создавая свободную запись при первом запросе. */
+    #entryFor(platform: string, sessionKey: string): IUserQueueEntry {
+        const queues = this.#queuesFor(platform);
+        const entry = queues.get(sessionKey);
+        if (entry !== undefined) {
+            return entry;
+        }
+        if (this.#size >= this.#sweepAt) {
+            this.sweep();
+        }
+        const fresh: IUserQueueEntry = { run: RESOLVED_QUEUE, owner: null, waiters: null };
+        queues.set(sessionKey, fresh);
+        this.#size++;
+        return fresh;
+    }
+
     /**
      * Выполняет задачу после завершения предыдущей задачи того же разговора.
      * Не `async`: промис задачи возвращается напрямую, без лишнего async-кадра
@@ -173,21 +166,7 @@ export class UserQueues implements ITurnQueue {
         if (sessionKey === '') {
             return task(() => undefined);
         }
-        const queues = this.#queuesFor(platform);
-        const entry = queues.get(sessionKey);
-        if (entry === undefined) {
-            if (this.#size >= this.#sweepAt) {
-                this.sweep();
-            }
-            const fresh: IUserQueueEntry = {
-                run: RESOLVED_QUEUE,
-                owner: task,
-                waiters: null,
-            };
-            queues.set(sessionKey, fresh);
-            this.#size++;
-            return this.#begin(context, fresh, task);
-        }
+        const entry = this.#entryFor(platform, sessionKey);
         if (entry.owner === null) {
             return this.#begin(context, entry, task);
         }
@@ -196,81 +175,28 @@ export class UserQueues implements ITurnQueue {
     }
 
     /**
-     * Горячий путь встроенной очереди: свободный разговор запускается напрямую,
-     * без контекста и замыканий на запрос. Владение записью снимает ядро
-     * сбросом `owner` в `finally` запроса.
+     * Занимает свободный разговор без создания контекста и замыкания.
+     * Ядро записывает промис обработки в `run` и сбрасывает `owner` в `finally`.
      *
      * Занятый разговор возвращает `null`: ядро строит контекст и идёт общим
      * путём `run()` с ожиданием, поэтому семантика режимов не меняется.
      *
-     * @param botController Контроллер запроса
-     * @param platformClass Адаптер платформы
      * @param appType Тип платформы
-     * @param sessionKey Ключ разговорной сессии; пустой — запрос без очереди
-     * @returns Промис ответа либо `null`, если разговор занят
+     * @param sessionKey Непустой ключ разговорной сессии
+     * @param botController Контроллер запроса
+     * @returns Запись очереди либо `null`, если разговор занят
      */
-    runDirect(
-        botController: BotController,
-        platformClass: IPlatformAdapter,
+    tryAcquire(
         appType: string,
-        sessionKey: string | null,
-    ): Promise<TRunResult> | null {
-        const runner = this.#runner;
-        if (runner === null) {
+        sessionKey: string,
+        botController: BotController,
+    ): IUserQueueEntry | null {
+        const entry = this.#entryFor(appType, sessionKey);
+        if (entry.owner !== null) {
             return null;
         }
-        if (sessionKey === null || sessionKey === '') {
-            return runner(botController, platformClass, appType, null, sessionKey);
-        }
-        const queues = this.#queuesFor(appType);
-        const entry = queues.get(sessionKey);
-        if (entry === undefined) {
-            if (this.#size >= this.#sweepAt) {
-                this.sweep();
-            }
-            const fresh: IUserQueueEntry = {
-                run: RESOLVED_QUEUE,
-                owner: botController,
-                waiters: null,
-            };
-            queues.set(sessionKey, fresh);
-            this.#size++;
-            return this.#beginClassic(
-                botController,
-                platformClass,
-                appType,
-                fresh,
-                sessionKey,
-                runner,
-            );
-        }
-        if (entry.owner === null) {
-            entry.owner = botController;
-            return this.#beginClassic(
-                botController,
-                platformClass,
-                appType,
-                entry,
-                sessionKey,
-                runner,
-            );
-        }
-        // Разговор занят: ядро построит контекст и пойдёт общим путём run().
-        return null;
-    }
-
-    /** Запуск свободного разговора: промис сразу становится хвостом записи. */
-    #beginClassic(
-        botController: BotController,
-        platformClass: IPlatformAdapter,
-        appType: string,
-        entry: IUserQueueEntry,
-        sessionKey: string,
-        runner: TQueueRunner,
-    ): Promise<TRunResult> {
-        const run = runner(botController, platformClass, appType, entry, sessionKey);
-        entry.run = run;
-        return run;
+        entry.owner = botController;
+        return entry;
     }
 
     /**

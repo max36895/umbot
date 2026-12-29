@@ -484,8 +484,8 @@ export class TelegramRequest {
      * @param message Текст сообщения
      * @param params Дополнительные параметры:
      * - parse_mode: формат текста
-     *   - MarkdownV2: *жирный*, _курсив_, [ссылка](http://localhost), `код`, ```pre```
-     *   - HTML: <b>жирный</b>, <i>курсив</i>, <a href="http://localhost">ссылка</a>, <code>код</code>, <pre>pre</pre>
+     *   - MarkdownV2: *жирный*, _курсив_, [ссылка](https://example.com), `код`, ```pre```
+     *   - HTML: <b>жирный</b>, <i>курсив</i>, <a href="https://example.com">ссылка</a>, <code>код</code>, <pre>pre</pre>
      * - disable_web_page_preview: отключить предпросмотр ссылок
      * - disable_notification: отключить уведомление
      * - reply_parameters: JSON-параметры цитирования сообщения

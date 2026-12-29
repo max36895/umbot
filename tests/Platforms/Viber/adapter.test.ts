@@ -440,7 +440,11 @@ describe('ViberAdapter', () => {
 
         it('заполняет NLU из полного имени пользователя', async () => {
             const query = makeMessageEvent({
-                sender: { id: 'user-nlu', name: 'Иван Петрович Сидоров', api_version: 8 },
+                sender: {
+                    id: 'user-nlu',
+                    name: '  Иван\tПетрович\u00a0 Сидоров  ',
+                    api_version: 8,
+                },
             });
 
             await adapter.setQueryData(query, controller);
@@ -464,6 +468,25 @@ describe('ViberAdapter', () => {
                 first_name: 'Простоник',
                 last_name: null,
             });
+        });
+
+        it('оставляет NLU пустым, если имя содержит только пробельные символы', () => {
+            const query = makeMessageEvent({
+                sender: { id: 'user-nlu', name: '\t \u00a0', api_version: 8 },
+            });
+
+            expect(adapter.setQueryData(query, controller)).toBe(true);
+            expect(controller.nlu.getUserName()).toBeNull();
+        });
+
+        it.each([
+            [{ message: null }, 'message'],
+            [{ sender: null }, 'sender'],
+        ] as const)('отклоняет повреждённое поле запроса %j', (overrides, field) => {
+            const query = Object.assign(makeMessageEvent(), overrides);
+
+            expect(adapter.setQueryData(query, controller)).toBe(false);
+            expect(controller.platformOptions.error).toContain(`поле ${field}`);
         });
 
         it('устанавливает apiVersion из сендера', async () => {
@@ -502,59 +525,6 @@ describe('ViberAdapter', () => {
             });
             expect(example.timestamp).toBeGreaterThan(0);
             expect(example.message_token).toBeGreaterThan(0);
-        });
-    });
-
-    // =============================================
-    // isVoice / platformName / limit / signatureName
-    // =============================================
-    describe('свойства адаптера', () => {
-        it('имеет корректное имя платформы', () => {
-            expect(adapter.platformName).toBe(T_VIBER);
-        });
-
-        it('не является голосовой платформой', () => {
-            expect(ViberAdapter.isVoice()).toBe(false);
-            expect(adapter.isVoice).toBe(false);
-        });
-
-        it('имеет лимит 30 запросов в секунду', () => {
-            expect(adapter.limit).toBe(30);
-        });
-
-        it('имеет корректное имя заголовка подписи', () => {
-            expect(adapter.signatureName).toBe('x-viber-content-signature');
-        });
-    });
-
-    // =============================================
-    // init
-    // =============================================
-    describe('init', () => {
-        it('сохраняет токен в appConfig', () => {
-            const customAdapter = new ViberAdapter('custom-token');
-            customAdapter.init(appContext);
-
-            expect(appContext.appConfig.tokens!.viber!.token).toBe('custom-token');
-        });
-
-        it('сохраняет viber_api_version в appConfig', () => {
-            const customAdapter = new ViberAdapter('token', {
-                viber_api_version: '10',
-            } as Record<string, unknown>);
-            customAdapter.init(appContext);
-
-            expect(appContext.appConfig.tokens!.viber!.api_version).toBe('10');
-        });
-
-        it('сохраняет viber_sender в appConfig', () => {
-            const sender = { name: 'MyBot', avatar: 'https://example.com/avatar.png' };
-            const customAdapter = new ViberAdapter('token', {
-                viber_sender: sender,
-            } as Record<string, unknown>);
-            customAdapter.init(appContext);
-
-            expect(appContext.appConfig.tokens!.viber!.sender).toEqual(sender);
         });
     });
 

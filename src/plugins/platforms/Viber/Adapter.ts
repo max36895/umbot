@@ -14,8 +14,10 @@ import { IViberButtonObject, IViberContent } from './interfaces/IViberPlatform';
 import { makeViberApi } from './apiFacade';
 import { viberAttachments } from './attachments';
 import type { IAttachment } from '../../../core/interfaces/IAttachment';
-import { getChatText, setThisUserToNlu, tryParse, viberMessageEvent } from '../Base/utils';
+import { getChatText, tryParse, viberMessageEvent } from '../Base/utils';
 import { escapeLogText } from '../../../core/utils/logText';
+
+const NAME_WHITESPACE = /\s+/g;
 
 /**
  * Адаптер Viber: принимает вебхук, заполняет `BotController` и отправляет
@@ -262,37 +264,6 @@ export class ViberAdapter extends BasePlatform<IViberContent | string> {
     }
 
     /**
-     * Проверяет обязательные поля события message и возвращает отправителя и сообщение.
-     * @param query Входящий webhook
-     * @param controller Контроллер для записи причины отказа
-     * @returns Пара «отправитель + сообщение» или null, если запрос повреждён
-     */
-    #readMessagePayload(
-        query: IViberContent,
-        controller: BotController,
-    ): {
-        sender: NonNullable<IViberContent['sender']>;
-        message: NonNullable<IViberContent['message']>;
-    } | null {
-        if (!query.message || typeof query.message !== 'object') {
-            controller.platformOptions.error =
-                'ViberAdapter.setQueryData(): поле message отсутствует или повреждено.';
-            return null;
-        }
-        const sender = query.sender;
-        if (
-            !sender ||
-            typeof sender !== 'object' ||
-            (typeof sender.id !== 'string' && typeof sender.id !== 'number')
-        ) {
-            controller.platformOptions.error =
-                'ViberAdapter.setQueryData(): поле sender отсутствует или повреждено в событии "message". Обработка прервана.';
-            return null;
-        }
-        return { sender, message: query.message };
-    }
-
-    /**
      * Дополнительные данные сообщения Viber (медиа, локация, контакт, стикер).
      * @param message Сообщение запроса
      * @returns Объект payload только с имеющимися полями
@@ -314,11 +285,22 @@ export class ViberAdapter extends BasePlatform<IViberContent | string> {
      * Обрабатывает событие message: заполняет контроллер текстом, типом сообщения и payload.
      */
     #onMessage(query: IViberContent, controller: BotController): boolean {
-        const payload = this.#readMessagePayload(query, controller);
-        if (!payload) {
+        const message = query.message;
+        if (!message || typeof message !== 'object') {
+            controller.platformOptions.error =
+                'ViberAdapter.setQueryData(): поле message отсутствует или повреждено.';
             return false;
         }
-        const { sender, message } = payload;
+        const sender = query.sender;
+        if (
+            !sender ||
+            typeof sender !== 'object' ||
+            (typeof sender.id !== 'string' && typeof sender.id !== 'number')
+        ) {
+            controller.platformOptions.error =
+                'ViberAdapter.setQueryData(): поле sender отсутствует или повреждено в событии "message". Обработка прервана.';
+            return false;
+        }
         controller.userId = sender.id;
         const raw = typeof message.text === 'string' ? message.text : '';
         // Viber-кнопка с payload шлёт ActionBody текстом (кнопка с payload
@@ -340,19 +322,20 @@ export class ViberAdapter extends BasePlatform<IViberContent | string> {
             typeof messageToken === 'string' || typeof messageToken === 'number' ? messageToken : 0;
         // Универсальный тип события по типу сообщения Viber (text/picture/video/file/
         // contact/location/sticker) — для декларативного роутинга bot.addEvent.
-        controller.eventType =
-            typeof message.type === 'string' ? viberMessageEvent(message.type) : 'message';
+        const messageType = message.type;
+        controller.eventType = viberMessageEvent(messageType);
 
+        const apiVersion = sender.api_version;
         controller.platformOptions.apiVersion =
-            typeof sender.api_version === 'number' || typeof sender.api_version === 'string'
-                ? sender.api_version || VIBER_DEFAULT_API_VERSION
+            typeof apiVersion === 'number' || typeof apiVersion === 'string'
+                ? apiVersion || VIBER_DEFAULT_API_VERSION
                 : VIBER_DEFAULT_API_VERSION;
 
         this.setNlu(controller, typeof sender.name === 'string' ? sender.name : '');
 
         // Сохраняем тип сообщения и дополнительные данные
-        if (message.type && message.type !== 'text') {
-            (controller.platformOptions as Record<string, unknown>).viberMessageType = message.type;
+        if (messageType && messageType !== 'text') {
+            (controller.platformOptions as Record<string, unknown>).viberMessageType = messageType;
             const extra = this.#readMessageExtras(message);
             if (Object.keys(extra).length) {
                 controller.payload = extra;
@@ -572,14 +555,15 @@ export class ViberAdapter extends BasePlatform<IViberContent | string> {
      * @protected
      */
     protected setNlu(controller: BotController, userName: string = ''): void {
-        const parts = userName.trim().split(/\s+/).filter(Boolean);
-        const hasMultiple = parts.length > 1;
-        setThisUserToNlu(controller, {
+        const name = userName.trim().replace(NAME_WHITESPACE, ' ');
+        if (!name) {
+            return;
+        }
+        const separator = name.lastIndexOf(' ');
+        controller.setThisUser({
             username: null,
-            first_name: parts.length
-                ? ((hasMultiple ? parts.slice(0, -1).join(' ') : parts[0]) ?? null)
-                : null,
-            last_name: (hasMultiple ? parts[parts.length - 1] : null) ?? null,
+            first_name: separator === -1 ? name : name.slice(0, separator),
+            last_name: separator === -1 ? null : name.slice(separator + 1),
         });
     }
 
@@ -594,7 +578,7 @@ export class ViberAdapter extends BasePlatform<IViberContent | string> {
      * Формирует пример webhook-запроса Viber (событие message)
      * для локального тестирования (BotTest).
      * @param query Текст команды пользователя
-     * @param userId Идентификатор пользователя (sender.id)
+     * @param userId Идентификатор пользователя (`sender.id`)
      * @returns Заготовка запроса в формате webhook Viber
      */
     getQueryExample(query: string, userId: string): Record<string, unknown> {
