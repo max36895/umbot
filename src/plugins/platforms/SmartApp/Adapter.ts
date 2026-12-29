@@ -1,6 +1,6 @@
-import { IRequestSend } from '../../../api/interfaces/IRequest';
+import type { IRequestSend } from '../../../api/interfaces/IRequest';
 import { Request } from '../../../api/request/Request';
-import { BotController } from '../../../controller/BotController';
+import type { BotController } from '../../../controller/BotController';
 import { Text } from '../../../utils/standard/Text';
 import type { TEventType } from '../../../core/events';
 import { BasePlatform, EMPTY_QUERY_ERROR } from '../Base/Base';
@@ -15,7 +15,7 @@ import { soundProcessing } from './Sound';
 import { cardProcessing } from './Card';
 import { T_SMART_APP, DEVICE, ANNOTATIONS, SMART_APP_STORAGE_URL } from './constants';
 import { getApiErrorLogMeta } from '../API/constants';
-import {
+import type {
     ISberSmartAppWebhookRequest,
     ISberSmartAppWebhookResponse,
     ISberSmartAppSession,

@@ -7,11 +7,9 @@
  * `ctx.api` — на запросах без API-вызовов объект не аллоцируется.
  */
 
-import { BotController } from '../../../controller';
-import type { IControllerApi, TApiMethod } from '../../../controller';
+import type { BotController, IControllerApi, TApiMethod } from '../../../controller';
 import type { TOutgoingDocument } from '../../../core/interfaces/IOutgoingDocument';
 import { TelegramRequest } from '../API/TelegramRequest';
-import { sendUploadedDocument } from '../Base/outgoingDocument';
 import { getPlatformRequestData } from '../Base/utils';
 import { T_TELEGRAM } from './constants';
 import type { ITelegramParams } from './interfaces/ITelegramPlatform';
@@ -52,6 +50,8 @@ async function sendTelegramOutgoingDocument(
     if (!client.token) {
         return false;
     }
+    const { sendUploadedDocument } =
+        require('../Base/outgoingDocument') as typeof import('../Base/outgoingDocument');
     // Документ — ответ на текущий запрос: тема форума и цитирование идут из
     // адреса запроса, иначе файл уходил в General.
     const address = getMessageAddressParams(controller);

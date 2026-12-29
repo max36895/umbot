@@ -74,6 +74,7 @@ import { AppContext, T_AUTO } from './AppContext';
 import {
     HELP_INTENT_NAME,
     HELP_INTENT_SLOTS,
+    MAX_USER_COMMAND_LENGTH,
     WELCOME_INTENT_NAME,
     WELCOME_INTENT_SLOTS,
 } from './constants';
@@ -88,6 +89,7 @@ import { NluContext } from './utils/NluContext';
 import type { TBeforeCommandCb } from './interfaces/ICommandGuard';
 
 export type { IWebhookEventOptions, IWebhookEventResult } from './utils/WebhookDelivery';
+export { MAX_USER_COMMAND_LENGTH };
 
 const DEFAULT_HELP_INTENT_NAME = HELP_INTENT_NAME;
 const DEFAULT_HELP_INTENT_SLOTS = HELP_INTENT_SLOTS;
@@ -117,14 +119,6 @@ export type TBotControllerClass<
     TUserData extends IUserData = IUserData,
     TPlatformState extends IPlatformData = IPlatformData,
 > = new (appContext: AppContext) => BotController<TUserData, TPlatformState>;
-
-/**
- * Максимальная длина пользовательской команды, урезанная до 7000 символов
- * (лимит Viber — максимум среди поддерживаемых платформ). Защита от ReDoS:
- * без обрезки текст любой длины попадает в `.test()` регулярных выражений.
- * Бизнес-логика видит полный текст в `originalUserCommand`.
- */
-export const MAX_USER_COMMAND_LENGTH = 7000;
 
 /**
  * Страховка принудительного выхода после graceful shutdown, мс: если event loop

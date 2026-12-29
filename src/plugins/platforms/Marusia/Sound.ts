@@ -11,7 +11,7 @@ import {
     cacheMediaToken,
     prepareVoiceSoundInfo,
 } from '../Base/utils';
-import { MarusiaRequest } from '../API';
+import { MarusiaRequest } from '../API/MarusiaRequest';
 import { resolveUploadFile } from '../Base/uploadFile';
 import { T_MARUSIA } from './constants';
 

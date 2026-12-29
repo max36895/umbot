@@ -122,7 +122,12 @@ export {
     TG_STYLE_PRIMARY,
     TG_STYLE_SUCCESS,
 } from './platforms/Telegram/constants';
-export { escapeMarkdownV2, escapeHtml } from './platforms/API/TelegramRequest';
+export {
+    escapeMarkdownV2,
+    escapeHtml,
+    prepareTelegramMessageText,
+    TelegramRequest,
+} from './platforms/API/TelegramRequest';
 
 export { MarusiaAdapter } from './platforms/Marusia/Adapter';
 /**
@@ -270,20 +275,15 @@ export * as VkSound from './platforms/VK/Sound';
 export * as VkCard from './platforms/VK/Card';
 export { T_VK } from './platforms/VK/constants';
 
-export {
-    getErrorMsg,
-    getErrorToken,
-    MarusiaRequest,
-    MaxRequest,
-    prepareTelegramMessageText,
-    TelegramRequest,
-    ViberRequest,
-    VkRequest,
-    YandexImageRequest,
-    YandexRequest,
-    YandexSoundRequest,
-    YandexSpeechKit,
-} from './platforms/API/index';
+export { getErrorMsg, getErrorToken } from './platforms/API/constants';
+export { MarusiaRequest } from './platforms/API/MarusiaRequest';
+export { MaxRequest } from './platforms/API/MaxRequest';
+export { ViberRequest } from './platforms/API/ViberRequest';
+export { VkRequest } from './platforms/API/VkRequest';
+export { YandexImageRequest } from './platforms/API/YandexImageRequest';
+export { YandexRequest } from './platforms/API/YandexRequest';
+export { YandexSoundRequest } from './platforms/API/YandexSoundRequest';
+export { YandexSpeechKit } from './platforms/API/YandexSpeechKit';
 export type {
     IMarusiaApiAudioUpdateLink,
     IMarusiaApiCreateAudio,
@@ -367,5 +367,7 @@ export type { IAttachment, IAttachmentDownloadOptions, TAttachmentKind } from '.
 export { sendDocument } from './sendDocument';
 export type { TOutgoingDocument } from './sendDocument';
 
-export { BaseDbAdapter, FileAdapter, MongoAdapter } from './db';
+export { Base as BaseDbAdapter } from './db/Base/Base';
+export { FileAdapter } from './db/File/Adapter';
+export { MongoAdapter } from './db/Mongo/Adapter';
 export type { IDBFileData, IDBFileInfo, IFileDbInfo, IMongoDbInfo, TFileData } from './db';

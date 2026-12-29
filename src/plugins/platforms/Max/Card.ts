@@ -6,8 +6,8 @@ import { ICardInfo } from '../../../core/interfaces/IBot';
 import { ImageTokens } from '../../../models/ImageTokens';
 import { Text } from '../../../utils/standard/Text';
 
-import { IMaxCard, MaxRequest } from '../API';
-import { MAX_ATTACHMENTS } from '../API/MaxRequest';
+import { MaxRequest, MAX_ATTACHMENTS } from '../API/MaxRequest';
+import type { IMaxCard } from '../API/interfaces/IMaxAppApi';
 import { getImageToken, cacheMediaToken, consumeUploadRate } from '../Base/utils';
 import { T_MAX_APP } from './constants';
 

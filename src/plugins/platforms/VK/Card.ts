@@ -7,7 +7,7 @@ import { ImageTokens } from '../../../models/ImageTokens';
 import { Text } from '../../../utils/standard/Text';
 
 import { buttonProcessing } from './Button';
-import { VkRequest } from '../API';
+import { VkRequest } from '../API/VkRequest';
 import {
     getImageToken,
     getPlatformRequestData,

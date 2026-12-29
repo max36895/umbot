@@ -6,11 +6,8 @@
  * публичному URL с обязательным `size`, который фасад знать не может.
  */
 
-import { BotController } from '../../../controller';
-import type { IControllerApi, TApiMethod } from '../../../controller';
+import type { BotController, IControllerApi, TApiMethod } from '../../../controller';
 import { BotUnsupportedError } from '../../../core/utils/errors';
-import { ViberRequest } from '../API/ViberRequest';
-import { getDocumentUrl } from '../Base/outgoingDocument';
 
 /**
  * Создаёт API-фасад Viber для контроллера.
@@ -42,6 +39,8 @@ export function makeViberApi(controller: BotController): IControllerApi {
                     'sendDocument(): Viber поддерживает только документы по публичному URL.',
                 );
             }
+            const { getDocumentUrl } =
+                require('../Base/outgoingDocument') as typeof import('../Base/outgoingDocument');
             const url = getDocumentUrl(file);
             if (!url) {
                 controller.appContext?.logWarn(
@@ -55,6 +54,8 @@ export function makeViberApi(controller: BotController): IControllerApi {
                 );
                 return false;
             }
+            const { ViberRequest } =
+                require('../API/ViberRequest') as typeof import('../API/ViberRequest');
             const result = await new ViberRequest(controller.appContext).sendFile(
                 String(controller.userId),
                 url.href,

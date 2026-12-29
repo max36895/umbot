@@ -1,21 +1,25 @@
-import { BotController } from '../../../controller/BotController';
-import { AppContext } from '../../../core/AppContext';
+import type { BotController } from '../../../controller/BotController';
+import type { AppContext } from '../../../core/AppContext';
+import { lazyModule } from '../../../utils/lazyModule';
 import type { IControllerApi } from '../../../controller';
 import type { TEventType } from '../../../core/events';
-import { ViberRequest, IViberParams, IViberSender } from '../API';
-import { VIBER_MAX_TEXT_LENGTH } from '../API/ViberRequest';
+import { ViberRequest, VIBER_MAX_TEXT_LENGTH } from '../API/ViberRequest';
+import type { IViberParams, IViberSender } from '../API/interfaces/IViberApi';
 import { BasePlatform, EMPTY_QUERY_ERROR } from '../Base/Base';
 import { buttonProcessing } from './Button';
 import { normalizeActionPayload } from '../Base/utils';
 import { cardProcessing } from './Card';
 import { soundProcessing } from './Sound';
 import { T_VIBER, VIBER_DEFAULT_API_VERSION } from './constants';
-import { IViberButtonObject, IViberContent } from './interfaces/IViberPlatform';
-import { makeViberApi } from './apiFacade';
-import { viberAttachments } from './attachments';
+import type { IViberButtonObject, IViberContent } from './interfaces/IViberPlatform';
 import type { IAttachment } from '../../../core/interfaces/IAttachment';
 import { getChatText, tryParse, viberMessageEvent } from '../Base/utils';
 import { escapeLogText } from '../../../core/utils/logText';
+
+const loadApiFacade = lazyModule(() => require('./apiFacade') as typeof import('./apiFacade'));
+const loadAttachments = lazyModule(
+    () => require('./attachments') as typeof import('./attachments'),
+);
 
 const NAME_WHITESPACE = /\s+/g;
 
@@ -90,7 +94,7 @@ export class ViberAdapter extends BasePlatform<IViberContent | string> {
 
     /** @inheritDoc */
     getAttachments(controller: BotController): IAttachment[] {
-        return viberAttachments(controller);
+        return loadAttachments().viberAttachments(controller);
     }
 
     /**
@@ -101,7 +105,7 @@ export class ViberAdapter extends BasePlatform<IViberContent | string> {
      * @param controller - Контроллер текущего запроса
      */
     createApi(controller: BotController): IControllerApi | null {
-        return makeViberApi(controller);
+        return loadApiFacade().makeViberApi(controller);
     }
 
     /**

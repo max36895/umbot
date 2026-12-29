@@ -120,9 +120,9 @@
         }
     },
     "scripts": {
-        "watch": "npm run clean && tsc -watch",
+        "watch": "npm run clean && node scripts/lazy-barrels.mjs --watch",
         "start": "npm run build",
-        "build": "npm run clean && tsc --declaration",
+        "build": "npm run clean && tsc --declaration && node scripts/lazy-barrels.mjs",
         "bt": "npm run build && npm test",
         "deploy": "npm publish",
         "prepublishOnly": "npm run check",
@@ -168,6 +168,7 @@
         "stress:compare:max": "node ./benchmark/comparison/stress.js max.js",
         "baseline:update": "node --expose-gc ./benchmark/comparison/baseline.js update",
         "baseline:check": "node --expose-gc ./benchmark/comparison/baseline.js check",
+        "cold-start:check": "node ./benchmark/cold-start.cjs check",
         "live": "node live-test"
     },
     "engines": {

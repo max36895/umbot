@@ -1,6 +1,6 @@
-import { IButtonType } from '../../../components/button/Button';
-import { BotController } from '../../../controller/BotController';
-import { AppContext } from '../../../core/AppContext';
+import type { IButtonType } from '../../../components/button/Button';
+import type { BotController } from '../../../controller/BotController';
+import type { AppContext } from '../../../core/AppContext';
 import { Text } from '../../../utils/standard/Text';
 import { stripTags } from '../../../utils/standard/util';
 import { isPromise } from '../../../utils/isPromise';
@@ -10,7 +10,7 @@ import { buttonProcessing } from './Button';
 import { cardProcessing } from './Card';
 import { soundProcessing } from './Sound';
 import { T_MARUSIA, VERSION, MARUSIA_STATE_MAX_BYTES } from './constants';
-import {
+import type {
     IMarusiaRequest,
     IMarusiaRequestState,
     IMarusiaSession,

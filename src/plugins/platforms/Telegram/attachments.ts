@@ -13,7 +13,6 @@ import {
 } from '../Base/attachmentFile';
 import { T_TELEGRAM } from './constants';
 import type { ITelegramContent } from './interfaces/ITelegramPlatform';
-import { TelegramRequest } from '../API/TelegramRequest';
 
 /**
  * Вложения Telegram: у каждого файла есть `file_id` — прямых ссылок в payload
@@ -173,6 +172,8 @@ async function downloadTelegramFile(
     controller: BotController,
 ): Promise<Buffer | null> {
     const appContext = controller.appContext;
+    const { TelegramRequest } =
+        require('../API/TelegramRequest') as typeof import('../API/TelegramRequest');
     const telegram = new TelegramRequest(appContext);
     if (!telegram.token) {
         return null;

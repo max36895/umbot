@@ -12,12 +12,11 @@
  * кастомный адаптер подключает свой фасад простым переопределением метода.
  */
 
-import type { BotController } from '../../../controller';
-import type { IControllerApi, TApiMethod as TControllerApiMethod } from '../../../controller';
-import { makeTelegramApi } from '../Telegram/apiFacade';
-import { makeVkApi } from '../VK/apiFacade';
-import { makeMaxApi } from '../Max/apiFacade';
-import { makeViberApi } from '../Viber/apiFacade';
+import type {
+    BotController,
+    IControllerApi,
+    TApiMethod as TControllerApiMethod,
+} from '../../../controller';
 
 /**
  * Тип API-фасада: алиас канонического `IControllerApi` из controller.
@@ -46,14 +45,24 @@ export type TApiMethod = TControllerApiMethod;
  */
 export function makePlatformApi(controller: BotController): TApiFacade | null {
     switch (controller.appType) {
-        case 'telegram':
+        case 'telegram': {
+            const { makeTelegramApi } =
+                require('../Telegram/apiFacade') as typeof import('../Telegram/apiFacade');
             return makeTelegramApi(controller);
-        case 'vk':
+        }
+        case 'vk': {
+            const { makeVkApi } = require('../VK/apiFacade') as typeof import('../VK/apiFacade');
             return makeVkApi(controller);
-        case 'max_app':
+        }
+        case 'max_app': {
+            const { makeMaxApi } = require('../Max/apiFacade') as typeof import('../Max/apiFacade');
             return makeMaxApi(controller);
-        case 'viber':
+        }
+        case 'viber': {
+            const { makeViberApi } =
+                require('../Viber/apiFacade') as typeof import('../Viber/apiFacade');
             return makeViberApi(controller);
+        }
         default:
             return null;
     }

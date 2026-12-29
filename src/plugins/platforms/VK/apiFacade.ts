@@ -6,14 +6,10 @@
  * `ctx.api` — на запросах без API-вызовов объект не аллоцируется.
  */
 
-import { BotController } from '../../../controller';
-import type { IControllerApi, TApiMethod } from '../../../controller';
+import type { BotController, IControllerApi, TApiMethod } from '../../../controller';
 import type { TOutgoingDocument } from '../../../core/interfaces/IOutgoingDocument';
 import { VkRequest } from '../API/VkRequest';
-import { sendUploadedDocument } from '../Base/outgoingDocument';
-import { resolveUploadFile } from '../Base/uploadFile';
 import { getPlatformRequestData } from '../Base/utils';
-import { getVkDocAttachment } from './Sound';
 import { basename } from 'node:path';
 import { Text } from '../../../utils/standard/Text';
 import { T_VK } from './constants';
@@ -51,6 +47,7 @@ async function uploadVkDocument(
     if (!uploadServer?.upload_url) {
         return null;
     }
+    const { getVkDocAttachment } = require('./Sound') as typeof import('./Sound');
     const upload = await client.upload(uploadServer.upload_url, file);
     return upload?.file
         ? getVkDocAttachment(
@@ -119,6 +116,8 @@ async function sendVkOutgoingDocument(
     if (!client.token) {
         return false;
     }
+    const { sendUploadedDocument } =
+        require('../Base/outgoingDocument') as typeof import('../Base/outgoingDocument');
     return sendUploadedDocument(
         controller.appContext,
         file,
@@ -155,6 +154,8 @@ export function makeVkApi(controller: BotController): IControllerApi {
             image: string,
             params?: { caption?: string },
         ): Promise<Record<string, unknown> | null> {
+            const { resolveUploadFile } =
+                require('../Base/uploadFile') as typeof import('../Base/uploadFile');
             const file = await resolveUploadFile(controller, image, { fallbackName: 'image.jpg' });
             if (!file) {
                 return null;
@@ -165,6 +166,8 @@ export function makeVkApi(controller: BotController): IControllerApi {
             file: string,
             params?: { caption?: string },
         ): Promise<Record<string, unknown> | null> {
+            const { resolveUploadFile } =
+                require('../Base/uploadFile') as typeof import('../Base/uploadFile');
             const uploadFile = await resolveUploadFile(controller, file, {
                 fallbackName: 'document.bin',
             });

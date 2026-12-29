@@ -15022,5 +15022,77 @@
     "d960cc2b4db8315d": {
         "ru": "Конверт: `{<resource>: {...}}` без общего error-поля; ошибка — HTTP-код и `{message...}` по\nдокументации [resource-upload](https://yandex.ru/dev/dialogs/alice/doc/ru/resource-upload)\n📄.",
         "en": "Envelope: `{<resource>: {...}}` without a common error field; an error is an HTTP code and `{message...}`\nper the [resource-upload](https://yandex.ru/dev/dialogs/alice/doc/ru/resource-upload)\ndocumentation 📄."
+    },
+    "9728a0587955da9b": {
+        "ru": "Замер импорта и настройки бота без первого апдейта описан отдельно в разделе\n[«Холодный старт процесса»](performance-and-guarantees.md#холодный-старт-процесса).",
+        "en": "See [Process cold start](performance-and-guarantees.md#холодный-старт-процесса) for measurements of importing the package and setting up a bot before its first update."
+    },
+    "0a1e8447c3f1d444": {
+        "ru": "### Сравнение холодного запуска без сети",
+        "en": "### Offline cold-start comparison"
+    },
+    "710e860166338367": {
+        "ru": "Стенд запускает каждую реализацию в новом процессе, загружает библиотеку, настраивает бота\nи регистрирует 50 текстовых команд с подстрочным совпадением. После этого он обрабатывает один\nапдейт с попаданием в середину списка. Участники получают одинаковый апдейт для своей платформы.\nTelegram и VK выполняют обработчик без отправки по сети, Алиса формирует текстовый ответ.\nВремя запуска самого Node.js и инфраструктуры доставки в замер не входит.",
+        "en": "The benchmark starts each implementation in a fresh process, loads the library, configures the bot, and registers 50 substring commands. It then processes a single update that matches a command in the middle of the list. All implementations receive the same update for their platform. Telegram and VK run the handler without sending a network request. Alice returns a text response. The measurement excludes Node.js process startup and delivery infrastructure."
+    },
+    "60638a48af3a9fa3": {
+        "ru": "Windows, Node.js 24.24.0, umbot 3.2.0. В каждой ячейке указаны медианы 11 чередующихся\nзапусков в порядке **конкурент / umbot**. Для прогретого времени сначала обрабатываются\n25 000 апдейтов, затем снимается p50 на следующих 10 000.",
+        "en": "Windows, Node.js 24.24.0, umbot 3.2.0. Each cell reports the medians of 11 interleaved runs in **competitor / umbot** order. The warm-path benchmark processes 25,000 updates before measuring p50 over the next 10,000."
+    },
+    "d944242cf7d7e162": {
+        "ru": "| Платформа | Конкурент                        | До готовности, мс | До обработки первого апдейта, мс | Прогретый p50, мкс |\n| --------- | -------------------------------- | ----------------: | -------------------------------: | -----------------: |\n| Telegram  | grammY 1.46.0                    |     39,09 / 62,93 |                    39,43 / 64,45 |         13,0 / 0,7 |\n| VK        | vk-io 4.10.1 + @vk-io/hear 1.1.1 |     66,97 / 62,34 |                    67,45 / 63,63 |          2,0 / 0,6 |\n| Алиса     | yandex-dialogs-sdk 2.3.0         |     54,75 / 61,91 |                    55,20 / 64,07 |          8,3 / 1,0 |",
+        "en": "| Platform | Competitor                       | Time to ready (ms) | Time to first processed update (ms) | Warm p50 (µs) |\n| -------- | -------------------------------- | -----------------: | ---------------------------------: | ------------: |\n| Telegram | grammY 1.46.0                    |      39.09 / 62.93 |                      39.43 / 64.45 |    13.0 / 0.7 |\n| VK       | vk-io 4.10.1 + @vk-io/hear 1.1.1 |      66.97 / 62.34 |                      67.45 / 63.63 |     2.0 / 0.6 |\n| Alice    | yandex-dialogs-sdk 2.3.0         |      54.75 / 61.91 |                      55.20 / 64.07 |     8.3 / 1.0 |"
+    },
+    "917ac510e91dfb1d": {
+        "ru": "Эти команды сравнивают текущий umbot с конкурентами. Запустите их в папке проекта.",
+        "en": "Run these commands from the project directory to compare the current umbot build against other frameworks."
+    },
+    "4a933eb561c3def6": {
+        "ru": "Скрипт выводит JSON со сводкой и всеми раундами.",
+        "en": "The script outputs a JSON summary and the results of every round."
+    },
+    "8382ffe6c3d344df": {
+        "ru": "Версии 2.2.0–3.1.8 взяты из npm, 3.2.0 собрана из релизной ветки. Прогоны идут без HTTP-сервера,\nсети и внешнего хранилища. Для прогретых сценариев входы подготовлены заранее.",
+        "en": "Versions 2.2.0–3.1.8 come from npm. Version 3.2.0 is built from the release branch. The benchmark runs without an HTTP server, network access, or external storage. Inputs for the warm scenarios are prepared in advance."
+    },
+    "fd08aac105781202": {
+        "ru": "Первый ответ — медиана 15 запусков на версию. Версии чередуются, каждый запуск идёт в новом\nпроцессе Node.js 24.21.0 на Windows. Замер идёт от начала импорта umbot до первого ответа,\nвключая создание бота и регистрацию 50 команд. Используется обычный импорт npm-пакета\nс совместимыми peer-зависимостями (`mongodb@6.20.0` для 2.2.0, `mongodb@7.7.0` для 3.x).",
+        "en": "Time to first response is the median of 15 runs per version. The runs are interleaved and each uses a fresh Node.js 24.21.0 process on Windows. The timer starts before importing umbot and includes bot setup and registration of 50 commands. The benchmark imports the npm package with compatible peer dependencies (`mongodb@6.20.0` for 2.2.0 and `mongodb@7.7.0` for 3.x)."
+    },
+    "a81ce0e7bc6c7c9f": {
+        "ru": "| Сценарий                          | 2.2.0 | 3.0.0 | 3.1.0 | 3.1.8 | 3.2.0 |\n| --------------------------------- | ----: | ----: | ----: | ----: | ----: |\n| Прогретый бот, 50 команд (мкс)    |  6,83 |  3,36 |  3,06 |  2,93 |  2,75 |\n| Прогретый бот, 1 000 команд (мкс) |  7,03 |  3,34 |  2,98 |  2,97 |  2,94 |\n| Холодный старт, 50 команд (мс)    | 201,2 | 202,4 |  96,6 |  97,2 |  72,7 |",
+        "en": "| Scenario                         | 2.2.0 | 3.0.0 | 3.1.0 | 3.1.8 | 3.2.0 |\n| -------------------------------- | ----: | ----: | ----: | ----: | ----: |\n| Warm bot, 50 commands (µs)       |  6.83 |  3.36 |  3.06 |  2.93 |  2.75 |\n| Warm bot, 1,000 commands (µs)    |  7.03 |  3.34 |  2.98 |  2.97 |  2.94 |\n| Cold start, 50 commands (ms)     | 201.2 | 202.4 |  96.6 |  97.2 |  72.7 |"
+    },
+    "6d7eaeaa087833c7": {
+        "ru": "В этом сценарии прогретый бот 3.2.0 обрабатывает команду в 2,4–2,5 раза быстрее 2.2.0.\nПервый ответ 3.2.0 приходит на 24,5 мс (25%) быстрее, чем у 3.1.8. Версии 2.2.0 и 3.0.0\nзагружают драйвер MongoDB при импорте даже для бота без базы. Начиная с 3.1.0 загрузка драйвера\nотложена до использования MongoDB.",
+        "en": "In this scenario, a warm 3.2.0 bot handles a command 2.4–2.5 times as fast as 2.2.0. The first response in 3.2.0 arrives 24.5 ms (25%) sooner than in 3.1.8. Versions 2.2.0 and 3.0.0 import the MongoDB driver even for bots without a database. As of 3.1.0, the driver loads when the bot uses MongoDB."
+    },
+    "5450f2e805bddb21": {
+        "ru": "- [Из чего складывается время ответа](#из-чего-складывается-время-ответа)\n- [Сколько стоит сам фреймворк](#сколько-стоит-сам-фреймворк)\n- [Холодный старт процесса](#холодный-старт-процесса)\n- [Хранение состояния](#хранение-состояния)\n- [Когда запросы приходят одновременно](#когда-запросы-приходят-одновременно)\n- [Повторные доставки и перезапуск](#повторные-доставки-и-перезапуск)\n- [Гарантии доставки и остановки](#гарантии-доставки-и-остановки)\n- [Ёмкость и стабильность](#ёмкость-и-стабильность)\n- [Как проверить самостоятельно](#как-проверить-самостоятельно)\n- [Как ускорить обработку](#как-ускорить-обработку)\n- [Когда umbot подходит](#когда-umbot-подходит)\n- [Справочник настроек](#справочник-настроек)",
+        "en": "- [What makes up response time](#из-чего-складывается-время-ответа)\n- [Framework overhead](#сколько-стоит-сам-фреймворк)\n- [Process cold start](#холодный-старт-процесса)\n- [State storage](#хранение-состояния)\n- [Concurrent requests](#когда-запросы-приходят-одновременно)\n- [Redelivery and restart](#повторные-доставки-и-перезапуск)\n- [Delivery and shutdown guarantees](#гарантии-доставки-и-остановки)\n- [Capacity and stability](#ёмкость-и-стабильность)\n- [How to run your own benchmarks](#как-проверить-самостоятельно)\n- [How to reduce processing time](#как-ускорить-обработку)\n- [When to use umbot](#когда-umbot-подходит)\n- [Configuration reference](#справочник-настроек)"
+    },
+    "d1fc3c317e65ae91": {
+        "ru": "## Холодный старт процесса",
+        "en": "## Process cold start"
+    },
+    "d72ff0c2b8d94e9d": {
+        "ru": "В CommonJS `umbot` и `umbot/plugins` загружают зависимости при чтении нужного экспорта. Чтение\nэкспорта платформенного адаптера обходится без загрузки `Bot` и классов остальных адаптеров.\nАдаптеры баз данных и API-клиенты также подключаются по отдельности. Модули кэшируются в процессе.\nВ serverless загрузка кода и настройка бота входят в задержку первого вызова нового инстанса.",
+        "en": "In CommonJS, `umbot` and `umbot/plugins` load dependencies when you read an export. Reading a platform adapter export leaves `Bot` and the other adapter classes unloaded. DB adapters and API clients also load individually. Modules are cached within the process. In serverless deployments, loading code and configuring the bot are part of the latency of a new instance's first request."
+    },
+    "76eed20e3c9d6f6b": {
+        "ru": "Замер umbot 3.2.0 на Windows с Node.js 24.24.0. В таблице — медианы семи запусков с тёплым\nфайловым кэшем.",
+        "en": "Measured with umbot 3.2.0 on Windows and Node.js 24.24.0. The table shows medians of seven runs with a warm file cache."
+    },
+    "04d95604cd9ae0de": {
+        "ru": "| Сценарий                           | Медиана, мс |\n| ---------------------------------- | ----------: |\n| `require('umbot')`                 |         1,8 |\n| `require('umbot/plugins')`         |         1,9 |\n| Импорт и настройка бота с Telegram |        62,1 |",
+        "en": "| Scenario                          | Median (ms) |\n| --------------------------------- | ----------: |\n| `require('umbot')`                |         1.8 |\n| `require('umbot/plugins')`        |         1.9 |\n| Import and configure a Telegram bot |      62.1 |"
+    },
+    "7fee7f723b4788c4": {
+        "ru": "Для воспроизведения выполните `npm run build`, затем `node benchmark/cold-start.cjs sample`.\nСкрипт запускает каждый сценарий семь раз в новых процессах Node.js, печатает версию Node, время\nвнутри процесса, число вызовов `Module._load` и пять самых долгих вызовов с учётом их вложенных\nзагрузок. Режим `plain <путь>` измеряет один импорт, а `min` — импорт, создание `Bot`, подключение\n`TelegramAdapter` и `setAppConfig`. Проверка\n`npm run cold-start:check` сравнивает медиану и число вызовов загрузчика с бюджетами CI.",
+        "en": "To reproduce, run `npm run build`, then `node benchmark/cold-start.cjs sample`. The script runs each scenario seven times in fresh Node.js processes and reports the Node version, in-process elapsed time, the number of `Module._load` calls, and the five slowest calls including nested loads. Mode `plain <путь>` measures a single import. Mode `min` includes importing the package, creating `Bot`, registering `TelegramAdapter`, and calling `setAppConfig`. `npm run cold-start:check` checks the median time and loader call count against the CI budgets."
+    },
+    "3619538460d039f1": {
+        "ru": "Время запуска Node.js, первый ответ на апдейт и задержка прогретых вебхуков измеряются отдельно.\nЗамеры первых запросов приведены в\n[BENCHMARKS](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/BENCHMARKS#первые-запросы-и-холодный-старт).",
+        "en": "Node.js startup, time to the first response, and warm webhook latency are measured separately. See [BENCHMARKS](https://www.maxim-m.ru/docs/umbot/v-3.2/guides/BENCHMARKS#первые-запросы-и-холодный-старт) for first-request measurements."
     }
 }

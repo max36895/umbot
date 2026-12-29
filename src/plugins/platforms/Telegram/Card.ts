@@ -8,7 +8,7 @@ import { ICardInfo } from '../../../core/interfaces/IBot';
 import { ImageTokens } from '../../../models/ImageTokens';
 import { Text } from '../../../utils/standard/Text';
 
-import { TelegramRequest } from '../API';
+import { TelegramRequest } from '../API/TelegramRequest';
 import {
     ITelegramKeyboard,
     ITelegramMedia,

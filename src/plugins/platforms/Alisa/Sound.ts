@@ -12,7 +12,7 @@ import {
     prepareVoiceSoundInfo,
 } from '../Base/utils';
 import { T_ALISA } from './constants';
-import { YandexSoundRequest } from '../API';
+import { YandexSoundRequest } from '../API/YandexSoundRequest';
 import { resolveUploadFile } from '../Base/uploadFile';
 
 /**

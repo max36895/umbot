@@ -6,13 +6,16 @@
  * `ctx.api` — на запросах без API-вызовов объект не аллоцируется.
  */
 
-import { BotController } from '../../../controller';
-import type { IControllerApi, TApiMethod } from '../../../controller';
+import type { BotController, IControllerApi, TApiMethod } from '../../../controller';
 import { Text } from '../../../utils/standard/Text';
 import { MaxRequest } from '../API/MaxRequest';
-import { IMaxAudio, IMaxCard, IMaxFile, IMaxParams, IMaxVideo } from '../API/interfaces';
-import { sendUploadedDocument } from '../Base/outgoingDocument';
-import { resolveUploadFile } from '../Base/uploadFile';
+import type {
+    IMaxAudio,
+    IMaxCard,
+    IMaxFile,
+    IMaxParams,
+    IMaxVideo,
+} from '../API/interfaces/IMaxAppApi';
 import { getPlatformRequestData } from '../Base/utils';
 import { T_MAX_APP } from './constants';
 
@@ -72,6 +75,8 @@ function makeSendUploaded(
         if (type === 'image' && Text.isUrl(file)) {
             attachment = { type: 'image', payload: { url: file } };
         } else {
+            const { resolveUploadFile } =
+                require('../Base/uploadFile') as typeof import('../Base/uploadFile');
             const source = await resolveUploadFile(context.controller, file, {
                 fallbackName: MAX_UPLOAD_FALLBACK_NAMES[type],
             });
@@ -139,6 +144,8 @@ export function makeMaxApi(controller: BotController): IControllerApi {
             if (!id || !client.token) {
                 return false;
             }
+            const { sendUploadedDocument } =
+                require('../Base/outgoingDocument') as typeof import('../Base/outgoingDocument');
             return sendUploadedDocument(
                 controller.appContext,
                 file,

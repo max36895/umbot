@@ -1,6 +1,7 @@
 import { Request } from '../../../api/request/Request';
-import { BotController } from '../../../controller/BotController';
-import { AppContext } from '../../../core/AppContext';
+import type { BotController } from '../../../controller/BotController';
+import type { AppContext } from '../../../core/AppContext';
+import { lazyModule } from '../../../utils/lazyModule';
 import { Text } from '../../../utils/standard/Text';
 import type { IControllerApi } from '../../../controller';
 import type { TEventType } from '../../../core/events';
@@ -10,17 +11,18 @@ import { buttonProcessing, getTextButtonTitle } from './Button';
 import { cardProcessing } from './Card';
 import { soundProcessing } from './Sound';
 import { T_TELEGRAM } from './constants';
-import {
+import type {
     ITelegramContent,
     ITelegramEphemeralMessageParameters,
     ITelegramParams,
     ITelegramMedia,
     TTelegramChatId,
 } from './interfaces/ITelegramPlatform';
-import { TelegramRequest, prepareTelegramMessageText } from '../API';
-import { TELEGRAM_MESSAGE_MAX_LENGTH } from '../API/TelegramRequest';
-import { makeTelegramApi } from './apiFacade';
-import { telegramAttachments } from './attachments';
+import {
+    TelegramRequest,
+    prepareTelegramMessageText,
+    TELEGRAM_MESSAGE_MAX_LENGTH,
+} from '../API/TelegramRequest';
 import type { IAttachment } from '../../../core/interfaces/IAttachment';
 import { getMessageAddressParams } from './utils';
 import { escapeLogText } from '../../../core/utils/logText';
@@ -35,7 +37,14 @@ import {
     verifyPlainSecret,
 } from '../Base/utils';
 import { queryExampleUserId } from '../Base/queryExampleUserId';
-import { POLLING_REQUEST_MARGIN, describePollingError } from '../Base/polling';
+
+const loadApiFacade = lazyModule(() => require('./apiFacade') as typeof import('./apiFacade'));
+const loadAttachments = lazyModule(
+    () => require('./attachments') as typeof import('./attachments'),
+);
+const loadPolling = lazyModule(
+    () => require('../Base/polling') as typeof import('../Base/polling'),
+);
 
 /** Адрес Bot API (токен дописывается следом). */
 const TELEGRAM_API_URL = 'https://api.telegram.org/bot';
@@ -207,7 +216,7 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
 
     /** @inheritDoc */
     getAttachments(controller: BotController): IAttachment[] {
-        return telegramAttachments(controller);
+        return loadAttachments().telegramAttachments(controller);
     }
 
     /**
@@ -216,7 +225,7 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
      * @param controller - Контроллер текущего запроса
      */
     createApi(controller: BotController): IControllerApi | null {
-        return makeTelegramApi(controller);
+        return loadApiFacade().makeTelegramApi(controller);
     }
 
     /**
@@ -583,6 +592,7 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         }
         // Повторные вызовы отсекаются внутри метода
         await this.#resolveBotUsername(appContext, token, signal);
+        const { POLLING_REQUEST_MARGIN, describePollingError } = loadPolling();
         const request = new Request(appContext);
         request.maxTimeQuery = TELEGRAM_POLLING_TIMEOUT * 1000 + POLLING_REQUEST_MARGIN;
         request.signal = signal;
@@ -654,6 +664,7 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         token: string,
         signal: AbortSignal,
     ): Promise<boolean> {
+        const { POLLING_REQUEST_MARGIN, describePollingError } = loadPolling();
         const request = new Request(appContext);
         request.maxTimeQuery = POLLING_REQUEST_MARGIN;
         request.signal = signal;
@@ -694,6 +705,7 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
         if (this.#botUsernameResolved) {
             return;
         }
+        const { POLLING_REQUEST_MARGIN, describePollingError } = loadPolling();
         const request = new Request(appContext);
         request.maxTimeQuery = POLLING_REQUEST_MARGIN;
         request.signal = signal;

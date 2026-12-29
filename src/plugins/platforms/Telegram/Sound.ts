@@ -4,7 +4,7 @@
  */
 import { BotController } from '../../../controller/BotController';
 import { ISoundInfo } from '../../../core/interfaces/IBot';
-import { TelegramRequest } from '../API';
+import { TelegramRequest } from '../API/TelegramRequest';
 import { withSpeechKitAudio } from '../API/YandexSpeechKit';
 import {
     getBaseDataSoundProcessing,

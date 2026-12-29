@@ -1,8 +1,7 @@
 import { BasePlugin } from '../../Base';
-import { BaseBotController } from '../../../controller/BaseBotController';
-import { BotController, IControllerApi } from '../../../controller/BotController';
-import { AppContext } from '../../../core/AppContext';
-import {
+import type { BotController, IControllerApi } from '../../../controller/BotController';
+import type { AppContext } from '../../../core/AppContext';
+import type {
     IDatabaseInfo,
     IMessageDestination,
     IMessageRef,
@@ -546,6 +545,8 @@ export abstract class BasePlatform<TQuery = unknown>
     send(userId: string | number, controllerOrText: BotController | string): TContent | boolean {
         let controller: BotController;
         if (typeof controllerOrText === 'string') {
+            const { BaseBotController } =
+                require('../../../controller/BaseBotController') as typeof import('../../../controller/BaseBotController');
             controller = new BaseBotController(this.appContext);
             controller.text = controllerOrText;
         } else {

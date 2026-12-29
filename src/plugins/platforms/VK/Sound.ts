@@ -4,7 +4,8 @@
 import { BotController } from '../../../controller/BotController';
 import { ISoundInfo } from '../../../core/interfaces/IBot';
 import { Text } from '../../../utils/standard/Text';
-import { VkRequest, IVkDocSave } from '../API';
+import { VkRequest } from '../API/VkRequest';
+import type { IVkDocSave } from '../API/interfaces/IVkApi';
 import { withSpeechKitAudio } from '../API/YandexSpeechKit';
 import {
     getBaseDataSoundProcessing,

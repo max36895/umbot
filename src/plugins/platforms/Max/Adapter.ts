@@ -1,22 +1,20 @@
 import { Request } from '../../../api/request/Request';
-import { BotController } from '../../../controller/BotController';
-import { AppContext } from '../../../core/AppContext';
-import { MAX_USER_COMMAND_LENGTH } from '../../../core/Bot';
+import type { BotController } from '../../../controller/BotController';
+import type { AppContext } from '../../../core/AppContext';
+import { lazyModule } from '../../../utils/lazyModule';
+import { MAX_USER_COMMAND_LENGTH } from '../../../core/constants';
 import type { IControllerApi } from '../../../controller';
 import type { TEventType } from '../../../core/events';
 import type { IMessageRef, IPlatformOperationOutcome } from '../../../core/interfaces/IBot';
-import { IMaxParams, MaxRequest } from '../API';
-import { MAX_ATTACHMENTS, MAX_TEXT_LENGTH } from '../API/MaxRequest';
+import { MaxRequest, MAX_ATTACHMENTS, MAX_TEXT_LENGTH } from '../API/MaxRequest';
+import type { IMaxParams } from '../API/interfaces/IMaxAppApi';
 import { BasePlatform, EMPTY_QUERY_ERROR } from '../Base/Base';
 import { buttonProcessing } from './Button';
 import { cardProcessing } from './Card';
 import { soundProcessing } from './Sound';
 import { T_MAX_APP } from './constants';
-import { IMaxButtonObject, IMaxRequestContent } from './interfaces/IMaxPlatform';
-import { makeMaxApi } from './apiFacade';
-import { maxAttachments } from './attachments';
+import type { IMaxButtonObject, IMaxRequestContent } from './interfaces/IMaxPlatform';
 import type { IAttachment } from '../../../core/interfaces/IAttachment';
-import { POLLING_REQUEST_MARGIN, describePollingError } from '../Base/polling';
 import {
     getChatText,
     getPlatformRequestData,
@@ -27,6 +25,14 @@ import {
     verifyPlainSecret,
 } from '../Base/utils';
 import { queryExampleUserId } from '../Base/queryExampleUserId';
+
+const loadApiFacade = lazyModule(() => require('./apiFacade') as typeof import('./apiFacade'));
+const loadAttachments = lazyModule(
+    () => require('./attachments') as typeof import('./attachments'),
+);
+const loadPolling = lazyModule(
+    () => require('../Base/polling') as typeof import('../Base/polling'),
+);
 
 type IMaxRequestData = Record<string, unknown> & {
     callbackId?: string;
@@ -135,7 +141,7 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
 
     /** @inheritDoc */
     getAttachments(controller: BotController): IAttachment[] {
-        return maxAttachments(controller);
+        return loadAttachments().maxAttachments(controller);
     }
 
     /**
@@ -144,7 +150,7 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
      * @param controller - Контроллер текущего запроса
      */
     createApi(controller: BotController): IControllerApi | null {
-        return makeMaxApi(controller);
+        return loadApiFacade().makeMaxApi(controller);
     }
 
     /**
@@ -348,6 +354,7 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
             );
             return null;
         }
+        const { POLLING_REQUEST_MARGIN, describePollingError } = loadPolling();
         const request = new Request(appContext);
         request.maxTimeQuery = MAX_POLLING_TIMEOUT * 1000 + POLLING_REQUEST_MARGIN;
         request.signal = signal;

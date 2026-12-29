@@ -8,7 +8,7 @@ import { ICardInfo } from '../../../core/interfaces/IBot';
 import { Text } from '../../../utils/standard/Text';
 
 import { buttonProcessing } from './Button';
-import { YandexImageRequest } from '../API';
+import { YandexImageRequest } from '../API/YandexImageRequest';
 import { getImageToken, cacheMediaToken } from '../Base/utils';
 import {
     IAlisaBigImage,

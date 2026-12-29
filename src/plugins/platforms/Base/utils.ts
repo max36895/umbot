@@ -1,18 +1,21 @@
-import { getCrypto } from '../../../utils/lazyModule';
+import { getCrypto, lazyModule } from '../../../utils/lazyModule';
 import { ImageTokens, SoundTokens } from '../../../models';
-import { BotController } from '../../../controller';
-import { ISoundInfo } from '../../../core';
+import type { BotController } from '../../../controller';
+import type { ISoundInfo } from '../../../core';
 import type { TEventType } from '../../../core/events';
 import { isFile, stripTags, Text } from '../../../utils';
-import { IButtonType, IEffect, ISound } from '../../../components';
+import type { IButtonType, IEffect, ISound } from '../../../components';
 import * as SoundConstants from '../../../components/sound/constants';
-import { IAlisaRequest } from '../Alisa/interfaces/IAlisaPlatform';
-import { FileAdapter } from '../../db/File/Adapter';
+import type { IAlisaRequest } from '../Alisa/interfaces/IAlisaPlatform';
 import { ownedDbQueries } from '../../../models/db/QueryData';
-import { MAX_USER_COMMAND_LENGTH } from '../../../core/Bot';
+import { MAX_USER_COMMAND_LENGTH } from '../../../core/constants';
 
 export { encodePathSegment } from './path';
 export { resolveUploadFile } from './uploadFile';
+
+const loadFileAdapter = lazyModule(
+    () => require('../../db/File/Adapter') as typeof import('../../db/File/Adapter'),
+);
 
 /**
  * Разметка голосовых звуков: теги speaker, паузы sil и #pause_<[N]>#.
@@ -50,7 +53,7 @@ export async function cacheMediaToken(
         return;
     }
     const query = model.queryData;
-    if (adapter.constructor === FileAdapter) {
+    if (adapter.constructor === loadFileAdapter().FileAdapter) {
         ownedDbQueries.add(query);
     }
     try {
@@ -76,7 +79,8 @@ function findMediaToken(
     controller: BotController,
 ): Promise<boolean> {
     const where = { platform: model.platform, path: model.path };
-    if (controller.appContext.database.adapter?.constructor === FileAdapter) {
+    const adapter = controller.appContext.database.adapter;
+    if (adapter && adapter.constructor === loadFileAdapter().FileAdapter) {
         ownedDbQueries.add(where);
     }
     return model.whereOne(where);

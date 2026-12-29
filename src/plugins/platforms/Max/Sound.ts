@@ -12,7 +12,8 @@ import {
     consumeUploadRate,
     looksLikeSoundFilePath,
 } from '../Base/utils';
-import { IMaxAudio, MaxRequest } from '../API';
+import { MaxRequest } from '../API/MaxRequest';
+import type { IMaxAudio } from '../API/interfaces/IMaxAppApi';
 import { withSpeechKitAudio } from '../API/YandexSpeechKit';
 import { T_MAX_APP } from './constants';
 

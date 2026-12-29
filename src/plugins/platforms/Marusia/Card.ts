@@ -6,7 +6,7 @@
 import { BotController } from '../../../controller/BotController';
 import { ICardInfo } from '../../../core/interfaces/IBot';
 
-import { MarusiaRequest } from '../API';
+import { MarusiaRequest } from '../API/MarusiaRequest';
 import { getImageToken, cacheMediaToken } from '../Base/utils';
 import { resolveUploadFile } from '../Base/uploadFile';
 import { IMarusiaBigImage, IMarusiaItemsList } from './interfaces/IMarusiaPlatform';

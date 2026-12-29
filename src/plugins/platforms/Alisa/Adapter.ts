@@ -1,7 +1,7 @@
-import { IButtonType } from '../../../components/button/Button';
-import { INlu } from '../../../components/nlu/interfaces/INlu';
-import { BotController } from '../../../controller/BotController';
-import { AppContext } from '../../../core/AppContext';
+import type { IButtonType } from '../../../components/button/Button';
+import type { INlu } from '../../../components/nlu/interfaces/INlu';
+import type { BotController } from '../../../controller/BotController';
+import type { AppContext } from '../../../core/AppContext';
 import { Text } from '../../../utils/standard/Text';
 import { isPromise } from '../../../utils/isPromise';
 import type { TEventType } from '../../../core/events';
@@ -17,7 +17,7 @@ import { stateWithinLimit } from '../Base/stateSize';
 import { buttonProcessing } from './Button';
 import { cardProcessing } from './Card';
 import { soundProcessing } from './Sound';
-import {
+import type {
     IAlisaBigImage,
     IAlisaButton,
     IAlisaItemsList,

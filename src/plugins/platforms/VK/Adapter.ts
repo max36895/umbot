@@ -1,21 +1,20 @@
 import { Request } from '../../../api/request/Request';
-import { BotController } from '../../../controller/BotController';
-import { AppContext } from '../../../core/AppContext';
+import type { BotController } from '../../../controller/BotController';
+import type { AppContext } from '../../../core/AppContext';
+import { lazyModule } from '../../../utils/lazyModule';
 import { Text } from '../../../utils/standard/Text';
 import { httpBuildQuery } from '../../../utils/standard/util';
 import type { IControllerApi } from '../../../controller';
 import type { TEventType } from '../../../core/events';
 import type { IMessageRef } from '../../../core/interfaces/IBot';
-import { VkRequest, IVkParams } from '../API';
-import { VK_MESSAGE_MAX_LENGTH } from '../API/VkRequest';
+import { VkRequest, VK_MESSAGE_MAX_LENGTH } from '../API/VkRequest';
+import type { IVkParams } from '../API/interfaces/IVkApi';
 import { BasePlatform, EMPTY_QUERY_ERROR } from '../Base/Base';
 import { buttonProcessing } from './Button';
 import { cardProcessing } from './Card';
 import { soundProcessing } from './Sound';
 import { T_VK } from './constants';
-import { IVkRequestContent, IVkCard } from './interfaces/IVkPlatform';
-import { makeVkApi } from './apiFacade';
-import { vkAttachments } from './attachments';
+import type { IVkRequestContent, IVkCard } from './interfaces/IVkPlatform';
 import type { IAttachment } from '../../../core/interfaces/IAttachment';
 import {
     getChatText,
@@ -28,7 +27,14 @@ import {
 } from '../Base/utils';
 import { queryExampleUserId } from '../Base/queryExampleUserId';
 import { escapeLogText } from '../../../core/utils/logText';
-import { POLLING_REQUEST_MARGIN, describePollingError } from '../Base/polling';
+
+const loadApiFacade = lazyModule(() => require('./apiFacade') as typeof import('./apiFacade'));
+const loadAttachments = lazyModule(
+    () => require('./attachments') as typeof import('./attachments'),
+);
+const loadPolling = lazyModule(
+    () => require('../Base/polling') as typeof import('../Base/polling'),
+);
 
 /** Адрес методов VK API. */
 const VK_API_URL = 'https://api.vk.ru/method/';
@@ -325,7 +331,7 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
 
     /** @inheritDoc */
     getAttachments(controller: BotController): IAttachment[] {
-        return vkAttachments(controller);
+        return loadAttachments().vkAttachments(controller);
     }
 
     /**
@@ -335,7 +341,7 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
      * @param controller - Контроллер текущего запроса
      */
     createApi(controller: BotController): IControllerApi | null {
-        return makeVkApi(controller);
+        return loadApiFacade().makeVkApi(controller);
     }
 
     /**
@@ -496,6 +502,7 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
             this.#longPoll = server;
         }
         const longPoll = this.#longPoll;
+        const { POLLING_REQUEST_MARGIN, describePollingError } = loadPolling();
         const request = new Request(appContext);
         request.maxTimeQuery = VK_POLLING_WAIT * 1000 + POLLING_REQUEST_MARGIN;
         request.signal = signal;
@@ -605,6 +612,7 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
         params: Record<string, string>,
         signal: AbortSignal,
     ): Promise<TVkPollingApiResult> {
+        const { POLLING_REQUEST_MARGIN, describePollingError } = loadPolling();
         const request = new Request(appContext);
         request.maxTimeQuery = POLLING_REQUEST_MARGIN;
         request.signal = signal;
