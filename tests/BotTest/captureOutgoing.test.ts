@@ -27,6 +27,66 @@ function makeBot(onCommand: (ctx: BotController) => void): BotTest {
 }
 
 describe('BotTest.simulate: captureOutgoing', () => {
+    it.each([false, true])(
+        'команда JavaScript сохраняет ответ при нестроковом результате (async = %s)',
+        async (asyncHandler) => {
+            const bot = new BotTest(T_TELEGRAM).use(new TelegramAdapter('test-token'));
+            bot.setLogger({ log: jest.fn(), error: jest.fn(), warn: jest.fn() });
+            const handler = (_text: string, ctx: BotController): unknown => {
+                ctx.text = 'Ответ команды';
+                return ctx.buttons.addBtn('Кнопка');
+            };
+            // Reflect.apply имитирует регистрацию из JavaScript без проверки типа возврата.
+            Reflect.apply(bot.addCommand, bot, [
+                'menu',
+                ['меню'],
+                asyncHandler
+                    ? async (text: string, ctx: BotController): Promise<unknown> =>
+                          handler(text, ctx)
+                    : handler,
+            ]);
+
+            try {
+                const details = await bot.simulate('меню', {
+                    platform: T_TELEGRAM,
+                    captureOutgoing: true,
+                });
+                expect(details.result).toBe('ok');
+                expect(details.text).toBe('Ответ команды');
+                expect(details.outgoing).toHaveLength(1);
+                const body = JSON.parse(details.outgoing[0]!.body as string) as {
+                    text: string;
+                    reply_markup: string;
+                };
+                expect(body.text).toBe('Ответ команды');
+                expect(JSON.parse(body.reply_markup)).toMatchObject({
+                    keyboard: [[{ text: 'Кнопка' }]],
+                });
+            } finally {
+                await bot.close();
+            }
+        },
+    );
+
+    it.each(['', 'Возвращённый текст'])(
+        'команда обрабатывает строковый результат %j',
+        async (returnedText) => {
+            const bot = new BotTest(T_TELEGRAM).use(new TelegramAdapter());
+            bot.setLogger({ log: jest.fn(), error: jest.fn(), warn: jest.fn() });
+            bot.addCommand('menu', ['меню'], (_text, ctx) => {
+                ctx.text = 'Текст контроллера';
+                return returnedText;
+            });
+
+            try {
+                const details = await bot.simulate('меню', { withDetails: true });
+                expect(details.text).toBe(returnedText || 'Текст контроллера');
+            } finally {
+                await bot.close();
+            }
+        },
+    );
+
     it('без своего HTTP-клиента сохраняет в истории VK обе стороны диалога', async () => {
         const bot = new BotTest(T_VK);
         bot.use(new VkAdapter('test-token', { vk_load_user_info: false }));

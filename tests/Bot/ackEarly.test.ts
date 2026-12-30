@@ -6,6 +6,7 @@
  * Повтор доставки подтверждается сохранённым дескриптором исходной операции.
  */
 import { Bot, EMetric } from '../../src';
+import { AlisaAdapter } from '../../src/plugins';
 import {
     AckTestAdapter,
     AckTraceController,
@@ -282,11 +283,7 @@ describe('раннее подтверждение ackEarly', () => {
             adapter.ackEarly = { when: 'deadline', body: { early: true } };
             setHandlerDelay(10);
             const warnings: string[] = [];
-            const bot = createTransportBot(
-                adapter,
-                AckTraceController,
-                config === undefined ? {} : { webhookAckTimeout: config },
-            );
+            const bot = createTransportBot(adapter, AckTraceController);
             bot.setLogger({
                 error: (): void => {},
                 warn: (message: string): void => {
@@ -295,6 +292,7 @@ describe('раннее подтверждение ackEarly', () => {
             });
             const res = createMockRes();
             try {
+                Reflect.apply(bot.setAppConfig, bot, [{ webhookAckTimeout: config }]);
                 await bot.webhookHandle(createMockReq(ackUpdate(1)), res);
                 // Срок не задан: ответ после обработки, а не раннее подтверждение.
                 expect(res.ends).toEqual(['ok']);
@@ -304,6 +302,30 @@ describe('раннее подтверждение ackEarly', () => {
             } finally {
                 await bot.close();
             }
+        }
+    });
+
+    it('предупреждает один раз при настройке вебхука без раннего подтверждения', async () => {
+        const adapter = new AlisaAdapter();
+        const bot = new Bot().use(adapter);
+        const warn = jest.fn();
+        bot.setLogger({ warn, error: jest.fn() });
+
+        try {
+            bot.setAppConfig({ webhookAckTimeout: 0 });
+            expect(warn).not.toHaveBeenCalled();
+            Reflect.apply(bot.setAppConfig, bot, [{ webhookAckTimeout: '500' }]);
+            expect(warn).toHaveBeenCalledTimes(1);
+            expect(warn.mock.calls[0]?.[0]).toContain('webhookAckTimeout');
+            bot.setAppConfig({ webhookAckTimeout: Number.POSITIVE_INFINITY });
+
+            const res = createMockRes();
+            const request = JSON.stringify(adapter.getQueryExample('помощь', 'test-user', 1, {}));
+            await bot.webhookHandle(createMockReq(request), res);
+            expect(res.statusCode).toBe(200);
+            expect(warn).toHaveBeenCalledTimes(1);
+        } finally {
+            await bot.close();
         }
     });
 });

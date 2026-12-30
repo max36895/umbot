@@ -181,15 +181,22 @@ describe('defineCommand: ошибки разбора', () => {
         expect(parsed.token).toBe('--weekly');
     });
 
-    it('лишний позиционный аргумент — ошибка', () => {
-        const parsed = weather.parse('погода москва 3 лишний');
-        expect(parsed.ok).toBe(false);
-        if (parsed.ok) {
-            return;
-        }
-        expect(parsed.code).toBe('unknown_token');
-        expect(parsed.token).toBe('лишний');
-    });
+    it.each([{ args: [] }, { args: ['город'] }, { args: ['город', 'день'] }])(
+        'лишний позиционный аргумент сообщает лимит при схеме $args',
+        ({ args }) => {
+            const command = defineCommand({
+                name: 'weather',
+                slots: ['погода'],
+                args: args.map((name) => ({ kind: 'string', name })),
+            });
+            expect(command.parse(['погода', ...args, 'лишний'].join(' '))).toMatchObject({
+                ok: false,
+                code: 'unknown_token',
+                token: 'лишний',
+                error: expect.stringContaining(`(максимум ${args.length})`),
+            });
+        },
+    );
 });
 
 describe('defineCommand: справка', () => {

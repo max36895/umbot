@@ -9,6 +9,11 @@
  */
 export const MAX_TIMER_MS = 2 ** 31 - 1;
 
+/** Проверяет значение задержки до округления и ограничения таймера. */
+export function isPositiveTimerDelay(value: unknown): value is number {
+    return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
 /**
  * Приводит положительную задержку таймера к диапазону `[1, MAX_TIMER_MS]`:
  * дробные округляются вниз, слишком большие значения ограничиваются пределом Node.

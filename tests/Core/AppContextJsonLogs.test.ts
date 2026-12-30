@@ -148,6 +148,52 @@ describe('AppContext: JSON-логи (logFormat: json)', () => {
         });
     });
 
+    it.each(['json', 'text'] as const)(
+        'записывает bigint в обычных метаданных логов формата %s',
+        async (format) => {
+            const ctx = makeJsonContext('prod');
+            ctx.appConfig.logFormat = format;
+            const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+            const meta = {
+                orderId: 9_007_199_254_740_993n,
+                items: [{ id: -9_007_199_254_740_994n }],
+                password: 123n,
+            };
+            const expectedMeta = {
+                orderId: '9007199254740993',
+                items: [{ id: '-9007199254740994' }],
+                password: '***',
+            };
+
+            ctx.logError('Ошибка заказа', meta);
+            ctx.logWarn('Предупреждение заказа', meta, { stderr: true });
+            await ctx.close();
+
+            const dir = ctx.appConfig.error_log;
+            if (format === 'json') {
+                const errors = readJsonRecords(dir, 'error.log');
+                const warnings = readJsonRecords(dir, 'warn.log');
+                expect(errors).toMatchObject([
+                    { level: 'error', msg: 'Ошибка заказа', meta: expectedMeta },
+                ]);
+                expect(warnings).toMatchObject([
+                    { level: 'warn', msg: 'Предупреждение заказа', meta: expectedMeta },
+                ]);
+                expect(stderrLines(stderr).map((line) => JSON.parse(line) as unknown)).toEqual([
+                    ...errors,
+                    ...warnings,
+                ]);
+            } else {
+                for (const file of ['error.log', 'warn.log']) {
+                    const record = fs.readFileSync(path.join(dir, file), 'utf8');
+                    expect(JSON.parse(record.slice(record.indexOf('\n') + 1))).toMatchObject(
+                        expectedMeta,
+                    );
+                }
+            }
+        },
+    );
+
     it('пишет cause с bigint в JSON-записи stderr и error.log без потери точности', async () => {
         const ctx = makeJsonContext('prod');
         const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
@@ -267,11 +313,12 @@ describe('AppContext: JSON-логи (logFormat: json)', () => {
         const warn = jest.fn();
         ctx.setLogger({ error, warn });
 
-        ctx.logError('Ошибка API', { code: 429 });
-        ctx.logWarn('Предупреждение');
+        const orderId = 9_007_199_254_740_993n;
+        ctx.logError('Ошибка API', { code: 429, orderId });
+        ctx.logWarn('Предупреждение', { orderId });
 
-        expect(error).toHaveBeenCalledWith('Ошибка API', { code: 429 });
-        expect(warn).toHaveBeenCalledWith('Предупреждение', undefined);
+        expect(error).toHaveBeenCalledWith('Ошибка API', { code: 429, orderId });
+        expect(warn).toHaveBeenCalledWith('Предупреждение', { orderId });
     });
 
     it('дефолт text сохраняет прежний вывод', async () => {

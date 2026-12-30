@@ -20,8 +20,6 @@ import {
     trace,
 } from '../helpers/transportAdapters';
 
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
 describe('batch-конверт', () => {
     let metricCalls: Array<{ name: string; value: unknown }>;
 
@@ -200,35 +198,53 @@ describe('batch-конверт', () => {
     });
 
     it('ack конверта "deadline" подтверждает приём до завершения обработки пачки', async () => {
-        const adapter = new BatchTestAdapter();
-        adapter.envelopeAck = { when: 'deadline', body: { envelope: true } };
-        setHandlerDelay(300);
-        const bot = createBot(adapter, { webhookAckTimeout: 300 });
-        const res = createMockRes();
-        const handled = bot.webhookHandle(
-            createMockReq(batchEnvelope([{ id: 'e1' }, { id: 'e2' }])),
-            res,
-        );
-        // Целевой момент ~225 мс: ack ушёл до завершения пачки (~600 мс).
-        await sleep(300);
-        expect(res.ends).toHaveLength(1);
-        expect(res.ends[0]).toBe(JSON.stringify({ envelope: true }));
-        await handled;
-        expect(res.ends).toHaveLength(1);
+        jest.useFakeTimers({ doNotFake: ['nextTick'] });
+        try {
+            const adapter = new BatchTestAdapter();
+            adapter.envelopeAck = { when: 'deadline', body: { envelope: true } };
+            setHandlerDelay(300);
+            const bot = createBot(adapter, { webhookAckTimeout: 300 });
+            const res = createMockRes();
+            const handled = bot.webhookHandle(
+                createMockReq(batchEnvelope([{ id: 'e1' }, { id: 'e2' }])),
+                res,
+            );
+            await jest.advanceTimersByTimeAsync(100);
+            expect(res.ends).toEqual([]);
+            await jest.advanceTimersByTimeAsync(150);
+            expect(res.ends).toEqual([JSON.stringify({ envelope: true })]);
+            expect(trace).toEqual(['start:e1']);
+            await jest.advanceTimersByTimeAsync(350);
+            await handled;
+            expect(trace).toEqual(['start:e1', 'end:e1', 'start:e2', 'end:e2']);
+            expect(res.ends).toHaveLength(1);
+            await bot.close();
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     it('splitDelivery без ack — раннего 200 нет: ответ после всей пачки', async () => {
-        const adapter = new BatchTestAdapter();
-        setHandlerDelay(80);
-        const bot = createBot(adapter, { webhookAckTimeout: 100 });
-        const res = createMockRes();
-        const startedAt = Date.now();
-        await bot.webhookHandle(createMockReq(batchEnvelope([{ id: 'e1' }, { id: 'e2' }])), res);
-        expect(res.ends).toHaveLength(1);
-        expect(res.ends[0]).toBe('ok');
-        // splitDelivery сам по себе ранний 200 не означает: ответ после
-        // обработки обеих пачек (160 мс), а не по дедлайну 100 мс.
-        expect(Date.now() - startedAt).toBeGreaterThanOrEqual(160);
+        jest.useFakeTimers({ doNotFake: ['nextTick'] });
+        try {
+            const adapter = new BatchTestAdapter();
+            setHandlerDelay(80);
+            const bot = createBot(adapter, { webhookAckTimeout: 100 });
+            const res = createMockRes();
+            const handled = bot.webhookHandle(
+                createMockReq(batchEnvelope([{ id: 'e1' }, { id: 'e2' }])),
+                res,
+            );
+            await jest.advanceTimersByTimeAsync(100);
+            expect(res.ends).toEqual([]);
+            expect(trace).toEqual(['start:e1', 'end:e1', 'start:e2']);
+            await jest.advanceTimersByTimeAsync(60);
+            await handled;
+            expect(res.ends).toEqual(['ok']);
+            await bot.close();
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     it('адаптер переопределяет ответ при частичном отказе (сознательный отказ от повтора)', async () => {

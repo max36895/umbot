@@ -2591,13 +2591,13 @@ export abstract class BotController<
                 if (isPromise(res)) {
                     return res
                         .then((result) => {
-                            if (result) {
+                            if (typeof result === 'string' && result.length > 0) {
                                 this.text = result;
                             }
                         })
                         .catch((e) => getErrorCb()(e as Error | Record<string, unknown>));
                 }
-                if (res) {
+                if (typeof res === 'string' && res.length > 0) {
                     this.text = res;
                 }
             }

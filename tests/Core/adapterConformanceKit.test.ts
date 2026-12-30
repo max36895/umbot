@@ -5,11 +5,11 @@
  */
 import { runAdapterConformance } from '../../src/test';
 import type { IConformanceReport } from '../../src/test';
-import { TelegramAdapter } from '../../src/plugins';
+import { MarusiaAdapter, MaxAdapter, TelegramAdapter, VkAdapter } from '../../src/plugins';
 import { BasePlatformAdapter } from '../../src/plugins';
 import { AppContext, BotController } from '../../src';
 import type { TConformanceScenario } from '../../src/test';
-import type { IIngressRequest, IIngressResult } from '../../src';
+import type { IIngressRequest, IIngressResult, IPlatformAdapter } from '../../src';
 import { BatchTestAdapter } from '../helpers/transportAdapters';
 
 /** Тело Telegram-апдейта — фикстура реального встроенного адаптера. */
@@ -192,6 +192,18 @@ function scenariosOf(
     field: 'passed' | 'skipped',
 ): TConformanceScenario[] {
     return report[field].map((item) => (typeof item === 'string' ? item : item.scenario));
+}
+
+async function checkDuplicateFixture<TQuery>(adapter: IPlatformAdapter<TQuery>): Promise<void> {
+    const scenarios = ['duplicate-delivery', 'duplicate-in-flight', 'duplicate-takeover'] as const;
+    const body = JSON.stringify(adapter.getQueryExample('помощь', '42', 1, {}));
+    const report = await runAdapterConformance({
+        adapter,
+        fixtures: { text: { body } },
+        scenarios,
+    });
+    expect(report.failed).toEqual([]);
+    expect(scenariosOf(report, 'passed')).toEqual(expect.arrayContaining(scenarios));
 }
 
 describe('Набор проверок адаптеров', () => {
@@ -414,6 +426,25 @@ describe('Набор проверок адаптеров', () => {
         const skipped = scenariosOf(report, 'skipped');
         expect(skipped).toContain('signature');
         expect(skipped).toContain('unsupported-ui');
+    });
+
+    it('встроенный VkAdapter проходит дедупликацию на собственном примере запроса', () =>
+        checkDuplicateFixture(new VkAdapter()));
+
+    it('встроенный MaxAdapter проходит дедупликацию на собственном примере запроса', () =>
+        checkDuplicateFixture(new MaxAdapter()));
+
+    it('встроенный MarusiaAdapter проходит разбор сообщения на собственном примере запроса', async () => {
+        const adapter = new MarusiaAdapter();
+        const report = await runAdapterConformance({
+            adapter,
+            fixtures: {
+                text: { body: JSON.stringify(adapter.getQueryExample('помощь', '42', 1, {})) },
+            },
+            scenarios: ['platform-detection', 'private-text'],
+        });
+        expect(report.failed).toEqual([]);
+        expect(scenariosOf(report, 'passed')).toEqual(['platform-detection', 'private-text']);
     });
 
     it('запросы можно ограничивать подмножеством сценариев', async () => {

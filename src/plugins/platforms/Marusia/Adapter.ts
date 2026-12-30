@@ -660,7 +660,7 @@ export class MarusiaAdapter extends BasePlatform<string | IMarusiaWebhookRequest
      * @param userId Идентификатор пользователя
      * @param count Номер сообщения в сессии (0 — новая сессия)
      * @param state Состояние (session/user) для подстановки в запрос
-     * @returns Заготовка запроса в формате webhook Маруси
+     * @returns Заготовка вебхука Маруси для устройства с экраном
      */
     getQueryExample(
         query: string,
@@ -674,6 +674,7 @@ export class MarusiaAdapter extends BasePlatform<string | IMarusiaWebhookRequest
                 timezone: 'UTC',
                 client_id: 'MailRu_local',
                 interfaces: {
+                    screen: {},
                     payments: null,
                     account_linking: null,
                 },

@@ -234,7 +234,7 @@ function parseBySchema(
             return {
                 ok: false,
                 code: 'unknown_token',
-                error: `Лишний аргумент "${token}" — команда принимает ${String(positional.length)} значений. ${usage}`,
+                error: `Лишний позиционный аргумент "${token}" (максимум ${positional.length}). ${usage}`,
                 token,
             };
         }

@@ -63,6 +63,7 @@ import {
 import { CommandReg, ICommandParam, IGroupData, IStepParam } from './utils/CommandReg';
 import { DELIVERY_CACHE_SIZE, DELIVERY_RESPONSE_BUDGET_DEFAULT } from './utils/DeliveryDedup';
 import { escapeLogText } from './utils/logText';
+import { isPositiveTimerDelay } from './utils/promise';
 import { DEFAULT_SHUTDOWN_TIMEOUT_MS } from './utils/ShutdownSignals';
 import { IEnvConfig, loadEnvFile } from '../utils/EnvConfig';
 import { saveData, safeStringify } from '../utils';
@@ -168,6 +169,15 @@ const ERROR_LOG_FIELDS = [
 
 // Повторные ссылки в AggregateError могут сделать развёрнутое дерево намного больше исходного.
 const LOG_ERROR_VALUE_LIMIT = 256;
+
+/** Сохраняет точность bigint при записи встроенного лога в JSON. */
+function stringifyLog(data: unknown, space?: string): string {
+    return safeStringify(
+        data,
+        (_key, value) => (typeof value === 'bigint' ? value.toString() : value),
+        space,
+    );
+}
 
 interface IErrorLogBudget {
     remaining: number;
@@ -433,6 +443,7 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      * Кастомный logger приложения
      */
     #logger: ILogger | null = null;
+    #warnedAckTimeout = false;
 
     /**
      * Кэш значения usedMetric: геттер считается при смене логгера, а не на каждом
@@ -883,6 +894,19 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
             ...correctConfig,
         };
         this.diagnostics = this.appConfig.diagnostics?.enabled ? this.ensureDiagnostics() : null;
+        const ackTimeout = correctConfig.webhookAckTimeout;
+        if (
+            !this.#warnedAckTimeout &&
+            ackTimeout !== undefined &&
+            ackTimeout !== 0 &&
+            !isPositiveTimerDelay(ackTimeout)
+        ) {
+            this.#warnedAckTimeout = true;
+            this.logWarn(
+                'AppContext: webhookAckTimeout должен быть конечным положительным числом миллисекунд ' +
+                    'или 0. Срок раннего подтверждения из конфигурации отключён.',
+            );
+        }
         if (correctConfig.env) {
             const envVars = this.#getEnvVars(correctConfig.env);
             if (envVars) {
@@ -1044,6 +1068,7 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
      * `maskSecrets: false`); запись буферизуется для `error.log`, а без своего
      * логгера вне `dev` дополнительно выводится в stderr.
      * Чтобы сохранить цепочку причин, передавайте объект Error в метаданных.
+     * Встроенный логгер сериализует `bigint` в метаданных как десятичные строки.
      *
      * @param {string} str - Текст ошибки
      * @param {Record<string, unknown>} [meta] - Дополнительные метаданные
@@ -1089,7 +1114,7 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
             const data = maskedMeta
                 ? { ...maskedMeta, trace: new Error().stack }
                 : { trace: new Error().stack };
-            const serialized = safeStringify(data, null, '\t');
+            const serialized = stringifyLog(data, '\t');
             this.#errWarnLog(`${maskedText}\n${serialized}`, true);
             // Файл logs/error.log в контейнере и serverless никто не читает (а на
             // read-only ФС он и не пишется), поэтому вне dev дублируем короткую строку
@@ -1245,7 +1270,8 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
     }
 
     /**
-     * Логирование предупреждения
+     * Логирование предупреждения. Встроенный логгер сериализует `bigint` в метаданных
+     * как десятичные строки.
      * @param {string} str - Текст предупреждения
      * @param {Record<string, unknown>} [meta] - Дополнительные метаданные
      * @param {object} [options] - Параметры вывода
@@ -1319,7 +1345,7 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
         }
         if (!filePaused) {
             this.#errWarnLog(
-                maskedMeta ? `${maskedText}\n${safeStringify(maskedMeta, null, '\t')}` : maskedText,
+                maskedMeta ? `${maskedText}\n${stringifyLog(maskedMeta, '\t')}` : maskedText,
                 false,
             );
         }
@@ -1362,7 +1388,7 @@ export class AppContext<TDbInfo = IDatabaseInfo, TQuery = unknown> {
         msg: string,
         meta?: Record<string, unknown>,
     ): string {
-        return safeStringify({
+        return stringifyLog({
             time: new Date().toISOString(),
             level,
             msg,

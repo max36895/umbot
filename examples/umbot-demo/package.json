@@ -9,7 +9,7 @@
         "build": "tsc",
         "dev": "npm run build && node dist/dev.js",
         "start": "npm run build && node dist/server.js",
-        "test": "jest",
+        "test": "tsc -p tsconfig.test.json && jest",
         "lint": "eslint ."
     },
     "repository": {

@@ -8,9 +8,25 @@ import { BotController, IUserData, BaseBotController } from '../controller';
 import { Bot, TBotControllerClass } from './Bot';
 import type { TBotAuth, TBotContent, TRunResult } from './interfaces/IBot';
 import type { IButtonType } from '../components/button/Button';
-import { stdin } from '../utils/';
 import { performance } from 'node:perf_hooks';
+import { createInterface } from 'node:readline';
 import { successfulTestResponse, withHttpCapture } from './utils/testHttp';
+
+/** Первый ход имитирует запуск, остальные приходят из одного потока ввода сеанса. */
+async function* consoleQueries(): AsyncGenerator<string> {
+    yield 'Привет';
+    const input = process.stdin;
+    if (input.readableEnded || input.destroyed) {
+        return;
+    }
+
+    const lines = createInterface({ input, output: process.stdout, crlfDelay: Infinity });
+    try {
+        yield* lines;
+    } finally {
+        lines.close();
+    }
+}
 
 /**
  * Функция для получения конфигурации пользовательского приложения
@@ -267,8 +283,8 @@ export class BotTest extends Bot {
 
     /**
      * Запускает интерактивное тестирование приложения.
-     * Позволяет вводить команды и получать ответы в консоли.
-     * Также, если не задан `setAppMode` равный `strict_prod`, то режим автоматически выставится в `dev`
+     * Читает команды из терминала или стандартного ввода до `exit`, EOF или `isEnd`.
+     * Переключает `prod` в `dev` и сохраняет `strict_prod`, в том числе заданный через `NODE_ENV`.
      *
      * @param {IBotTestParams} [params] - Параметры тестирования
      * @returns {Promise<void>}
@@ -289,23 +305,13 @@ export class BotTest extends Bot {
     public async test(params: IBotTestParams = {}): Promise<void> {
         let count: number = 0;
         let state: string | IUserData = {};
-        let isEnd = false;
         if (this.getAppContext().appMode !== 'strict_prod') {
             this.setAppMode('dev');
         }
-        do {
-            let query;
-            if (count === 0) {
-                console.log("Для выхода введите 'exit'\n");
-                query = 'Привет';
-            } else {
-                query = await stdin();
-                if (
-                    query === 'exit' ||
-                    (!query && (process.stdin.readableEnded || process.stdin.destroyed))
-                ) {
-                    break;
-                }
+        console.log("Для выхода введите 'exit'\n");
+        for await (const query of consoleQueries()) {
+            if (query === 'exit') {
+                break;
             }
             if (!this._content) {
                 this.setContent(JSON.stringify(this.getSkillContent(query, count, state)));
@@ -346,16 +352,15 @@ export class BotTest extends Bot {
             console.log(`\nОтвет: > ${strRes}`);
 
             if (this._botController.isEnd) {
-                isEnd = true;
-            } else {
-                console.log('Ваш запрос: > ');
-                this.setContent(null);
-                this._botController.text = this._botController.tts = '';
-                state = this._botController.userData;
-                count++;
-                this._botController.clearStoreData();
+                break;
             }
-        } while (!isEnd);
+            console.log('Ваш запрос: > ');
+            this.setContent(null);
+            this._botController.text = this._botController.tts = '';
+            state = this._botController.userData;
+            count++;
+            this._botController.clearStoreData();
+        }
     }
 
     protected _clearState(botController: BotController): void {

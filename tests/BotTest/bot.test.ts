@@ -10,8 +10,31 @@ import {
     T_SMART_APP,
     fullPlatforms,
     FileAdapter,
+    MarusiaAdapter,
 } from '../../src/plugins';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
+
+it('BotTest.simulate формирует кнопки и карточку Маруси на стандартном запросе', async () => {
+    const bot = new BotTest(T_MARUSIA).use(new MarusiaAdapter());
+    bot.setLogger({ log: jest.fn(), warn: jest.fn(), error: jest.fn() });
+    bot.addCommand('menu', ['меню'], (_text, ctx) => {
+        ctx.text = 'Картинка';
+        ctx.card.addImage('12345', 'Заголовок');
+        ctx.buttons.addBtn('Кнопка');
+    });
+
+    try {
+        const { result } = await bot.simulate('меню', { withDetails: true });
+        expect(result).toMatchObject({
+            response: {
+                buttons: [{ title: 'Кнопка' }],
+                card: { type: 'ItemsList', items: [{ image_id: 12345 }] },
+            },
+        });
+    } finally {
+        await bot.close();
+    }
+});
 
 class TestBotController extends BotController {
     constructor() {
@@ -27,14 +50,6 @@ class TestBotController extends BotController {
               : 'photo1_1';
     }
 
-    private prepareScreen(): void {
-        // У Маруси карточки и кнопки отдаются только экранным устройствам,
-        // а getQueryExample не несёт interfaces.screen — эмулируем экран.
-        if (this.appType === T_MARUSIA) {
-            this.isScreen = true;
-        }
-    }
-
     action(intentName: string | null, isCommand?: boolean): void {
         if (isCommand) {
             this.userData.cool = true;
@@ -45,7 +60,6 @@ class TestBotController extends BotController {
             this.text = 'Header';
             this.card.addImage(this.imageValue, 'Заголовок');
             this.buttons.addBtn('Кнопка');
-            this.prepareScreen();
             return;
         }
         if (intentName === 'gallery') {
@@ -56,7 +70,6 @@ class TestBotController extends BotController {
             // VK требует валидную кнопку у каждого элемента карусели (кнопка карточки).
             this.card.button.addBtn('Кнопка', 'https://example.com');
             this.buttons.addBtn('Кнопка', 'https://example.com');
-            this.prepareScreen();
             return;
         }
         if (intentName === 'image_btn') {
@@ -67,7 +80,6 @@ class TestBotController extends BotController {
             });
             this.card.isOne = true;
             this.buttons.addBtn('Кнопка', null, { command: 'ok' });
-            this.prepareScreen();
             return;
         }
         this.text = 'test';

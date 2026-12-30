@@ -1268,13 +1268,14 @@ export class VkAdapter extends BasePlatform<string | IVkRequestContent> {
      * @param query Текст команды пользователя
      * @param userId Идентификатор пользователя (from_id)
      * @param count Номер сообщения (id)
-     * @returns Заготовка запроса в формате VK Callback API
+     * @returns Заготовка VK Callback API с детерминированным `event_id`
      */
     getQueryExample(query: string, userId: string, count: number): Record<string, unknown> {
         return {
             type: 'message_new',
             // group_id обязателен: isPlatformOnQuery распознаёт VK по этому полю
             group_id: 1,
+            event_id: `local-${userId}-${count}`,
             object: {
                 message: {
                     from_id: queryExampleUserId(userId, this.platformName, (m) =>

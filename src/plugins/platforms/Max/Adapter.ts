@@ -681,7 +681,7 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
      * @param query Текст команды пользователя
      * @param userId Идентификатор пользователя (sender.user_id)
      * @param count Номер сообщения (seq)
-     * @returns Заготовка запроса в формате webhook MAX
+     * @returns Заготовка вебхука MAX с синтетическими `timestamp` и `mid`
      */
     getQueryExample(query: string, userId: string, count: number): Record<string, unknown> {
         const id = queryExampleUserId(userId, this.platformName, (m) =>
@@ -689,13 +689,14 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
         );
         return {
             update_type: 'message_created',
+            timestamp: count,
             message: {
                 sender: { user_id: id },
                 recipient: { chat_id: id, chat_type: 'dialog' },
                 body: {
                     text: query,
                     seq: count,
-                    mid: '',
+                    mid: `local-${id}-${count}`,
                 },
             },
         };

@@ -22,7 +22,7 @@ import { createAckContext, type IAckContext } from './AckContext';
 import { DeliveryDedup, type ISerializedDeliveryResponse } from './DeliveryDedup';
 import type { TraceHost } from './diagnostics/Diagnostics';
 import { BotBadRequestError } from './errors';
-import { clampTimerMs } from './promise';
+import { clampTimerMs, isPositiveTimerDelay } from './promise';
 import {
     defaultSend,
     getBearerToken,
@@ -200,8 +200,6 @@ export class WebhookDelivery {
     readonly #detectPlatform: TDetectPlatform;
     readonly #runTurn: TRunTurn;
     readonly #webhookResponses = new WeakSet<ServerResponse>();
-    /** Предупреждение о непригодном webhookAckTimeout пишется один раз за экземпляр. */
-    #warnedAckTimeout = false;
     #deliveryDedup: IDeliveryDedup;
     #builtInDedup: DeliveryDedup | null;
     #dedupUsed = false;
@@ -998,22 +996,9 @@ export class WebhookDelivery {
      */
     #getAckDeadlineFor(adapter: IPlatformAdapter | undefined, receiptMs: number): number | null {
         const config = this.#appContext.appConfig.webhookAckTimeout;
-        let deadline: number | null = null;
-        // 0 — срок выключен. Другое непригодное значение (NaN, отрицательное, не число) срока
-        // тоже не задаёт, но молча отключало подтверждение, разрешённое адаптером.
-        if (typeof config === 'number' && Number.isFinite(config) && config > 0) {
-            deadline = receiptMs + clampTimerMs(config);
-        } else if (config !== 0 && config !== undefined && !this.#warnedAckTimeout) {
-            this.#warnedAckTimeout = true;
-            const shown = typeof config === 'string' ? `"${config}"` : String(config);
-            this.#appContext.logWarn(
-                `Bot:webhookHandle(): webhookAckTimeout задан как ${shown}, а не положительным числом — ` +
-                    'срок раннего подтверждения из конфигурации отключён. Число миллисекунд больше 0 ' +
-                    'задаёт срок, 0 — отключает.',
-            );
-        }
+        let deadline = isPositiveTimerDelay(config) ? receiptMs + clampTimerMs(config) : null;
         const protocol = adapter?.getAckDeadline?.() ?? null;
-        if (typeof protocol === 'number' && Number.isFinite(protocol) && protocol > 0) {
+        if (isPositiveTimerDelay(protocol)) {
             const protocolDeadline = receiptMs + clampTimerMs(protocol);
             deadline = deadline === null ? protocolDeadline : Math.min(deadline, protocolDeadline);
         }

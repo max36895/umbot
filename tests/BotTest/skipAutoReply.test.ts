@@ -1,22 +1,74 @@
+import { PassThrough } from 'node:stream';
 import { BotController } from '../../src';
 import { BotTest } from '../../src/core/BotTest';
-import { T_TELEGRAM, TelegramAdapter, TelegramRequest } from '../../src/plugins';
-import { stdin } from '../../src/utils/standard/util';
-
-jest.mock('../../src/utils/standard/util', () => ({
-    ...jest.requireActual('../../src/utils/standard/util'),
-    stdin: jest.fn(),
-}));
+import {
+    AlisaAdapter,
+    T_ALISA,
+    T_TELEGRAM,
+    TelegramAdapter,
+    TelegramRequest,
+} from '../../src/plugins';
 
 class TestController extends BotController {
     action(): void {
-        this.text = 'Ответ';
+        this.text = `[${this.originalUserCommand}]`;
     }
 }
 
-describe('BotTest: консольное тестирование не ходит в API платформы', () => {
-    afterEach(() => {
+describe('BotTest: консольный сеанс', () => {
+    const stdin = Object.getOwnPropertyDescriptor(process, 'stdin')!;
+    let input: PassThrough;
+    let bot: BotTest | undefined;
+
+    beforeEach(() => {
+        bot = undefined;
+        input = new PassThrough();
+        Object.defineProperty(process, 'stdin', { get: () => input });
+    });
+
+    afterEach(async () => {
+        Object.defineProperty(process, 'stdin', stdin);
+        input.destroy();
         jest.restoreAllMocks();
+        await bot?.close();
+    });
+
+    it('освобождает сеанс при ошибке чтения стандартного ввода', async () => {
+        jest.spyOn(console, 'log').mockImplementation(() => {});
+        bot = new BotTest(T_ALISA, TestController).use(new AlisaAdapter());
+        bot.setLogger({ log: jest.fn(), warn: jest.fn(), error: jest.fn() });
+        const readerStarted = new Promise<void>((resolve) => input.once('resume', resolve));
+        const completion = expect(bot.test()).rejects.toThrow('Ошибка потока ввода');
+
+        await readerStarted;
+        input.destroy(new Error('Ошибка потока ввода'));
+        await completion;
+        expect(input.listenerCount('data')).toBe(0);
+        expect(input.listenerCount('error')).toBe(0);
+    });
+
+    it.each([
+        ['EOF', 'первая\r\n\r\nвторая', ['[первая]', '[]', '[вторая]']],
+        ['exit', 'первая\nexit\nлишняя\n', ['[первая]']],
+    ] as const)('обрабатывает строки по порядку до %s', async (end, data, replies) => {
+        const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+        bot = new BotTest(T_ALISA, TestController).use(new AlisaAdapter());
+        bot.setPlatformParams({ intents: [] });
+        bot.setLogger({ log: jest.fn(), warn: jest.fn(), error: jest.fn() });
+        if (end === 'EOF') {
+            input.end(data);
+        } else {
+            input.write(data);
+        }
+
+        await bot.test();
+
+        const answers = log.mock.calls
+            .map(([line]) => String(line))
+            .filter((line) => line.startsWith('\nОтвет: > '));
+        expect(answers.slice(1)).toEqual(replies.map((reply) => `\nОтвет: > ${reply}`));
+        expect(input.listenerCount('data')).toBe(0);
+        expect(input.listenerCount('error')).toBe(0);
     });
 
     it('держит skipAutoReply включённым на всех ходах диалога', async () => {
@@ -36,11 +88,10 @@ describe('BotTest: консольное тестирование не ходит
             return originalGetContent.call(this, controller);
         });
 
-        const answers = ['второй запрос', 'третий запрос', 'exit'];
-        (stdin as jest.Mock).mockImplementation(() => Promise.resolve(answers.shift() as string));
+        input.end('второй запрос\nтретий запрос\nexit\n');
         jest.spyOn(console, 'log').mockImplementation(() => {});
 
-        const bot = new BotTest(T_TELEGRAM);
+        bot = new BotTest(T_TELEGRAM);
         bot.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
         bot.initBotController(TestController);
         bot.use(new TelegramAdapter('test-token'));
@@ -49,6 +100,5 @@ describe('BotTest: консольное тестирование не ходит
 
         expect(call).not.toHaveBeenCalled();
         expect(flagPerTurn).toEqual([true, true, true]);
-        await bot.close();
     });
 });
