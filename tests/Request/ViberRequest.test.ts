@@ -15,7 +15,7 @@ jest.mock('fs/promises', () => ({
 }));
 
 import { AppContext } from '../../src';
-import { ViberRequest } from '../../src/plugins';
+import { ViberAdapter, ViberRequest } from '../../src/plugins';
 
 const appContext = new AppContext();
 appContext.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
@@ -84,6 +84,36 @@ describe('ViberRequest', () => {
         expect(result).toEqual(mockResponse);
         const body = (global.fetch as jest.Mock).mock.calls[0][1].body as string;
         expect(body).toContain('"id":"user123"');
+    });
+
+    it('сохраняет точный message_token ответа send_message в ссылке на сообщение', async () => {
+        (global.fetch as jest.Mock).mockResolvedValueOnce(
+            new Response('{"status":0,"message_token":4912661846655238145,"other":42}'),
+        );
+
+        const result = await viber.call('send_message');
+        expect(result).toEqual({ status: 0, message_token: '4912661846655238145', other: 42 });
+        expect(new ViberAdapter().getSentMessageId(result)).toBe('4912661846655238145');
+    });
+
+    it('читает последнее верхнеуровневое поле, включая экранированное имя', async () => {
+        (global.fetch as jest.Mock).mockResolvedValueOnce(
+            new Response(
+                '{"status":0,"message_token":4912661846655238145,"other":{"message_token":4912661846655238146},' +
+                    '"message_\\u0074oken":4912661846655238147}',
+            ),
+        );
+        expect((await viber.call('send_message'))?.message_token).toBe('4912661846655238147');
+    });
+
+    it('выбирает последний корневой токен среди повторов и вложенных полей', async () => {
+        (global.fetch as jest.Mock).mockResolvedValueOnce(
+            new Response(
+                '{"status":0,"message_token":4912661846655238145,"message_token":4912661846655238146,' +
+                    '"other":[{"message_token":4912661846655238147}]}',
+            ),
+        );
+        expect((await viber.call('send_message'))?.message_token).toBe('4912661846655238146');
     });
 
     // === sendMessage ===

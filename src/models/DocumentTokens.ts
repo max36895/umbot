@@ -65,6 +65,30 @@ export class DocumentTokens extends Model<IDocumentModelState> {
         this.state.expiresAt = expiresAt;
     }
 
+    /**
+     * Удаляет прочитанную версию записи одним запросом. Платформа может выдать
+     * тот же токен при повторной загрузке, поэтому сравнивается и срок действия.
+     * @param token Токен из прочитанной записи
+     * @param expiresAt Срок действия в представлении адаптера БД
+     * @returns Результат удаления, если прочитанный срок можно сравнить
+     */
+    public removeIfUnchanged(token: string, expiresAt: unknown): Promise<boolean> | undefined {
+        if (
+            typeof expiresAt !== 'string' &&
+            !(typeof expiresAt === 'number' && Number.isFinite(expiresAt)) &&
+            !(expiresAt instanceof Date && Number.isFinite(expiresAt.getTime()))
+        ) {
+            return undefined;
+        }
+        return this._appContext.database.adapter?.remove({
+            ...this.queryData,
+            query: { id: this.id, token, expiresAt },
+            data: null,
+            // Значения уже получены из БД и сравниваются в исходном виде.
+            rules: [],
+        });
+    }
+
     protected getId(): 'id' {
         return 'id';
     }

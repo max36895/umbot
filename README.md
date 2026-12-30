@@ -190,6 +190,9 @@ npx umbot create from-flow flow.json --output ./my-bot
 
 The filename comes from your project name; use the actual downloaded filename instead of `flow.json` if it differs.
 
+For `http_request` actions, use the service's final HTTP(S) URL and configure any `HTTP_*` variables
+that supply its address. The generated client keeps redirects as responses and limits response bodies to 5 MiB.
+
 Add `--usecloud` to generate a Yandex Cloud Functions project. Its `npm run deploy` builds
 the handler and umbot into one JavaScript file before uploading it.
 With file storage (the default), generation completes with a console warning and a comment in

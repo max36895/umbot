@@ -11,6 +11,7 @@ import { IViberButton } from '../Viber/interfaces/IViberPlatform';
 import { Request } from '../../../api/request/Request';
 import { AppContext } from '../../../core/AppContext';
 import { Text } from '../../../utils/standard/Text';
+import { JSON_SOURCE_INTEGER } from '../../../utils/standard/jsonSourceInteger';
 import { T_VIBER, VIBER_DEFAULT_API_VERSION } from '../Viber/constants';
 import { getApiErrorLogMeta, getErrorMsg, getErrorToken } from './constants';
 
@@ -125,6 +126,7 @@ export class ViberRequest {
      */
     public constructor(appContext: AppContext) {
         this.#request = new Request(appContext);
+        this.#request[JSON_SOURCE_INTEGER] = 'message_token';
         // Viber — единственный клиент без явного тайм-аута: дефолт Request (2000 мс)
         // обрывал send_message/rich_media при латентности chatapi.viber.com выше 2 с,
         // тогда как соседние адаптеры (VK/Telegram/MAX — 5500, их upload'ы — 30000)

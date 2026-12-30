@@ -44,7 +44,8 @@ export interface IViberApi {
 
     /**
      * Идентификатор отправленного сообщения (`send_message`).
-     * Используется как ссылка на сообщение для `bot.sendTo()`.
+     * Используется как ссылка на сообщение для `bot.sendTo()`. За пределами
+     * безопасных целых JavaScript возвращается точной десятичной строкой.
      */
     message_token?: number | string;
 }
@@ -175,9 +176,9 @@ export interface IViberSender {
  */
 export interface IViberGetUserDetails extends IViberApi {
     /**
-     * Уникальный идентификатор сообщения
+     * Уникальный идентификатор сообщения в формате `IViberApi.message_token`.
      */
-    message_token: number;
+    message_token: number | string;
 
     /**
      * Информация о пользователе

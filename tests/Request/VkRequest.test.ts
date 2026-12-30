@@ -390,4 +390,59 @@ describe('VkRequest', () => {
             jest.useRealTimers();
         }
     });
+
+    it('отличает явный отказ API и HTTP 4xx от временных сбоев', async () => {
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({ error: { error_code: 100, error_msg: 'invalid attachment' } }),
+        });
+        await expect(vk.messagesSend(12345, 'Hi')).resolves.toBeNull();
+        expect(vk.isLastRequestRejected()).toBe(true);
+
+        (global.fetch as jest.Mock).mockResolvedValueOnce(
+            new Response('{"error":{"error_code":100}}', { status: 400 }),
+        );
+        await expect(vk.messagesSend(12345, 'Hi')).resolves.toBeNull();
+        expect(vk.isLastRequestRejected()).toBe(true);
+
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({
+                error: { error_code: 5, error_msg: 'User authorization failed' },
+            }),
+        });
+        await expect(vk.messagesSend(12345, 'Hi')).resolves.toBeNull();
+        expect(vk.isLastRequestRejected()).toBe(false);
+
+        (global.fetch as jest.Mock).mockResolvedValueOnce(
+            new Response('Bad Gateway', { status: 502 }),
+        );
+        await expect(vk.messagesSend(12345, 'Hi')).resolves.toBeNull();
+        expect(vk.isLastRequestRejected()).toBe(false);
+
+        (global.fetch as jest.Mock).mockRejectedValueOnce(new TypeError('fetch failed'));
+        await expect(vk.messagesSend(12345, 'Hi')).resolves.toBeNull();
+        expect(vk.isLastRequestRejected()).toBe(false);
+    });
+
+    it('не считает отказом исчерпанный повтор лимита VK 6/9', async () => {
+        jest.useFakeTimers();
+        try {
+            (global.fetch as jest.Mock)
+                .mockResolvedValueOnce({
+                    ok: true,
+                    json: async () => ({ error: { error_code: 9 } }),
+                })
+                .mockResolvedValueOnce({
+                    ok: true,
+                    json: async () => ({ error: { error_code: 9 } }),
+                });
+            const pending = vk.messagesSend(12345, 'Hi');
+            await jest.runAllTimersAsync();
+            await expect(pending).resolves.toBeNull();
+            expect(vk.isLastRequestRejected()).toBe(false);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
 });

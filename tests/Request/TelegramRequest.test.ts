@@ -76,6 +76,35 @@ describe('TelegramRequest', () => {
         expect(global.fetch).toHaveBeenCalledTimes(2);
     });
 
+    it('без плагина оставляет отказ 429, если Retry-After не помещается в срок вызова', async () => {
+        jest.useFakeTimers({ doNotFake: ['nextTick'] });
+        try {
+            (global.fetch as jest.Mock).mockImplementationOnce(
+                () =>
+                    new Promise<Response>((resolve) => {
+                        setTimeout(
+                            () =>
+                                resolve(
+                                    new Response('busy', {
+                                        status: 429,
+                                        headers: { 'Retry-After': '5' },
+                                    }),
+                                ),
+                            1000,
+                        );
+                    }),
+            );
+            const pending = telegram.call('sendMessage', 42, { text: 'тест' });
+            await jest.advanceTimersByTimeAsync(1000);
+            const result = await Promise.race([pending, Promise.resolve('ещё выполняется')]);
+            expect(result).toBeNull();
+            expect(global.fetch).toHaveBeenCalledTimes(1);
+            expect(telegram.getPlatformError()?.retryAfterMs).toBe(5000);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
     // === Базовая отправка сообщения ===
     it('should send text message', async () => {
         const mockResponse = { ok: true, result: { message_id: 123 } };

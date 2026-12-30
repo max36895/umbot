@@ -138,7 +138,7 @@ export interface IViberContent {
     /**
      * Уникальный идентификатор сообщения
      */
-    message_token?: number;
+    message_token?: number | string;
     /**
      * Информация об отправителе
      * Для event='message' содержит данные отправителя сообщения

@@ -90,7 +90,7 @@ npx umbot version | -v
 7. **Секрет не попадает в генерат ни в каком виде** — ни в код, ни в JSDoc-комментарий (туда уходят URL и тексты
    из flow.json). Секреты `http_request` выносит `extractHttpSecrets` до генерации любого файла; `{{env.NAME}}`
    раскрывается только в полях `http_request`.
-8. **Ввод пользователя бота в URL** — только после адреса сервера и через `encodeURIComponent` (`getUrlOriginError`).
+8. **Ввод пользователя бота в URL** — только после адреса сервера и через `encodeURIComponent` (`splitHttpUrl`).
 9. **CLI читает `.env` так же, как фреймворк** (`loadEnvFile`: « #» — комментарий, кавычки снимаются). Команды
    `webhook` и `doctor` используют `readEnv` из `WebhookController.js` — меняешь разбор, меняй в одном месте.
 

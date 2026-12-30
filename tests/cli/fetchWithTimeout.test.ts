@@ -13,7 +13,11 @@ import * as ts from 'typescript';
 import { generateFromFlow } from '../../cli/flowGenerator';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
-type TFetchWithTimeout = (url: string, init?: RequestInit, timeoutMs?: number) => Promise<Response>;
+type TFetchWithTimeout = (
+    url: string | readonly [address: string, suffix: string],
+    init?: RequestInit,
+    timeoutMs?: number,
+) => Promise<Response>;
 
 describe('сгенерированный fetchWithTimeout', () => {
     let dir: string;
@@ -66,6 +70,11 @@ describe('сгенерированный fetchWithTimeout', () => {
                 res.end();
                 return;
             }
+            if (req.url === '/redirect') {
+                res.writeHead(302, { Location: '/ok' });
+                res.end();
+                return;
+            }
             res.writeHead(200, { 'Content-Type': 'application/json', 'X-Test': 'yes' });
             res.end('{"ok":true}');
         });
@@ -98,5 +107,76 @@ describe('сгенерированный fetchWithTimeout', () => {
         const response = await fetchWithTimeout(`${baseUrl}/no-content`, {}, 2000);
         expect(response.status).toBe(204);
         expect(await response.text()).toBe('');
+    });
+
+    it('возвращает 302 и Location без перехода на новый адрес', async () => {
+        const response = await fetchWithTimeout(`${baseUrl}/redirect`);
+        expect(response.status).toBe(302);
+        expect(response.headers.get('location')).toBe('/ok');
+    });
+
+    it('принимает корректный внутренний HTTP_* адрес', async () => {
+        const response = await fetchWithTimeout([baseUrl, '/ok']);
+        expect(await response.json()).toEqual({ ok: true });
+    });
+
+    it.each(['', 'https://', 'https:/'])(
+        'отклоняет отсутствующий или неполный HTTP_* адрес %j до fetch',
+        async (address) => {
+            const fetchMock = jest.spyOn(globalThis, 'fetch');
+            try {
+                await expect(fetchWithTimeout([address, '/ok'])).rejects.toThrow('HTTP_*');
+                expect(fetchMock).not.toHaveBeenCalled();
+            } finally {
+                fetchMock.mockRestore();
+            }
+        },
+    );
+
+    it.each([205, 304])('сохраняет статус %i с пустым телом', async (status) => {
+        const fetchMock = jest
+            .spyOn(globalThis, 'fetch')
+            .mockResolvedValueOnce(new Response(null, { status }));
+        try {
+            const response = await fetchWithTimeout(`${baseUrl}/no-content`);
+            expect(response.status).toBe(status);
+            expect(response.body).toBeNull();
+        } finally {
+            fetchMock.mockRestore();
+        }
+    });
+
+    it('отменяет вызов по сигналу вызывающего', async () => {
+        const controller = new AbortController();
+        const pending = fetchWithTimeout(`${baseUrl}/slow-body`, { signal: controller.signal });
+        controller.abort();
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    });
+
+    it('прекращает чтение потока при превышении лимита 5 МиБ', async () => {
+        const cancel = jest.fn();
+        let chunks = 0;
+        const chunk = new Uint8Array(1024 * 1024);
+        const stream = new ReadableStream<Uint8Array>({
+            pull(controller): void {
+                if (chunks === 8) {
+                    controller.close();
+                } else {
+                    chunks += 1;
+                    controller.enqueue(chunk);
+                }
+            },
+            cancel,
+        });
+        const fetchMock = jest
+            .spyOn(globalThis, 'fetch')
+            .mockResolvedValueOnce(new Response(stream, { headers: { 'Content-Length': '1024' } }));
+        try {
+            await expect(fetchWithTimeout(`${baseUrl}/large`)).rejects.toThrow(/5242880/);
+            expect(chunks).toBeLessThan(8);
+            expect(cancel).toHaveBeenCalledTimes(1);
+        } finally {
+            fetchMock.mockRestore();
+        }
     });
 });

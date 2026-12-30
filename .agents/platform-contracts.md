@@ -91,8 +91,9 @@
   facade (`controller.api.*`) and `sendDocument(ctx, file)` inherit the current request's
   topic and quote; `editMessage` without text uses `editMessageReplyMarkup` because
   `editMessageText` requires `text`/`rich_message`.
-- **Viber message token** — `send_message` returns `message_token` (number); the adapter
-  exposes it via `getSentMessageId`, so `bot.sendTo()` yields a message ref. Viber has no
+- **Viber message token** — `send_message` returns a numeric `message_token`; Umbot preserves
+  tokens outside the safe integer range as exact decimal strings. The adapter exposes the token
+  via `getSentMessageId`, so `bot.sendTo()` yields a message ref. Viber has no
   edit/delete message API.
 - **MAX message lifecycle** — edit is `PUT /messages?message_id=<mid>` (body: `NewMessageBody`),
   delete is `DELETE /messages?message_id=<mid>`; both are addressed by the string `mid`

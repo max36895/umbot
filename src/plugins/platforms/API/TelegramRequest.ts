@@ -6,6 +6,7 @@ import {
 } from '../Telegram/interfaces/ITelegramPlatform';
 import { IRequestSend } from '../../../api/interfaces/IRequest';
 import { Request } from '../../../api/request/Request';
+import { RETRY_CLIENT_MARKER } from '../../../api/request/retryClient';
 import { AppContext } from '../../../core/AppContext';
 import { Text } from '../../../utils/standard/Text';
 import { isFile, stripTags } from '../../../utils/standard/util';
@@ -307,7 +308,8 @@ export class TelegramRequest {
     /**
      * Отправляет запрос и один раз повторяет его после ответа 429, если Telegram
      * просит подождать не дольше {@link TELEGRAM_MAX_RETRY_AFTER} секунд. Более долгое
-     * ожидание задержало бы ответ на вебхук — такое сообщение не отправляется (с логом).
+     * ожидание задержало бы ответ на вебхук. Если HTTP-клиент обработал 429 своей
+     * политикой, возвращает её итог.
      * @param url Полный URL метода
      * @param signal Внешний дедлайн, общий для первой попытки и повтора
      * @returns Результат запроса (повторного, если он был)
@@ -318,23 +320,30 @@ export class TelegramRequest {
     ): Promise<IRequestSend<ITelegramResult>> {
         // send() сбрасывает тело запроса — сохраняем его для повтора.
         const { post, attach, attachName } = this.#request;
+        const deadline = performance.now() + (this.#request.maxTimeQuery ?? 5500);
         this.#request.signal = signal ?? null;
         const data = await this.#request.send<ITelegramResult>(url);
-        const retryAfterMs =
-            !data.status && data.httpStatus === 429
-                ? platformErrorFromRequest(data).retryAfterMs
-                : null;
-        if (retryAfterMs === null || retryAfterMs > TELEGRAM_MAX_RETRY_AFTER * 1000) {
+        if (data.status || data.httpStatus !== 429 || this.#request[RETRY_CLIENT_MARKER]) {
+            return data;
+        }
+        const retryAfterMs = platformErrorFromRequest(data).retryAfterMs;
+        if (
+            retryAfterMs === null ||
+            retryAfterMs > TELEGRAM_MAX_RETRY_AFTER * 1000 ||
+            performance.now() + retryAfterMs >= deadline
+        ) {
             return data;
         }
         await delayUnlessAborted(retryAfterMs, signal);
-        if (signal?.aborted) {
+        const remainingMs = Math.floor(deadline - performance.now());
+        if (signal?.aborted || remainingMs <= 0) {
             return data;
         }
         this.#request.post = post;
         this.#request.attach = attach;
         this.#request.attachName = attachName;
         this.#request.signal = signal ?? null;
+        this.#request.maxTimeQuery = remainingMs;
         return this.#request.send<ITelegramResult>(url);
     }
 

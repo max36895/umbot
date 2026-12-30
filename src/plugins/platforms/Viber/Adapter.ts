@@ -15,6 +15,7 @@ import type { IViberButtonObject, IViberContent } from './interfaces/IViberPlatf
 import type { IAttachment } from '../../../core/interfaces/IAttachment';
 import { getChatText, tryParse, viberMessageEvent } from '../Base/utils';
 import { escapeLogText } from '../../../core/utils/logText';
+import { JSON_SOURCE_INTEGER } from '../../../utils/standard/jsonSourceInteger';
 
 const loadApiFacade = lazyModule(() => require('./apiFacade') as typeof import('./apiFacade'));
 const loadAttachments = lazyModule(
@@ -22,6 +23,14 @@ const loadAttachments = lazyModule(
 );
 
 const NAME_WHITESPACE = /\s+/g;
+
+/** Возвращает пригодный для сравнения идентификатор Viber. */
+function getViberMessageToken(value: unknown): string | number | null {
+    if (typeof value === 'string') {
+        return value || null;
+    }
+    return typeof value === 'number' && Number.isSafeInteger(value) ? value : null;
+}
 
 /**
  * Адаптер Viber: принимает вебхук, заполняет `BotController` и отправляет
@@ -89,6 +98,8 @@ export class ViberAdapter extends BasePlatform<IViberContent | string> {
      */
     limit = 30;
     signatureName = 'x-viber-content-signature';
+    /** @internal */
+    readonly [JSON_SOURCE_INTEGER] = 'message_token';
     /** Предупреждение о неподдерживаемом цитировании показывается один раз на адаптер. */
     #replyToWarned = false;
 
@@ -115,11 +126,7 @@ export class ViberAdapter extends BasePlatform<IViberContent | string> {
      * @returns `message_token` или `null`, если ответ его не содержит
      */
     getSentMessageId(result: unknown): string | number | null {
-        const token = (result as { message_token?: unknown } | null)?.message_token;
-        if (typeof token === 'number' && Number.isFinite(token)) {
-            return token;
-        }
-        return typeof token === 'string' && token.length > 0 ? token : null;
+        return getViberMessageToken((result as { message_token?: unknown } | null)?.message_token);
     }
 
     /**
@@ -186,13 +193,9 @@ export class ViberAdapter extends BasePlatform<IViberContent | string> {
         // ID и время приходят от отправителя: объект с нестроковым toString
         // в шаблоне бросил бы TypeError — считаем такой payload битым.
         const event = query?.event;
-        const token = query?.message_token;
+        const token = getViberMessageToken(query?.message_token);
         const timestamp = query?.timestamp;
-        if (
-            typeof event !== 'string' ||
-            (typeof token !== 'string' && typeof token !== 'number') ||
-            event === 'webhook'
-        ) {
+        if (typeof event !== 'string' || token === null || event === 'webhook') {
             return null;
         }
         const stamp =
@@ -321,9 +324,7 @@ export class ViberAdapter extends BasePlatform<IViberContent | string> {
                 controller.payload = parsed;
             }
         }
-        const messageToken = query.message_token;
-        controller.messageId =
-            typeof messageToken === 'string' || typeof messageToken === 'number' ? messageToken : 0;
+        controller.messageId = getViberMessageToken(query.message_token) ?? 0;
         // Универсальный тип события по типу сообщения Viber (text/picture/video/file/
         // contact/location/sticker) — для декларативного роутинга bot.addEvent.
         const messageType = message.type;

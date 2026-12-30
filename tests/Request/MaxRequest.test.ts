@@ -263,6 +263,7 @@ describe('MaxRequest', () => {
                 expect(await promise).toBeNull();
                 expect(global.fetch).toHaveBeenCalledTimes(4);
                 expect(appContext.logError).toHaveBeenCalledTimes(1);
+                expect(max.isLastRequestRejected()).toBe(false);
             } finally {
                 (global.fetch as jest.Mock).mockReset();
                 jest.useRealTimers();
@@ -555,5 +556,31 @@ describe('MaxRequest', () => {
 
         expect(error?.kind).toBe('rate_limit');
         expect(error?.retryAfterMs).toBe(30_000);
+    });
+
+    it('isLastRequestRejected различает отказ API и временные сбои', async () => {
+        (global.fetch as jest.Mock).mockResolvedValueOnce(
+            new Response('{"code":"attachment.not.found","message":"Attachment not found"}', {
+                status: 400,
+            }),
+        );
+        await expect(max.call('messages')).resolves.toBeNull();
+        expect(max.isLastRequestRejected()).toBe(true);
+
+        (global.fetch as jest.Mock).mockResolvedValueOnce(
+            new Response('Bad Gateway', { status: 502 }),
+        );
+        await expect(max.call('messages')).resolves.toBeNull();
+        expect(max.isLastRequestRejected()).toBe(false);
+
+        (global.fetch as jest.Mock).mockResolvedValueOnce(
+            new Response('{"code":"too_many_requests"}', { status: 429 }),
+        );
+        await expect(max.call('messages')).resolves.toBeNull();
+        expect(max.isLastRequestRejected()).toBe(false);
+
+        (global.fetch as jest.Mock).mockRejectedValueOnce(new Error('Network error'));
+        await expect(max.call('messages')).resolves.toBeNull();
+        expect(max.isLastRequestRejected()).toBe(false);
     });
 });

@@ -330,6 +330,32 @@ export class MaxRequest {
     }
 
     /**
+     * Последний вызов отклонён API MAX ошибкой запроса (HTTP 4xx, кроме 401/403/429
+     * и `attachment.not.ready`): кэшированный документ в таком случае загружается
+     * заново. Сетевые сбои, тайм-ауты, 5xx и ожидание обработки вложения — нет.
+     * @returns `true`, если платформа явно отклонила последний запрос
+     * @internal
+     */
+    public isLastRequestRejected(): boolean {
+        const failure = this.#lastFailure;
+        if (!failure || failure.status) {
+            return false;
+        }
+        const status = failure.httpStatus;
+        if (
+            typeof status !== 'number' ||
+            status < 400 ||
+            status >= 500 ||
+            status === 401 ||
+            status === 403 ||
+            status === 429
+        ) {
+            return false;
+        }
+        return !isAttachmentNotReady(failure.err) && !isAttachmentNotReady(failure.errorBody ?? '');
+    }
+
+    /**
      * Отправляет сообщение с вложениями, повторяя запрос, пока MAX обрабатывает файл.
      *
      * MAX отвечает ошибкой `attachment.not.ready`, если сообщение с вложением
@@ -450,6 +476,7 @@ export class MaxRequest {
         params: IMaxParams | null = null,
         recipientType: 'user' | 'chat' = 'user',
     ): Promise<IMaxSendMessage | null> {
+        this.#lastFailure = null;
         const requestBody = this.#buildMessage(message, params);
         if (!requestBody) {
             this.#appContext.logWarn(

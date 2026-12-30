@@ -8,9 +8,10 @@
  */
 
 import type { BotController, IControllerApi, TApiMethod } from '../../../controller';
+import type { IRequestSend } from '../../../api/interfaces/IRequest';
 import type { TOutgoingDocument } from '../../../core/interfaces/IOutgoingDocument';
 import { TelegramRequest } from '../API/TelegramRequest';
-import { getPlatformRequestData } from '../Base/utils';
+import { getPlatformRequestData, tryParse } from '../Base/utils';
 import { T_TELEGRAM } from './constants';
 import type { ITelegramParams } from './interfaces/ITelegramPlatform';
 import { getMessageAddressParams } from './utils';
@@ -32,6 +33,13 @@ const TG_SUPPORTED: readonly TApiMethod[] = [
     'sendVideo',
     'answerCallback',
 ];
+
+const INVALID_DOCUMENT_TOKEN_REASONS = new Set([
+    'bad request: wrong file identifier/http url specified',
+    'bad request: wrong remote file id specified',
+    'bad request: wrong remote file identifier specified',
+    'bad request: file reference expired',
+]);
 
 /**
  * Отправляет исходящий документ в Telegram с кэшем токена.
@@ -65,8 +73,34 @@ async function sendTelegramOutgoingDocument(
                 params.caption = file.caption;
             }
             const result = await client.sendDocument(chatId, input, params);
-            return { sent: result !== null, token: result?.result?.document?.file_id };
+            const reload =
+                result === null &&
+                typeof input === 'string' &&
+                isInvalidDocumentToken(client.getPlatformError()?.cause);
+            return {
+                sent: result !== null,
+                token: result?.result?.document?.file_id,
+                reload,
+            };
         },
+    );
+}
+
+/** Проверяет явный отказ Bot API по идентификатору файла. */
+function isInvalidDocumentToken(cause: unknown): boolean {
+    const failure = cause as IRequestSend<unknown> | undefined;
+    if (failure?.httpStatus !== 400 || !failure.errorBody) {
+        return false;
+    }
+    const description = tryParse(failure.errorBody)?.description;
+    if (typeof description !== 'string') {
+        return false;
+    }
+    const reason = description.toLowerCase();
+    return (
+        INVALID_DOCUMENT_TOKEN_REASONS.has(reason) ||
+        reason.startsWith('bad request: wrong remote file id specified: ') ||
+        reason.startsWith('bad request: wrong remote file identifier specified: ')
     );
 }
 

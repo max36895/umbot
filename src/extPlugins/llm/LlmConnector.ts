@@ -151,7 +151,12 @@ function stableStringify(value: unknown): string | null {
         try {
             const normalized: Record<string, unknown> = {};
             for (const key of Object.keys(record).sort()) {
-                normalized[key] = normalize(record[key], depth + 1);
+                const value = normalize(record[key], depth + 1);
+                if (key === '__proto__') {
+                    Object.defineProperty(normalized, key, { value, enumerable: true });
+                } else {
+                    normalized[key] = value;
+                }
             }
             return normalized;
         } finally {

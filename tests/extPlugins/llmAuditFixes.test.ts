@@ -1,7 +1,3 @@
-/**
- * Регрессия аудита 24.12.2026: несериализуемые аргументы tool call не
- * совпадают по ключу memo и выполняются отдельно.
- */
 import { Bot } from '../../src';
 import { AlisaAdapter, T_ALISA } from '../../src/plugins';
 import {
@@ -38,62 +34,78 @@ function getContent(): string {
     });
 }
 
-describe('createLlmConnector: memo не склеивает несериализуемые аргументы', () => {
-    it('два циклических вызова одного инструмента выполняются оба', async () => {
-        const tempDir = createTestDir('llm-cyclic');
-        const bot = new Bot();
-        bot.setAppConfig({ isLocalStorage: true, json: tempDir });
-        bot.setLogger({ error: () => {}, warn: () => {}, log: () => {} });
-        bot.use(new AlisaAdapter());
-        const history = createMessageHistory({ store: new MemoryMessageHistoryStore() });
-        bot.use(history.plugin);
+describe('createLlmConnector: ключ memo аргументов инструмента', () => {
+    it.each(['циклические', 'с собственным ключом __proto__'] as const)(
+        'разные аргументы (%s) выполняются отдельно',
+        async (scenario) => {
+            const tempDir = createTestDir('llm-cyclic');
+            const bot = new Bot();
+            bot.setAppConfig({ isLocalStorage: true, json: tempDir });
+            bot.setLogger({ error: () => {}, warn: () => {}, log: () => {} });
+            bot.use(new AlisaAdapter());
+            const history = createMessageHistory({ store: new MemoryMessageHistoryStore() });
+            bot.use(history.plugin);
 
-        const execute = jest.fn(async (args: unknown) => String((args as { x: number }).x));
-        const tool: ILlmTool = { name: 'ping', execute };
-        const first: Record<string, unknown> = { x: 1 };
-        first.self = first;
-        const second: Record<string, unknown> = { x: 2 };
-        second.self = second;
-        const toolOutputs: string[] = [];
-        let call = 0;
-        const provider: ILlmProvider = {
-            complete: async (request): Promise<ILlmResponse> => {
-                call += 1;
-                if (call === 1) {
-                    return {
-                        text: '',
-                        toolCalls: [
-                            { id: '1', name: 'ping', arguments: first },
-                            { id: '2', name: 'ping', arguments: second },
-                        ],
-                    };
-                }
-                for (const message of request.messages) {
-                    if (message.role === 'tool') {
-                        toolOutputs.push(String(message.content));
+            const execute = jest.fn(async (args: unknown) =>
+                scenario === 'циклические'
+                    ? String((args as { x: number }).x)
+                    : String((args as { __proto__: { id: number } }).__proto__.id),
+            );
+            const tool: ILlmTool = { name: 'ping', execute };
+            const first: Record<string, unknown> = { x: 1 };
+            first.self = first;
+            const second: Record<string, unknown> = { x: 2 };
+            second.self = second;
+            const argumentsList: unknown[] =
+                scenario === 'циклические'
+                    ? [first, second]
+                    : [
+                          JSON.parse('{"__proto__":{"id":1},"nested":[{"a":1,"b":2}]}'),
+                          JSON.parse('{"__proto__":{"id":2},"nested":[{"a":1,"b":2}]}'),
+                          JSON.parse('{"nested":[{"b":2,"a":1}],"__proto__":{"id":2}}'),
+                      ];
+            const toolOutputs: string[] = [];
+            let call = 0;
+            const provider: ILlmProvider = {
+                complete: async (request): Promise<ILlmResponse> => {
+                    call += 1;
+                    if (call === 1) {
+                        return {
+                            text: '',
+                            toolCalls: argumentsList.map((args, index) => ({
+                                id: String(index),
+                                name: 'ping',
+                                arguments: args,
+                            })),
+                        };
                     }
-                }
-                return { text: 'Готово' };
-            },
-        };
-        const llm = createLlmConnector({
-            provider,
-            history,
-            typing: false,
-            timeoutMs: 100,
-            retry: { attempts: 1, baseDelayMs: 1, maxDelayMs: 5 },
-            tools: [tool],
-        });
-        bot.use(llm.plugin);
-        bot.addCommand('ask', ['спроси'], async (_, ctx) => {
-            ctx.text = await llm.reply(ctx);
-        });
+                    for (const message of request.messages) {
+                        if (message.role === 'tool') {
+                            toolOutputs.push(String(message.content));
+                        }
+                    }
+                    return { text: 'Готово' };
+                },
+            };
+            const llm = createLlmConnector({
+                provider,
+                history,
+                typing: false,
+                timeoutMs: 100,
+                retry: { attempts: 1, baseDelayMs: 1, maxDelayMs: 5 },
+                tools: [tool],
+            });
+            bot.use(llm.plugin);
+            bot.addCommand('ask', ['спроси'], async (_, ctx) => {
+                ctx.text = await llm.reply(ctx);
+            });
 
-        await bot.run(T_ALISA, getContent());
-        await bot.close();
-        await removeTestDir(tempDir);
+            await bot.run(T_ALISA, getContent());
+            await bot.close();
+            await removeTestDir(tempDir);
 
-        expect(execute).toHaveBeenCalledTimes(2);
-        expect(toolOutputs).toEqual(['1', '2']);
-    });
+            expect(execute).toHaveBeenCalledTimes(2);
+            expect(toolOutputs).toEqual(scenario === 'циклические' ? ['1', '2'] : ['1', '2', '2']);
+        },
+    );
 });

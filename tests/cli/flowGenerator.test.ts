@@ -796,15 +796,28 @@ describe('flowGenerator', () => {
                 url: '{{env.HTTP_API_BASE}}/items/{{id}}',
             });
             expect(code).toContain(
-                "fetchWithTimeout(`${env('HTTP_API_BASE')}/items/${encodeURIComponent(String(ctrl.userData.id ?? ''))}`)",
+                "fetchWithTimeout([`${env('HTTP_API_BASE')}`, `/items/${encodeURIComponent(String(ctrl.userData.id ?? ''))}`])",
             );
             expect(readGenerated('url_env', '.env')).toMatch(/^HTTP_API_BASE=$/m);
+        });
+
+        it('принимает env-подстановку в части имени хоста и отдельно в порте', () => {
+            const code = generateHttp('url_env_host', {
+                url: 'https://api.{{env.HTTP_DOMAIN}}:{{env.HTTP_PORT}}/items/{{id}}',
+            });
+            expect(code).toContain("`https://api.${env('HTTP_DOMAIN')}:${env('HTTP_PORT')}`");
+            expect(code).toContain(
+                "`/items/${encodeURIComponent(String(ctrl.userData.id ?? ''))}`",
+            );
         });
 
         it.each([
             ['https://{{host}}/api', 'хост'],
             ['{{url}}', 'весь адрес'],
             ['https://api.example.com{{path}}', 'сразу после хоста без /'],
+            ['https:///api.example.com/{{item}}', 'пустой authority'],
+            ['https:///', 'пустой authority без подстановок'],
+            ['https:///{{destination}}', 'пустой authority перед подстановкой'],
         ])('переменная сценария в адресе сервера отклоняется: %s (%s)', (url) => {
             const jsonPath = path.join(JSON_DIR, 'ssrf.json');
             fs.writeFileSync(jsonPath, JSON.stringify(httpDoc([{ url }])));

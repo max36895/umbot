@@ -13,6 +13,11 @@ import { createPlugin } from '../core/plugin';
 import { clampTimerMs } from '../core/utils/promise';
 import { extractRetryAfterSeconds, parseRetryAfterHeader } from '../api/request/PlatformError';
 import type { AppContext, IPluginFn, THttpClient } from '../core';
+import {
+    handledRateLimitResponses,
+    RETRY_CLIENT_MARKER,
+    type TRetryWrappedClient,
+} from '../api/request/retryClient';
 
 /**
  * Опции плагина {@link outboundRetry}.
@@ -25,7 +30,8 @@ import type { AppContext, IPluginFn, THttpClient } from '../core';
 export interface IOutboundRetryOptions {
     /**
      * Сколько всего попыток отправки, включая первую.
-     * 1 — повторов нет (плагин подключён, но ничего не делает).
+     * 1 — повторов нет: 429 сразу возвращается вызывающему коду, а встроенный
+     * повтор `TelegramRequest` тоже не срабатывает — политикой владеет плагин.
      * Значение округляется вниз до целого не меньше 1 (`0` и дробное меньше 1 дают 1);
      * отрицательное, `NaN` и `Infinity` дают 3.
      * @defaultValue 3
@@ -91,15 +97,6 @@ function isRetryableNetworkError(error: unknown): boolean {
     const code = (cause as { code?: unknown }).code;
     return typeof code === 'string' && PRE_CONNECTION_ERROR_CODES.has(code);
 }
-
-/**
- * Маркер обёрнутого клиента: повторное подключение плагина к тому же контексту
- * не должно наслаивать retry поверх retry и умножать паузы.
- */
-const RETRY_CLIENT_MARKER = '__umbotOutboundRetry__';
-
-/** HTTP-клиент с маркером {@link RETRY_CLIENT_MARKER}. */
-type TRetryWrappedClient = THttpClient & { [RETRY_CLIENT_MARKER]?: true };
 
 /**
  * Нормализованные опции: значения вычисляются один раз при подключении.
@@ -292,24 +289,22 @@ function makeRetryClient(
                 attempt += 1;
                 continue;
             }
-            if (response.status !== 429 || attempt >= options.maxAttempts) {
+            if (response.status !== 429) {
                 return response;
             }
-            const delayMs = await rateLimitDelayMs(response, attempt, options);
-            if (delayMs === null) {
-                // Платформа попросила в Retry-After ждать дольше потолка бюджета —
-                // раньше её просьбы повторять нельзя, отказ возвращается как есть.
-                return response;
+            if (attempt < options.maxAttempts) {
+                const delayMs = await rateLimitDelayMs(response, attempt, options);
+                if (delayMs !== null && (await waitBeforeRetry(delayMs, signal))) {
+                    // При повторе читается следующий ответ, поток этого ответа больше не нужен.
+                    response.body?.cancel().catch(() => undefined);
+                    attempt += 1;
+                    continue;
+                }
             }
-            if (!(await waitBeforeRetry(delayMs, signal))) {
-                // Пауза не влезла в оставшийся бюджет запроса: отдаём отказ платформы
-                // (429 с retry_after), чтобы вызывающий код сам решил, когда повторять.
-                return response;
-            }
-            // Повтор: тело отказа прочитано через clone() и больше не нужно —
-            // освобождаем поток, иначе сокет держится до сборки мусора.
-            response.body?.cancel().catch(() => undefined);
-            attempt += 1;
+            // Последний 429 сохраняет Retry-After. Отметка относится к ответу и проходит
+            // через обёртки HTTP-клиента, которые возвращают этот же ответ.
+            handledRateLimitResponses.add(response);
+            return response;
         }
     }) as TRetryWrappedClient;
     wrapped[RETRY_CLIENT_MARKER] = true;

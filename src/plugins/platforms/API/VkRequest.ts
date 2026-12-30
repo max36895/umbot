@@ -38,6 +38,11 @@ export const VK_MESSAGE_MAX_LENGTH = 4096;
 const VK_UPLOAD_TIMEOUT = 30_000;
 /** Коды VK, означающие временное ограничение частоты запросов. */
 const VK_RATE_LIMIT_CODES = new Set([6, 9]);
+/**
+ * Коды VK с ошибкой авторизации, доступа или лимита: платформа отклонила запрос,
+ * но кэш документа по ним не сбрасывается — повторная загрузка файла не поможет.
+ */
+const VK_KEEP_CACHE_ERROR_CODES = new Set([5, 6, 9, 15, 27, 28, 29]);
 /** Всего попыток запроса при ошибках 6/9, включая первую. */
 const VK_RATE_LIMIT_MAX_ATTEMPTS = 2;
 /** Пауза перед повтором после ошибки 6/9, мс. */
@@ -210,6 +215,9 @@ export class VkRequest {
      */
     protected _error: object | string | null;
 
+    /** Последний неуспешный результат `Request` — для определения явного отказа API. */
+    #lastFailure: IRequestSend<unknown> | null = null;
+
     /**
      * Токен доступа к VK API
      */
@@ -270,6 +278,7 @@ export class VkRequest {
      * ```
      */
     public async call<T = unknown>(method: string): Promise<T | null> {
+        this.#lastFailure = null;
         if (this.token) {
             if (!this._request.attach) {
                 // vk принимает post только в таком формате
@@ -297,17 +306,47 @@ export class VkRequest {
                 this._error = data.err || [];
                 if (data.data.error !== undefined) {
                     this._error = data;
+                    this.#lastFailure = data;
                     this._log('call() Запрос к платформе вернулся с ошибкой.');
                     return null;
                 }
                 return (Object.hasOwn(data.data, 'response') ? data.data.response : data.data) as T;
             }
             this._error = data;
+            this.#lastFailure = data;
             this._log(data.err);
         } else {
             this._log(getErrorToken(method.startsWith('marusia.') ? 'marusia' : T_VK, 'call'));
         }
         return null;
+    }
+
+    /**
+     * Последний вызов отклонён API VK: пришла ошибка в объекте `error` или
+     * HTTP-статус 4xx (кроме 401/403/429). Сетевые сбои, тайм-ауты, 5xx,
+     * лимиты и ошибки авторизации VK сюда не входят — кэш документа не сбрасывается.
+     * @returns `true`, если платформа явно отклонила последний запрос
+     * @internal
+     */
+    public isLastRequestRejected(): boolean {
+        const failure = this.#lastFailure;
+        if (!failure) {
+            return false;
+        }
+        if (failure.status) {
+            const error = (failure.data as { error?: { error_code?: unknown } } | null)?.error;
+            const code = error?.error_code;
+            return !(typeof code === 'number' && VK_KEEP_CACHE_ERROR_CODES.has(code));
+        }
+        const status = failure.httpStatus;
+        return (
+            typeof status === 'number' &&
+            status >= 400 &&
+            status < 500 &&
+            status !== 401 &&
+            status !== 403 &&
+            status !== 429
+        );
     }
 
     /**
@@ -429,6 +468,7 @@ export class VkRequest {
         file: string | File,
         fieldName: 'file' | 'photo' = 'file',
     ): Promise<IVkUploadFile | null> {
+        this.#lastFailure = null;
         const isPhotoUpload = fieldName === 'photo' || isVkPhotoBulkUploadUrl(url);
         // v2/bulk_upload принимает файл только в файле file1, даже для фото.
         const uploadField = isVkPhotoBulkUploadUrl(url) ? 'file1' : fieldName;
@@ -453,12 +493,14 @@ export class VkRequest {
             if (data.status && data.data) {
                 if (data.data.error !== undefined) {
                     this._error = data;
+                    this.#lastFailure = data;
                     this._log();
                     return null;
                 }
                 return isPhotoUpload ? normalizeVkUploadFile(data.data) : data.data;
             }
             this._error = data;
+            this.#lastFailure = data;
             this._log(data.err);
             return null;
         } finally {
@@ -541,6 +583,7 @@ export class VkRequest {
         message: string,
         params: IVkParams | null = null,
     ): Promise<IVKSendMessage | null> {
+        this.#lastFailure = null;
         if (!message.trim() && !this.#hasMessageContent(params)) {
             if (!this._appContext.diagnostics) {
                 this._appContext.logWarn(

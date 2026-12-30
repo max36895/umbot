@@ -6,7 +6,7 @@
  * клиента и сквозная доставка broadcast через адаптер.
  */
 import { AppContext, Bot, BotController, Request, THttpClient } from '../../src';
-import { BasePlatformAdapter, outboundRetry } from '../../src/plugins';
+import { BasePlatformAdapter, TelegramRequest, outboundRetry } from '../../src/plugins';
 
 /** Поднимает бота с плагином и мок-HTTP-клиентом; плагин оборачивает этот мок. */
 function makeBot(
@@ -48,6 +48,48 @@ function rate429Response(init?: { retryAfterHeader?: string; body?: string }): R
 describe('outboundRetry: повтор 429', () => {
     afterEach(() => {
         jest.useRealTimers();
+    });
+
+    it.each([
+        [2, 5, '0', 2],
+        [1, 5, '1', 1],
+        [2, 5, '1', 1],
+    ])(
+        'TelegramRequest соблюдает maxAttempts=%i и maxDelayMs=%i при Retry-After=%s',
+        async (maxAttempts, maxDelayMs, retryAfterHeader, expectedCalls) => {
+            jest.useFakeTimers({ doNotFake: ['nextTick'] });
+            const underlying = jest.fn(async () => rate429Response({ retryAfterHeader }));
+            const { ctx } = makeBot(underlying, { maxAttempts, maxDelayMs });
+            ctx.appConfig.tokens.telegram = { token: 'test-token' };
+            const telegram = new TelegramRequest(ctx);
+
+            const pending = telegram.call('sendMessage', 42, { text: 'тест' });
+            await jest.advanceTimersByTimeAsync(0);
+            if (retryAfterHeader === '1') {
+                expect(jest.getTimerCount()).toBe(0);
+            }
+            await jest.advanceTimersByTimeAsync(1000);
+            await expect(pending).resolves.toBeNull();
+            expect(underlying).toHaveBeenCalledTimes(expectedCalls);
+            expect(telegram.getPlatformError()?.retryAfterMs).toBe(Number(retryAfterHeader) * 1000);
+        },
+    );
+
+    it('TelegramRequest соблюдает предел попыток за обёрткой HTTP-логирования', async () => {
+        const underlying = jest.fn(async () => rate429Response({ retryAfterHeader: '0' }));
+        const { ctx, client } = makeBot(underlying, { maxAttempts: 2 });
+        ctx.appConfig.tokens.telegram = { token: 'test-token' };
+        const statuses: number[] = [];
+        ctx.httpClient = async (input, init): Promise<Response> => {
+            const response = await client(input, init);
+            statuses.push(response.status);
+            return response;
+        };
+        const telegram = new TelegramRequest(ctx);
+
+        await expect(telegram.call('sendMessage', 42, { text: 'тест' })).resolves.toBeNull();
+        expect(underlying).toHaveBeenCalledTimes(2);
+        expect(statuses).toEqual([429]);
     });
 
     it('429 с Retry-After: 1 — второй вызов не раньше секунды и завершается успехом', async () => {

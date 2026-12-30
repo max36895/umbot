@@ -18,6 +18,11 @@ import type {
     TDeliveryAcceptance,
 } from '../interfaces/ICoordination';
 import { isPromise } from '../../utils/isPromise';
+import {
+    JSON_SOURCE_INTEGER,
+    restoreJsonInteger,
+    type IJsonSourceInteger,
+} from '../../utils/standard/jsonSourceInteger';
 import { createAckContext, type IAckContext } from './AckContext';
 import { DeliveryDedup, type ISerializedDeliveryResponse } from './DeliveryDedup';
 import type { TraceHost } from './diagnostics/Diagnostics';
@@ -309,13 +314,16 @@ export class WebhookDelivery {
                     body: options === undefined ? 'Empty request' : 'Invalid JSON',
                 };
             }
-            const body = Buffer.isBuffer(data) ? data.toString('utf8') : data;
+            const bodyBuffer = Buffer.isBuffer(data) ? data : undefined;
+            const body = bodyBuffer?.toString('utf8') ?? data;
             return await this.#webhookEventJson(
                 body,
                 normalizeWebhookHeaders(headers),
                 clientIp,
                 undefined,
                 options !== undefined,
+                false,
+                bodyBuffer,
             );
         } catch (error) {
             this.#appContext.logError(
@@ -688,7 +696,7 @@ export class WebhookDelivery {
                 exchange.appType!,
                 exchange.adapter,
                 exchange.req,
-                data.text,
+                data,
                 exchange.query,
                 ingressHost,
             )
@@ -746,11 +754,21 @@ export class WebhookDelivery {
         appType: string,
         adapter: IPlatformAdapter,
         req: IncomingMessage,
-        body: string,
+        data: IRequestData,
         query: TBotContent,
         ingressHost?: TraceHost,
     ): boolean {
-        if (adapter.isCorrectQuery(body, req.headers, query)) {
+        const integerKey = (adapter as IJsonSourceInteger)[JSON_SOURCE_INTEGER];
+        if (
+            adapter.isCorrectQuery(
+                integerKey === undefined ? data.text : data.buffer,
+                req.headers,
+                query,
+            )
+        ) {
+            if (integerKey !== undefined) {
+                restoreJsonInteger(query, data.text, integerKey);
+            }
             return true;
         }
         const diagnostics = this.#appContext.diagnostics;
@@ -1208,6 +1226,7 @@ export class WebhookDelivery {
         bodyText?: string,
         requireBodyText = false,
         failOnIngressAdapter = false,
+        bodyBuffer?: Buffer,
     ): Promise<IWebhookEventResult> {
         let query: string | object | null = body;
         let serializedBody: string | undefined;
@@ -1252,6 +1271,7 @@ export class WebhookDelivery {
             query,
             body,
             bodyText: serializedBody,
+            bodyBuffer,
             auth,
             clientIp,
             verified: false,
@@ -1301,6 +1321,7 @@ export class WebhookDelivery {
                 input.text,
                 false,
                 withoutOptions,
+                input.buffer,
             );
         }
         const query = ingress.result.query;
@@ -1385,6 +1406,7 @@ export class WebhookDelivery {
         query: string | object;
         body: string | object;
         bodyText: string | undefined;
+        bodyBuffer?: Buffer | undefined;
         auth: TBotAuth;
         clientIp?: string | undefined;
         verified: boolean;
@@ -1395,13 +1417,26 @@ export class WebhookDelivery {
         if (!adapter) {
             return this.#runAcceptedWebhookEvent(appType, query, auth, clientIp, null);
         }
+        const integerKey = !verified
+            ? (adapter as IJsonSourceInteger)[JSON_SOURCE_INTEGER]
+            : undefined;
         // Ingress уже проверил подпись; повторная проверка нужна только JSON-пути.
-        if (!verified && !adapter.isCorrectQuery(body, headers, query)) {
+        if (
+            !verified &&
+            !adapter.isCorrectQuery(
+                integerKey !== undefined ? (params.bodyBuffer ?? body) : body,
+                headers,
+                query,
+            )
+        ) {
             this.#appContext.logError(
                 `Bot:webhookEvent(): Для платформы "${appType}" пришёл запрос с неверным токеном. Дальнейшая обработка остановлена.`,
                 { userAgent: headers['user-agent'] },
             );
             return Promise.resolve({ statusCode: 401, body: 'Unauthorized' });
+        }
+        if (integerKey !== undefined && typeof body === 'string') {
+            restoreJsonInteger(query, body, integerKey);
         }
         const builtIn = this.#builtInDedup !== null;
         const acceptance = this.#acceptDelivery(

@@ -13,6 +13,7 @@
  */
 import { AppContext } from '../../src';
 import { MongoAdapter } from '../../src/plugins';
+import { DocumentTokens } from '../../src/models/DocumentTokens';
 import type { IQuery } from '../../src/models/db';
 
 describe('MongoAdapter: санитизация NoSQL-инъекций', () => {
@@ -67,6 +68,28 @@ describe('MongoAdapter: санитизация NoSQL-инъекций', () => {
             query: where,
             data: {},
         }) as unknown as IQuery;
+
+    it('сравнивает прочитанный срок токена документа как BSON Date при удалении', async () => {
+        appContext.database.adapter = adapter;
+        const model = new DocumentTokens(appContext, 'document-key');
+        const expiresAt = new Date('2030-01-01T00:00:00.000Z');
+
+        await expect(model.removeIfUnchanged('file-id', expiresAt)).resolves.toBe(true);
+        expect(collections.DocumentTokens?.deleteOne).toHaveBeenCalledWith({
+            id: 'document-key',
+            token: 'file-id',
+            expiresAt,
+        });
+    });
+
+    it('сохраняет запись документа, срок которой отсутствует или не поддаётся сравнению', async () => {
+        appContext.database.adapter = adapter;
+        const model = new DocumentTokens(appContext, 'document-key');
+        for (const expiresAt of [undefined, null, {}, new Date(Number.NaN)]) {
+            expect(await model.removeIfUnchanged('file-id', expiresAt)).toBeUndefined();
+        }
+        expect(collectionCalls).toEqual([]);
+    });
 
     it('не передаёт драйверу пустые условия записи и строки без ключа', async () => {
         for (const query of [null, {}, { userId: undefined }]) {

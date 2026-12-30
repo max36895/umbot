@@ -71,7 +71,7 @@ my-bot/
 | `userDataAccess(name)`                         | Безопасное обращение к userData: `ctrl.userData.x` или `ctrl.userData['x']`.                                                                                       |
 | `textExpr(text, options?)`                     | `{{var}}` → `` `${ctrl.userData.var}` ``; `options.env` — `{{env.NAME}}` → `env('NAME')` (только http_request, имя проверяется на пространство `HTTP_*`), `options.encodeVars` — `encodeURIComponent` (URL). |
 | `extractHttpSecrets(doc)`                      | До генерации переносит секреты http_request (заголовки, параметры URL, ключи JSON-тела) в `.env` как `HTTP_*`, в doc — `{{env.HTTP_*}}`.                           |
-| `getUrlOriginError(url)`                       | Ошибка `validate`, если переменная сценария стоит в адресе сервера URL (SSRF).                                                                                     |
+| `splitHttpUrl(url)`                           | Находит и проверяет явный HTTP(S)-адрес сервера (`http(s)://…` или `{{env.NAME}}`), возвращает его части; `null` — ошибка `validate` (SSRF). |
 | `httpHeadersExpr(headers)`                     | Литерал заголовков с шаблонами значений.                                                                                                                           |
 | `collectVarNames(doc)`                         | Собирает имена переменных из всех узлов.                                                                                                                           |
 | `parseArithmeticExpression(expr, varNames)`    | Разбирает ограниченную арифметику flow без исполнения произвольного кода.                                                                                          |
@@ -145,15 +145,17 @@ Cloud-режим `from-flow --usecloud` оставляет обычную сбо
 9. **Текст** — экранирование `` ` `` и `$` перед оборачиванием в template literal.
 10. **set_variable** — поддерживает текст, `{{var}}`, системные значения и ограниченную арифметику; произвольный JavaScript остаётся текстом.
 11. **Арифметика** — допускает только числа, известные переменные, скобки и операции `+`, `-`, `*`, `/`, `%`; переменные приводятся через `Number()`.
-12. **HTTP** — generated code обязан использовать `fetchWithTimeout`, а не прямой `fetch` без ограничения времени.
+12. **HTTP** — generated code использует `fetchWithTimeout`. Таймаут покрывает ответ целиком,
+    распакованное тело ограничено 5 МиБ, ответы 3xx возвращаются без перехода.
 13. **JSON body** — переменные `{{var}}` внутри JSON body нельзя подставлять через `JSON.parse(template)`: значения
     пользователя должны безопасно сериализоваться через объект и `JSON.stringify`.
 14. **Secrets** — реальные токены из `flow.json` нельзя писать в `serverless.yml`, `package.json`, исходники или README.
     В commit-prone файлах используй ссылки на env-переменные. Секреты http_request (в том числе в URL, который
     попадает и в JSDoc-комментарий действия) выносит `extractHttpSecrets` — до генерации любого файла.
     `{{env.NAME}}` раскрывается только в полях http_request, в текстах ответа — никогда.
-15. **URL http_request** — переменные сценария кодируются `encodeURIComponent` и допустимы только после адреса
-    сервера (`URL_ORIGIN_PATTERN`); адрес сервера — литерал или `{{env.NAME}}`. `{{env.NAME}}` не кодируется.
+15. **URL http_request** — `splitHttpUrl` выделяет и проверяет явный HTTP(S)-адрес сервера.
+    Переменные сценария после него кодируются `encodeURIComponent`. Адрес с `{{env.NAME}}`
+    передаётся в `fetchWithTimeout` отдельно от остатка URL и проверяется после подстановки.
 16. **Output safety** — генератор не должен молча перезаписывать непустую папку. Перезапись разрешена только через
     явный `--force`/`options.force` и должна быть покрыта тестом. Обычный `create` выполняет запись
     или слияние `.env` внутри `CreateController.init`, пока доступны резервные копии.
@@ -316,6 +318,10 @@ Cloud-режим `from-flow --usecloud` оставляет обычную сбо
   пустые значения); на Windows команда передаётся одной строкой (массив аргументов с `shell: true` — DEP0190).
 - **serverless.yml** — убран блок `secrets`, которого деплой не использует; вместо него — комментарий про Lockbox.
 - **fetchWithTimeout** — таймаут покрывает и чтение тела ответа (раньше снимался после заголовков).
+- **HTTP в проектах из flow.json** — `splitHttpUrl` проверяет явный HTTP(S)-адрес сервера или `{{env.NAME}}`
+  и не печатает URL в сообщении `validate`; сгенерированный `fetchWithTimeout` возвращает 3xx без перехода,
+  ограничивает распакованное тело 5 МиБ и проверяет адрес из `HTTP_*` отдельно от пути сценария.
+  Тесты — `flowGenerator.test.ts`, `fetchWithTimeout.test.ts`.
 - **Cloud handler** — передаёт IP клиента (`event.requestContext.identity.sourceIp`) в `webhookEvent` для `ipFilter`,
   `method`/`url` (из `httpMethod`, `path` и `queryStringParameters`) для ingress и декодирует тело при
   `isBase64Encoded` в `Buffer` (HMAC считается от исходных байтов). Заголовки `result.headers` (challenge)
@@ -355,9 +361,9 @@ Cloud-режим `from-flow --usecloud` оставляет обычную сбо
 - **Итеративный DFS и кэш обхода блоков** — проверка циклов падала RangeError на цепочке из десятков
   тысяч блоков (рекурсия заменена явным стеком); `blockNeedsAsync`/`findOutgoingBlocks` кэшируются по
   объекту doc (WeakMap) — сценарий из 2000 блоков генерировался минуты из-за квадратичных обходов. Аудит 3.1.7.
-- **Секреты в выводе CLI** — сообщения ошибок `umbot webhook` маскируют токен (как doctor); URL с query
-  в сообщении валидации `getUrlOriginError` печатается со скрытыми query и фрагментом (сообщение уходит
-  в терминал до extractHttpSecrets); `doc.name` в README вычищается от переводов строк и разметки
+- **Секреты в выводе CLI** — сообщения ошибок `umbot webhook` маскируют токен (как doctor); сообщение
+  валидации адреса сервера в `validate` не печатает URL и его query (сообщение уходит в терминал до
+  extractHttpSecrets); `doc.name` в README вычищается от переводов строк и разметки
   (Markdown-инъекция). Аудит 3.1.7.
 - **.env с секретом** — подготовленный файл пишется с правами 0600, и команда
   `webhook` предупреждает, если `.env` не покрыт `.gitignore` (проверка перенесена в `cli/utils.js`).

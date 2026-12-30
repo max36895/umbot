@@ -37,6 +37,14 @@ function telegramDocument(fileId: string): Response {
     return jsonResponse({ ok: true, result: { message_id: 1, document: { file_id: fileId } } });
 }
 
+/** Telegram отклонил ранее выданный file_id. */
+function invalidTelegramDocument(): Response {
+    return new Response(
+        '{"ok":false,"error_code":400,"description":"Bad Request: wrong file identifier/HTTP URL specified"}',
+        { status: 400 },
+    );
+}
+
 /** Ответ VK `messages.send`. */
 function vkMessage(id: number): Response {
     return jsonResponse({ response: id });
@@ -136,13 +144,63 @@ describe('sendDocument: исходящие документы', () => {
             }
         });
 
+        it.each([
+            [
+                '429',
+                (): Promise<Response> =>
+                    Promise.resolve(
+                        new Response('{"ok":false,"error_code":429}', {
+                            status: 429,
+                            headers: { 'Retry-After': '60' },
+                        }),
+                    ),
+            ],
+            [
+                'ECONNRESET',
+                (): Promise<Response> =>
+                    Promise.reject(
+                        new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } }),
+                    ),
+            ],
+            [
+                '5xx',
+                (): Promise<Response> =>
+                    Promise.resolve(new Response('Bad Gateway', { status: 502 })),
+            ],
+            [
+                '400 с ошибкой получателя',
+                (): Promise<Response> =>
+                    Promise.resolve(
+                        new Response('{"ok":false,"description":"Bad Request: chat not found"}', {
+                            status: 400,
+                        }),
+                    ),
+            ],
+        ])('сохраняет file_id и не загружает документ повторно при %s', async (_error, fail) => {
+            const controller = makeController('telegram', tokens);
+            const source = { buffer: PDF, filename: 'report.pdf' };
+            const fetchMock = global.fetch as jest.Mock;
+            fetchMock.mockResolvedValueOnce(telegramDocument('file-id-1'));
+            await expect(sendDocument(controller, source)).resolves.toBe(true);
+
+            fetchMock.mockImplementationOnce(fail);
+            await expect(sendDocument(controller, source)).resolves.toBe(false);
+            expect(fetchMock).toHaveBeenCalledTimes(2);
+            expect(bodyAsJson(fetchMock.mock.calls[1]?.[1]).document).toBe('file-id-1');
+
+            fetchMock.mockResolvedValueOnce(telegramDocument('file-id-1'));
+            await expect(sendDocument(controller, source)).resolves.toBe(true);
+            expect(fetchMock).toHaveBeenCalledTimes(3);
+            expect(bodyAsJson(fetchMock.mock.calls[2]?.[1]).document).toBe('file-id-1');
+        });
+
         it('отклонённый сохранённый токен удаляется, файл загружается заново', async () => {
             (global.fetch as jest.Mock).mockResolvedValueOnce(telegramDocument('file-id-old'));
             const controller = makeController('telegram', tokens);
             await sendDocument(controller, { buffer: PDF, filename: 'report.pdf' });
 
             (global.fetch as jest.Mock)
-                .mockResolvedValueOnce(jsonResponse({ ok: false, description: 'file_id invalid' }))
+                .mockResolvedValueOnce(invalidTelegramDocument())
                 .mockResolvedValueOnce(telegramDocument('file-id-new'));
             await expect(
                 sendDocument(controller, { buffer: PDF, filename: 'report.pdf' }),
@@ -160,6 +218,63 @@ describe('sendDocument: исходящие документы', () => {
             await sendDocument(controller, { buffer: PDF, filename: 'report.pdf' });
             const last = (global.fetch as jest.Mock).mock.calls.at(-1) as [string, RequestInit];
             expect(bodyAsJson(last[1]).document).toBe('file-id-new');
+        });
+
+        it.each([
+            ['новый file_id', 'file-id-new'],
+            ['прежний file_id с обновлённым сроком', 'file-id-old'],
+        ])('поздний отказ сохраняет %s после параллельной загрузки', async (_case, refreshedId) => {
+            const controller = makeController('telegram', tokens);
+            const source = { buffer: PDF, filename: 'report.pdf' };
+            const fetchMock = global.fetch as jest.Mock;
+            const now = Date.now();
+            const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+            try {
+                fetchMock.mockResolvedValueOnce(telegramDocument('file-id-old'));
+                await expect(sendDocument(controller, source)).resolves.toBe(true);
+
+                let reportStart!: () => void;
+                let releaseRejectedSend!: () => void;
+                const cachedSendStarted = new Promise<void>((resolve) => {
+                    reportStart = resolve;
+                });
+                const responseGate = new Promise<void>((resolve) => {
+                    releaseRejectedSend = resolve;
+                });
+                fetchMock.mockImplementationOnce(async (): Promise<Response> => {
+                    reportStart();
+                    await responseGate;
+                    return invalidTelegramDocument();
+                });
+                const delayed = sendDocument(controller, source);
+                try {
+                    await Promise.race([cachedSendStarted, delayed]);
+                    expect(bodyAsJson(fetchMock.mock.calls[1]?.[1]).document).toBe('file-id-old');
+                    clock.mockReturnValue(now + 1000);
+                    fetchMock
+                        .mockResolvedValueOnce(invalidTelegramDocument())
+                        .mockResolvedValueOnce(telegramDocument(refreshedId));
+                    await expect(sendDocument(controller, source)).resolves.toBe(true);
+
+                    fetchMock.mockResolvedValueOnce(new Response('Bad Gateway', { status: 502 }));
+                    releaseRejectedSend();
+                    await expect(delayed).resolves.toBe(false);
+
+                    fetchMock.mockResolvedValueOnce(telegramDocument(refreshedId));
+                    await expect(sendDocument(controller, source)).resolves.toBe(true);
+                    const calls = fetchMock.mock.calls as [string, RequestInit][];
+                    expect(calls).toHaveLength(6);
+                    expect(calls[3]?.[1].body).toBeInstanceOf(FormData);
+                    expect(calls[4]?.[1].body).toBeInstanceOf(FormData);
+                    expect(calls[5]?.[1].body).not.toBeInstanceOf(FormData);
+                    expect(bodyAsJson(calls[5]?.[1]).document).toBe(refreshedId);
+                } finally {
+                    releaseRejectedSend();
+                    await delayed;
+                }
+            } finally {
+                clock.mockRestore();
+            }
         });
 
         it('cache: false отключает кэш и загружает файл заново', async () => {
@@ -346,6 +461,59 @@ describe('sendDocument: исходящие документы', () => {
             const last = String(calls[4]?.[1]?.body);
             expect(last).toContain('attachment=doc5_10');
         });
+
+        it('оставляет вложение в кэше при ошибке доставки сообщения', async () => {
+            mockVkUpload();
+            const controller = makeController('vk', tokens);
+            const source = { buffer: PDF, filename: 'report.pdf' };
+            const fetchMock = global.fetch as jest.Mock;
+            await expect(sendDocument(controller, source)).resolves.toBe(true);
+
+            fetchMock.mockResolvedValueOnce(new Response('Bad Gateway', { status: 502 }));
+            await expect(sendDocument(controller, source)).resolves.toBe(false);
+            expect(fetchMock).toHaveBeenCalledTimes(5);
+
+            fetchMock.mockResolvedValueOnce(vkMessage(124));
+            await expect(sendDocument(controller, source)).resolves.toBe(true);
+            expect(fetchMock).toHaveBeenCalledTimes(6);
+            expect(String(fetchMock.mock.calls[5]?.[1]?.body)).toContain('attachment=doc5_10');
+        });
+
+        it('перезагружает файл при явном отказе API по кэшированному вложению', async () => {
+            mockVkUpload();
+            const controller = makeController('vk', tokens);
+            const source = { buffer: PDF, filename: 'report.pdf' };
+            const fetchMock = global.fetch as jest.Mock;
+            await expect(sendDocument(controller, source)).resolves.toBe(true);
+            expect(fetchMock).toHaveBeenCalledTimes(4);
+
+            fetchMock.mockResolvedValueOnce(
+                jsonResponse({
+                    error: {
+                        error_code: 100,
+                        error_msg:
+                            'One of the parameters specified was missing or invalid: attachment not found',
+                    },
+                }),
+            );
+            fetchMock
+                .mockResolvedValueOnce(
+                    jsonResponse({ response: { upload_url: 'https://vk-upload.example/u' } }),
+                )
+                .mockResolvedValueOnce(jsonResponse({ file: 'file-key-new' }))
+                .mockResolvedValueOnce(
+                    jsonResponse({ response: { type: 'doc', doc: { id: 11, owner_id: 5 } } }),
+                )
+                .mockResolvedValueOnce(vkMessage(125));
+
+            await expect(sendDocument(controller, source)).resolves.toBe(true);
+            expect(fetchMock).toHaveBeenCalledTimes(9);
+            expect(String(fetchMock.mock.calls[8]?.[1]?.body)).toContain('attachment=doc5_11');
+
+            fetchMock.mockResolvedValueOnce(vkMessage(126));
+            await expect(sendDocument(controller, source)).resolves.toBe(true);
+            expect(String(fetchMock.mock.calls[9]?.[1]?.body)).toContain('attachment=doc5_11');
+        });
     });
 
     describe('MAX', () => {
@@ -360,6 +528,61 @@ describe('sendDocument: исходящие документы', () => {
                 )
                 .mockResolvedValueOnce(jsonResponse({ body: {} }));
         }
+
+        it('оставляет токен в кэше при ошибке доставки сообщения', async () => {
+            mockMaxUpload();
+            const controller = makeController('max_app', tokens, 4301);
+            const source = { buffer: PDF, filename: 'report.pdf' };
+            const fetchMock = global.fetch as jest.Mock;
+            await expect(sendDocument(controller, source)).resolves.toBe(true);
+
+            fetchMock.mockResolvedValueOnce(new Response('Bad Gateway', { status: 502 }));
+            await expect(sendDocument(controller, source)).resolves.toBe(false);
+            expect(fetchMock).toHaveBeenCalledTimes(4);
+
+            fetchMock.mockResolvedValueOnce(jsonResponse({ body: {} }));
+            await expect(sendDocument(controller, source)).resolves.toBe(true);
+            expect(fetchMock).toHaveBeenCalledTimes(5);
+            expect(bodyAsJson(fetchMock.mock.calls[4]?.[1]).attachments).toEqual([
+                { type: 'file', payload: { token: 'max-file-token' } },
+            ]);
+        });
+
+        it('перезагружает файл при явном отказе API по кэшированному токену', async () => {
+            mockMaxUpload();
+            const controller = makeController('max_app', tokens, 4303);
+            const source = { buffer: PDF, filename: 'report.pdf' };
+            const fetchMock = global.fetch as jest.Mock;
+            await expect(sendDocument(controller, source)).resolves.toBe(true);
+            expect(fetchMock).toHaveBeenCalledTimes(3);
+
+            fetchMock.mockResolvedValueOnce(
+                new Response('{"code":"attachment.not.found","message":"Attachment not found"}', {
+                    status: 400,
+                }),
+            );
+            fetchMock
+                .mockResolvedValueOnce(jsonResponse({ url: 'https://max-upload.example/u' }))
+                .mockResolvedValueOnce(
+                    new Response(JSON.stringify({ token: 'max-file-token-new' }), { status: 200 }),
+                )
+                .mockResolvedValueOnce(jsonResponse({ body: {} }));
+
+            await expect(sendDocument(controller, source)).resolves.toBe(true);
+            expect(fetchMock).toHaveBeenCalledTimes(7);
+            const calls = fetchMock.mock.calls as [string, RequestInit][];
+            const message = bodyAsJson(calls[6]?.[1]) as {
+                attachments: { payload: { token: string } }[];
+            };
+            expect(message.attachments[0]?.payload.token).toBe('max-file-token-new');
+
+            fetchMock.mockResolvedValueOnce(jsonResponse({ body: {} }));
+            await expect(sendDocument(controller, source)).resolves.toBe(true);
+            const cachedMessage = bodyAsJson(fetchMock.mock.calls[7]?.[1]) as {
+                attachments: { payload: { token: string } }[];
+            };
+            expect(cachedMessage.attachments[0]?.payload.token).toBe('max-file-token-new');
+        });
 
         it('buffer уходит файловым вложением с подписью', async () => {
             mockMaxUpload();

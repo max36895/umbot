@@ -216,6 +216,99 @@ describe('Отклонение запроса с неверной подпись
         const accepted = await bot.webhookEvent(body, { 'x-viber-content-signature': sign(body) });
         expect(accepted.statusCode).toBe(200);
     });
+
+    it.each([
+        ['webhookHandle', ViberAdapter],
+        ['webhookEvent', ViberAdapter],
+        [
+            'webhookEvent с переопределённым исходящим ID',
+            class extends ViberAdapter {
+                override getSentMessageId(): string {
+                    return 'outbound-id';
+                }
+            },
+        ],
+    ] as const)(
+        'Viber %s сохраняет точные message_token подписанных доставок',
+        async (transport, Adapter) => {
+            const received: [string | null, string | number | null][] = [];
+            class RecordingController extends BotController {
+                action(): void {
+                    received.push([this.originalUserCommand, this.messageId]);
+                    this.skipAutoReply = true;
+                }
+            }
+
+            const { bot } = createBotWithWarnings();
+            bot.initBotController(RecordingController);
+            bot.use(new Adapter('viber-token'));
+            const payload = (token: string, value: string): string =>
+                `{"event":"message","timestamp":1,"sender":{"id":"u1"},` +
+                `"message":{"type":"text","text":"${value}"},"message_token":${token}}`;
+            const first = payload('4912661846655238145', 'первый');
+            const second = payload('4912661846655238146', 'второй');
+
+            try {
+                for (const body of [first, second, first]) {
+                    const headers = {
+                        'x-viber-content-signature': createHmac('sha256', 'viber-token')
+                            .update(body)
+                            .digest('hex'),
+                    };
+                    if (transport !== 'webhookHandle') {
+                        expect(
+                            (await bot.webhookEvent(Buffer.from(body), headers)).statusCode,
+                        ).toBe(200);
+                    } else {
+                        const res = createMockRes();
+                        await bot.webhookHandle(createMockReq(body, { headers }), res);
+                        expect(res.statusCode).toBe(200);
+                    }
+                }
+                expect(received).toEqual([
+                    ['первый', '4912661846655238145'],
+                    ['второй', '4912661846655238146'],
+                ]);
+            } finally {
+                await bot.close();
+            }
+        },
+    );
+
+    it('Viber не склеивает события с небезопасным числовым token в готовом объекте', async () => {
+        const action = jest.fn();
+        class RecordingController extends BotController {
+            action(): void {
+                action(this.originalUserCommand);
+                this.skipAutoReply = true;
+            }
+        }
+
+        const { bot } = createBotWithWarnings();
+        bot.initBotController(RecordingController);
+        bot.use(new ViberAdapter('viber-token'));
+        try {
+            for (const text of ['первый', 'второй']) {
+                const body = {
+                    event: 'message',
+                    timestamp: 1,
+                    sender: { id: 'u1' },
+                    message: { type: 'text', text },
+                    message_token: Number.MAX_SAFE_INTEGER + 1,
+                };
+                const signature = createHmac('sha256', 'viber-token')
+                    .update(JSON.stringify(body))
+                    .digest('hex');
+                expect(
+                    (await bot.webhookEvent(body, { 'x-viber-content-signature': signature }))
+                        .statusCode,
+                ).toBe(200);
+            }
+            expect(action.mock.calls).toEqual([['первый'], ['второй']]);
+        } finally {
+            await bot.close();
+        }
+    });
     it('MAX: неверный x-max-bot-api-secret → 401', async () => {
         const { bot } = createBotWithWarnings();
         bot.use(new MaxAdapter('max-token', { secret: 'max-secret' }));

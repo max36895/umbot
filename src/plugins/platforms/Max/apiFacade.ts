@@ -166,7 +166,11 @@ export function makeMaxApi(controller: BotController): IControllerApi {
                         },
                         type,
                     );
-                    return { sent: result !== null, token };
+                    const reload =
+                        result === null &&
+                        typeof input === 'string' &&
+                        client.isLastRequestRejected();
+                    return { sent: result !== null, token, reload };
                 },
             );
         },

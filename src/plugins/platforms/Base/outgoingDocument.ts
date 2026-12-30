@@ -9,6 +9,13 @@ import { downloadAttachmentFile } from './attachmentFile';
 /** Единый предел буферизации документа перед multipart-загрузкой. */
 const MAX_DOCUMENT_BYTES = 50 * 1024 * 1024;
 
+type TSendDocument = (file: File | string) => Promise<{
+    sent: boolean;
+    token?: string | undefined;
+    /** Платформа отклонила запрос с кэшированным токеном — файл нужно загрузить заново. */
+    reload?: boolean;
+}>;
+
 export function getDocumentUrl(source: { url: string; size: number }): URL | null {
     if (
         !Number.isSafeInteger(source.size) ||
@@ -79,19 +86,19 @@ function isExpiredDocumentToken(value: unknown): boolean {
 }
 
 /**
- * Пробует отправить документ по сохранённому токену. Просроченный или
- * отклонённый платформой токен удаляется, чтобы следующая отправка загрузила
- * файл заново.
+ * Пробует отправить документ по сохранённому токену. При сбое доставки
+ * сохраняет токен и возвращает результат первой отправки; при явном отказе
+ * платформы по токену удаляет запись и возвращает `null` для загрузки файла.
  * @param context Контекст приложения
  * @param model Запись кэша
  * @param send Отправка по токену или файлу
- * @returns `true`, если документ доставлен по кэшированному токену
+ * @returns Результат отправки или `null`, если требуется загрузка файла
  */
 async function sendCachedDocument(
     context: AppContext,
     model: DocumentTokens,
-    send: (file: File | string) => Promise<{ sent: boolean; token?: string | undefined }>,
-): Promise<boolean> {
+    send: TSendDocument,
+): Promise<boolean | null> {
     let token: unknown;
     let expiresAt: unknown;
     try {
@@ -100,26 +107,23 @@ async function sendCachedDocument(
         expiresAt = found.data?.expiresAt;
     } catch {
         context.logWarn('sendDocument(): не удалось прочитать кэш токенов.');
-        return false;
+        return null;
     }
     if (typeof token !== 'string' || token.length === 0) {
-        return false;
+        return null;
     }
     if (!isExpiredDocumentToken(expiresAt)) {
         const cached = await send(token);
-        if (cached.sent) {
-            return true;
+        if (cached.sent || !cached.reload) {
+            return cached.sent;
         }
     }
-    // Токен просрочен или платформа его отклонила (файл удалён): без удаления
-    // записи документ не отправился бы до ручной чистки БД. Удаляем и
-    // повторяем отправку обычной загрузкой файла.
     try {
-        await model.remove();
+        await model.removeIfUnchanged(token, expiresAt);
     } catch {
         context.logWarn('sendDocument(): не удалось удалить недействительный токен из кэша.');
     }
-    return false;
+    return null;
 }
 
 /** Отправляет документ и сохраняет выданный платформой токен после успеха. */
@@ -127,7 +131,7 @@ export async function sendUploadedDocument(
     context: AppContext,
     source: TOutgoingDocument,
     scope: readonly (string | number)[],
-    send: (file: File | string) => Promise<{ sent: boolean; token?: string | undefined }>,
+    send: TSendDocument,
 ): Promise<boolean> {
     let file: File | null;
     let key: string | undefined;
@@ -154,8 +158,9 @@ export async function sendUploadedDocument(
         return (await send(file)).sent;
     }
     const model = new DocumentTokens(context, key);
-    if (await sendCachedDocument(context, model, send)) {
-        return true;
+    const cached = await sendCachedDocument(context, model, send);
+    if (cached !== null) {
+        return cached;
     }
     const result = await send(file);
     if (result.sent && result.token) {

@@ -210,12 +210,11 @@ function isRestrictedEnvName(name) {
 const SECRET_NAME_PATTERN =
     /authorization|token|secret|password|passwd|api[-_]?key|access[-_]?key|private[-_]?key|cookie|^key$/i;
 
-/**
- * Начало URL до конца адреса сервера: схема и хост литералом или `{{env.NAME}}`, затем
- * `/`, `?` или `#`. Переменные пользователя допустимы только после него.
- */
-const URL_ORIGIN_PATTERN =
-    /^(?:[a-z][a-z0-9+.-]*:\/\/[^/?#]*|\{\{env\.[A-Za-z_][A-Za-z0-9_]*\}\})[/?#]/i;
+/** Явный адрес сервера: URL сам нормализует лишние слеши и пустой authority. */
+const HTTP_ADDRESS_PATTERN = /^https?:\/\/[^/?#\\\s]+(?=[/?#]|$)/i;
+const HTTP_ENV_ADDRESS_PATTERN = /^\{\{env\.[A-Za-z_][A-Za-z0-9_]*\}\}(?=[/?#]|$)/;
+const EXTRA_TEMPLATE_BRACES = /\{{4,}([\w.]+)\}{4,}/g;
+const URL_TEMPLATE_VARIABLE = /\{\{([\w.]+)\}\}/g;
 
 /**
  * Платформы, которые понимает генератор, и их адаптеры. Единый список нужен
@@ -564,9 +563,9 @@ function textExpr(text, options = {}) {
         escaped = escaped.replace(/`/g, '\\`');
         escaped = escaped.replace(/\$\{/g, '\\${');
         // Убираем лишние скобки: {{{{var}}}} → {{var}} (поддерживаем и dotted-имена user.name)
-        escaped = escaped.replace(/\{{4,}([\w.]+)\}{4,}/g, '{{$1}}');
+        escaped = escaped.replace(EXTRA_TEMPLATE_BRACES, '{{$1}}');
         // Заменяем {{var}} на ${...} — поддерживаем как identifier, так и dotted path (user.name)
-        const converted = escaped.replace(/\{\{([\w.]+)\}\}/g, (_, name) => {
+        const converted = escaped.replace(URL_TEMPLATE_VARIABLE, (_, name) => {
             if (options.env && name.startsWith('env.')) {
                 const envName = name.slice(4);
                 if (!isScenarioEnvName(envName)) {
@@ -642,37 +641,28 @@ function httpHeadersExpr(headers) {
 }
 
 /**
- * Проверяет, что переменные сценария в URL http_request стоят после адреса сервера.
- * Иначе ввод пользователя бота выбирал бы сервер, к которому ходит бот (SSRF).
- * @param {string} url — URL из flow
- * @returns {string|null} текст ошибки или null
+ * Находит границу адреса сервера после той же нормализации шаблона, что в textExpr.
+ * Переменные сценария могут стоять только после этой границы.
+ * @param {string} url URL из flow
+ * @returns {{address: string, suffix: string, envAddress: boolean}|null} Части проверенного URL
  */
-function getUrlOriginError(url) {
-    const firstVar = /\{\{(?!env\.)[\w.]+\}\}/.exec(url);
-    if (!firstVar || URL_ORIGIN_PATTERN.test(url.slice(0, firstVar.index))) {
+function splitHttpUrl(url) {
+    const template = url.replace(EXTRA_TEMPLATE_BRACES, '{{$1}}');
+    const envBase = HTTP_ENV_ADDRESS_PATTERN.exec(template)?.[0];
+    const address = envBase ?? HTTP_ADDRESS_PATTERN.exec(template)?.[0];
+    if (!address || address.includes('@') || /\{\{(?!env\.)[\w.]+\}\}/.test(address)) {
         return null;
     }
-    return (
-        `переменная ${firstVar[0]} стоит в адресе сервера URL "${maskUrlQuery(url)}". Переменные сценария ` +
-        'допустимы только после хоста (в пути и параметрах); адрес сервера задайте литералом или {{env.NAME}}'
-    );
-}
 
-/**
- * Скрывает query и фрагмент URL в сообщениях об ошибках: сообщение печатается
- * в консоль до extractHttpSecrets, и ключ API в query уехал бы в терминал/лог CI.
- * @param {string} url — исходный URL
- * @returns {string} URL с заменёнными query и фрагментом
- */
-function maskUrlQuery(url) {
-    // Скрываем всё после первого ? или #: секрет может быть и во фрагменте
-    const queryStart = url.indexOf('?');
-    const hashIndex = url.indexOf('#', queryStart === -1 ? 0 : queryStart);
-    const cut = queryStart !== -1 ? queryStart : hashIndex;
-    if (cut === -1) {
-        return url;
+    const suffix = template.slice(address.length);
+    const envAddress = address.includes('{{env.');
+    // У env может быть часть имени хоста или порт. Проверяем итоговый адрес
+    // в рантайме, где известны значения обеих подстановок.
+    const probeAddress = envAddress ? 'https://example.invalid' : address;
+    if (!URL.canParse(probeAddress + suffix.replace(URL_TEMPLATE_VARIABLE, 'value'))) {
+        return null;
     }
-    return `${url.slice(0, cut)}<скрыто>`;
+    return { address, suffix, envAddress };
 }
 
 /**
@@ -1137,8 +1127,11 @@ function generateActionFunc(block, varNames, indent) {
             if (block.url) {
                 const method = getHttpMethod(block.method);
                 const headers = parseHttpHeaders(block.headers, block.name || block.url);
-                // Переменные сценария в URL кодируются: ввод пользователя не меняет путь и параметры.
-                const urlExpr = textExpr(String(block.url), { env: true, encodeVars: true });
+                const url = splitHttpUrl(block.url);
+                const urlOptions = { env: true, encodeVars: true };
+                const urlExpr = url.envAddress
+                    ? `[${textExpr(url.address, urlOptions)}, ${textExpr(url.suffix, urlOptions)}]`
+                    : textExpr(url.address + url.suffix, urlOptions);
                 // Обрабатываем body как строку или объект
                 let body = block.body;
                 let bodyIsJson = false;
@@ -2931,6 +2924,39 @@ export function setTTS(ctrl: BotController, text: string): void {
 
 /** Статусы, у которых ответ не может иметь тела (конструктор Response их отклонил бы). */
 const NULL_BODY_STATUSES = [204, 205, 304];
+const MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
+const HTTP_ADDRESS_PATTERN = ${HTTP_ADDRESS_PATTERN};
+
+/** Читает уже распакованное тело с ограничением буфера в байтах. */
+async function readHttpBody(body: ReadableStream<Uint8Array>): Promise<Uint8Array<ArrayBuffer>> {
+    const reader = body.getReader();
+    let bytes = new Uint8Array(0);
+    let received = 0;
+    try {
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) {
+                return bytes.subarray(0, received);
+            }
+            const size = received + value.byteLength;
+            if (size > MAX_RESPONSE_BYTES) {
+                reader.cancel().catch(() => undefined);
+                throw new Error('Ответ HTTP превышает предел ' + MAX_RESPONSE_BYTES + ' байт.');
+            }
+            if (size > bytes.byteLength) {
+                const buffer = new Uint8Array(
+                    Math.min(MAX_RESPONSE_BYTES, Math.max(size, bytes.byteLength * 2)),
+                );
+                buffer.set(bytes);
+                bytes = buffer;
+            }
+            bytes.set(value, received);
+            received = size;
+        }
+    } finally {
+        reader.releaseLock();
+    }
+}
 
 /**
  * Выполнить HTTP-запрос с ограничением по времени, чтобы обработчик бота не зависал на внешнем API.
@@ -2938,22 +2964,34 @@ const NULL_BODY_STATUSES = [204, 205, 304];
  * и медленно отдаёт тело, не задержит ответ бота дольше timeoutMs.
  */
 export async function fetchWithTimeout(
-    url: string,
+    url: string | readonly [address: string, suffix: string],
     init: RequestInit = {},
     timeoutMs = 2000,
 ): Promise<Response> {
+    if (typeof url !== 'string') {
+        const [address, suffix] = url;
+        // Значение из .env проверяется отдельно от пути и параметров сценария.
+        const parsed = HTTP_ADDRESS_PATTERN.test(address) && URL.parse(address);
+        if (!parsed || parsed.username || parsed.password) {
+            throw new Error('В HTTP_* указан некорректный адрес сервера.');
+        }
+        url = address + suffix;
+    }
     const controller = new AbortController();
     // unref(): таймер не должен удерживать процесс при завершении,
     // если в этот момент больше нет активных запросов.
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs).unref();
 
     try {
-        const response = await fetch(url, { ...init, signal: controller.signal });
+        const signal = init.signal
+            ? AbortSignal.any([controller.signal, init.signal])
+            : controller.signal;
+        const response = await fetch(url, { ...init, signal, redirect: 'manual' });
         // Тело читаем здесь, пока таймер активен: после выхода из функции
         // чтение тела уже ничем не ограничено.
-        const body = NULL_BODY_STATUSES.includes(response.status)
+        const body = !response.body || NULL_BODY_STATUSES.includes(response.status)
             ? null
-            : await response.arrayBuffer();
+            : await readHttpBody(response.body);
         return new Response(body, {
             status: response.status,
             statusText: response.statusText,
@@ -4044,9 +4082,15 @@ function validateFlowDocument(doc) {
                     const where = `nodes[${idx}].actions[${actionIdx}]`;
                     validateActionFields(action, where, errors);
                     if (!action || action.type !== 'http_request') return;
-                    if (typeof action.url === 'string') {
-                        const originError = getUrlOriginError(action.url);
-                        if (originError) errors.push(`${where}: ${sanitizeLogValue(originError)}`);
+                    if (
+                        typeof action.url === 'string' &&
+                        action.url.trim() &&
+                        !splitHttpUrl(action.url)
+                    ) {
+                        errors.push(
+                            `${where}.url: ошибка в адресе сервера. Укажите адрес HTTP(S) явно или через {{env.NAME}}; ` +
+                                'переменные сценария допустимы после хоста, в пути и параметрах.',
+                        );
                     }
                     for (const text of collectHttpActionEnvTexts(action)) {
                         for (const match of text.matchAll(ENV_REF_PATTERN)) {

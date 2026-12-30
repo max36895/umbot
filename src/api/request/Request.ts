@@ -11,6 +11,8 @@ import { platformErrorFromRequest } from './PlatformError';
  */
 import { fread, httpBuildQuery, IGetParams, isFile } from '../../utils';
 import { redactUrl, redactUrlsInText } from '../../utils/standard/redact';
+import { JSON_SOURCE_INTEGER, restoreJsonInteger } from '../../utils/standard/jsonSourceInteger';
+import { handledRateLimitResponses, RETRY_CLIENT_MARKER } from './retryClient';
 import { AppContext } from '../../core/AppContext';
 import { EMetric, type THttpClient } from '../../core/interfaces/IAppContext';
 import { clampTimerMs } from '../../core/utils/promise';
@@ -216,6 +218,12 @@ export class Request {
      * @defaultValue true
      */
     public isConvertJson: boolean;
+
+    /** @internal */
+    declare [JSON_SOURCE_INTEGER]?: string;
+
+    /** @internal Какой клиент обработал последний HTTP 429. */
+    declare [RETRY_CLIENT_MARKER]?: boolean;
 
     /**
      * Флаг, указывающий, что ожидается бинарный ответ
@@ -510,6 +518,9 @@ export class Request {
         let current = options;
         for (let redirects = 0; ; redirects++) {
             const response = await client(url, current);
+            if (response.status === 429) {
+                this[RETRY_CLIENT_MARKER] = handledRateLimitResponses.has(response);
+            }
             if (this.redirect !== 'follow' || !REDIRECT_STATUSES.has(response.status)) {
                 return response;
             }
@@ -705,7 +716,12 @@ export class Request {
             const stream = response.body;
             if (stream && typeof stream.getReader === 'function') {
                 const text = await this.#readResponseText(response, MAX_RESPONSE_TEXT_BYTES);
-                return text.trim() === '' ? null : JSON.parse(text);
+                const value: unknown = text.trim() === '' ? null : JSON.parse(text);
+                const integerKey = this[JSON_SOURCE_INTEGER];
+                if (integerKey !== undefined) {
+                    restoreJsonInteger(value, text, integerKey);
+                }
+                return value;
             }
             return await response.json();
         }

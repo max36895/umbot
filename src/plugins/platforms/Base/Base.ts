@@ -405,7 +405,8 @@ export abstract class BasePlatform<TQuery = unknown>
             }
 
             const token = platformToken.token as string;
-            const payload = typeof query === 'string' ? query : JSON.stringify(query);
+            const payload =
+                typeof query === 'string' || Buffer.isBuffer(query) ? query : JSON.stringify(query);
             return verifyHmacSha256(token, payload, headers[this.signatureName]);
         }
         return true;
