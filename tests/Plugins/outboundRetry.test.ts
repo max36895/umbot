@@ -75,22 +75,25 @@ describe('outboundRetry: повтор 429', () => {
         },
     );
 
-    it('TelegramRequest соблюдает предел попыток за обёрткой HTTP-логирования', async () => {
-        const underlying = jest.fn(async () => rate429Response({ retryAfterHeader: '0' }));
-        const { ctx, client } = makeBot(underlying, { maxAttempts: 2 });
-        ctx.appConfig.tokens.telegram = { token: 'test-token' };
-        const statuses: number[] = [];
-        ctx.httpClient = async (input, init): Promise<Response> => {
-            const response = await client(input, init);
-            statuses.push(response.status);
-            return response;
-        };
-        const telegram = new TelegramRequest(ctx);
+    it.each([false, true])(
+        'TelegramRequest соблюдает предел попыток за обёрткой HTTP-логирования (clone=%s)',
+        async (clone) => {
+            const underlying = jest.fn(async () => rate429Response({ retryAfterHeader: '0' }));
+            const { ctx, client } = makeBot(underlying, { maxAttempts: 2 });
+            ctx.appConfig.tokens.telegram = { token: 'test-token' };
+            const statuses: number[] = [];
+            ctx.httpClient = async (input, init): Promise<Response> => {
+                const response = await client(input, { ...init });
+                statuses.push(response.status);
+                return clone ? response.clone() : response;
+            };
+            const telegram = new TelegramRequest(ctx);
 
-        await expect(telegram.call('sendMessage', 42, { text: 'тест' })).resolves.toBeNull();
-        expect(underlying).toHaveBeenCalledTimes(2);
-        expect(statuses).toEqual([429]);
-    });
+            await expect(telegram.call('sendMessage', 42, { text: 'тест' })).resolves.toBeNull();
+            expect(underlying).toHaveBeenCalledTimes(2);
+            expect(statuses).toEqual([429]);
+        },
+    );
 
     it('429 с Retry-After: 1 — второй вызов не раньше секунды и завершается успехом', async () => {
         jest.useFakeTimers({ doNotFake: ['nextTick'] });
@@ -146,6 +149,39 @@ describe('outboundRetry: повтор 429', () => {
         await jest.advanceTimersByTimeAsync(1);
         const response = await pending;
         expect(response.status).toBe(200);
+    });
+
+    it('429 с большим телом без Retry-After: не читает весь поток и не повторяет', async () => {
+        let chunks = 0;
+        const chunk = new Uint8Array(1024);
+        const cancel = jest.fn();
+        const stream = new ReadableStream<Uint8Array>({
+            pull(controller): void {
+                if (chunks === 64) {
+                    controller.close();
+                } else {
+                    chunks++;
+                    controller.enqueue(chunk);
+                }
+            },
+            cancel,
+        });
+        const underlying = jest
+            .fn()
+            .mockResolvedValueOnce(new Response(stream, { status: 429 }))
+            .mockResolvedValueOnce(okResponse());
+        const { ctx } = makeBot(underlying, {
+            maxAttempts: 2,
+            baseDelayMs: 0,
+            maxDelayMs: 0,
+        });
+        ctx.appConfig.tokens.telegram = { token: 'test-token' };
+        const telegram = new TelegramRequest(ctx);
+
+        await expect(telegram.call('sendMessage', 42, { text: 'тест' })).resolves.toBeNull();
+        expect(underlying).toHaveBeenCalledTimes(1);
+        expect(chunks).toBeLessThan(64);
+        expect(cancel).toHaveBeenCalledTimes(1);
     });
 
     it('Retry-After в виде HTTP-даты — ждём до этой даты', async () => {

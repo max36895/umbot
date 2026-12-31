@@ -45,6 +45,9 @@ bot.simulate('hello', { userId: '12345' })
 
 The last line is `Hello from umbot!`: it is printed by `console.log(ctx.text)` in the handler. For Telegram, `simulate()` returns `'ok'`; pass `{ userId: '12345', withDetails: true }` to read the reply text from `details.text`. To see the same flow in Telegram, continue with the TypeScript project below.
 
+For the 3.2 API, try [connecting one AI agent to Telegram and Viber](https://github.com/max36895/umbot/blob/v-3.2.0/examples/skills/agentBridge/README.md)
+with a read-only tool and isolated conversation history, without API keys.
+
 ### 2. Run your bot in Telegram
 
 Create a test bot with [@BotFather](https://t.me/BotFather) using `/newbot`. Keep the token and the bot link from the reply.

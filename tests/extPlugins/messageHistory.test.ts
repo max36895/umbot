@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto';
 import { AppContext, Bot, BotController, BotUnsupportedError } from '../../src';
 import {
     AlisaAdapter,
     MarusiaAdapter,
     MaxAdapter,
+    MongoAdapter,
     FileAdapter,
     T_ALISA,
     T_MARUSIA,
@@ -1026,6 +1028,34 @@ describe('createMessageHistory: правила хранения на ручно�
         ).toBe(true);
     });
 
+    it('привязывает срок хранения к часам, не к числу записей и явным датам', async () => {
+        const clock = jest.spyOn(Date, 'now').mockReturnValue(10_000);
+        try {
+            const history = createMessageHistory({
+                store: new MemoryMessageHistoryStore(),
+                maxAgeMs: 5,
+            });
+            bot.use(history.plugin);
+            await history.append(SCOPE, { text: 'импорт с явной датой', role: 'user', at: 20_000 });
+            const other = { ...SCOPE, conversationKey: 'second' };
+            for (let i = 0; i < 12; i++) {
+                await history.append(other, { text: String(i), role: 'user' });
+            }
+            const entries = await history.latest(other, 12);
+            expect(entries.map((entry) => entry.at)).toEqual(Array<number>(12).fill(10_000));
+            expect(entries.map((entry) => entry.text)).toEqual(
+                Array.from({ length: 12 }, (_, i) => String(i)),
+            );
+            clock.mockReturnValue(10_005);
+            expect(await history.latest(other, 12)).toHaveLength(12);
+            clock.mockReturnValue(10_006);
+            expect(await history.latest(other, 12)).toEqual([]);
+            expect((await history.latest(SCOPE))[0]?.at).toBe(20_000);
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
     it('list не отдаёт сообщения старше maxAgeMs без ожидания trim', async () => {
         const history = createMessageHistory({
             store: new MemoryMessageHistoryStore(),
@@ -1232,6 +1262,115 @@ describe('DbMessageHistoryStore', () => {
         await store.list(SCOPE);
 
         expect(ensure).toHaveBeenCalledTimes(2);
+    });
+
+    it('использует один и тот же индексируемый фильтр в MongoAdapter при записи и чтении', async () => {
+        const insertOne = jest.fn(async (_row: Record<string, unknown>) => ({
+            acknowledged: true,
+        }));
+        const find = jest.fn((_filter: Record<string, unknown>) => ({
+            toArray: async (): Promise<unknown[]> => [],
+        }));
+        const createIndex = jest.fn(async () => 'ok');
+        const collection = {
+            findOne: async (): Promise<null> => null,
+            insertOne,
+            find,
+            createIndex,
+        };
+        const ctx = new AppContext();
+        ctx.setAppConfig({ db: { host: 'mongodb://localhost', database: 'test' } });
+        new MongoAdapter().init(ctx);
+        ctx.database.databaseInfo = {
+            mongoClient: null,
+            mongoConnect: {
+                db: (): unknown => ({ collection: (): unknown => collection }),
+            } as never,
+        };
+        const store = new DbMessageHistoryStore(ctx);
+        await store.append(SCOPE, [{ ...message('one', 5), sequence: 2 }]);
+        await store.list(SCOPE);
+        const row = insertOne.mock.calls[0]![0];
+        expect(row.scopeId).toMatch(/^[a-f0-9]{64}$/);
+        expect(createIndex).toHaveBeenCalledWith(
+            { platform: 1, scopeId: 1, at: 1 },
+            expect.objectContaining({ name: 'umbot_platform_scopeId_at' }),
+        );
+        expect(find).toHaveBeenCalledWith({ platform: SCOPE.platform, scopeId: row.scopeId });
+    });
+
+    it('генерирует стабильный id из составного ключа без потери границ и кодовых единиц', async () => {
+        const history = createMessageHistory({
+            store: new DbMessageHistoryStore(bot.getAppContext()),
+        });
+        bot.use(history.plugin);
+        const keys = [
+            'отдел:финансы',
+            'отдел:кадры',
+            'код-' + String.fromCharCode(0xd802),
+            'код-' + String.fromCharCode(0xd803),
+        ];
+        const ids = new Set<string>();
+        for (const conversationKey of keys) {
+            const scope = { ...SCOPE, conversationKey };
+            await history.append(scope, { role: 'user', text: 'отчёт', platformMessageId: 12 });
+            const rows = await history.latest(scope);
+            expect(rows).toHaveLength(1);
+            ids.add(rows[0]!.id);
+        }
+        expect(ids.size).toBe(keys.length);
+    });
+
+    it('хранит порядок одинакового времени независимо от id и возвращает его после чтения', async () => {
+        const store = new DbMessageHistoryStore(bot.getAppContext());
+        await store.append(SCOPE, [
+            { ...message('z', 100), sequence: 10 },
+            { ...message('a', 100), sequence: 11 },
+        ]);
+        const later = await store.list(SCOPE, { limit: 1 });
+        expect(later.messages).toEqual([{ ...message('a', 100), sequence: 11 }]);
+        const older = await store.list(SCOPE, { limit: 1, before: later.nextBefore! });
+        expect(older.messages).toEqual([{ ...message('z', 100), sequence: 10 }]);
+        await store.trim(SCOPE, { maxMessages: 1, maxAgeMs: 0 });
+        expect((await store.list(SCOPE)).messages.map((entry) => entry.id)).toEqual(['a']);
+    });
+
+    it('кодирует ключи любой длины в одной схеме и не читает старые строки без scopeId', async () => {
+        const store = new DbMessageHistoryStore(bot.getAppContext());
+        const adapter = bot.getAppContext().database.adapter!;
+        const inserts = jest.spyOn(adapter, 'insert');
+        const other = { ...SCOPE, conversationKey: 'scope-'.repeat(50) };
+        await store.append(SCOPE, [message('first', 1)]);
+        await store.append(other, [message('second', 1)]);
+        const first = inserts.mock.calls[0]![0];
+        const second = inserts.mock.calls[1]![0];
+        expect(first.data?.scopeId).toMatch(/^[a-f0-9]{64}$/);
+        expect(second.data?.scopeId).toMatch(/^[a-f0-9]{64}$/);
+        expect(first.data?.scopeId).not.toBe(second.data?.scopeId);
+        // Архивная строка не становится записью новой схемы при чтении или очистке.
+        const { scopeId, ...row } = first.data!;
+        const legacy = { ...first, data: { ...row, id: 'legacy', conversationId: scopeId } };
+        expect(await adapter.insert(legacy)).toBe(true);
+        await store.clear(other);
+        expect((await store.list(SCOPE)).messages.map((entry) => entry.id)).toEqual(['first']);
+        const raw = await adapter.select(first, { id: 'legacy' }, true);
+        expect(raw.status).toBe(true);
+    });
+
+    it('изолирует длинный ключ от буквального ключа, совпадающего с его старым хэшем', async () => {
+        const store = new DbMessageHistoryStore(bot.getAppContext());
+        const long = { ...SCOPE, conversationKey: 'x'.repeat(251) };
+        const literal = {
+            ...SCOPE,
+            conversationKey: createHash('sha256').update(long.conversationKey).digest('hex'),
+        };
+        await store.append(long, [message('first', 1)]);
+        expect((await store.list(literal)).messages).toEqual([]);
+        await store.append(literal, [message('second', 2)]);
+        expect(await store.update(literal, 'first', { text: 'wrong' })).toBe(false);
+        expect(await store.delete(literal, 'first')).toBe(false);
+        await store.clear(literal);
+        expect((await store.list(long)).messages).toEqual([message('first', 1)]);
     });
 
     it('различает два длинных ключа и обновляет записи в той же области', async () => {

@@ -224,7 +224,7 @@ mkdir ../pack-check && cd ../pack-check && npm init -y && npm i ../umbot/umbot-X
 npx umbot create echo && cat echo/.gitignore   # не пустой, содержит .env и /json/*
 
 # После проверки — создать GitHub Release (это запускает workflow публикации):
-gh release create vX.Y.Z --title "vX.Y.Z" --notes-file <release-notes.md>
+gh release create v-X.Y.Z --verify-tag --title "v-X.Y.Z" --notes-file release-notes.md
 ```
 
 ### Шаг 8: После релиза

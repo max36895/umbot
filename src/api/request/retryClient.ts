@@ -7,3 +7,6 @@ export type TRetryWrappedClient = THttpClient & { [RETRY_CLIENT_MARKER]?: true }
 
 /** Ответы 429 с исчерпанной политикой повтора, включая ответы через обёртки клиента. */
 export const handledRateLimitResponses = new WeakSet<Response>();
+
+/** Сигналы вызовов с исчерпанной политикой (если обёртка клонирует Response). */
+export const handledRateLimitSignals = new WeakSet<AbortSignal>();

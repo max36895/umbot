@@ -15,6 +15,7 @@ import { extractRetryAfterSeconds, parseRetryAfterHeader } from '../api/request/
 import type { AppContext, IPluginFn, THttpClient } from '../core';
 import {
     handledRateLimitResponses,
+    handledRateLimitSignals,
     RETRY_CLIENT_MARKER,
     type TRetryWrappedClient,
 } from '../api/request/retryClient';
@@ -62,6 +63,8 @@ export interface IOutboundRetryOptions {
 const DEFAULT_MAX_ATTEMPTS = 3;
 const DEFAULT_BASE_DELAY_MS = 500;
 const DEFAULT_MAX_DELAY_MS = 8000;
+/** Предел тела 429, достаточный для штатного ответа API с retry_after. */
+const MAX_RETRY_BODY_BYTES = 4096;
 
 /**
  * Коды сетевых ошибок, возникающих до отправки HTTP-запроса: соединение не
@@ -301,9 +304,11 @@ function makeRetryClient(
                     continue;
                 }
             }
-            // Последний 429 сохраняет Retry-After. Отметка относится к ответу и проходит
-            // через обёртки HTTP-клиента, которые возвращают этот же ответ.
+            // Отмечаем и ответ, и сигнал вызова: обёртка клиента может клонировать Response.
             handledRateLimitResponses.add(response);
+            if (signal) {
+                handledRateLimitSignals.add(signal);
+            }
             return response;
         }
     }) as TRetryWrappedClient;
@@ -324,6 +329,9 @@ async function rateLimitDelayMs(
     options: IResolvedRetryOptions,
 ): Promise<number | null> {
     const requestedMs = retryAfterHeaderMs(response) ?? (await retryAfterBodyMs(response));
+    if (requestedMs === undefined) {
+        return null;
+    }
     if (requestedMs === null) {
         // Платформа не назвала паузу — повторяем по собственному расписанию.
         return backoffDelayMs(attempt, options);
@@ -343,11 +351,36 @@ function retryAfterHeaderMs(response: Response): number | null {
  * Пауза из тела отказа 429: `parameters.retry_after` (Telegram) или `retry_after`
  * на верхнем уровне. Тело читается через `clone()` — поток ответа остаётся
  * вызывающему коду, который по этому же ответу запишет причину отказа.
+ * @returns Пауза в мс, null при отсутствии паузы, undefined если тело превышает предел
  */
-async function retryAfterBodyMs(response: Response): Promise<number | null> {
+async function retryAfterBodyMs(response: Response): Promise<number | null | undefined> {
     try {
-        const body = await response.clone().text();
-        const seconds = extractRetryAfterSeconds(body);
+        const reader = response.clone().body?.getReader();
+        if (!reader) {
+            return null;
+        }
+        const decoder = new TextDecoder();
+        let received = 0;
+        let text = '';
+        try {
+            for (;;) {
+                const { done, value } = await reader.read();
+                if (done) {
+                    break;
+                }
+                received += value.byteLength;
+                if (received > MAX_RETRY_BODY_BYTES) {
+                    // Нельзя узнать Retry-After из неполного тела; не повторяем запрос.
+                    // cancel клона ждёт исходную ветку потока, оставленную вызывающему коду.
+                    reader.cancel().catch(() => undefined);
+                    return undefined;
+                }
+                text += decoder.decode(value, { stream: true });
+            }
+        } finally {
+            reader.releaseLock();
+        }
+        const seconds = extractRetryAfterSeconds(text + decoder.decode());
         return seconds === null ? null : seconds * 1000;
     } catch {
         // Тело недоступно или не JSON — паузы повтора в нём нет.

@@ -462,14 +462,44 @@ describe('sendDocument: исходящие документы', () => {
             expect(last).toContain('attachment=doc5_10');
         });
 
-        it('оставляет вложение в кэше при ошибке доставки сообщения', async () => {
+        it.each([
+            ['HTTP 502', (): Response => new Response('Bad Gateway', { status: 502 })],
+            ['HTTP 408', (): Response => new Response('Request Timeout', { status: 408 })],
+            ['HTTP 409', (): Response => new Response('Conflict', { status: 409 })],
+            [
+                'VK 10',
+                (): Response =>
+                    jsonResponse({ error: { error_code: 10, error_msg: 'Internal server error' } }),
+            ],
+            [
+                'VK 32',
+                (): Response => jsonResponse({ error: { error_code: 32, error_msg: 'Need wait' } }),
+            ],
+            [
+                'VK 36',
+                (): Response =>
+                    jsonResponse({
+                        error: {
+                            error_code: 36,
+                            error_msg: 'Method execution was interrupted due to timeout',
+                        },
+                    }),
+            ],
+            [
+                'VK 100 с ошибкой получателя',
+                (): Response =>
+                    jsonResponse({
+                        error: { error_code: 100, error_msg: 'Invalid peer_id' },
+                    }),
+            ],
+        ])('оставляет вложение в кэше при %s', async (_error, fail) => {
             mockVkUpload();
             const controller = makeController('vk', tokens);
             const source = { buffer: PDF, filename: 'report.pdf' };
             const fetchMock = global.fetch as jest.Mock;
             await expect(sendDocument(controller, source)).resolves.toBe(true);
 
-            fetchMock.mockResolvedValueOnce(new Response('Bad Gateway', { status: 502 }));
+            fetchMock.mockResolvedValueOnce(fail());
             await expect(sendDocument(controller, source)).resolves.toBe(false);
             expect(fetchMock).toHaveBeenCalledTimes(5);
 
@@ -529,14 +559,24 @@ describe('sendDocument: исходящие документы', () => {
                 .mockResolvedValueOnce(jsonResponse({ body: {} }));
         }
 
-        it('оставляет токен в кэше при ошибке доставки сообщения', async () => {
+        it.each([
+            ['HTTP 502', (): Response => new Response('Bad Gateway', { status: 502 })],
+            ['HTTP 429', (): Response => new Response('Too Many Requests', { status: 429 })],
+            ['HTTP 408', (): Response => new Response('Request Timeout', { status: 408 })],
+            ['HTTP 409', (): Response => new Response('Conflict', { status: 409 })],
+            ['HTTP 415', (): Response => new Response('Unsupported Media Type', { status: 415 })],
+            [
+                'HTTP 400 без признаков ошибки токена',
+                (): Response => new Response('Bad Request', { status: 400 }),
+            ],
+        ])('оставляет токен в кэше при %s', async (_error, fail) => {
             mockMaxUpload();
             const controller = makeController('max_app', tokens, 4301);
             const source = { buffer: PDF, filename: 'report.pdf' };
             const fetchMock = global.fetch as jest.Mock;
             await expect(sendDocument(controller, source)).resolves.toBe(true);
 
-            fetchMock.mockResolvedValueOnce(new Response('Bad Gateway', { status: 502 }));
+            fetchMock.mockResolvedValueOnce(fail());
             await expect(sendDocument(controller, source)).resolves.toBe(false);
             expect(fetchMock).toHaveBeenCalledTimes(4);
 

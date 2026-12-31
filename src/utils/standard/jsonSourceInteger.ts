@@ -5,8 +5,37 @@ export interface IJsonSourceInteger {
     readonly [JSON_SOURCE_INTEGER]?: string | undefined;
 }
 
-const MEMBER_SEPARATOR = /\s*:/y;
-const DECIMAL_MEMBER = /\s*:\s*(-?\d+)(?=[\s,}])/y;
+// JSON допускает только эти четыре пробельных символа вне строк.
+function isJsonWhitespace(char: string | undefined): boolean {
+    return char === ' ' || char === '\t' || char === '\n' || char === '\r';
+}
+
+function skipJsonWhitespace(source: string, start: number): number {
+    let index = start;
+    while (isJsonWhitespace(source[index])) {
+        index++;
+    }
+    return index;
+}
+
+/** Читает целочисленный токен, не сканируя дробь или экспоненту. */
+function decimalMember(source: string, nameEnd: number): string | undefined {
+    const colon = skipJsonWhitespace(source, nameEnd);
+    if (source[colon] !== ':') {
+        return undefined;
+    }
+    const start = skipJsonWhitespace(source, colon + 1);
+    let end = source[start] === '-' ? start + 1 : start;
+    const digitsStart = end;
+    while (source.charCodeAt(end) >= 48 && source.charCodeAt(end) <= 57) {
+        end++;
+    }
+    const next = source[end];
+    if (end === digitsStart || (next !== ',' && next !== '}' && !isJsonWhitespace(next))) {
+        return undefined;
+    }
+    return source.slice(start, end);
+}
 
 /** Находит конец строки в уже проверенном JSON. */
 function jsonStringEnd(source: string, start: number): number {
@@ -39,8 +68,7 @@ function lastMemberNameEnd(source: string, key: string, literalKey: string): num
             if (depth !== 1) {
                 continue;
             }
-            MEMBER_SEPARATOR.lastIndex = index + 1;
-            if (!MEMBER_SEPARATOR.test(source)) {
+            if (source[skipJsonWhitespace(source, index + 1)] !== ':') {
                 continue;
             }
             const text = source.slice(start, index + 1);
@@ -80,8 +108,7 @@ export function restoreJsonInteger(value: unknown, source: string, key: string):
     if (nameEnd < 0) {
         return;
     }
-    DECIMAL_MEMBER.lastIndex = nameEnd;
-    const integer = DECIMAL_MEMBER.exec(source)?.[1];
+    const integer = decimalMember(source, nameEnd);
     if (integer !== undefined) {
         record[key] = integer;
     }

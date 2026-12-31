@@ -12,7 +12,11 @@ import { platformErrorFromRequest } from './PlatformError';
 import { fread, httpBuildQuery, IGetParams, isFile } from '../../utils';
 import { redactUrl, redactUrlsInText } from '../../utils/standard/redact';
 import { JSON_SOURCE_INTEGER, restoreJsonInteger } from '../../utils/standard/jsonSourceInteger';
-import { handledRateLimitResponses, RETRY_CLIENT_MARKER } from './retryClient';
+import {
+    handledRateLimitResponses,
+    handledRateLimitSignals,
+    RETRY_CLIENT_MARKER,
+} from './retryClient';
 import { AppContext } from '../../core/AppContext';
 import { EMetric, type THttpClient } from '../../core/interfaces/IAppContext';
 import { clampTimerMs } from '../../core/utils/promise';
@@ -519,7 +523,9 @@ export class Request {
         for (let redirects = 0; ; redirects++) {
             const response = await client(url, current);
             if (response.status === 429) {
-                this[RETRY_CLIENT_MARKER] = handledRateLimitResponses.has(response);
+                this[RETRY_CLIENT_MARKER] =
+                    handledRateLimitResponses.has(response) ||
+                    (current.signal != null && handledRateLimitSignals.has(current.signal));
             }
             if (this.redirect !== 'follow' || !REDIRECT_STATUSES.has(response.status)) {
                 return response;

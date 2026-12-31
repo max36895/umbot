@@ -3,7 +3,7 @@
  *
  * Таблица создаётся лениво через `ensureSchema([MESSAGE_HISTORY_TABLE])` при
  * первом обращении: приложения без истории не меняют схему БД. Строки одного
- * разговора выбираются по индексу `[platform, conversationId, at]`; размер
+ * разговора выбираются по индексу `[platform, scopeId, at]`; размер
  * набора ограничен `trim`, поэтому чтение не зависит от всей таблицы.
  *
  * Для высоких объёмов с отдельным хранилищем реализуйте `IMessageHistoryStore`
@@ -20,7 +20,7 @@ import { getCrypto } from '../../utils/lazyModule';
 import type { IModelRes, IQueryData } from '../../models';
 import { MESSAGE_HISTORY_TABLE, MessageHistoryModel } from './MessageHistoryModel';
 import type { IHistoryModelState } from './MessageHistoryModel';
-import { paginateHistory, sortHistoryMessages } from './pagination';
+import { historySequence, paginateHistory, sortHistoryMessages } from './pagination';
 import type {
     IHistoryListOptions,
     IHistoryMessage,
@@ -33,6 +33,7 @@ import type {
 } from './types';
 
 type Registration = AppContext['database'];
+type ScopeFilter = Pick<IHistoryModelState, 'platform' | 'scopeId'>;
 
 /**
  * Настройки DB store.
@@ -131,6 +132,7 @@ function rowToMessage(row: unknown): IHistoryMessage | null {
         return null;
     }
     const at = Number(record.at);
+    const sequence = historySequence(Number(record.sequence));
     const messageId = readText(record.messageId);
     const eventType = readText(record.eventType);
     const meta = readMeta(record.payload);
@@ -139,6 +141,7 @@ function rowToMessage(row: unknown): IHistoryMessage | null {
         role,
         text: readText(record.text),
         at: Number.isFinite(at) ? at : 0,
+        ...(sequence > 0 ? { sequence } : {}),
         ...(messageId ? { platformMessageId: messageId } : {}),
         ...(eventType ? { eventType } : {}),
         ...(meta ? { meta } : {}),
@@ -263,19 +266,19 @@ export class DbMessageHistoryStore implements IMessageHistoryStore {
     }
 
     /**
-     * Идентификатор разговора в пределах лимита колонки.
-     *
-     * Длинный ключ (несколько id подряд) хэшируется: обрезка дала бы коллизии
-     * разных разговоров. Все запросы идут через этот метод, поэтому чтение и
-     * запись видят одно значение.
+     * Кодирует каждый ключ единообразно: значение ключа не бывает готовым id БД.
+     * UTF-16LE сохраняет кодовые единицы строки без замены непарных суррогатов.
      * @param scope Область истории
-     * @returns Ключ длиной не более 250 символов
+     * @returns Фиксированный фильтр для всех запросов одной операции
      */
-    #conversationId(scope: IHistoryScope): string {
-        const key = scope.conversationKey;
-        return key.length <= 250
-            ? key
-            : getCrypto().createHash('sha256').update(key).digest('hex').slice(0, 250);
+    #scopeFilter(scope: IHistoryScope): ScopeFilter {
+        return {
+            platform: scope.platform,
+            scopeId: getCrypto()
+                .createHash('sha256')
+                .update(scope.conversationKey, 'utf16le')
+                .digest('hex'),
+        };
     }
 
     /**
@@ -284,14 +287,14 @@ export class DbMessageHistoryStore implements IMessageHistoryStore {
      * @param message Сообщение
      * @returns Состояние строки
      */
-    #toState(scope: IHistoryScope, message: IHistoryMessage): IHistoryModelState {
+    #toState(scope: ScopeFilter, message: IHistoryMessage): IHistoryModelState {
         return {
             id: message.id,
-            platform: scope.platform,
-            conversationId: this.#conversationId(scope),
+            ...scope,
             role: message.role,
             text: message.text,
             at: String(message.at).padStart(13, '0'),
+            sequence: String(historySequence(message.sequence)),
             eventType: (message.eventType ?? '').slice(0, 32),
             messageId:
                 message.platformMessageId === undefined ? '' : String(message.platformMessageId),
@@ -304,10 +307,11 @@ export class DbMessageHistoryStore implements IMessageHistoryStore {
         if (messages.length === 0) {
             return;
         }
+        const filter = this.#scopeFilter(scope);
         const db = await this.#ensure(scope);
         for (const message of messages) {
             const model = new MessageHistoryModel(this.#appContext);
-            model.queryData.data = this.#toState(scope, message);
+            model.queryData.data = this.#toState(filter, message);
             if (!(await this.#adapter(db).insert(model.queryData))) {
                 throw new Error(
                     `DbMessageHistoryStore: не удалось сохранить сообщение ${message.id}`,
@@ -318,8 +322,9 @@ export class DbMessageHistoryStore implements IMessageHistoryStore {
 
     /** @inheritdoc */
     async list(scope: IHistoryScope, options?: IHistoryListOptions): Promise<IHistoryPage> {
+        const filter = this.#scopeFilter(scope);
         const db = await this.#ensure(scope);
-        const result = await this.#select(db, scope);
+        const result = await this.#select(db, filter);
         return paginateHistory(this.#messages(result), options);
     }
 
@@ -333,8 +338,9 @@ export class DbMessageHistoryStore implements IMessageHistoryStore {
 
     /** @inheritdoc */
     async trim(scope: IHistoryScope, policy: IHistoryTrimPolicy): Promise<void> {
+        const filter = this.#scopeFilter(scope);
         const db = await this.#ensure(scope);
-        const messages = this.#messages(await this.#select(db, scope));
+        const messages = this.#messages(await this.#select(db, filter));
         const cutoff =
             policy.maxAgeMs > 0 ? Date.now() - policy.maxAgeMs : Number.NEGATIVE_INFINITY;
         const alive = messages.filter((message) => message.at >= cutoff);
@@ -343,12 +349,13 @@ export class DbMessageHistoryStore implements IMessageHistoryStore {
             .filter((message) => message.at < cutoff)
             .concat(alive.slice(0, excess));
         for (const message of remove) {
-            await this.#removeRow(db, scope, message.id);
+            await this.#removeRow(db, filter, message.id);
         }
     }
 
     /** @inheritdoc */
     async update(scope: IHistoryScope, id: string, patch: IHistoryPatch): Promise<boolean> {
+        const filter = this.#scopeFilter(scope);
         const db = await this.#ensure(scope);
         const data: IQueryData = {};
         if (patch.text !== undefined) {
@@ -357,28 +364,25 @@ export class DbMessageHistoryStore implements IMessageHistoryStore {
         if (patch.meta !== undefined) {
             data.payload = writeMeta(patch.meta);
         }
-        const existing = await this.#select(db, scope, id);
+        const existing = await this.#select(db, filter, id);
         if (!existing.status || Object.keys(data).length === 0) {
             return existing.status;
         }
         const model = new MessageHistoryModel(this.#appContext);
-        model.queryData.query = {
-            id,
-            platform: scope.platform,
-            conversationId: this.#conversationId(scope),
-        };
+        model.queryData.query = { ...filter, id };
         model.queryData.data = data;
         return this.#adapter(db).update(model.queryData);
     }
 
     /** @inheritdoc */
     async delete(scope: IHistoryScope, id: string): Promise<boolean> {
+        const filter = this.#scopeFilter(scope);
         const db = await this.#ensure(scope);
-        const existing = await this.#select(db, scope, id);
+        const existing = await this.#select(db, filter, id);
         if (!existing.status) {
             return false;
         }
-        return this.#removeRow(db, scope, id);
+        return this.#removeRow(db, filter, id);
     }
 
     /**
@@ -389,12 +393,9 @@ export class DbMessageHistoryStore implements IMessageHistoryStore {
      * @param id Идентификатор записи для точечного поиска
      * @returns Результат чтения из исходной БД
      */
-    async #select(db: Registration, scope: IHistoryScope, id?: string): Promise<IModelRes> {
+    async #select(db: Registration, scope: ScopeFilter, id?: string): Promise<IModelRes> {
         const model = new MessageHistoryModel(this.#appContext);
-        const where: IQueryData = {
-            platform: scope.platform,
-            conversationId: this.#conversationId(scope),
-        };
+        const where: IQueryData = { ...scope };
         if (id !== undefined) {
             where.id = id;
         }
@@ -411,27 +412,24 @@ export class DbMessageHistoryStore implements IMessageHistoryStore {
      * @param id Идентификатор записи
      * @returns Результат удаления
      */
-    #removeRow(db: Registration, scope: IHistoryScope, id: string): Promise<boolean> {
+    #removeRow(db: Registration, scope: ScopeFilter, id: string): Promise<boolean> {
         const model = new MessageHistoryModel(this.#appContext);
-        model.queryData.query = {
-            id,
-            platform: scope.platform,
-            conversationId: this.#conversationId(scope),
-        };
+        model.queryData.query = { ...scope, id };
         model.queryData.data = null;
         return this.#adapter(db).remove(model.queryData);
     }
 
     /** @inheritdoc */
     async clear(scope: IHistoryScope): Promise<void> {
+        const filter = this.#scopeFilter(scope);
         const db = await this.#ensure(scope);
-        const result = await this.#select(db, scope);
+        const result = await this.#select(db, filter);
         for (const row of resultRows(result)) {
             const message = rowToMessage(row);
             if (!message) {
                 continue;
             }
-            await this.#removeRow(db, scope, message.id);
+            await this.#removeRow(db, filter, message.id);
         }
     }
 }

@@ -30,7 +30,7 @@ npm run <имя примера>
 
 Большинство примеров запускаются в интерактивном консольном режиме `BotTest`:
 после старта вводите команды прямо в терминале. Выход — команда `exit` (или Ctrl+C).
-`attachments`, `webhook`, `middleware`, `concurrency` и `testing` не читают stdin: они
+`attachments`, `webhook`, `middleware`, `concurrency`, `testing` и `agent-bridge` не читают stdin: они
 обрабатывают свой сценарий и завершаются сами. `game` тоже не читает stdin, но запускает
 HTTP-сервер и работает до остановки.
 
@@ -57,6 +57,7 @@ HTTP-сервер и работает до остановки.
 | `npm run json-logs`       | `skills/json-logs`     | JSON-логи: `logFormat: 'json'`, построчная запись для агрегаторов с маскированием секретов                                                                                                                                                                         |
 | `npm run user-db`         | `skills/userDbConnect` | Собственный адаптер базы данных: `BaseDbAdapter`, запись и чтение `userData`                                                                                                                                                                                       |
 | `npm run llm-agent`       | `skills/llmAgent`      | Историю сообщений и LLM-агента: `umbot/extPlugins`, tool-цикл, mock-провайдер без сети                                                                                                                                                                             |
+| `npm run agent-bridge`    | `skills/agentBridge`   | Один AI-агент для Telegram и Viber, проверка tool-цикла и изоляции истории без сети                                                                                                                                                                                |
 | `npm run command-args`    | `skills/commandArgs`   | Аргументы команд: `defineCommand` — позиционные значения, числа, флаги, кавычки, `defaultValue`, `parse`/`help`                                                                                                                                                    |
 | `npm run menu`            | `skills/menu`          | Меню из экранов и кнопки-действия: `defineMenu`, `defineAction`, payload кнопки, «Назад» по `parent`                                                                                                                                                               |
 | `npm run i18n`            | `skills/i18n`          | Локализацию: `createI18n`, каталоги, склонения через `Intl.PluralRules`, `getLocale` и авто-перевод `ctx.text`                                                                                                                                                     |

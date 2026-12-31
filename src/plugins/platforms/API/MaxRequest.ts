@@ -6,6 +6,7 @@ import { Text } from '../../../utils/standard/Text';
 import type { IRequestSend } from '../../../api/interfaces/IRequest';
 import { platformErrorFromRequest } from '../../../api/request/PlatformError';
 import type { BotPlatformError } from '../../../core/utils/errors';
+import { tryParse } from '../Base/utils';
 import { T_MAX_APP } from '../Max/constants';
 import { getApiErrorLogMeta, getErrorMsg, getErrorToken } from './constants';
 
@@ -330,29 +331,22 @@ export class MaxRequest {
     }
 
     /**
-     * Последний вызов отклонён API MAX ошибкой запроса (HTTP 4xx, кроме 401/403/429
-     * и `attachment.not.ready`): кэшированный документ в таком случае загружается
-     * заново. Сетевые сбои, тайм-ауты, 5xx и ожидание обработки вложения — нет.
-     * @returns `true`, если платформа явно отклонила последний запрос
+     * MAX явно отклонил токен кэшированного документа: сервер не нашёл вложение.
+     * Неизвестный 4xx, сетевой сбой и ожидание обработки не подтверждают,
+     * что токен устарел, поэтому повторная загрузка при них запрещена.
+     * @returns `true`, если платформа явно отклонила идентификатор вложения
      * @internal
      */
     public isLastRequestRejected(): boolean {
         const failure = this.#lastFailure;
-        if (!failure || failure.status) {
-            return false;
-        }
-        const status = failure.httpStatus;
         if (
-            typeof status !== 'number' ||
-            status < 400 ||
-            status >= 500 ||
-            status === 401 ||
-            status === 403 ||
-            status === 429
+            !failure ||
+            failure.status ||
+            (failure.httpStatus !== 400 && failure.httpStatus !== 404)
         ) {
             return false;
         }
-        return !isAttachmentNotReady(failure.err) && !isAttachmentNotReady(failure.errorBody ?? '');
+        return tryParse(failure.errorBody)?.code === 'attachment.not.found';
     }
 
     /**

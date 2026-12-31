@@ -18,6 +18,7 @@ import { Text } from '../../../utils/standard/Text';
 import { httpBuildQuery } from '../../../utils/standard/util';
 import type { IRequestSend } from '../../../api/interfaces/IRequest';
 import { delayUnlessAborted } from '../../../core/utils/promise';
+import { tryParse } from '../Base/utils';
 import { T_VK } from '../VK/constants';
 import { getApiErrorLogMeta, getErrorMsg, getErrorToken } from './constants';
 
@@ -39,10 +40,11 @@ const VK_UPLOAD_TIMEOUT = 30_000;
 /** Коды VK, означающие временное ограничение частоты запросов. */
 const VK_RATE_LIMIT_CODES = new Set([6, 9]);
 /**
- * Коды VK с ошибкой авторизации, доступа или лимита: платформа отклонила запрос,
- * но кэш документа по ним не сбрасывается — повторная загрузка файла не поможет.
+ * Явные сообщения VK о неверном идентификаторе вложения.
+ * Код 100 сам по себе говорит об ошибке любого параметра, а не только вложения.
  */
-const VK_KEEP_CACHE_ERROR_CODES = new Set([5, 6, 9, 15, 27, 28, 29]);
+const VK_INVALID_ATTACHMENT_REASON =
+    /^(?:(?:invalid|wrong|expired) attachments?(?: (?:id|token))?|attachments?(?: (?:id|token))? (?:not found|(?:(?:is|are) )?(?:invalid|expired)))$/iu;
 /** Всего попыток запроса при ошибках 6/9, включая первую. */
 const VK_RATE_LIMIT_MAX_ATTEMPTS = 2;
 /** Пауза перед повтором после ошибки 6/9, мс. */
@@ -322,10 +324,10 @@ export class VkRequest {
     }
 
     /**
-     * Последний вызов отклонён API VK: пришла ошибка в объекте `error` или
-     * HTTP-статус 4xx (кроме 401/403/429). Сетевые сбои, тайм-ауты, 5xx,
-     * лимиты и ошибки авторизации VK сюда не входят — кэш документа не сбрасывается.
-     * @returns `true`, если платформа явно отклонила последний запрос
+     * VK явно отклонил идентификатор кэшированного документа. Код ошибки
+     * параметра/поиска без указания вложения недостаточен: это может быть
+     * проблема получателя, а повторная загрузка файла её не решит.
+     * @returns `true`, если ответ API указывает на неверное вложение
      * @internal
      */
     public isLastRequestRejected(): boolean {
@@ -333,20 +335,21 @@ export class VkRequest {
         if (!failure) {
             return false;
         }
-        if (failure.status) {
-            const error = (failure.data as { error?: { error_code?: unknown } } | null)?.error;
-            const code = error?.error_code;
-            return !(typeof code === 'number' && VK_KEEP_CACHE_ERROR_CODES.has(code));
+        const data = failure.status
+            ? (failure.data as IVkApi<unknown> | null)
+            : failure.httpStatus === 400 || failure.httpStatus === 404
+              ? tryParse<IVkApi<unknown>>(failure.errorBody)
+              : null;
+        const error = data?.error;
+        if (
+            (error?.error_code !== 100 && error?.error_code !== 104) ||
+            typeof error.error_msg !== 'string'
+        ) {
+            return false;
         }
-        const status = failure.httpStatus;
-        return (
-            typeof status === 'number' &&
-            status >= 400 &&
-            status < 500 &&
-            status !== 401 &&
-            status !== 403 &&
-            status !== 429
-        );
+        // VK может предварить конкретную причину общим описанием ошибки 100.
+        const reason = error.error_msg.slice(error.error_msg.lastIndexOf(':') + 1).trim();
+        return VK_INVALID_ATTACHMENT_REASON.test(reason);
     }
 
     /**

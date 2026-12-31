@@ -7,8 +7,13 @@ import type { IHistoryListOptions, IHistoryMessage, IHistoryPage } from './types
 /** Размер страницы по умолчанию. */
 export const DEFAULT_HISTORY_PAGE_SIZE = 50;
 
+/** Порядок при одинаковом времени; отсутствие или недопустимое значение — без номера. */
+export function historySequence(value: number | undefined): number {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
+
 /**
- * Сравнивает сообщения по времени, затем по id — детерминированный порядок
+ * Сравнивает сообщения по времени, порядку записи и id — детерминированный порядок
  * при одинаковом `at` (пакет user+assistant).
  * @param a Первое сообщение
  * @param b Второе сообщение
@@ -18,11 +23,12 @@ export function compareHistoryMessages(a: IHistoryMessage, b: IHistoryMessage): 
     if (a.at !== b.at) {
         return a.at - b.at;
     }
-    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    const bySequence = historySequence(a.sequence) - historySequence(b.sequence);
+    return bySequence || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
 /**
- * Сортирует сообщения по времени и id, не меняя исходный массив.
+ * Сортирует сообщения по времени, порядку записи и id, не меняя исходный массив.
  * @param messages Сообщения
  * @returns Новый массив в хронологическом порядке
  */

@@ -19,10 +19,11 @@ import type { AppContext } from '../../core/AppContext';
 export interface IHistoryModelState extends IModelState {
     id: string;
     platform: string;
-    conversationId: string;
+    scopeId: string;
     role: string;
     text: string;
     at: string;
+    sequence: string;
     eventType: string;
     messageId: string;
     payload: string;
@@ -30,10 +31,10 @@ export interface IHistoryModelState extends IModelState {
 
 const RULES: IModelRules[] = [
     { name: ['id', 'messageId'], type: 'string', max: 150 },
-    { name: ['conversationId'], type: 'string', max: 250 },
+    { name: ['scopeId'], type: 'string', max: 64 },
     { name: ['role'], type: 'string', max: 16 },
     { name: ['platform'], type: 'string' },
-    { name: ['at'], type: 'string', max: 20 },
+    { name: ['at', 'sequence'], type: 'string', max: 20 },
     { name: ['eventType'], type: 'string', max: 32 },
     { name: ['text', 'payload'], type: 'text' },
 ];
@@ -41,10 +42,11 @@ const RULES: IModelRules[] = [
 const LABELS: IHistoryModelState = {
     id: 'ID',
     platform: 'Platform',
-    conversationId: 'Conversation',
+    scopeId: 'Conversation',
     role: 'Role',
     text: 'Text',
     at: 'Created at',
+    sequence: 'Write order',
     eventType: 'Event type',
     messageId: 'Platform message id',
     payload: 'Payload',
@@ -76,15 +78,16 @@ export const MESSAGE_HISTORY_TABLE: IDbTableSchema = {
     fields: {
         id: { type: 'string', maxLength: 150 },
         platform: { type: 'string' },
-        conversationId: { type: 'string', maxLength: 250 },
+        scopeId: { type: 'string', maxLength: 64 },
         role: { type: 'string', maxLength: 16 },
         text: { type: 'text' },
         at: { type: 'string', maxLength: 20 },
+        sequence: { type: 'string', maxLength: 20 },
         eventType: { type: 'string', maxLength: 32 },
         messageId: { type: 'string', maxLength: 150 },
         payload: { type: 'text' },
     },
-    indexes: [['platform', 'conversationId', 'at']],
+    indexes: [['platform', 'scopeId', 'at']],
 };
 
 /**
@@ -98,10 +101,11 @@ export class MessageHistoryModel extends Model<IHistoryModelState> {
         this.state = {
             id: '',
             platform: '',
-            conversationId: '',
+            scopeId: '',
             role: '',
             text: '',
             at: '',
+            sequence: '',
             eventType: '',
             messageId: '',
             payload: '',

@@ -82,6 +82,11 @@ import { UsersData } from '../models/UsersData';
 import { ILogger } from './interfaces/ILogger';
 import { isPromise } from '../utils/isPromise';
 import { keysCount } from '../utils/standard/util';
+import {
+    JSON_SOURCE_INTEGER,
+    restoreJsonInteger,
+    type IJsonSourceInteger,
+} from '../utils/standard/jsonSourceInteger';
 import { TurnHooks, TurnHookRun } from './utils/TurnHooks';
 import type { ITurnHooks } from './interfaces/ITurnHooks';
 import type { INlu } from '../components/nlu/interfaces/INlu';
@@ -3703,6 +3708,7 @@ export class Bot<
             ? this.#appContext.platforms[botController.appType]
             : null;
         if (platformClass) {
+            this.#restoreSourceInteger(platformClass, content, correctContent);
             if (host) {
                 this.#appContext.diagnostics?.attach(botController, host);
             }
@@ -4023,6 +4029,22 @@ export class Bot<
         }
         const remaining = responseTimeout - adapter.getProcessingTime(controller);
         return Math.max(0, Math.min(configured, remaining / 2));
+    }
+
+    /** Прямой run() с исходным JSON не проходит через WebhookDelivery. */
+    #restoreSourceInteger(
+        adapter: IPlatformAdapter,
+        input: TBotContent,
+        parsed: TBotContent,
+    ): void {
+        const source = input ?? this._content;
+        if (typeof source !== 'string') {
+            return;
+        }
+        const key = (adapter as IJsonSourceInteger)[JSON_SOURCE_INTEGER];
+        if (key !== undefined) {
+            restoreJsonInteger(parsed, source, key);
+        }
     }
 
     #parseContent(input: TBotContent): TBotContent {

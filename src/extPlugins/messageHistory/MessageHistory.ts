@@ -183,7 +183,7 @@ class MessageHistory implements IMessageHistory {
     #store: IMessageHistoryStore | null = null;
     readonly #cancelTimedReads = new Set<() => void>();
     #pending = 0;
-    #lastAt = 0;
+    #sequence = 0;
     #closed = false;
     #failureLoggedAt = Number.NEGATIVE_INFINITY;
     #failureSuppressed = 0;
@@ -375,34 +375,6 @@ class MessageHistory implements IMessageHistory {
     }
 
     /**
-     * Учитывает явное время ручной записи в монотонной последовательности.
-     * @param at Время из `append`; `undefined` — текущее
-     * @returns Время записи
-     */
-    #acceptAt(at: number | undefined): number {
-        if (typeof at !== 'number' || !Number.isFinite(at)) {
-            return this.#nextAt();
-        }
-        this.#lastAt = Math.max(this.#lastAt, at);
-        return at;
-    }
-
-    /**
-     * Возвращает строго возрастающее время записи.
-     *
-     * `Date.now()` имеет разрешение 1 мс: несколько сообщений одного turn'а и
-     * быстрые turn'ы получали одинаковый `at`, и порядок «пользователь → ответ»
-     * терялся при сортировке. Счётчик сдвигает время на единицы мс, сохраняя
-     * формат epoch ms.
-     * @returns Метка времени для следующей записи
-     */
-    #nextAt(): number {
-        const now = Date.now();
-        this.#lastAt = now > this.#lastAt ? now : this.#lastAt + 1;
-        return this.#lastAt;
-    }
-
-    /**
      * Создаёт id записи: стабильный для известного сообщения платформы,
      * случайный для остальных.
      * @param kind Направление (`in`/`out`)
@@ -422,14 +394,16 @@ class MessageHistory implements IMessageHistory {
                 kind +
                 getCrypto()
                     .createHash('sha256')
-                    .update(kind)
-                    .update('\0')
-                    .update(scope.platform)
-                    .update('\0')
-                    .update(scope.conversationKey)
-                    .update('\0')
-                    .update(String(platformMessageId))
-                    .update(sessionId ? '\0' + sessionId : '')
+                    // Кортеж сохраняет границы частей, в том числе для пользовательских ключей.
+                    .update(
+                        JSON.stringify([
+                            kind,
+                            scope.platform,
+                            scope.conversationKey,
+                            String(platformMessageId),
+                            sessionId,
+                        ]),
+                    )
                     .digest('hex')
                     .slice(0, 40)
             );
@@ -464,6 +438,7 @@ class MessageHistory implements IMessageHistory {
             role,
             text,
             at,
+            sequence: ++this.#sequence,
             ...(platformMessageId !== null && platformMessageId !== undefined
                 ? { platformMessageId }
                 : {}),
@@ -514,7 +489,7 @@ class MessageHistory implements IMessageHistory {
         if (!text) {
             return;
         }
-        const at = this.#nextAt();
+        const at = Date.now();
         const isVoice = controller.appContext.platforms[scope.platform]?.isVoice;
         const sessionId = isVoice ? this.#getVoiceSessionId(controller.requestObject) : '';
         // Стабильный id только там, где сообщение платформы однозначно
@@ -602,7 +577,7 @@ class MessageHistory implements IMessageHistory {
             const text = this.#normalizeText(controller.text);
             if (text) {
                 const sentMessageId = controller.platformOptions.sentMessageId;
-                const at = this.#nextAt();
+                const at = Date.now();
                 const message = this.#makeMessage(
                     'out',
                     scope,
@@ -1017,7 +992,11 @@ class MessageHistory implements IMessageHistory {
             ),
             role: message.role,
             text,
-            at: this.#acceptAt(message.at),
+            at:
+                typeof message.at === 'number' && Number.isFinite(message.at)
+                    ? message.at
+                    : Date.now(),
+            sequence: ++this.#sequence,
             ...(message.platformMessageId !== undefined
                 ? { platformMessageId: message.platformMessageId }
                 : {}),

@@ -2455,7 +2455,7 @@ bot.addCommand('forget', ['забудь'], async (_, ctx) => {
 ```
 
 Для удаления всех разговоров пользователя помните: таблица `MessageHistory` хранит `platform` и
-`conversationId`, а не `userId`. Ведите свой индекс `userId -> conversationKey` или свой store и
+`scopeId`, а не `userId`. Ведите свой индекс `userId -> conversationKey` или свой store и
 очищайте по известным областям; в группе у каждого участника своя область.
 
 **Свои таблицы и TTL.** Для таблиц с ограниченным сроком жизни опишите `ttl` в `IDbTableSchema`:

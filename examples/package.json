@@ -26,6 +26,8 @@
         "json-logs": "node dist/skills/json-logs/index.js",
         "user-db": "node dist/skills/userDbConnect/index.js",
         "llm-agent": "node dist/skills/llmAgent/index.js",
+        "agent-bridge": "node dist/skills/agentBridge/index.js",
+        "agent-bridge:serve": "node dist/skills/agentBridge/serve.js",
         "command-args": "node dist/skills/commandArgs/index.js",
         "menu": "node dist/skills/menu/index.js",
         "i18n": "node dist/skills/i18n/index.js",

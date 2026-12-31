@@ -275,6 +275,39 @@ describe('Отклонение запроса с неверной подпись
         },
     );
 
+    it.each(['viber', 'auto', 'stored'] as const)(
+        'Viber run(%s) сохраняет message_token исходной JSON-строки',
+        async (mode) => {
+            const received: (string | number | null)[] = [];
+            class RecordingController extends BotController {
+                action(): void {
+                    received.push(this.messageId);
+                    this.skipAutoReply = true;
+                }
+            }
+
+            const { bot } = createBotWithWarnings();
+            bot.initBotController(RecordingController);
+            bot.use(new ViberAdapter());
+            try {
+                for (const token of ['4912661846655238145', '4912661846655238146', '42']) {
+                    const body =
+                        `{"event":"message","timestamp":1,"sender":{"id":"u1"},` +
+                        `"message":{"type":"text","text":"тест"},"message_token":${token}}`;
+                    if (mode === 'stored') {
+                        bot.setContent(body);
+                        await bot.run('viber');
+                    } else {
+                        await bot.run(mode, body);
+                    }
+                }
+                expect(received).toEqual(['4912661846655238145', '4912661846655238146', 42]);
+            } finally {
+                await bot.close();
+            }
+        },
+    );
+
     it('Viber не склеивает события с небезопасным числовым token в готовом объекте', async () => {
         const action = jest.fn();
         class RecordingController extends BotController {

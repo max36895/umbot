@@ -54,6 +54,8 @@ export interface IHistoryMessage {
     readonly text: string;
     /** Время сообщения (epoch ms); используется для порядка и пагинации. */
     readonly at: number;
+    /** Положительное безопасное целое: порядок записи в экземпляре плагина при совпадении времени. */
+    readonly sequence?: number;
     /** Идентификатор сообщения на платформе, если он известен. */
     readonly platformMessageId?: string | number;
     /** Событие платформы, в рамках которого появилось сообщение. */
@@ -175,7 +177,7 @@ export interface IHistoryTrimPolicy {
  *         const minAt = options.minAt ?? Number.NEGATIVE_INFINITY;
  *         const alive = (this.#rows.get(this.#key(scope)) ?? [])
  *             .filter((message) => message.at >= minAt)
- *             .sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
+ *             .sort((a, b) => a.at - b.at || (a.sequence ?? 0) - (b.sequence ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
  *         const index = options.before ? alive.findIndex((message) => message.id === options.before) : alive.length;
  *         const end = index < 0 ? alive.length : index;
  *         const start = Math.max(0, end - limit);
