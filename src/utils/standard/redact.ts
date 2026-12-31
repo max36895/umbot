@@ -120,6 +120,18 @@ function isSecretPathSegment(segment: string): boolean {
     return value.length >= 32 && /[a-z]/i.test(value) && /\d/.test(value);
 }
 
+/** Telegram помещает секрет в путь API и URL загрузки файлов независимо от формата. */
+function redactTelegramPath(hostname: string, segments: string[]): void {
+    if (hostname !== 'api.telegram.org') {
+        return;
+    }
+    const tokenIndex = segments[1] === 'file' ? 2 : 1;
+    const tokenSegment = segments[tokenIndex];
+    if (tokenSegment?.startsWith('bot') && tokenSegment.length > 3) {
+        segments[tokenIndex] = 'bot***';
+    }
+}
+
 /** Редакция без разбора URL: userinfo и секретные параметры регуляркой. */
 function redactUrlFallback(raw: string): string {
     const withoutUserinfo = raw.replace(/\/\/[^/@\s]+@/g, '//***@');
@@ -160,6 +172,7 @@ export function redactUrl(raw: string): string {
         }
     }
     const segments = parsed.pathname.split('/');
+    redactTelegramPath(parsed.hostname, segments);
     for (let i = 0; i < segments.length; i++) {
         const segment = segments[i];
         if (segment !== undefined && isSecretPathSegment(segment)) {

@@ -752,16 +752,19 @@ import { Bot } from 'umbot';
 import { AlisaAdapter } from 'umbot/plugins';
 
 const bot = new Bot();
-// Без isAuthUser платформа не передаст связанный аккаунт: userToken останется null.
+// С isAuthUser адаптер использует ID пользователя Яндекса и доступный access_token.
 bot.setPlatformParams({ isAuthUser: true });
 // Токен нужен только для загрузки собственных изображений и звуков.
 bot.use(new AlisaAdapter(process.env.ALISA_TOKEN));
 ```
 
-`isAuthUser: true` нужен для авторизации пользователей: только с ним Алиса передаёт связанный
-аккаунт (`controller.userToken`), если в навыке настроено связывание аккаунтов. Без него
-`userToken` всегда `null`, и проверка в примере ниже будет просить вход даже у связанного
-пользователя.
+При `isAuthUser: true` адаптер использует `session.user.user_id`, если поле присутствует,
+и сохраняет `access_token` связанного аккаунта в `controller.userToken`, если он передан.
+Без этой опции адаптер использует ID экземпляра приложения (`session.application.application_id`
+или устаревший `session.user_id`) и не извлекает токен из запроса Алисы.
+На общем устройстве это означает общее состояние приложения; личные данные требуют
+проверенного источника вебхука и проверки токена учётной записи.
+[Описание идентификаторов в протоколе Алисы](https://yandex.ru/dev/dialogs/alice/doc/ru/request).
 
 Отдельно от этого — OAuth-токен самого навыка: он нужен для загрузки собственных изображений и
 звуков. Токен выдаёт [Яндекс OAuth](https://oauth.yandex.ru), в коде он передаётся через

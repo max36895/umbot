@@ -421,6 +421,52 @@ describe('middleware', () => {
             expect(ctx.text).toBe('Blocked');
         });
 
+        it.each([
+            ['::ffff:127.0.0.0/104', '::ffff:127.0.0.5', false],
+            ['::ffff:127.0.0.0/104', '127.1.2.3', false],
+            ['::ffff:7f00:0/104', '128.0.0.1', true],
+            ['::FFFF:7f00:0/104', '127.0.0.5', false],
+            ['::ffff:127.0.0.0/8', '127.0.0.5', false],
+            ['::ffff:0.0.0.0/96', '192.0.2.1', false],
+            ['::ffff:127.0.0.1/128', '127.0.0.1', false],
+            ['::ffff:127.0.0.1/128', '127.0.0.2', true],
+            ['::ffff:127.0.0.1/128', '::1', true],
+        ])('blacklist mapped CIDR %s для клиента %s', async (cidr, ip, allowed) => {
+            const ctx = makeCtxWithIp(ip);
+            const next = makeNext();
+            await ipFilter({ blacklist: [cidr] })(ctx as never, next.fn);
+            expect(next.called).toBe(allowed);
+        });
+
+        it('whitelist mapped CIDR /104 разрешает ровно соответствующую IPv4 сеть', async () => {
+            const mw = ipFilter({ whitelist: ['::ffff:127.0.0.0/104'] });
+            const inside = makeNext();
+            await mw(makeCtxWithIp('127.0.0.5'), inside.fn);
+            expect(inside.called).toBe(true);
+            const outside = makeNext();
+            await mw(makeCtxWithIp('128.0.0.5'), outside.fn);
+            expect(outside.called).toBe(false);
+        });
+
+        it.each([
+            '::ffff:127.0.0.0/33',
+            '::ffff:127.0.0.0/95',
+            '::ffff:127.0.0.0/129',
+            '::ffff:127.0.0.0/abc',
+        ])('предупреждает один раз о недопустимом mapped CIDR %s', async (cidr) => {
+            const ctx = makeCtxWithIp('192.0.2.1');
+            const warn = jest.fn();
+            ctx.appContext.setLogger({ log: () => {}, error: () => {}, warn });
+            const mw = ipFilter({ blacklist: [cidr, '10.0.0.0/8'] });
+            for (let i = 0; i < 2; i++) {
+                const next = makeNext();
+                await mw(ctx, next.fn);
+                expect(next.called).toBe(true);
+            }
+            expect(warn).toHaveBeenCalledTimes(1);
+            expect(warn.mock.calls[0]?.[0]).toContain('IPv4-mapped');
+        });
+
         it('обычный IPv6 с dotted-tail не приводится к IPv4', async () => {
             const ctx = makeCtxWithIp('64:ff9b::10.1.2.3');
             const next = makeNext();

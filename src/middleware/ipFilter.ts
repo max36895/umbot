@@ -20,7 +20,8 @@ export interface IIpFilterOptions {
 
     /**
      * Чёрный список IP/CIDR. Если задан — перечисленные запрещены. Невалидные CIDR
-     * пропускаются без предупреждения: опечатка в правиле не блокирует адрес.
+     * пропускаются: опечатка в правиле не блокирует адрес. О недопустимом
+     * префиксе IPv4-mapped фильтр предупреждает один раз.
      * Поддерживаются IPv4 и IPv6.
      * Игнорируется, если задан `whitelist`.
      *
@@ -197,6 +198,7 @@ interface IIpRule<T extends number | bigint> {
 interface IParsedRules {
     ipv4: IIpRule<number>[];
     ipv6: IIpRule<bigint>[];
+    invalidMappedPrefixes: number;
 }
 
 function matchesIpv4(ip: number, rules: readonly IIpRule<number>[]): boolean {
@@ -228,22 +230,32 @@ function ipInRules(address: string, rules: IParsedRules): boolean {
 
 /** Компилирует CIDR один раз при создании фильтра, без разбора правил на запросе. */
 function parseIpRules(list: string[]): IParsedRules {
-    const rules: IParsedRules = { ipv4: [], ipv6: [] };
+    const rules: IParsedRules = { ipv4: [], ipv6: [], invalidMappedPrefixes: 0 };
     for (const cidr of list) {
-        const [ipText, prefixText] = cidr.split('/');
-        const ip = parseIp(ipText?.trim() ?? '');
+        const [ipText, prefixText, ...extra] = cidr.split('/');
+        const source = ipText?.trim() ?? '';
+        const ip = parseIp(source);
         if (ip === null) {
             continue;
         }
         if (typeof ip === 'number') {
-            const prefix = parsePrefix(prefixText, 32);
+            const mapped = source.includes(':');
+            let prefix = extra.length === 0 ? parsePrefix(prefixText, mapped ? 128 : 32) : null;
+            // У mapped-адреса старшие 96 бит фиксированы. Сохраняем короткие /0…/32
+            // как прежний IPv4-синтаксис, а /96…/128 переводим в его CIDR.
+            if (mapped && prefix !== null && prefix > 32) {
+                prefix = prefix >= 96 ? prefix - 96 : null;
+            }
+            if (mapped && prefix === null) {
+                rules.invalidMappedPrefixes++;
+            }
             if (prefix !== null) {
                 // Сдвиг JS на 32 бита равен сдвигу на ноль, маску /0 задаём отдельно.
                 const mask = prefix === 0 ? 0 : -1 << (32 - prefix);
                 rules.ipv4.push({ value: ip & mask, mask });
             }
         } else {
-            const prefix = parsePrefix(prefixText, 128);
+            const prefix = extra.length === 0 ? parsePrefix(prefixText, 128) : null;
             if (prefix !== null) {
                 const mask = ((1n << BigInt(prefix)) - 1n) << BigInt(128 - prefix);
                 rules.ipv6.push({ value: ip & mask, mask });
@@ -256,8 +268,10 @@ function parseIpRules(list: string[]): IParsedRules {
 /**
  * Middleware для фильтрации входящих запросов по IP-адресу клиента.
  *
- * IPv4-mapped адреса проверяются по IPv4. Для IPv4-compatible адресов
- * действуют и IPv6-правила, и правила для вложенного IPv4-адреса.
+ * IPv4-mapped адреса проверяются по IPv4. В обоих списках mapped-префиксы
+ * /96–/128 преобразуются в IPv4 /0–/32, а короткие /0–/32 остаются
+ * IPv4-псевдонимами. Остальные mapped-префиксы пропускаются с предупреждением.
+ * Для IPv4-compatible адресов действуют и IPv6-правила, и правила для вложенного IPv4-адреса.
  *
  * IP клиента фреймворк берёт из сокета в `bot.start()` / `bot.webhookHandle()`.
  * В serverless его нужно передать явно: `bot.webhookEvent(body, headers, clientIp)`
@@ -310,7 +324,16 @@ export function ipFilter(
             ? blacklistRules
             : null;
 
+    let invalidMappedPrefixes = (whitelistRules ?? blacklistRules)?.invalidMappedPrefixes ?? 0;
+
     return async (ctx: BotController, next: MiddlewareNext): Promise<void> => {
+        if (invalidMappedPrefixes > 0) {
+            ctx.appContext.logWarn(
+                'ipFilter: пропущены IPv4-mapped CIDR с недопустимым префиксом. ' +
+                    'Используйте обычный IPv4 или mapped-префикс от 96 до 128 (IPv4-псевдонимы от 0 до 32 также поддерживаются).',
+            );
+            invalidMappedPrefixes = 0;
+        }
         // IP клиента заполняется фреймворком в webhookHandle из сокета HTTP-запроса.
         // requestObject здесь не подходит — это распарсенное JSON-тело платформы.
         const remoteIp = ctx.platformOptions.clientIp;

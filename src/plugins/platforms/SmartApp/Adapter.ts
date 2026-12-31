@@ -11,6 +11,7 @@ import {
     tryParse,
     verifyPlainSecret,
 } from '../Base/utils';
+import { isOptionalUserId } from '../Base/userId';
 import { soundProcessing } from './Sound';
 import { cardProcessing } from './Card';
 import { T_SMART_APP, DEVICE, ANNOTATIONS, SMART_APP_STORAGE_URL } from './constants';
@@ -287,6 +288,11 @@ export class SmartAppAdapter extends BasePlatform<string | ISberSmartAppWebhookR
         if (!SmartAppAdapter.#isRecord(appInfo)) {
             controller.platformOptions.error =
                 'SmartAppAdapter.setQueryData(): в payload отсутствует объект app_info.';
+            return false;
+        }
+        if (!isOptionalUserId(uuid.userId)) {
+            controller.platformOptions.error =
+                'SmartAppAdapter.setQueryData(): недопустимый тип идентификатора пользователя.';
             return false;
         }
         this.#initUserCommand(query, controller);

@@ -13,6 +13,7 @@ import {
     verifyPlainSecret,
     isNonEmptyStateObject,
 } from '../Base/utils';
+import { isOptionalUserId } from '../Base/userId';
 import { stateWithinLimit } from '../Base/stateSize';
 import { buttonProcessing } from './Button';
 import { cardProcessing } from './Card';
@@ -248,27 +249,34 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
      * Определяет ID пользователя из сессии или приложения
      * @param controller Контроллер приложения
      * @param session Сессия запроса Алисы (если задана — ID берётся из неё)
+     * @returns false для недопустимого типа идентификатора
      */
-    #setUserId(controller: BotController, session?: IAlisaSession): void {
-        if (this.appContext && session) {
-            controller.platformOptions.isState = false;
-            if (this.appContext.platformParams.isAuthUser && session.user?.user_id !== undefined) {
-                controller.userId = session.user.user_id;
-                controller.platformOptions.isState = true;
-                // Явный auth, переданный в Bot.run(), приоритетнее токена из payload.
-                if (controller.userToken === null) {
-                    controller.userToken = session.user.access_token || null;
-                }
-            } else {
-                if (session.application?.application_id === undefined) {
-                    // '' вместо undefined: запрос без обоих id не попадает в один
-                    // бакет хранилища по литеральному ключу (как в Marusia)
-                    controller.userId = (session.user_id as string) ?? '';
-                } else {
-                    controller.userId = session.application.application_id;
-                }
-            }
+    #setUserId(controller: BotController, session?: IAlisaSession): boolean {
+        if (!this.appContext || !session) {
+            return true;
         }
+        const user = this.appContext.platformParams.isAuthUser ? session.user : undefined;
+        const authUserId = user?.user_id;
+        const applicationId = session.application?.application_id;
+        // Отсутствие application_id сохраняет прежний fallback к session.user_id.
+        const userId =
+            authUserId !== undefined
+                ? authUserId
+                : applicationId === undefined
+                  ? (session.user_id ?? '')
+                  : applicationId;
+        if (!isOptionalUserId(userId)) {
+            controller.platformOptions.error =
+                'AlisaAdapter.setQueryData(): недопустимый тип идентификатора пользователя.';
+            return false;
+        }
+        controller.userId = userId;
+        controller.platformOptions.isState = authUserId !== undefined;
+        // Явный auth, переданный в Bot.run(), приоритетнее токена из payload.
+        if (authUserId !== undefined && controller.userToken === null) {
+            controller.userToken = user?.access_token || null;
+        }
+        return true;
     }
 
     /**
@@ -361,8 +369,10 @@ export class AlisaAdapter extends BasePlatform<string | IAlisaWebhookRequest> {
                     return false;
                 }
 
+                if (!this.#setUserId(controller, query.session)) {
+                    return false;
+                }
                 this.#initUserCommand(query.request, controller);
-                this.#setUserId(controller, query.session);
                 // Пустой nlu не записываем (см. hasAnyNluKey в Base/utils).
                 const nlu = query.request.nlu;
                 if (nlu && hasAnyNluKey(nlu)) {

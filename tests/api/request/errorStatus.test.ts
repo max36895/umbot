@@ -3,6 +3,7 @@
  * API-клиенты отличают 429 (повторить позже) от 400 (запрос неверен).
  */
 import { AppContext, Request } from '../../../src';
+import { TelegramRequest } from '../../../src/plugins';
 import { getApiErrorLogMeta, getErrorMsg } from '../../../src/plugins/platforms/API/constants';
 
 function makeContext(httpClient: jest.Mock): AppContext {
@@ -119,6 +120,38 @@ describe('Request: статус и тело ответа с ошибкой', () 
 
         const labels = metric.mock.calls[0]?.[2] as { url?: string } | undefined;
         expect(labels?.url).toBe('https://***:***@api.example.com/v1/***/run?token=***');
+    });
+
+    it.each(['bot', 'file/bot'])('маскирует короткий Telegram-токен в пути %s', (prefix) => {
+        const token = '111111:OFFLINE_FIXTURE';
+        const url = `https://api.telegram.org/${prefix}${token}/method`;
+        const message = getErrorMsg('mock failure', 'TelegramRequest', url);
+        expect(message).toContain(`https://api.telegram.org/${prefix}***/method`);
+        expect(message).not.toContain(token);
+        // Обычный хост не должен терять ресурс с именем bot.
+        expect(
+            getErrorMsg('mock failure', 'OtherRequest', 'https://example.com/bot-demo/status'),
+        ).toContain('https://example.com/bot-demo/status');
+    });
+
+    it('не передаёт нестандартный токен TelegramRequest в пользовательский логгер', async () => {
+        const configToken = '111111:OFFLINE_FIXTURE';
+        const overrideToken = '222222:OVERRIDE_FIXTURE';
+        const log = jest.fn();
+        const http = jest.fn(
+            async (_url: URL | RequestInfo) => new Response('mock failure', { status: 401 }),
+        );
+        const ctx = makeContext(http);
+        ctx.setLogger({ error: log, warn: log, log, maskSecrets: false });
+        ctx.appConfig.tokens.telegram = { token: configToken };
+        const telegram = new TelegramRequest(ctx);
+        telegram.initToken(overrideToken);
+        await expect(telegram.call('sendMessage', 42, { text: 'тест' })).resolves.toBeNull();
+        expect(String(http.mock.calls[0]?.[0])).toContain(overrideToken);
+        const logged = JSON.stringify(log.mock.calls);
+        expect(logged).toContain('bot***');
+        expect(logged).not.toContain(configToken);
+        expect(logged).not.toContain(overrideToken);
     });
 
     it('getErrorMsg и getApiErrorLogMeta не раскрывают URL и целый объект ответа', () => {

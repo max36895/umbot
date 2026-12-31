@@ -364,6 +364,103 @@ describe('Неверные типы полей апдейта', () => {
     });
 });
 
+describe('Идентификаторы голосовых платформ до создания ключа сессии', () => {
+    const alisa = (session: object): object => ({
+        meta: { client_id: 'yandex.searchplugin' },
+        request: { command: 'привет', original_utterance: 'привет', type: 'SimpleUtterance' },
+        session: { message_id: 1, session_id: 's-1', skill_id: 'skill', ...session },
+        version: '1.0',
+    });
+    const marusia = (id: unknown, ping = false): object => ({
+        meta: { client_id: 'MailRu' },
+        request: { command: ping ? '' : 'привет', original_utterance: ping ? 'ping' : 'привет' },
+        session: { message_id: 1, session_id: 's-1', skill_id: 'skill', user_id: id },
+        version: '1.1',
+    });
+    const smartApp = (id: unknown): object => ({
+        messageName: 'MESSAGE_TO_SKILL',
+        uuid: { userId: id },
+        payload: {
+            app_info: { applicationId: 'app' },
+            character: { id: 'sber' },
+            message: { normalized_text: 'привет' },
+        },
+    });
+
+    const createVoiceBot = (): Bot => {
+        const bot = createBot();
+        bot.getAppContext().httpClient = async (): Promise<Response> => {
+            throw new Error('В тесте запрещено обращение к реальному API.');
+        };
+        return bot;
+    };
+
+    it.each([
+        {
+            title: 'Alisa application_id',
+            makeBot: (): Bot => createVoiceBot().use(new AlisaAdapter()),
+            update: (id: unknown): object => alisa({ application: { application_id: id } }),
+        },
+        {
+            title: 'Alisa session.user_id',
+            makeBot: (): Bot => createVoiceBot().use(new AlisaAdapter()),
+            update: (id: unknown): object => alisa({ user_id: id }),
+        },
+        {
+            title: 'Alisa user.user_id',
+            makeBot: (): Bot => {
+                const bot = createVoiceBot().use(new AlisaAdapter());
+                bot.setPlatformParams({ isAuthUser: true });
+                return bot;
+            },
+            update: (id: unknown): object => alisa({ user: { user_id: id } }),
+        },
+        {
+            title: 'Marusia',
+            makeBot: (): Bot => createVoiceBot().use(new MarusiaAdapter()),
+            update: (id: unknown): object => marusia(id),
+        },
+        {
+            title: 'Marusia ping',
+            makeBot: (): Bot => createVoiceBot().use(new MarusiaAdapter()),
+            update: (id: unknown): object => marusia(id, true),
+        },
+        {
+            title: 'SmartApp',
+            makeBot: (): Bot => createVoiceBot().use(new SmartAppAdapter()),
+            update: smartApp,
+        },
+    ])(
+        '$title: отклоняет невалидный тип до turn, корректный запрос работает',
+        async ({ makeBot, update }) => {
+            const bot = makeBot();
+            bot.setAppConfig({ isLocalStorage: false });
+            const beforeTurn = jest.fn();
+            bot.onTurn({ beforeTurn });
+            try {
+                for (const id of [{ toString: 1 }, ['a', { toString: 1 }], {}, true]) {
+                    const result = await bot.webhookEvent(JSON.stringify(update(id)), {});
+                    expect(result.statusCode).toBe(400);
+                }
+                // Валидный синтаксис JSON, но Number.isFinite должен отклонить результат переполнения.
+                const marker = 'INFINITY_ID_FIXTURE';
+                const oversized = JSON.stringify(update(marker)).replace(
+                    JSON.stringify(marker),
+                    '1e309',
+                );
+                expect((await bot.webhookEvent(oversized, {})).statusCode).toBe(400);
+                expect(beforeTurn).not.toHaveBeenCalled();
+                for (const id of ['user', 42, '', null, undefined]) {
+                    const result = await bot.webhookEvent(JSON.stringify(update(id)), {});
+                    expect(result.statusCode).toBe(200);
+                }
+            } finally {
+                await bot.close();
+            }
+        },
+    );
+});
+
 describe('Внешние значения в логах не подделывают строки', () => {
     it('Viber: перевод строки в имени события экранируется', async () => {
         const bot = createBot();

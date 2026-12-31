@@ -194,11 +194,18 @@ describe('Битые payload вебхуков не роняют адаптеры
     it('Telegram: getTextButtonTitle переживает битые клавиатуры и строку "null"', () => {
         expect(getTextButtonTitle('#t0', 'null')).toBeNull();
         expect(getTextButtonTitle('#t0', { inline_keyboard: {} })).toBeNull();
+        const text = 'Длинная подпись кнопки '.repeat(5);
+        expect(
+            getTextButtonTitle('#t0', {
+                inline_keyboard: [[null, { callback_data: '#t0', text }]],
+            }),
+        ).toBe(text);
+        // Короткая обычная подпись не требует служебного токена: #t0 — payload.
         expect(
             getTextButtonTitle('#t0', {
                 inline_keyboard: [[null, { callback_data: '#t0', text: 'Кнопка' }]],
             }),
-        ).toBe('Кнопка');
+        ).toBeNull();
         expect(getTextButtonTitle({ x: 1 }, null)).toBeNull();
     });
 

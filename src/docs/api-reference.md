@@ -2245,7 +2245,7 @@ getImage(
 
 ```ts
 interface IAppParam {
-    isAuthUser?: boolean; // Требуется ли авторизация пользователя
+    isAuthUser?: boolean; // Алиса: ID пользователя вместо ID экземпляра приложения
     welcome_text?: string | string[]; // Текст приветствия
     help_text?: string | string[]; // Текст помощи
     empty_text?: string | string[]; // Текст при отсутствии подходящих команд

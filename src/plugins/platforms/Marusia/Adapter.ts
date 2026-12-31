@@ -29,6 +29,7 @@ import {
     verifyHmacSha256,
     isNonEmptyStateObject,
 } from '../Base/utils';
+import { isOptionalUserId } from '../Base/userId';
 import { stateWithinLimit } from '../Base/stateSize';
 
 type TState = 'user_state_update' | 'session_state';
@@ -375,6 +376,12 @@ export class MarusiaAdapter extends BasePlatform<string | IMarusiaWebhookRequest
                 if (!query.session || !query.request) {
                     controller.platformOptions.error =
                         'MarusiaAdapter.setQueryData(): Переданы некорректные данные!';
+                    return false;
+                }
+
+                if (!isOptionalUserId(query.session.user_id)) {
+                    controller.platformOptions.error =
+                        'MarusiaAdapter.setQueryData(): недопустимый тип идентификатора пользователя.';
                     return false;
                 }
 
