@@ -1,5 +1,5 @@
 /**
- * Модуль утилит - набор вспомогательных инструментов для разработки
+ * Публичная точка входа `umbot/utils`: набор вспомогательных инструментов для разработки.
  *
  * Модуль содержит:
  * - Утилиты для работы с текстом
@@ -15,7 +15,7 @@
  *
  * #### Обрезка текста
  * ```ts
- * import { Text } from './standard/Text';
+ * import { Text } from 'umbot/utils';
  *
  * const text = 'testing long long text';
  *
@@ -29,7 +29,7 @@
  * #### Поиск вхождений
  * Метод для поиска подстроки или массива подстрок в тексте
  * ```ts
- * import { Text } from './standard/Text';
+ * import { Text } from 'umbot/utils';
  *
  * const text = 'testing long long text';
  *
@@ -48,7 +48,7 @@
  * #### Проверка схожести текстов
  * Метод для определения степени схожести двух текстов
  * ```ts
- * import { Text } from './standard/Text';
+ * import { Text } from 'umbot/utils';
  *
  * // Тексты совпадают на 100%
  * Text.textSimilarity('test', 'test', 90);
@@ -72,7 +72,7 @@
  * #### Работа с окончаниями слов
  * Метод для выбора правильного окончания слова в зависимости от числа
  * ```ts
- * import { Text } from './standard/Text';
+ * import { Text } from 'umbot/utils';
  *
  * const titles = [
  *   'Яблоко',  // 1
@@ -87,6 +87,9 @@
  * // Принудительный выбор формы
  * Text.getEnding(10, titles, 0); // -> 'Яблоко'
  * ```
+ *
+ * @packageDocumentation
+ * @module utils
  */
 export {
     fread,

@@ -13,7 +13,7 @@ exports.params = {
     intents: [
         {
             name: 'welcome',
-            slots: ['привет', 'здравст'],
+            slots: ['/start', 'привет', 'здравст'],
         },
         {
             name: 'help',

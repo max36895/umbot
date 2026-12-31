@@ -16,7 +16,7 @@ export interface I{{Name}}Options {
  *
  * Правила: вызовите `await next()`, чтобы запрос дошёл до команд, или задайте ответ
  * (`ctx.text`) и выйдите без `next()`. Ответ команды после `await next()` ещё не сформирован.
- * Подробнее: https://www.maxim-m.ru/docs/umbot/v-3.1/guides/middleware
+ * Подробнее: https://www.maxim-m.ru/docs/umbot/v-3.2/guides/middleware
  *
  * @example
  * ```ts

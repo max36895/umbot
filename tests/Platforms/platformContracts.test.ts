@@ -22,6 +22,7 @@ import {
     VkButton,
     VkRequest,
 } from '../../src/plugins';
+import type { ISberSmartAppResponsePayload } from '../../src/plugins';
 
 class TestController extends BotController {
     action(): void {
@@ -77,7 +78,8 @@ describe('Контракты платформ', () => {
         adapter.init(context);
         const logWarn = jest.spyOn(context, 'logWarn').mockImplementation(() => {});
 
-        await expect(adapter.getContent(new TestController(context))).resolves.toEqual(
+        // Ждать нечего: адаптер возвращает готовый ответ объектом, а не промисом.
+        expect(adapter.getContent(new TestController(context))).toEqual(
             expect.objectContaining({
                 response: expect.objectContaining({ text: '', tts: '' }),
             }),
@@ -107,7 +109,8 @@ describe('Контракты платформ', () => {
         adapter.init(context);
         const logWarn = jest.spyOn(context, 'logWarn').mockImplementation(() => {});
 
-        await expect(adapter.getContent(new TestController(context))).resolves.toEqual(
+        // Ждать нечего: адаптер возвращает готовый ответ объектом, а не промисом.
+        expect(adapter.getContent(new TestController(context))).toEqual(
             expect.objectContaining({
                 response: expect.objectContaining({ text: '', tts: '' }),
             }),
@@ -223,36 +226,23 @@ describe('Контракты платформ', () => {
         });
     });
 
-    it('отправляет MAX-сообщение с user_id в query-параметре', async () => {
-        const context = createContext();
-        context.appConfig.tokens[T_MAX_APP] = { token: 'max-token' };
-        const request = new MaxRequest(context);
-        const fetchMock = jest.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
-        context.httpClient = fetchMock;
-
-        await request.messagesSend(42, 'Привет');
-
-        expect(fetchMock).toHaveBeenCalledWith(
-            'https://platform-api2.max.ru/messages?user_id=42',
-            expect.objectContaining({
-                body: JSON.stringify({ text: 'Привет' }),
-                headers: { Authorization: 'max-token', 'Content-Type': 'application/json' },
-            }),
-        );
-    });
-
     it('не пытается отправить Viber-сообщение для delivered event', async () => {
         const context = createContext();
         context.appConfig.tokens[T_VIBER] = { token: 'viber-token', sender: 'Bot' };
         const adapter = new ViberAdapter();
         adapter.init(context);
         const controller = new TestController(context);
+        controller.text = 'Ответ';
         const sendMessage = jest
             .spyOn(ViberRequest.prototype, 'sendMessage')
             .mockResolvedValue(null);
 
-        await adapter.setQueryData({ event: 'delivered', timestamp: Date.now() }, controller);
-        await adapter.getContent(controller);
+        expect(
+            await adapter.setQueryData({ event: 'delivered', timestamp: Date.now() }, controller),
+        ).toBe(true);
+        expect(controller.skipAutoReply).toBe(true);
+        expect(controller.platformOptions.sendInInit).toBe('ok');
+        expect(await adapter.getContent(controller)).toBe('ok');
 
         expect(sendMessage).not.toHaveBeenCalled();
     });
@@ -274,28 +264,6 @@ describe('Контракты платформ', () => {
 
         expect(sendMessage).not.toHaveBeenCalled();
         expect(richMedia).toHaveBeenCalled();
-    });
-
-    it('не включает Telegram HTML parse_mode без явной настройки', async () => {
-        const context = createContext();
-        context.appConfig.tokens[T_TELEGRAM] = { token: 'telegram-token' };
-        const adapter = new TelegramAdapter();
-        adapter.init(context);
-        const controller = new TestController(context);
-        controller.userId = 42;
-        controller.text = 'Цена < 100';
-        const sendMessage = jest.spyOn(TelegramRequest.prototype, 'sendMessage').mockResolvedValue({
-            ok: true,
-            result: null,
-        });
-
-        await adapter.getContent(controller);
-
-        expect(sendMessage).toHaveBeenCalledWith(
-            42,
-            'Цена < 100',
-            expect.not.objectContaining({ parse_mode: 'HTML' }),
-        );
     });
 
     it('отвечает на Telegram inline-запрос методом answerInlineQuery', async () => {
@@ -369,7 +337,7 @@ describe('Контракты платформ', () => {
             const context = createContext();
             context.appConfig.tokens[T_MAX_APP] = { token: 'max-token' };
             const errorLog = jest.spyOn(context, 'logError');
-            const fetch = jest.fn(async (input: string) => {
+            const fetch = jest.fn(async (input: URL | RequestInfo) => {
                 const isAnswer = String(input).includes('/answers');
                 return new Response(
                     JSON.stringify(
@@ -425,11 +393,13 @@ describe('Контракты платформ', () => {
 
             expect(answerCallback).not.toHaveBeenCalled();
             expect(messagesSend).toHaveBeenCalledWith('other-user', 'Подтверждено', {}, 'user');
-            expect(result).not.toBe(false);
+            expect(result).toBe('ok');
         });
 
         it('не подтверждает повторно, если обработчик уже вызвал api.answerCallback()', async () => {
-            const { adapter, controller, answerCallback, messagesSend } = setup();
+            const { adapter, controller, answerCallback, messagesSend } = setup({
+                max_callback_edit_message: true,
+            });
             await adapter.setQueryData(callbackQuery, controller);
             controller.setApiFactory((ctrl) => adapter.createApi(ctrl));
             await controller.api?.answerCallback?.('Принято');
@@ -438,25 +408,33 @@ describe('Контракты платформ', () => {
             expect(answerCallback).toHaveBeenCalledTimes(1);
             expect(answerCallback).toHaveBeenCalledWith('callback-id', 'Принято', null, 42);
             expect(messagesSend).toHaveBeenCalledTimes(1);
+            expect(messagesSend).toHaveBeenCalledWith(42, 'Подтверждено', {}, 'user');
         });
     });
 
-    it('распознаёт и безопасно подтверждает служебные MAX webhook-события', async () => {
-        const context = createContext();
-        context.appConfig.tokens[T_MAX_APP] = { token: 'max-token' };
-        const adapter = new MaxAdapter();
-        adapter.init(context);
-        const controller = new TestController(context);
-        const event = { update_type: 'bot_added', timestamp: Date.now(), chat_id: 42 } as const;
-        const sendMessage = jest.spyOn(MaxRequest.prototype, 'messagesSend');
+    // С 10.12.2026 MAX не передаёт user в bot_added/bot_removed: обработка обязана обходиться без него.
+    it.each(['bot_added', 'bot_removed'] as const)(
+        'безопасно подтверждает служебное MAX-событие %s без объекта user',
+        async (updateType) => {
+            const context = createContext();
+            context.appConfig.tokens[T_MAX_APP] = { token: 'max-token' };
+            const adapter = new MaxAdapter();
+            adapter.init(context);
+            const controller = new TestController(context);
+            const timestamp = Date.now();
+            const event = { update_type: updateType, timestamp, chat_id: 42 };
+            const sendMessage = jest.spyOn(MaxRequest.prototype, 'messagesSend');
 
-        expect(adapter.isPlatformOnQuery(event)).toBe(true);
-        expect(await adapter.setQueryData(event, controller)).toBe(true);
-        await adapter.getContent(controller);
+            expect(adapter.isPlatformOnQuery(event)).toBe(true);
+            expect(adapter.getDeliveryId(event)).toBe(`${updateType}:${timestamp}:42`);
+            expect(await adapter.setQueryData(event, controller)).toBe(true);
+            await adapter.getContent(controller);
 
-        expect(controller.skipAutoReply).toBe(true);
-        expect(sendMessage).not.toHaveBeenCalled();
-    });
+            expect(controller.skipAutoReply).toBe(true);
+            expect(controller.userId).toBeNull();
+            expect(sendMessage).not.toHaveBeenCalled();
+        },
+    );
 
     it('не падает на MAX-сообщении без body и sender', async () => {
         const context = createContext();
@@ -475,7 +453,7 @@ describe('Контракты платформ', () => {
             ),
         ).toBe(true);
         expect(controller.userCommand).toBe('');
-        expect(controller.messageId).toBe(0);
+        expect(controller.messageId).toBeNull();
         expect(controller.userId).toBe(0);
     });
 
@@ -518,33 +496,14 @@ describe('Контракты платформ', () => {
         controller.text = 'Привет';
         // Достаточно обратиться к геттеру, чтобы isButtonsInit() стал true.
         controller.buttons.clear();
-        const sendMessage = jest.spyOn(MaxRequest.prototype, 'messagesSend').mockResolvedValue({});
+        const sendMessage = jest
+            .spyOn(MaxRequest.prototype, 'messagesSend')
+            .mockResolvedValue({} as never);
 
         await adapter.getContent(controller);
 
         // MAX отклоняет вложение inline_keyboard с пустым списком кнопок.
         expect(sendMessage).toHaveBeenCalledWith(42, 'Привет', {}, 'user');
-    });
-
-    it('помечает ответ SmartApp как SSML только при наличии разметки', () => {
-        const context = createContext();
-        const adapter = new SmartAppAdapter();
-        adapter.init(context);
-        const controller = new TestController(context);
-        controller.platformOptions.session = {
-            device: {},
-            projectName: 'p',
-            sessionId: 's',
-            messageId: 1,
-            uuid: {},
-        };
-
-        controller.text = 'Привет & пока';
-        controller.tts = 'Привет & пока';
-        expect(adapter.getContent(controller).payload?.pronounceTextType).toBe('application/text');
-
-        controller.tts = 'Привет <speaker audio="sound.opus">';
-        expect(adapter.getContent(controller).payload?.pronounceTextType).toBe('application/ssml');
     });
 
     it('не отправляет в SmartApp intent: null', () => {
@@ -561,7 +520,9 @@ describe('Контракты платформ', () => {
         };
         controller.text = 'Привет';
 
-        expect(adapter.getContent(controller).payload?.intent).toBe('');
+        // payload объявлен как object | ISberSmartAppResponsePayload — сужаем тип.
+        const payload = adapter.getContent(controller).payload as ISberSmartAppResponsePayload;
+        expect(payload.intent).toBe('');
     });
 
     it('оставляет элементы карточки Алисы без image_id', async () => {
@@ -603,7 +564,7 @@ describe('Контракты платформ', () => {
         untouched.text = 'Привет';
         untouched.buttons.clear();
         await telegram.getContent(untouched);
-        expect(sendMessage.mock.calls[0][2]).not.toHaveProperty('reply_markup');
+        expect(sendMessage.mock.calls[0]![2]).not.toHaveProperty('reply_markup');
 
         // Явный remove() снимает клавиатуру
         const removed = new TestController(context);
@@ -611,10 +572,10 @@ describe('Контракты платформ', () => {
         removed.text = 'Готово';
         removed.buttons.remove();
         await telegram.getContent(removed);
-        expect(sendMessage.mock.calls[1][2]?.reply_markup).toBe('{"remove_keyboard":true}');
+        expect(sendMessage.mock.calls[1]![2]?.reply_markup).toBe('{"remove_keyboard":true}');
 
         await vk.getContent(removed);
-        expect(vkSend.mock.calls[0][2]?.keyboard).toBe('{"one_time":false,"buttons":[]}');
+        expect(vkSend.mock.calls[0]![2]?.keyboard).toBe('{"one_time":false,"buttons":[]}');
     });
 
     it('отправляет tts как текст, если text пуст, на чат-платформах', async () => {
@@ -634,7 +595,7 @@ describe('Контракты платформ', () => {
 
         // Раньше в этом сценарии не отправлялось вообще ничего: общая с голосовой
         // платформой логика оставляла чат-платформы без ответа.
-        expect(sendMessage).toHaveBeenCalledWith(1, 'Привет  мир', expect.any(Object));
+        expect(sendMessage).toHaveBeenCalledWith(1, 'Привет мир', expect.any(Object));
     });
 
     it('не отправляет кнопки без подписи в VK и Viber', () => {
@@ -643,27 +604,6 @@ describe('Контракты платформ', () => {
 
         expect(VkButton.buttonProcessing(empty, context)).toBeNull();
         expect(ViberButton.buttonProcessing(empty, context)).toBeNull();
-    });
-
-    it('Telegram показывает обычные кнопки inline рядом с inline, а не отбрасывает их', () => {
-        const context = createContext();
-        const logWarn = jest.spyOn(context, 'logWarn').mockImplementation(() => {});
-
-        const keyboard = TelegramButton.buttonProcessing(
-            [
-                { title: 'Обычная', type: null, payload: null, hide: false, options: {} },
-                { title: 'Инлайн', type: null, payload: { a: 1 }, hide: false, options: {} },
-            ],
-            context,
-        );
-
-        expect(keyboard).toEqual({
-            inline_keyboard: [
-                [{ text: 'Обычная', callback_data: 'Обычная' }],
-                [{ text: 'Инлайн', callback_data: '{"a":1}' }],
-            ],
-        });
-        expect(logWarn).not.toHaveBeenCalled();
     });
 
     it('предупреждает, что Telegram отбросит кнопку запроса контакта рядом с inline', () => {

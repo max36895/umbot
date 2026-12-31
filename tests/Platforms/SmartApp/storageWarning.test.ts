@@ -28,7 +28,7 @@ describe('SmartAppAdapter: предупреждение о дефолтном х
         // Сеть заблокирована: обращение к хранилищу возвращает пустые данные.
         sendSpy = jest
             .spyOn(Request.prototype, 'send')
-            .mockResolvedValue({ status: true, data: {}, err: undefined });
+            .mockResolvedValue({ status: true, data: {} });
     });
 
     afterEach(() => {
@@ -67,5 +67,22 @@ describe('SmartAppAdapter: предупреждение о дефолтном х
         expect(
             warn.mock.calls.filter(([msg]) => String(msg).includes('хранилище по умолчанию')),
         ).toHaveLength(0);
+    });
+});
+
+describe('SmartAppAdapter: сегмент пути хранилища', () => {
+    it('userId «..» отклоняется и не уводит запрос в соседний endpoint', async () => {
+        const { context } = createContext();
+        context.appConfig.tokens[T_SMART_APP] = {
+            storage_url: 'https://storage.example.com/tools/api/data',
+        };
+        const adapter = new SmartAppAdapter();
+        adapter.init(context);
+        const controller = new TestSmartAppController(context);
+        controller.userId = '..';
+
+        await expect(adapter.getLocalStorage(controller)).rejects.toThrow(
+            'Недопустимый идентификатор',
+        );
     });
 });

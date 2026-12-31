@@ -8,8 +8,9 @@
  * (`--usecloud`: без bot.start и HTTP-сервера).
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { compileTsProject, loadTypeScriptApi } from './tsApi';
 
 /** Корень репозитория umbot (tests/helpers/.. /..). */
 const PROJECT_ROOT = resolve(__dirname, '..', '..');
@@ -59,11 +60,24 @@ export function buildGeneratedBot(projectPath: string): TCloudHandler {
     );
     const tscBin = join(PROJECT_ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
     try {
-        execFileSync(process.execPath, [tscBin, '-p', configPath], {
-            encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'pipe'],
-        });
+        const ts = loadTypeScriptApi();
+        if (ts) {
+            // Тот же компилятор, что и ts-jest в процессе: без запуска нового tsc.
+            compileTsProject(ts, configPath, projectPath, (path) => readFileSync(path, 'utf8'));
+        } else {
+            execFileSync(process.execPath, [tscBin, '-p', configPath], {
+                encoding: 'utf8',
+                stdio: ['ignore', 'pipe', 'pipe'],
+            });
+        }
     } catch (error) {
+        if (
+            error instanceof Error &&
+            (error.message.startsWith('Проект не компилируется') ||
+                error.message.startsWith('Ошибка конфигурации tsc'))
+        ) {
+            throw error;
+        }
         const execError = error as { stdout?: string; stderr?: string };
         throw new Error(
             `Проект не компилируется (${projectPath}):\n${[execError.stdout, execError.stderr].filter(Boolean).join('\n')}`,

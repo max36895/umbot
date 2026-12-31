@@ -32,7 +32,7 @@ describe('CommandReg: группировка all-RegExp слотов (isPattern 
         // Матч по группе находит правильную команду. До debounce-таймера
         // паттерн группы — строка; компиляция идёт через getGroupRegExpCompiled
         // (как в проде) и обязана вернуть полную группу (см. фикс дебаунса).
-        const hostName = [...commandReg.regexpGroup.keys()][0];
+        const hostName = [...commandReg.regexpGroup.keys()][0]!;
         const group = commandReg.regexpGroup.get(hostName);
         expect(group).toBeDefined();
         if (!group) {
@@ -47,7 +47,7 @@ describe('CommandReg: группировка all-RegExp слотов (isPattern 
         }
         // Паттерны всех членов группы вошли в компиляцию
         expect(group.commands.length).toBeGreaterThan(1);
-        const probe = group.commands[group.commands.length - 1];
+        const probe = group.commands[group.commands.length - 1]!;
         const m = compiled.exec(`zz_cmd_${probe.slice(4)}_777`);
         expect(m).not.toBeNull();
     });
@@ -59,14 +59,25 @@ describe('CommandReg: группировка all-RegExp слотов (isPattern 
         }
         // Хост группы обязан иметь isPattern=true, иначе #getCommand пойдёт
         // в индивидуальный матч вместо группового exec
-        const hostName = [...commandReg.regexpGroup.keys()][0];
+        const hostName = [...commandReg.regexpGroup.keys()][0]!;
         expect(commandReg.commands.get(hostName)?.isPattern).toBe(true);
     });
 
-    it('пустые слоты не считаются all-RegExp (every на пустом массиве)', () => {
-        const commandReg = new CommandReg(logger, {} as TAppPlugin);
+    it('команда с пустыми слотами отклоняется с предупреждением и не попадает в группу', () => {
+        const warns: string[] = [];
+        const commandReg = new CommandReg(
+            {
+                error: (): void => {},
+                warn: (message: string): void => {
+                    warns.push(String(message));
+                },
+            },
+            {} as TAppPlugin,
+        );
         commandReg.addCommand('empty', [], () => {});
-        expect(commandReg.commands.get('empty')?.isPattern).toBeFalsy();
+        expect(commandReg.commands.has('empty')).toBe(false);
+        expect(commandReg.regexpGroup.size).toBe(0);
+        expect(warns.some((message) => message.includes('нет ни одного слота'))).toBe(true);
     });
 
     it('смешанные слоты (строка + RegExp) НЕ группируются', () => {
@@ -137,11 +148,24 @@ describe('CommandReg: флаги групп all-RegExp слотов', () => {
         expect(commandReg.regexpGroup.get('b1')?.flags).toBe('s');
     });
 
-    it('явный isPattern сохраняет прежнюю склейку с ium', () => {
+    it('явный isPattern сохраняет склейку нескольких слотов с ium', () => {
+        const commandReg = new CommandReg(logger, {} as TAppPlugin);
+        commandReg.setCommandGroupMode('group');
+        commandReg.addCommand('p1', [/^p1$/, /^one$/], () => {}, true);
+        commandReg.addCommand('p2', [/^p2$/, /^two$/], () => {}, true);
+        const group = commandReg.regexpGroup.get('p1');
+        expect(group?.flags).toBe('ium');
+        expect(group && getGroupRegExpCompiled(group)?.test('x\nTWO')).toBe(true);
+    });
+
+    it('одиночный RegExp с isPattern сохраняет флаги после группировки', () => {
         const commandReg = new CommandReg(logger, {} as TAppPlugin);
         commandReg.setCommandGroupMode('group');
         commandReg.addCommand('p1', [/^p1$/], () => {}, true);
         commandReg.addCommand('p2', [/^p2$/], () => {}, true);
-        expect(commandReg.regexpGroup.get('p1')?.flags).toBe('ium');
+        const group = commandReg.regexpGroup.get('p1');
+        expect(group?.commands).toEqual(['p1', 'p2']);
+        expect(group?.flags).toBe('');
+        expect(group && getGroupRegExpCompiled(group)?.test('x\np2')).toBe(false);
     });
 });

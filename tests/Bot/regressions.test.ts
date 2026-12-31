@@ -3,7 +3,7 @@
  */
 global.fetch = jest.fn();
 
-import { Bot, BotController, AppContext, Card, ImageTokens } from '../../src';
+import { Bot, BotController, BaseBotController, AppContext, Card, ImageTokens } from '../../src';
 import {
     FileAdapter,
     TelegramAdapter,
@@ -11,6 +11,7 @@ import {
     MaxButton,
     VkSound,
     IViberContent,
+    type IMaxButton,
 } from '../../src/plugins';
 import { Preload } from '../../src/Preload';
 import { isRegex } from '../../src/utils/standard/RegExp';
@@ -118,7 +119,7 @@ describe('BotController: async-шаг и исключения', () => {
             }
         }
         bot.initBotController(StepController);
-        bot.addStep('stale', async () => false);
+        bot.addStep('stale', async (): Promise<false> => false);
         bot.addCommand('buy', ['купить'], (_t, ctx) => {
             ctx.text = 'Покупаем';
         });
@@ -167,7 +168,7 @@ describe('Viber: приветствие на conversation_started', () => {
         });
     });
 
-    it('возвращается телом webhook-ответа, без REST send_message', async () => {
+    it('отправляется через REST send_message с receiver, а вебхук отвечает ok', async () => {
         const bot = new Bot('viber');
         bot.setLogger(silentLogger);
         bot.initBotController(EchoController);
@@ -179,18 +180,25 @@ describe('Viber: приветствие на conversation_started', () => {
         const query = {
             event: 'conversation_started',
             timestamp: Date.now(),
+            message_token: 1001,
             user: { id: 'u-1', name: 'Иван Петров', api_version: 8 },
             subscribed: false,
         } as unknown as IViberContent;
 
-        const result = (await bot.run('viber', query)) as Record<string, unknown>;
+        const result = await bot.run('viber', query);
         await bot.close();
 
-        // Неподписанному пользователю send_message Viber отклоняет, поэтому
-        // приветствие уходит телом webhook-ответа, а не REST-вызовом.
-        expect(global.fetch).not.toHaveBeenCalled();
-        expect(result).toEqual(
+        // Viber разрешает неподписанному пользователю одно приветствие обычным
+        // POST /pa/send_message с обязательным receiver; тело вебхука — только ok.
+        expect(result).toBe('ok');
+        const call = (global.fetch as jest.Mock).mock.calls.find((c) =>
+            String(c[0]).includes('/pa/send_message'),
+        );
+        expect(call).toBeDefined();
+        const body = JSON.parse(String((call![1] as RequestInit).body)) as Record<string, unknown>;
+        expect(body).toEqual(
             expect.objectContaining({
+                receiver: 'u-1',
                 type: 'text',
                 text: 'Добро пожаловать!',
                 sender: { name: 'Бот' },
@@ -198,7 +206,61 @@ describe('Viber: приветствие на conversation_started', () => {
                 keyboard: expect.objectContaining({ Type: 'keyboard' }),
             }),
         );
-        expect(result.receiver).toBeUndefined();
+    });
+
+    it('без user.id: вебхук отвечает ok, send_message не вызывается, предупреждение в лог', async () => {
+        const warn = jest.fn();
+        const bot = new Bot('viber');
+        bot.setLogger({ ...silentLogger, warn });
+        bot.initBotController(EchoController);
+        bot.use(new ViberAdapter('viber-token', { viber_sender: 'Бот' }));
+        bot.addCommand('*', [], (_t, ctx) => {
+            ctx.text = 'Добро пожаловать!';
+        });
+        const query = {
+            event: 'conversation_started',
+            timestamp: Date.now(),
+            message_token: 1002,
+            // user.id нет: приветствие некому адресовать.
+        } as unknown as IViberContent;
+
+        const result = await bot.run('viber', query);
+        await bot.close();
+
+        expect(result).toBe('ok');
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(warn.mock.calls.some((call) => String(call[0]).includes('нет user.id'))).toBe(true);
+    });
+
+    it('отказ send_message: вебхук отвечает ok, отправка помечена неудачной', async () => {
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({ status: 1, status_message: 'invalid receiver' }),
+        });
+        const bot = new Bot('viber');
+        bot.setLogger(silentLogger);
+        bot.initBotController(EchoController);
+        const adapter = new ViberAdapter('viber-token', { viber_sender: 'Бот' });
+        bot.use(adapter);
+        const controller = new BaseBotController(bot.getAppContext());
+        controller.userId = 'u-1';
+        controller.text = 'Добро пожаловать!';
+        controller.requestObject = {
+            event: 'conversation_started',
+            timestamp: Date.now(),
+            message_token: 1003,
+            user: { id: 'u-1', name: 'Иван Петров', api_version: 8 },
+        } as unknown as IViberContent;
+
+        const result = await adapter.getContent(controller);
+        await bot.close();
+
+        expect(result).toBe('ok');
+        expect(controller.platformOptions.sendFailed).toBe(true);
+        const call = (global.fetch as jest.Mock).mock.calls.find((c) =>
+            String(c[0]).includes('/pa/send_message'),
+        );
+        expect(call).toBeDefined();
     });
 });
 
@@ -245,7 +307,8 @@ describe('Мелкие контракты и утечки состояния', (
                 options: {},
             } as never,
         ]);
-        expect(res.buttons[0]?.[0]).toEqual({
+        const rows = res.buttons as IMaxButton[][];
+        expect(rows[0]?.[0]).toEqual({
             type: 'link',
             text: 'Купить',
             url: 'https://example.com',
@@ -267,32 +330,64 @@ describe('Мелкие контракты и утечки состояния', (
 });
 
 describe('Preload.removeImages', () => {
-    it('находит запись по path+platform и удаляет её после ответа API (Маруся)', async () => {
+    it('адресует deletePicture по токену, удаляет запись из БД после ответа API (Маруся)', async () => {
+        const dir = createTestDir('preload-marusia');
         const context = new AppContext();
         context.setLogger(silentLogger);
-        const whereOne = jest
-            .spyOn(ImageTokens.prototype, 'whereOne')
-            .mockImplementation(async function (this: ImageTokens) {
-                this.imageToken = 'img-token';
-                return true;
-            });
-        const remove = jest.spyOn(ImageTokens.prototype, 'remove').mockResolvedValue(true);
+        context.appConfig.json = dir;
+        const db = new FileAdapter();
+        db.init(context);
+        const stored = new ImageTokens(context);
+        stored.path = './a.png';
+        stored.platform = 'marusia';
+        stored.imageToken = 'img-token';
+        expect(await stored.save(true)).toBe(true);
+
+        let rowExistedDuringApi = false;
         (global.fetch as jest.Mock).mockReset();
-        (global.fetch as jest.Mock).mockResolvedValue({
-            ok: true,
-            json: async () => ({ response: 1 }),
+        (global.fetch as jest.Mock).mockImplementation(async (): Promise<object> => {
+            // Во время вызова API запись ещё не должна быть удалена: порядок
+            // «ответ API → remove()» — часть контракта.
+            const check = new ImageTokens(context);
+            rowExistedDuringApi = await check.whereOne({
+                path: './a.png',
+                platform: 'marusia',
+            });
+            return { ok: true, json: async () => ({ response: 1 }) };
         });
         context.appConfig.tokens.marusia = { token: 'marusia-token' } as never;
 
-        const preload = new Preload(context);
-        const results = await Promise.all(preload.removeImages(['./a.png'], ['marusia']));
+        try {
+            const preload = new Preload(context);
+            (global.fetch as jest.Mock).mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({ response: null }),
+            });
+            expect(await Promise.all(preload.removeImages(['./a.png'], ['marusia']))).toEqual([
+                false,
+            ]);
+            expect(
+                await new ImageTokens(context).whereOne({ path: './a.png', platform: 'marusia' }),
+            ).toBe(true);
+            (global.fetch as jest.Mock).mockClear();
+            const results = await Promise.all(preload.removeImages(['./a.png'], ['marusia']));
 
-        expect(results).toEqual([true]);
-        // Запись ищется по path + platform — полям, которые реально есть в модели.
-        expect(whereOne).toHaveBeenCalledWith({ path: './a.png', platform: 'marusia' });
-        expect(remove).toHaveBeenCalled();
-        whereOne.mockRestore();
-        remove.mockRestore();
+            expect(results).toEqual([true]);
+            expect(global.fetch).toHaveBeenCalledTimes(1);
+            const [url, options] = (global.fetch as jest.Mock).mock.calls[0] as [
+                string,
+                RequestInit,
+            ];
+            expect(String(url)).toContain('marusia.deletePicture');
+            expect(String(options.body)).toContain('id=img-token');
+            expect(rowExistedDuringApi).toBe(true);
+
+            const after = new ImageTokens(context);
+            expect(await after.whereOne({ path: './a.png', platform: 'marusia' })).toBe(false);
+        } finally {
+            await db.destroy();
+            await removeTestDir(dir);
+        }
     });
 });
 
@@ -352,7 +447,7 @@ describe('Контракты кнопок MAX по схеме SDK', () => {
             { title: 'Где я', options: { request_location: true, quick: true } } as never,
             { title: 'Апп', options: { web_app: 'app', contact_id: 7, quick: true } } as never,
         ]);
-        const [message, callback, geo, app] = res.buttons.map((row) => row[0]);
+        const [message, callback, geo, app] = (res.buttons as IMaxButton[][]).map((row) => row[0]);
         expect(message).toEqual({ type: 'message', text: 'Текст' });
         expect(callback).toEqual({
             type: 'callback',

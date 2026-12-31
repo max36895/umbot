@@ -48,6 +48,9 @@ describe('AlisaAdapter: опция alisa_skill_id', () => {
         const adapter = new AlisaAdapter('token', { alisa_skill_id: 'my-skill' } as never);
         const own = JSON.stringify(alisaRequest('my-skill'));
         const foreign = JSON.stringify(alisaRequest('other-skill'));
+        expect(adapter.isCorrectQuery(own, {})).toBe(true);
+        expect(adapter.isCorrectQuery(foreign, {})).toBe(false);
+        expect(adapter.isCorrectQuery('{', {})).toBe(false);
         expect(adapter.isCorrectQuery(own, {}, JSON.parse(own))).toBe(true);
         expect(adapter.isCorrectQuery(foreign, {}, JSON.parse(foreign))).toBe(false);
         // Запрос без session (обрезанный payload) не проходит проверку
@@ -78,6 +81,9 @@ describe('SmartAppAdapter: опция smartapp_application_id', () => {
         } as never);
         const own = JSON.stringify(smartAppRequest('my-app'));
         const foreign = JSON.stringify(smartAppRequest('other-app'));
+        expect(adapter.isCorrectQuery(own, {})).toBe(true);
+        expect(adapter.isCorrectQuery(foreign, {})).toBe(false);
+        expect(adapter.isCorrectQuery('{', {})).toBe(false);
         expect(adapter.isCorrectQuery(own, {}, JSON.parse(own))).toBe(true);
         expect(adapter.isCorrectQuery(foreign, {}, JSON.parse(foreign))).toBe(false);
     });

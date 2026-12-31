@@ -12,6 +12,11 @@ interface IUserResponse {
      */
     userId: string;
     /**
+     * Адрес чата текущего запроса (umbot 3.2). У демо-платформы чаты только
+     * личные, поэтому он совпадает с `userId`.
+     */
+    chatId?: string;
+    /**
      * Информация о запросе пользователя
      */
     data: {
@@ -67,6 +72,9 @@ export class UserAdapter extends BasePlatformAdapter<IUserResponse> {
     ): Record<string, unknown> {
         return {
             userId,
+            // chatId — адрес чата текущего запроса (umbot 3.2): у демо-платформы
+            // чаты только личные, поэтому он совпадает с userId.
+            chatId: userId,
             data: {
                 text: query.toLowerCase(),
                 messageCount: count,
@@ -81,7 +89,6 @@ export class UserAdapter extends BasePlatformAdapter<IUserResponse> {
      * @param headers
      */
     isPlatformOnQuery(query: IUserResponse, headers?: Record<string, unknown>): boolean {
-        console.log(query);
         return query.data?.messageCount !== undefined;
     }
 
@@ -90,47 +97,67 @@ export class UserAdapter extends BasePlatformAdapter<IUserResponse> {
      * @param query Запрос от платформы
      * @param controller Контроллер приложения
      */
-    setQueryData(
-        query: IUserResponse | string,
-        controller: BotController,
-    ): boolean | Promise<boolean> {
-        if (this.appContext) {
-            if (query) {
-                let content: IUserResponse;
-                if (typeof query === 'string') {
-                    content = <IUserResponse>JSON.parse(query);
-                } else {
-                    content = query;
-                }
-
-                controller.requestObject = content;
-                controller.userId = content.userId;
-                controller.userCommand = content.data.text;
-                controller.originalUserCommand = content.data.text;
-                controller.messageId = content.data.messageCount;
-
-                if (content.store) {
-                    controller.state = content.store;
-                }
-
-                controller.isScreen = false;
-
-                // Проверка на то, что пришел служебный запрос
-                if (content.data.text === 'ping' && content.data.messageCount === -1) {
-                    // Если отправлено служебное сообщение, то отправляем подготовленный шаблон
-                    controller.platformOptions.sendInInit = {
-                        text: 'pong',
-                    };
-                }
-
-                return true;
-            } else {
-                controller.platformOptions.error = 'MyAdapter:init(): Отправлен пустой запрос!';
-            }
-        } else {
-            console.error('Не указан контекст приложения!');
+    setQueryData(query: IUserResponse | string, controller: BotController): boolean {
+        if (!query) {
+            // Ошибка разборки попадёт в лог ядра: platformOptions.error ядро
+            // логирует через appContext уже после разбора.
+            controller.platformOptions.error =
+                'UserAdapter.setQueryData(): Отправлен пустой запрос!';
+            return false;
         }
-        return false;
+        const content = typeof query === 'string' ? (JSON.parse(query) as IUserResponse) : query;
+
+        controller.requestObject = content;
+        controller.userId = content.userId;
+        // Адрес чата (umbot 3.2): из пары «пользователь + чат» ядро строит ключ
+        // разговорной сессии и `controller.messageRef`. У демо-платформы чаты
+        // только личные, поэтому chatId совпадает с userId.
+        controller.chatId = content.chatId ?? content.userId;
+        controller.userCommand = content.data.text.toLowerCase();
+        controller.originalUserCommand = content.data.text;
+        controller.messageId = content.data.messageCount;
+
+        if (content.store) {
+            controller.state = content.store;
+        }
+
+        controller.isScreen = false;
+
+        // Проверка на то, что пришел служебный запрос
+        if (content.data.text === 'ping' && content.data.messageCount === -1) {
+            // Если отправлено служебное сообщение, то отправляем подготовленный шаблон
+            controller.platformOptions.sendInInit = {
+                text: 'pong',
+            };
+        }
+
+        return true;
+    }
+
+    /**
+     * Платформа умеет хранить состояние между запросами: демо возвращает его
+     * в поле `store` ответа, а клиент присылает обратно в следующем запросе.
+     */
+    isLocalStorage(): boolean {
+        return true;
+    }
+
+    /**
+     * Читает состояние из запроса. Ядро вызывает метод после `setQueryData`,
+     * поэтому `requestObject` уже заполнен.
+     * @param controller Контроллер приложения
+     */
+    getLocalStorage<TStorageResult = unknown>(controller: BotController): TStorageResult {
+        const query = controller.requestObject as IUserResponse | null;
+        return (query?.store ?? {}) as TStorageResult;
+    }
+
+    /**
+     * Сохранять отдельно не нужно: `getContent` кладёт `userData` в `store`
+     * ответа, и платформа вернёт его следующим запросом.
+     */
+    setLocalStorage(): void {
+        // Состояние уезжает клиенту в ответе (поле store).
     }
 
     /**
@@ -148,10 +175,11 @@ export class UserAdapter extends BasePlatformAdapter<IUserResponse> {
     }
 
     /**
-     * Возвращает признак того, что платформа является чат ботом
-     * @returns
+     * Индикатор «печатает» (umbot 3.2): у демо-платформы такого API нет, поэтому
+     * метод не переопределяется — базовая реализация возвращает `false`, и
+     * `bot.typing()`/`bot.streaming()` просто не показывают индикатор. Для своей
+     * платформы переопределите метод и вызовите её API: образцы — TelegramAdapter
+     * (`sendChatAction`), VkAdapter (`messages.setActivity`), MaxAdapter
+     * (`POST /chats/{chatId}/actions`).
      */
-    static isVoice(): boolean {
-        return false;
-    }
 }

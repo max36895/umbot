@@ -7,6 +7,20 @@ const PROJECT_ROOT = path.resolve(__dirname, '../..');
 const EXAMPLES_DIR = path.join(PROJECT_ROOT, 'examples');
 
 describe('examples', () => {
+    it('каждая публичная точка входа пакета типизируется и через typesVersions', () => {
+        const manifest = JSON.parse(
+            fs.readFileSync(path.join(PROJECT_ROOT, 'package.json'), 'utf8'),
+        ) as {
+            exports: Record<string, { types: string }>;
+            typesVersions: { '*': Record<string, string[]> };
+        };
+        for (const [subpath, entry] of Object.entries(manifest.exports)) {
+            if (subpath !== '.') {
+                expect(manifest.typesVersions['*'][subpath.slice(2)]).toEqual([entry.types]);
+            }
+        }
+    });
+
     it('конфиг примеров не использует устаревшие опции компилятора', () => {
         // moduleResolution "node" (node10) и baseUrl — deprecated в TS 6.0 и
         // вырезаны в TS 7.0: конфиг примеров должен быть готов к обоим.

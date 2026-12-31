@@ -5,8 +5,8 @@
  * неудачи повторная попытка делается не раньше чем через паузу (5 → 60 с),
  * а запросы в это время обрабатываются без БД.
  */
-import { Bot, BaseBotController, T_ALISA } from '../../src';
-import { AlisaAdapter, FileAdapter } from '../../src/plugins';
+import { Bot, BaseBotController } from '../../src';
+import { AlisaAdapter, FileAdapter, T_ALISA } from '../../src/plugins';
 
 class DownAdapter extends FileAdapter {
     public connectCalls = 0;
@@ -80,11 +80,12 @@ describe('Bot: повторное подключение к недоступно
 
     it('исключение при подключении не роняет параллельный запрос, ждущий то же подключение', async () => {
         let rejectConnect: (error: Error) => void = () => {};
+        /** FileAdapter.connect синхронный; тесту нужен промис, который ждёт запрос. */
         jest.spyOn(adapter, 'connect').mockImplementation(
-            () =>
+            (() =>
                 new Promise<boolean>((_resolve, reject) => {
                     rejectConnect = reject;
-                }),
+                })) as unknown as () => boolean,
         );
         const first = bot.run(T_ALISA, request(1));
         const second = bot.run(T_ALISA, request(2));

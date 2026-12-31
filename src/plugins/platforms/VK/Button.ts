@@ -1,7 +1,10 @@
 /**
- * Построение клавиатуры VK: label до 40 символов, payload до 255 байт, цвета и группировка в ряды.
+ * Построение клавиатуры VK: показываются первые 10 кнопок (платформа принимает до 40),
+ * label до 40 символов, payload до 255 символов, цвета и группировка в ряды.
  */
-import { Buttons, IButtonType, Text } from '../../../index';
+import { IButtonType } from '../../../components/button/Button';
+import { Buttons } from '../../../components/button/Buttons';
+import { Text } from '../../../utils/standard/Text';
 import { IVkButton, IVkButtonObject } from './interfaces/IVkPlatform';
 import {
     getCorrectButtons,
@@ -17,11 +20,14 @@ export const GROUP_NAME = '_group';
 
 /** Кнопок в ряду клавиатуры VK. */
 const VK_BUTTONS_PER_ROW = 5;
-/** Типы кнопок, которые по документации VK занимают всю ширину клавиатуры. */
+/**
+ * Типы кнопок, которые адаптер оставляет в ряду одними: vkpay — требование документации VK,
+ * location и open_app — запас (в ряду с location документация разрешает до 2 кнопок).
+ */
 const VK_FULL_WIDTH_TYPES = new Set(['location', 'vkpay', 'open_app']);
 
 /**
- * Лимит кнопок в ряду VK: 5, а кнопка location/vkpay/open_app занимает ряд целиком.
+ * Лимит кнопок в ряду VK: 5; кнопку location/vkpay/open_app адаптер ставит в ряд одну.
  * @param row Кнопки ряда
  * @returns Максимум кнопок в ряду
  */
@@ -93,7 +99,15 @@ function _validateVkPayload(payload: unknown, appContext?: TVkButtonLogger): str
         return null;
     }
 
-    const length = Array.from(str).length;
+    // Число кодовых точек не превышает длину строки в UTF-16.
+    let length = str.length;
+    if (length > 255) {
+        length = 0;
+        for (let index = 0; index < str.length; length++) {
+            const codePoint = str.codePointAt(index) ?? 0;
+            index += codePoint > 0xffff ? 2 : 1;
+        }
+    }
     if (length > 255) {
         appContext?.logWarn(
             `[VK] payload кнопки превышает лимит 255 символов (${length} символов). Кнопка будет пропущена без изменения данных.`,
@@ -133,6 +147,17 @@ function _getVkPayHash(payload: unknown): string | null {
 }
 
 /**
+ * Оставляет кнопку текстовой, если VK-тип open_link остался без ссылки:
+ * VK отклоняет клавиатуру целиком.
+ * @param action Действие кнопки VK
+ */
+function normalizeVkLinkFallback(action: IVkButton['action']): void {
+    if (action.type === VK_TYPE_LINK && !action.link) {
+        action.type = VK_TYPE_TEXT;
+    }
+}
+
+/**
  * Преобразует одну универсальную кнопку в документированный объект VK.
  * @param button Универсальная кнопка umbot
  * @param appContext Контекст приложения для логирования ошибок валидации
@@ -163,6 +188,7 @@ function _getVkButton<TPayload>(
         object.action.type = VK_TYPE_LINK;
         object.action.link = button.url;
     }
+    normalizeVkLinkFallback(object.action);
     if (button.payload) {
         const payload = _validateVkPayload(button.payload, appContext);
         if (payload === null && !button.url) {
@@ -190,7 +216,8 @@ function _getVkButton<TPayload>(
 }
 
 /**
- * Получение кнопок в формате ВК
+ * Получение кнопок в формате ВК: показываются первые 10 кнопок, лишние пропускаются
+ * с предупреждением в лог.
  * @param buttons Кнопки, которые необходимо отобразить
  * @param appContext Контекст приложения (для логирования ошибок валидации)
  * @returns Объект клавиатуры VK (one_time + buttons, с группировкой по `options._group`) либо `null`, если валидных кнопок нет

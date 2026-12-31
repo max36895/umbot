@@ -4,16 +4,17 @@
  * Time: {{time}}
  */
 import { BotTest } from 'umbot/test';
-import { fullPlatforms } from 'umbot/plugins';
+import { fullPlatforms, FileAdapter } from 'umbot/plugins';
 import { FALLBACK_COMMAND } from 'umbot';
 import {{name}}Config from './config/{{name}}Config';
 import {{name}}Params from './config/{{name}}Params';
 
 const bot = new BotTest();
 bot.setAppMode('dev');
-bot.use(fullPlatforms);
 bot.setAppConfig({{name}}Config());
 bot.setPlatformParams({{name}}Params());
+bot.use(fullPlatforms);
+bot.use(new FileAdapter());
 
 bot.addCommand('my_command',['my slots'], (_, botController) => {
     // todo Ваша логика для обработки команды

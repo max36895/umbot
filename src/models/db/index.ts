@@ -11,15 +11,15 @@
  *
  * @example
  * ```ts
- * import { Model, AppContext } from 'umbot';
+ * import { Model, AppContext, type IModelRules } from 'umbot';
  *
  * // Создание модели пользователя
- * class UserModel extends Model<{ id: number | null; name: string | null }> {
+ * class UserModel extends Model<Record<string, string | number | null>> {
  *   public constructor(appContext: AppContext) {
  *     super(appContext);
  *     this.state = { id: null, name: null };
  *   }
- *   rules() { return [{ name: ['name'], type: 'string', max: 200 }]; }
+ *   rules(): IModelRules[] { return [{ name: ['name'], type: 'string', max: 200 }]; }
  *   attributeLabels() { return { id: 'ID', name: 'Имя' }; }
  *   tableName() { return 'users'; }
  * }

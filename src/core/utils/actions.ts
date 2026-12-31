@@ -63,7 +63,9 @@ export class ActionFactory {
                             }
                             continue;
                         }
-                        payload[key] = data[key];
+                        if (!FORBIDDEN_DATA_KEYS.has(key)) {
+                            payload[key] = data[key];
+                        }
                     }
                 }
                 return payload;

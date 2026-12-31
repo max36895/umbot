@@ -19,6 +19,10 @@ jobs:
                   node-version: 24
             - run: npm install
             - run: npm run build
+            - run: npm run docs:verify
+            - run: npm run typecheck
+            - run: npm run lint
+            - run: npm run format:check
             - run: npm test
 
     publish-npm:

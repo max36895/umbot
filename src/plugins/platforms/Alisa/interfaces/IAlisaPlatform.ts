@@ -8,6 +8,8 @@
  * - Сессии (IAlisaSession)
  * - Состояния (IAlisaRequestState)
  * - Компоненты интерфейса (кнопки, карточки, изображения)
+ *
+ * @see https://yandex.ru/dev/dialogs/alice/doc/protocol-docpage/
  */
 import { INlu, IPlatformData } from '../../../../index';
 

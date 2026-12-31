@@ -5,28 +5,29 @@
  * ```ts
  * bot.setAppConfig({
  *     isLocalStorage: true,
- *     memorySession: { maxSize: 50_000, ttl: 60 * 60 * 1000 }, // 50 тыс. пользователей, 1 час
+ *     memorySession: { maxSize: 50_000, ttl: 60 * 60 * 1000 }, // 50 тыс. разговоров, 1 час
  * });
  * ```
  */
 export interface IMemorySessionConfig {
     /**
-     * Максимальное количество пользователей в памяти. При превышении вытесняется
-     * пользователь, данные которого дольше всех не обновлялись.
+     * Максимальное количество ключей разговорной сессии в памяти (`userId_chatId`).
+     * Для нуля, отрицательных и нечисловых значений действует лимит по умолчанию.
+     * При превышении вытесняется запись, которая дольше всех не обновлялась.
      * @defaultValue 10000
      */
     maxSize?: number;
     /**
-     * Время жизни данных пользователя в миллисекундах, отсчитывается от последнего
-     * запроса пользователя. `0` — без ограничения по времени (остаётся только `maxSize`).
+     * Время жизни записи разговора в миллисекундах, отсчитывается от последнего
+     * обновления записи. `0` — без ограничения по времени (остаётся только `maxSize`).
      * @defaultValue 86400000 (24 часа)
      */
     ttl?: number;
 }
 
-/** Количество пользователей в сессии по умолчанию. */
+/** Количество ключей разговорной сессии по умолчанию. */
 export const MEMORY_SESSION_MAX_SIZE = 10_000;
-/** Время жизни данных пользователя по умолчанию — 24 часа. */
+/** Время жизни записи разговора по умолчанию — 24 часа. */
 export const MEMORY_SESSION_TTL = 24 * 60 * 60 * 1000;
 
 /** Запись сессии — одновременно узел списка «по давности обновления». */
@@ -79,9 +80,10 @@ export class MemorySessionStorage<T> {
      * @param config Настройки хранилища
      */
     constructor(config: IMemorySessionConfig = {}) {
+        const maxSize = config.maxSize;
         this.#maxSize =
-            config.maxSize && config.maxSize > 0
-                ? Math.floor(config.maxSize)
+            typeof maxSize === 'number' && Number.isFinite(maxSize) && maxSize > 0
+                ? Math.max(1, Math.floor(maxSize))
                 : MEMORY_SESSION_MAX_SIZE;
         this.#ttl = config.ttl !== undefined && config.ttl >= 0 ? config.ttl : MEMORY_SESSION_TTL;
     }
@@ -120,6 +122,38 @@ export class MemorySessionStorage<T> {
      * ```
      */
     public get(key: string): T | undefined {
+        return this.#findLiveEntry(key)?.value;
+    }
+
+    /**
+     * Возвращает значение и засчитывает чтение как обращение к записи:
+     * продлевает `ttl` и переносит её в конец очереди вытеснения.
+     * В отличие от `get`, меняет порядок вытеснения.
+     * @param key Ключ записи
+     * @returns Значение, если запись существует и её срок ещё не истёк
+     * @example
+     * ```ts
+     * // Чтение продлевает жизнь записи и отодвигает её вытеснение
+     * const data = storage.touch('telegram:42') ?? {};
+     * ```
+     */
+    public touch(key: string): T | undefined {
+        const entry = this.#findLiveEntry(key);
+        if (!entry) {
+            return undefined;
+        }
+        if (this.#ttl) {
+            entry.expiresAt = Date.now() + this.#ttl;
+        }
+        if (entry !== this.#tail) {
+            this.#unlink(entry);
+            this.#append(entry);
+        }
+        return entry.value;
+    }
+
+    /** Удаляет запись с истёкшим TTL при обращении к ней. */
+    #findLiveEntry(key: string): IMemorySessionEntry<T> | undefined {
         const entry = this.#entries.get(key);
         if (!entry) {
             return undefined;
@@ -128,7 +162,7 @@ export class MemorySessionStorage<T> {
             this.#remove(entry);
             return undefined;
         }
-        return entry.value;
+        return entry;
     }
 
     /**
@@ -141,7 +175,7 @@ export class MemorySessionStorage<T> {
      * ```
      */
     public set(key: string, value: T): void {
-        const now = Date.now();
+        const now = this.#ttl ? Date.now() : 0;
         const expiresAt = this.#ttl ? now + this.#ttl : Infinity;
         const entry = this.#entries.get(key);
         if (entry) {

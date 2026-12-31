@@ -6,6 +6,23 @@
  */
 import { Bot, createPlugin, AppContext } from '../../src';
 
+import { FileAdapter } from '../../src/plugins';
+
+it('clearUse снимает БД и закрывает каждый адаптер один раз, включая заменённый', async () => {
+    const bot = new Bot().setLogger({ warn: jest.fn(), error: jest.fn() });
+    const first = new FileAdapter();
+    const second = new FileAdapter();
+    const a = jest.spyOn(first, 'destroy');
+    const b = jest.spyOn(second, 'destroy');
+    bot.use(first).use(second);
+    bot.getAppContext().database.isSendConnect = true;
+    bot.clearUse();
+    expect(bot.getAppContext().database).toEqual({});
+    await bot.close();
+    expect(a).toHaveBeenCalledTimes(1);
+    expect(b).toHaveBeenCalledTimes(1);
+});
+
 describe('createPlugin', () => {
     it('выставляет флаг isPlugin = true', () => {
         const plugin = createPlugin(() => {});
@@ -28,9 +45,11 @@ describe('createPlugin', () => {
         });
 
         bot.use(plugin);
-        expect(calledWith).not.toBeNull();
-        expect(calledWith?.ctx).toBe(bot.getAppContext());
-        expect(calledWith?.bot).toBe(bot);
+        // Присвоение внутри колбэка не сужает поток в analysis: читаем через явный тип.
+        const result = calledWith as { ctx: AppContext; bot: Bot } | null;
+        expect(result).not.toBeNull();
+        expect(result?.ctx).toBe(bot.getAppContext());
+        expect(result?.bot).toBe(bot);
     });
 
     it('функция без createPlugin не вызывается при use() (становится middleware)', () => {

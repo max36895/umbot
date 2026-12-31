@@ -1,7 +1,9 @@
 /**
  * Построение кнопок SmartApp: до 8 кнопок-подсказок с server_action и deep_link.
  */
-import { AppContext, Text, IButtonType } from '../../../index';
+import { IButtonType } from '../../../components/button/Button';
+import { AppContext } from '../../../core/AppContext';
+import { Text } from '../../../utils/standard/Text';
 
 import {
     ISberSmartAppSuggestionButton,

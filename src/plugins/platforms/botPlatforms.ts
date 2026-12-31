@@ -20,8 +20,9 @@ import { adapters } from './adapters';
  */
 function botPlatforms(appContext: AppContext): void {
     adapters.forEach((adapter) => {
-        if (!adapter.adapter.isVoice()) {
-            const platformAdapter = new adapter.adapter();
+        // Классификация по полю экземпляра isVoice — единый контракт с ядром.
+        const platformAdapter = new adapter.adapter();
+        if (!platformAdapter.isVoice) {
             platformAdapter.init(appContext);
             appContext.platforms[platformAdapter.platformName] =
                 platformAdapter as AppContext['platforms']['pl'];

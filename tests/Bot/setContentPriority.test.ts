@@ -11,7 +11,7 @@ class EchoController extends BotController {
     action(): void {
         // userId в ответе — дискриминатор того, чей payload обработан: без него
         // тест приоритета не отличил бы обработку victim-запроса от attacker-запроса
-        this.text = this.userId ?? 'нет-id';
+        this.text = String(this.userId ?? 'нет-id');
         this.skipAutoReply = true;
     }
 }

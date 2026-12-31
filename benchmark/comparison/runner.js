@@ -5,15 +5,14 @@
 // Каркас отвечает за всё, что обязано быть одинаковым у стендов:
 //   - сценарии (число команд × тип совпадения), запросы к ним;
 //   - метрики: p50/p95 латентности отдельного запроса (пул 10 раундов),
-//     IQR (p75−p25, устойчивый разброс), cold-start (первые N запросов без
-//     прогрева — прода-метрика serverless), память — транзиентные
-//     аллокации на запрос;
+//     IQR (p75−p25, устойчивый разброс), первые N запросов нового бота,
+//     транзиентные аллокации на запрос;
 //   - печать таблиц одинакового формата.
 //
 // Платформенный файл передаёт сюда описание (см. benchOptions):
 //   platform     — человекочитаемое имя для шапки;
 //   makeUpdate(text, id) — апдейт платформы, одинаковые байты для всех;
-//   umbot: { adapter, botType, extraConfig? } — подключение umbot;
+//   umbot: { adapter, botType, extraConfig?, webhookHeaders? } — подключение umbot;
 //   competitors: [{ name, make, setup, run }] — офлайн-пути конкурентов.
 //
 // Честность (едина для всех платформ):
@@ -53,10 +52,8 @@
 //     ОБА порога (WIN_REL% И WIN_ABS_US мкс; логика и юнит-тесты — markRow.js);
 //     при отрыве меньше любого из порогов — «паритет» (0.1 мкс «побед» —
 //     таймерный шум, замечено на MAX: 1.5 против 1.4 мкс).
-//   - Cold-start меряется отдельной фазой ДО латентностей (пока процесс
-//     холодный): первые COLD_START_REQ запросов после регистрации. Числа
-//     несопоставимы со steady-state — холодный JIT платит первый запрос
-//     в десятки раз дороже плато — потому печатаются отдельным блоком.
+//   - Первые COLD_START_REQ запросов нового бота меряются до прогрева сценария.
+//     V8 может переиспользовать код, прогретый предыдущими сценариями.
 //   - IQR (p75−p25) — ширина ядра распределения: p95 дёргается от
 //     единичных выбросов ОС, IQR устойчивее и показывает «насколько
 //     плотно сидит латентность».
@@ -75,9 +72,7 @@ const MAX_WARMUP_BATCHES = 20;
 const SETUP_SETTLE_MS = 50;
 
 const REQ = 500;
-// Cold-start: сколько первых запросов замерять после setup() без прогрева.
-// Это прода-метрика serverless (Yandex Cloud Functions): первый запрос
-// после создания инстанса — самый дорогой (JIT холодный, inline-кэшей нет).
+// Сколько первых запросов нового бота замерять после setup().
 const COLD_START_REQ = 200;
 
 const median = (a) => {
@@ -117,6 +112,7 @@ const SCENARIOS = [
     { name: '1000 команд, частичное совпадение', cmds: 1000, kind: 'text', hit: 'partial' },
     { name: '1000 команд, fallback', cmds: 1000, kind: 'text', hit: 'fallback' },
 ];
+const STRESS_SCENARIO = { cmds: 1000, kind: 'mixed', hit: 'fallback' };
 
 // Запросы под сценарий: найденная команда — в середине списка.
 function buildRequests(sc) {
@@ -136,9 +132,26 @@ function buildRequests(sc) {
     return reqs;
 }
 
+// Цикл из 20 запросов: 8 точных, 5 частичных, 5 регулярных и 2 промаха.
+function buildStressRequest(i) {
+    const mid = Math.floor(STRESS_SCENARIO.cmds / 2);
+    const bucket = i % 20;
+    if (bucket < 8) {
+        return `cmd_${mid}_`;
+    }
+    if (bucket < 13) {
+        return `подскажите cmd_${mid}_ пожалуйста номер ${i % 10}`;
+    }
+    if (bucket < 18) {
+        return `zz_cmd_${mid + 1}_${100 + (i % 50)}`;
+    }
+    return `совсем_неизвестная_фраза_${i % 100}`;
+}
+
 // Слот/триггер для команды i в зависимости от типа сценария.
 function slotFor(sc, i) {
-    return sc.kind === 'text' ? `cmd_${i}_` : new RegExp(`zz_cmd_${i}_\\d+`);
+    const isRegex = sc.kind === 'regex' || (sc.kind === 'mixed' && i % 2 === 1);
+    return isRegex ? new RegExp(`zz_cmd_${i}_\\d+`) : `cmd_${i}_`;
 }
 
 // Подстрочный триггер для конкурентов. Их hears(строка)/hear(строка) матчит
@@ -156,6 +169,7 @@ function asRegExp(slot) {
 // ── Реализация umbot (общая для всех платформ) ─────────────────────────────
 function umbotFramework(opts) {
     const { Bot, Text } = require(path.join(__dirname, '..', '..', 'dist', 'index.js'));
+    const { webhookHeaders } = opts.umbot;
     return {
         name: 'umbot',
         make: () => {
@@ -191,44 +205,36 @@ function umbotFramework(opts) {
         // userId — идентификатор пользователя (стресс ротирует 1000 разных,
         // compare передаёт константу: в сценариях латентности per-user
         // состояние не влияет на замер одного запроса).
-        run: (bot, req, i, userId = 1000) => bot.run(opts.botType, opts.makeUpdate(req, i, userId)),
+        run: webhookHeaders
+            ? async (bot, req, i, userId = 1000) => {
+                  const body = JSON.stringify(opts.makeUpdate(req, i, userId));
+                  const { statusCode } = await bot.webhookEvent(body, webhookHeaders);
+                  if (statusCode !== 200) throw new Error(`umbot: HTTP ${statusCode}`);
+              }
+            : (bot, req, i, userId = 1000) =>
+                  bot.run(opts.botType, opts.makeUpdate(req, i, userId)),
     };
 }
 
 /**
- * Список участников стенда с уже поднятыми инстансами под стресс-режим
- * (stress.js/stress-worker.js): сценарий «1000 команд, микс» — все слоты
- * есть в базе, каждый участник инстанцируется ровно один раз и живёт
- * весь прогон (в отличие от compare: свежий инстанс на раунд).
- *
- * ⚠️ Сеть исключена (контракт всего comparison-стенда): на промахе базовый
- * контроллер umbot ставит empty_text БЕЗ skipAutoReply, и адаптер честно
- * пошлёт ответ в API платформы (реальный fetch с таймаутом — десятки мс
- * на запрос, стенд мерял бы сеть). Поэтому fallback-команда '*' обязательна:
- * её обработчик ставит skipAutoReply = true, и 10% fallback-запросов микса
- * обрабатываются офлайн, как в compare-стенде.
+ * Поднимает одного участника стресс-стенда на весь прогон.
+ * Текстовые и регулярные слоты чередуются, fallback обрабатывает промахи офлайн.
  *
  * @param {object} opts описание стенда (то же, что у runBench)
- * @returns {Array} участники: name, currentInst, run
+ * @param {string} name имя участника в дочернем процессе
+ * @returns {Promise<object>} участник и его инстанс
  */
-function stressParticipants(opts) {
-    // Сценарий микса: команды 3 типов слотов + fallback на конце.
-    const sc = { cmds: 1000, kind: 'text', hit: 'exact' };
+async function stressParticipant(opts, name) {
     const fws = [umbotFramework(opts), ...opts.competitors];
-    for (const fw of fws) {
-        fw.currentInst = fw.make();
-        fw.setup(fw.currentInst, sc);
-        // Запрос «в никуда» после полного скана попадает в BaseBotController
-        // (empty_text без skipAutoReply → сетевой ответ адаптера). Для оффлайн-
-        // стресса регистрируем '*' как обработчик полного промаха.
-        if (fw.name === 'umbot' && fw.currentInst.addCommand) {
-            fw.currentInst.addCommand('*', [], (_, ctrl) => {
-                ctrl.text = 'fallback';
-                ctrl.skipAutoReply = true;
-            });
-        }
+    const fw = fws.find((participant) => participant.name === name);
+    if (!fw) {
+        throw new Error(
+            `Участник "${name}" не найден. Доступны: ${fws.map((p) => p.name).join(', ')}`,
+        );
     }
-    return fws;
+    fw.currentInst = await fw.make();
+    await fw.setup(fw.currentInst, STRESS_SCENARIO);
+    return fw;
 }
 
 /**
@@ -283,8 +289,8 @@ async function warmupToPlateau(fw, inst, requests) {
  * замер. Никаких вызовов GC — см. заголовок файла (методология v4).
  */
 async function latencyRound(fw, sc, requests) {
-    const inst = fw.make();
-    fw.setup(inst, sc);
+    const inst = await fw.make();
+    await fw.setup(inst, sc);
     if (fw.delay) await sleep(fw.delay);
     const warmed = await warmupToPlateau(fw, inst, requests);
     const out = [];
@@ -297,16 +303,12 @@ async function latencyRound(fw, sc, requests) {
 }
 
 /**
- * Cold-start: время выполнения ПЕРВЫХ COLD_START_REQ запросов после setup(),
- * без прогрева. Отдельная фаза с ДРУГОЙ семантикой — числа несопоставимы
- * с steady-state p50 (холодный JIT: первый запрос в 10–50 раз дороже
- * плато), поэтому печатаются отдельным блоком. Для serverless-деплоя
- * (Cloud Functions) это и есть реальная пользовательская латентность
- * первого запроса после подъёма инстанса.
+ * Первые COLD_START_REQ запросов нового бота после setup(). Загрузка модулей,
+ * регистрация команд и запуск процесса происходят за пределами замера.
  */
 async function coldStartRound(fw, sc, requests) {
-    const inst = fw.make();
-    fw.setup(inst, sc);
+    const inst = await fw.make();
+    await fw.setup(inst, sc);
     if (fw.delay) await sleep(fw.delay);
     // Никакого warmupToPlateau: меряем именно холодные запросы.
     const cold = requests.slice(0, COLD_START_REQ);
@@ -325,14 +327,14 @@ async function coldStartRound(fw, sc, requests) {
  * раунды латентностей всех участников завершены.
  */
 async function memRound(fw, sc, requests) {
-    const inst = fw.make();
-    fw.setup(inst, sc);
+    const inst = await fw.make();
+    await fw.setup(inst, sc);
     if (fw.delay) await sleep(fw.delay);
-    await warmupToPlateau(fw, inst, requests);
+    const warmed = await warmupToPlateau(fw, inst, requests);
     forceGC();
     await sleep(20);
     const mb = process.memoryUsage().heapUsed;
-    for (let i = 0; i < requests.length; i++) await fw.run(inst, requests[i], i);
+    for (let i = 0; i < requests.length; i++) await fw.run(inst, requests[i], i + warmed);
     const ma = process.memoryUsage().heapUsed;
     forceGC();
     return (ma - mb) / requests.length / 1024;
@@ -344,7 +346,7 @@ async function memRound(fw, sc, requests) {
  * @param {object} opts описание стенда.
  * @param {string} opts.platform человекочитаемое имя платформы для шапки.
  * @param {function} opts.makeUpdate функция (text, id) => апдейт платформы.
- * @param {object} opts.umbot подключение umbot: adapter + botType (+ extraConfig).
+ * @param {object} opts.umbot подключение umbot: adapter + botType (+ extraConfig, webhookHeaders).
  * @param {Array} opts.competitors описания конкурентов: make/setup/run.
  * @param {string} opts.honestyNoteExtra доп. строка о честности конкретного стенда.
  */
@@ -355,8 +357,7 @@ async function runBench(opts) {
     for (const sc of SCENARIOS) {
         const requests = buildRequests(sc);
         const row = { name: sc.name, data: {} };
-        // ФАЗА 0: cold-start — до любой фазы, пока процесс «холодный»
-        // (порядок фаз важен: латентностная фаза сама прогревает JIT).
+        // ФАЗА 0: первые запросы бота до прогрева текущего сценария.
         const cold = new Map();
         for (const fw of fws) {
             cold.set(fw.name, await coldStartRound(fw, sc, requests));
@@ -440,15 +441,13 @@ async function runBench(opts) {
     }
 
     // ── Cold-start ───────────────────────────────────────────────────────────
-    // Отдельный блок: числа несопоставимы с steady-state p50 — холодный JIT
-    // платит первый запрос в десятки раз дороже плато. Сравнивать участников
-    // между собой можно (условия старта одинаковы: fresh-инстанс, пауза settle).
+    // Новый бот на каждый сценарий. Процесс Node.js общий для всех сценариев.
     console.log('');
     console.log('─'.repeat(104));
-    console.log(`Cold-start: первые ${COLD_START_REQ} запросов после регистрации (без прогрева)`);
-    console.log('(прода-метрика serverless: латентность первого запроса после подъёма инстанса)');
+    console.log(`Первые ${COLD_START_REQ} запросов после регистрации команд нового бота`);
+    console.log('Сценарии идут в одном процессе Node.js. Загрузка и регистрация вне замера.');
     console.log('');
-    console.log('Реализация'.padEnd(C.impl + 1) + '| 1-й запрос, мкс | Ср. холодных, мкс');
+    console.log('Реализация'.padEnd(C.impl + 1) + '| 1-й запрос, мкс | Ср. первых, мкс');
     for (const row of rows) {
         console.log((row === rows[0] ? '▸ ' : '  ') + row.name);
         for (const { name: n, d } of Object.keys(row.data).map((k) => ({
@@ -488,18 +487,17 @@ async function runBench(opts) {
     console.log('Время — медиана (p50) обработки одного запроса; p95 — 95% запросов');
     console.log('уложились в это время. IQR — межквартильный размах (p75−p25),');
     console.log('ширина ядра распределения. «Паритет» — отрыв меньше 5% ИЛИ 0.3 мкс');
-    console.log('(шум прогона). Память — аллокации на запрос (нагрузка на GC),');
-    console.log('замеряется отдельной фазой после латентностей. Утечек памяти нет');
-    console.log('ни у одного фреймворка (проверено замером кучи с GC до и после');
-    console.log('серий; поведение под потоком — отдельный стресс-стенд stress.js).');
+    console.log('(шум прогона). Память — прирост кучи на запрос в отдельной фазе.');
+    console.log('Retained-память под потоком измеряет стресс-стенд stress.js.');
 }
 
 module.exports = {
     runBench,
-    stressParticipants,
+    stressParticipant,
     umbotParticipant,
     SCENARIOS,
     buildRequests,
+    buildStressRequest,
     slotFor,
     asRegExp,
 };

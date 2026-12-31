@@ -9,7 +9,7 @@
  *  - блоки без перевода в сборке остаются русскими и считаются в `status`.
  *
  * Команды (lang по умолчанию — en):
- *   node scripts/i18n-docs.js status [--lang en]           — сколько блоков переведено по страницам
+ *   node scripts/i18n-docs.js status [--lang en]           — сколько блоков переведено по страницам (exit 1, если есть непереведённые)
  *   node scripts/i18n-docs.js export [--lang en] [файл...] — блоки без перевода → i18n/<lang>/pending.json и pending.md
  *   node scripts/i18n-docs.js import <файл.json|файл.md> [--lang en] — добавить переводы в кэш с проверками
  *   node scripts/i18n-docs.js build [--lang en] [--out папка] — собрать переведённые страницы в i18n/<lang>/build/
@@ -26,7 +26,35 @@ const crypto = require('node:crypto');
 const ROOT = process.env.UMBOT_I18N_ROOT ?? path.resolve(__dirname, '..');
 const FENCE_RE = /^\s*(```|~~~)/;
 const CYRILLIC_RE = /[А-Яа-яЁё]/;
-const GUIDES_URL = 'https://www.maxim-m.ru/docs/umbot/v-3.1/guides/';
+/** Базовый адрес сайта документации; версия и язык подставляются при сборке. */
+const SITE_BASE_URL = 'https://www.maxim-m.ru/docs/umbot/';
+
+/**
+ * Версия сайта (major.minor) из package.json — один источник для ссылок между страницами
+ * и плашек перевода: новый релиз не требует правок скрипта.
+ * @returns {string} Например, '3.2'
+ */
+function getSiteVersion() {
+    const packageJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    const parts = String(packageJson.version).split('.');
+    return `${parts[0]}.${parts[1]}`;
+}
+
+/** Версия сайта из package.json. */
+const SITE_VERSION = getSiteVersion();
+
+/**
+ * Адрес страниц языка на сайте.
+ * @param {string} lang Код языка; для ru — без префикса языка
+ * @returns {string} Например, 'https://www.maxim-m.ru/docs/umbot/en/v-3.2/guides/'
+ */
+function langGuidesUrl(lang) {
+    const prefix = lang === 'ru' ? '' : `${lang}/`;
+    return `${SITE_BASE_URL}${prefix}v-${SITE_VERSION}/guides/`;
+}
+
+/** Адрес русских страниц: источник ссылок и плашек перевода. */
+const GUIDES_URL = langGuidesUrl('ru');
 /** Начало разделителя блока в pending.md и файлах переводов. */
 const BLOCK_MARK = '<!-- block ';
 
@@ -145,11 +173,13 @@ function blockHash(block) {
 
 /**
  * Нужно ли переводить блок: без кириллицы он одинаков на всех языках (код, ссылки, таблицы API).
+ * Чистый HTML без текста (якоря `<a id>`) тоже не переводится: в нём нет языка.
  * @param {string} block Блок
  * @returns {boolean}
  */
 function needsTranslation(block) {
-    return CYRILLIC_RE.test(block);
+    const { code, prose } = splitCode(block);
+    return CYRILLIC_RE.test(code) || CYRILLIC_RE.test(prose.replace(/<[^>]*>/g, ''));
 }
 
 /**
@@ -164,7 +194,7 @@ function headingSlug(heading) {
         .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
         .trim();
     const slug = text
-        .replace(/[ -⁯⸀-⹿\\'!"#$%&()*+,./:;<=>?@[\]^`{|}~]/g, '')
+        .replace(/[\u2000-\u206f\u2e00-\u2e7f\\'!"#$%&()*+,./:;<=>?@[\]^`{|}~]/g, '')
         .replace(/\s/g, '-')
         .replace(/--+/, '-');
     return (slug || '_').toLocaleLowerCase();
@@ -297,12 +327,17 @@ function checkTranslation(source, translation) {
         problems.push('не совпадают фрагменты `кода`');
     }
     // «10 000» и «10,000», «0,5» и «0.5» — одно и то же число в разных языках.
-    const numbers = (text) =>
+    // В русском тексте запятая — десятичная, в английском — разделитель тысяч.
+    // Числа внутри `кода` не сравниваем: фрагменты проверяются дословно выше.
+    const numbers = (text, isSource) =>
         collect(
-            text.replace(/(\d)[\s\u00a0,](?=\d{3}\b)/g, '$1').replace(/(\d),(\d)/g, '$1.$2'),
-            /\d+(?:\.\d+)?/g,
+            text
+                .replace(/`[^`\n]+`/g, '')
+                .replace(/(\d),(\d)/g, isSource ? '$1.$2' : '$1$2')
+                .replace(/(?<=\d)[\s\u00a0](?=\d{3}(?:\D|$))/g, ''),
+            /[0-9]+\.[0-9]+|[0-9]+/g,
         );
-    if (numbers(src.prose) !== numbers(dst.prose)) {
+    if (numbers(src.prose, true) !== numbers(dst.prose, false)) {
         problems.push('не совпадают числа');
     }
     // Адреса-заглушки на кириллице (`https://ваш-домен/`) переводятся, остальные должны остаться.
@@ -511,7 +546,7 @@ function translatePage(page, translations, lang) {
 function build(paths, lang, files, outDir) {
     const translations = readJson(paths.translations, {});
     const config = readJson(paths.config, {});
-    const siteUrl = config.siteUrl ?? GUIDES_URL;
+    const siteUrl = config.siteUrl ?? langGuidesUrl(lang);
     const pages = getPages(paths, files);
     const translated = new Map(
         pages.map((page) => [page, translatePage(page, translations, lang)]),
@@ -529,8 +564,11 @@ function build(paths, lang, files, outDir) {
             (_, anchor) => `](#${localAnchor(page, anchor)})`,
         );
         content = content.replace(
-            /\]\((https:\/\/www\.maxim-m\.ru\/docs\/umbot\/[^)#\s]*)(#[^)\s]+)?\)/g,
-            (match, url, hash) => {
+            /\]\((https:\/\/www\.maxim-m\.ru\/docs\/umbot\/[^)\s]+)\)/g,
+            (match, fullUrl) => {
+                const hashIndex = fullUrl.indexOf('#');
+                const url = hashIndex === -1 ? fullUrl : fullUrl.slice(0, hashIndex);
+                const hash = hashIndex === -1 ? '' : fullUrl.slice(hashIndex);
                 const target = byUrl.get(url.replace(/\/$/, '')) ?? byUrl.get(url);
                 if (!target) {
                     return match;
@@ -580,7 +618,10 @@ function main(argv) {
     const paths = langPaths(lang);
     switch (command) {
         case 'status':
-            status(paths, files);
+            if (status(paths, files) > 0) {
+                // Ненулевой код возврата нужен релизной проверке: неполный перевод не должен выглядеть успехом.
+                process.exitCode = 1;
+            }
             break;
         case 'export':
             exportPending(paths, files);

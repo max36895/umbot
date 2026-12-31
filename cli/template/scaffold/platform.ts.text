@@ -1,5 +1,7 @@
-import { BotController, Request, TEventType, Text } from 'umbot';
-import { BasePlatformAdapter, pUtils } from 'umbot/plugins';
+import { AppContext, BotController, Request, TEventType, Text } from 'umbot';
+// Алиас нужен, чтобы каркас с именем BasePlatform компилировался: иначе
+// сгенерированный класс BasePlatformAdapter совпал бы с импортом.
+import { BasePlatformAdapter as PlatformAdapterBase, pUtils } from 'umbot/plugins';
 
 /**
  * Входящий запрос (вебхук) платформы {{Name}}.
@@ -32,8 +34,8 @@ const TEXT_LIMIT = 4096;
  * Адаптер платформы {{Name}}: разбирает вебхук в контроллер и отправляет ответ через API платформы.
  *
  * Разбор каждого метода и необязательные точки расширения (подпись вебхука, long polling,
- * кнопки, карточки, дедупликация доставок):
- * https://www.maxim-m.ru/docs/umbot/v-3.1/guides/adapter/platformAdapter
+ * кнопки, карточки, дедупликация доставок, вложения, ephemeral, HTTP ingress):
+ * https://www.maxim-m.ru/docs/umbot/v-3.2/guides/adapter/platformAdapter
  *
  * @example
  * ```ts
@@ -45,14 +47,26 @@ const TEXT_LIMIT = 4096;
  * bot.use(new {{Name}}Adapter(token));
  * ```
  */
-export class {{Name}}Adapter extends BasePlatformAdapter<I{{Name}}Query> {
+export class {{Name}}Adapter extends PlatformAdapterBase<I{{Name}}Query> {
     platformName = '{{platformName}}';
     // Чат-платформа: ответ уходит запросом в API, а не телом вебхука. Голосовой платформе нужен true.
     isVoice = false;
     // TODO: лимит платформы, запросов в секунду (его использует middleware rateLimiter); null — без ограничения.
     limit: number | null = null;
     // TODO: добавьте события, которые адаптер выставляет в controller.eventType ('callback', 'photo', ...).
-    supportedEvents: readonly TEventType[] = ['message'];
+    supportedEvents: readonly TEventType[] = ['message', 'message_edited'];
+
+    /**
+     * Регистрирует адаптер и переносит токен конструктора в конфигурацию платформы.
+     * @param appContext Контекст приложения
+     */
+    init(appContext: AppContext): void {
+        super.init(appContext);
+        const tokens = appContext.appConfig.tokens[this.platformName];
+        if (tokens && this._token) {
+            tokens.token = this._token;
+        }
+    }
     // TODO: если платформа подписывает вебхук — имя заголовка с подписью (раздел «Проверка безопасности»).
     // signatureName = 'x-{{platformName}}-signature';
 
@@ -64,7 +78,12 @@ export class {{Name}}Adapter extends BasePlatformAdapter<I{{Name}}Query> {
     isPlatformOnQuery(query: I{{Name}}Query): boolean {
         // TODO: признак, по которому запрос однозначно принадлежит платформе.
         // Слишком общий признак перехватит запросы других подключённых адаптеров.
-        return typeof query?.type === 'string' && typeof query.user_id === 'string';
+        return (
+            Boolean(query) &&
+            typeof query === 'object' &&
+            typeof query.type === 'string' &&
+            typeof query.user_id === 'string'
+        );
     }
 
     /**
@@ -74,21 +93,53 @@ export class {{Name}}Adapter extends BasePlatformAdapter<I{{Name}}Query> {
      * @returns true, если запрос разобран
      */
     setQueryData(query: I{{Name}}Query, controller: BotController): boolean {
-        controller.requestObject = query;
-        controller.userId = query.user_id ?? '';
-        if (query.chat_id) {
-            this.#getRequestData(controller).chatId = query.chat_id;
+        // Тело вебхука приходит извне без подписи: поля проверяем по типам до
+        // чтения, иначе «грязный» запрос уронит обработчик с TypeError.
+        if (!query || typeof query !== 'object' || Array.isArray(query)) {
+            return false;
         }
-        if (query.type !== 'message') {
-            // Событие без ответа всё равно должно получить HTTP 200, иначе платформа
-            // повторяет доставку. Поэтому true и skipAutoReply, а не false.
+        const type = typeof query.type === 'string' ? query.type : '';
+        const userId = typeof query.user_id === 'string' ? query.user_id.trim() : '';
+        const chatId = typeof query.chat_id === 'string' ? query.chat_id.trim() : '';
+        const text = typeof query.text === 'string' ? query.text.trim() : '';
+        const messageId =
+            typeof query.message_id === 'number' &&
+            Number.isInteger(query.message_id) &&
+            query.message_id >= 0
+                ? query.message_id
+                : 0;
+        controller.requestObject = query;
+        controller.userId = userId;
+        if (chatId) {
+            this.#getRequestData(controller).chatId = chatId;
+            // Адрес разговора: ядро строит из него ключ разговорной сессии
+            // (состояние группы независимо от личного чата) и controller.messageRef.
+            controller.chatId = chatId;
+        }
+        if (type === 'message_edited') {
+            // Служебное событие: только обработчики bot.addEvent, без шагов,
+            // команд и fallback. Текст события намеренно заполняет userCommand —
+            // без флага команда по нему запустилась бы.
+            controller.eventType = 'message_edited';
+            controller.originalUserCommand = text;
+            controller.userCommand = controller.originalUserCommand.toLowerCase();
+            controller.messageId = messageId;
             controller.skipAutoReply = true;
+            controller.platformOptions.eventHandlersOnly = true;
+            return true;
+        }
+        if (type !== 'message') {
+            // Событие без ответа всё равно должно получить HTTP 200, иначе платформа
+            // повторяет доставку. sendInInit подтверждает его до middleware и команд:
+            // skipAutoReply глушит только отправку, но не запуск обработчиков.
+            controller.skipAutoReply = true;
+            controller.platformOptions.sendInInit = 'ok';
             return true;
         }
         controller.eventType = 'message';
-        controller.originalUserCommand = (query.text ?? '').trim();
+        controller.originalUserCommand = text;
         controller.userCommand = controller.originalUserCommand.toLowerCase();
-        controller.messageId = query.message_id ?? 0;
+        controller.messageId = messageId;
         return true;
     }
 
@@ -102,14 +153,41 @@ export class {{Name}}Adapter extends BasePlatformAdapter<I{{Name}}Query> {
         return controller.skipAutoReply ? 'ok' : this.#send(controller);
     }
 
+    // Входящие вложения (опционально). Документация: раздел «Входящие вложения».
+    // Импорты добавьте в начало файла:
+    // import type { IAttachment } from 'umbot/plugins';
+    // import { downloadAttachmentFile, makeAttachment } from 'umbot/plugins';
+    //
+    // getAttachments(controller: BotController): IAttachment[] {
+    //     const photo = (controller.requestObject as { photo_url?: string } | null)?.photo_url;
+    //     if (!photo) return [];
+    //     // makeAttachment собирает общий IAttachment, download остаётся ленивым.
+    //     return [
+    //         makeAttachment(
+    //             this.platformName,
+    //             { kind: 'photo', url: photo, native: controller.requestObject },
+    //             (options) => downloadAttachmentFile(controller.appContext, photo, options),
+    //         ),
+    //     ];
+    // }
+
+    // sendEphemeral добавляйте только при наличии native API скрытых сообщений.
+    // Обычный send() не сохраняет скрытую видимость. Документация: «Адресация сообщений».
+
     /**
      * Пример запроса платформы — по нему работают BotTest и тесты адаптера.
      * @param query Текст пользователя
      * @param userId Идентификатор пользователя
      * @param count Номер сообщения
+     * @param _state Состояние сессии (пример его не использует)
      * @returns Тело запроса в формате платформы
      */
-    getQueryExample(query: string, userId: string, count: number): Record<string, unknown> {
+    getQueryExample(
+        query: string,
+        userId: string,
+        count: number,
+        _state: Record<string, unknown> | string,
+    ): Record<string, unknown> {
         return {
             type: 'message',
             user_id: userId,
@@ -118,6 +196,36 @@ export class {{Name}}Adapter extends BasePlatformAdapter<I{{Name}}Query> {
             message_id: count,
         };
     }
+
+    // HTTP ingress (опционально): GET-challenge, form-urlencoded, подпись по байтам.
+    // Для serverless передайте метод и URL: bot.webhookEvent(body, headers, clientIp,
+    // { method, url }). Документация: «HTTP ingress, ранний ack и batch».
+    // Импорты добавьте в начало файла:
+    // import type { IIngressRequest, IIngressResult } from 'umbot';
+    //
+    // handleIngress(request: IIngressRequest): IIngressResult | null {
+    //     const url = new URL(request.url, 'http://localhost');
+    //     if (url.pathname !== '/webhook/{{platformName}}') return null;
+    //     if (request.method === 'GET') {
+    //         const challenge = url.searchParams.get('challenge') ?? '';
+    //         return { ack: { statusCode: 200, body: challenge } };
+    //     }
+    //     const signature = request.headers['x-{{platformName}}-signature'];
+    //     // Ключ подписи зависит от протокола: у части платформ это _token,
+    //     // у части — отдельный webhookSecret; подставьте нужный.
+    //     if (
+    //         !pUtils.verifyHmacSha256(
+    //             this._token ?? '',
+    //             request.rawBodyBuffer,
+    //             signature,
+    //         )
+    //     ) {
+    //         return { ack: { statusCode: 401 } };
+    //     }
+    //     // form-urlencoded: payload — вложенный JSON.
+    //     const form = pUtils.parseFormBody(request.rawBody);
+    //     return { query: JSON.parse(form.payload ?? '{}') as object };
+    // }
 
     /**
      * Данные текущего запроса, отложенные до отправки ответа.
@@ -131,6 +239,55 @@ export class {{Name}}Adapter extends BasePlatformAdapter<I{{Name}}Query> {
         );
     }
 
+    // Опциональные возможности адресации сообщений. Раскомментируйте
+    // и подставьте методы API своей платформы, если она поддерживает edit/delete,
+    // а её ответ содержит идентификатор отправленного сообщения (для типизированного
+    // ref — импорт `import type { IMessageRef } from 'umbot';`). Без них
+    // bot.editMessage()/bot.deleteMessage() честно бросят BotUnsupportedError,
+    // а bot.sendTo() вернёт null. Подробнее — раздел «Адресация сообщений» в
+    // документации адаптера (ссылка в JSDoc класса выше).
+    // Для edit/delete включите также #callApi ниже; настройте адрес методов,
+    // авторизацию и разбор ответа по документации своей платформы.
+    //
+    // getSentMessageId(result: unknown): string | number | null {
+    //     const id = (result as { message_id?: unknown } | null)?.message_id;
+    //     return typeof id === 'number' ? id : null;
+    // }
+    //
+    // async editMessage(ref: IMessageRef, controller: BotController): Promise<IMessageRef | null> {
+    //     const ok = await this.#callApi('editMessage', {
+    //         chat_id: ref.chatId,
+    //         message_id: ref.messageId,
+    //         text: controller.text,
+    //     });
+    //     return ok ? ref : null;
+    // }
+    //
+    // async deleteMessage(ref: IMessageRef): Promise<boolean> {
+    //     return (await this.#callApi('deleteMessage', {
+    //         chat_id: ref.chatId,
+    //         message_id: ref.messageId,
+    //     })) !== null;
+    // }
+    //
+    // async #callApi(method: string, data: Record<string, unknown>): Promise<unknown> {
+    //     if (!this.appContext) {
+    //         throw new Error('Адаптер не подключён к Bot.');
+    //     }
+    //     const token = this.appContext.appConfig.tokens[this.platformName]?.token;
+    //     if (!token) {
+    //         throw new Error('Не задан токен платформы.');
+    //     }
+    //     const request = new Request(this.appContext);
+    //     request.header = { ...Request.HEADER_JSON, Authorization: `Bearer ${token}` };
+    //     request.post = data;
+    //     const result = await request.send(new URL(method, SEND_MESSAGE_URL).href);
+    //     if (!result.status) {
+    //         throw new Error('API платформы отклонил операцию.');
+    //     }
+    //     return result.data;
+    // }
+
     /**
      * Отправляет текст и кнопки в API платформы.
      * @param controller Контроллер с готовым ответом
@@ -139,8 +296,14 @@ export class {{Name}}Adapter extends BasePlatformAdapter<I{{Name}}Query> {
     async #send(controller: BotController): Promise<string> {
         // Токен из конструктора попадает в appConfig.tokens при bot.use().
         const token = this.appContext?.appConfig.tokens[this.platformName]?.token;
-        const chatId = this.#getRequestData(controller).chatId ?? String(controller.userId ?? '');
+        // Адресат: чат из bot.sendTo()/ручной отправки (platformOptions.chatId),
+        // затем чат текущего запроса, затем пользователь из send().
+        const chatId =
+            controller.platformOptions.chatId ??
+            (controller.platformOptions.isProactive ? undefined : this.#getRequestData(controller).chatId) ??
+            String(controller.userId ?? '');
         if (!token || !chatId) {
+            this.checkSendResult(controller, null);
             controller.appContext.logWarn(
                 '{{Name}}Adapter: не задан токен или получатель, ответ не отправлен.',
             );
@@ -162,6 +325,7 @@ export class {{Name}}Adapter extends BasePlatformAdapter<I{{Name}}Query> {
             buttons,
         };
         const res = await request.send(SEND_MESSAGE_URL);
+        this.checkSendResult(controller, res.status ? res.data : null);
         if (!res.status) {
             controller.appContext.logError('{{Name}}Adapter: не удалось отправить ответ', {
                 error: res.err,

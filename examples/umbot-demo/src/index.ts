@@ -63,10 +63,12 @@ export function createCoffeeBot<TBot extends Bot>(
     // ===== Платформы и база данных =====
     // fullPlatforms регистрирует все встроенные адаптеры (Алиса, Telegram, VK и др.),
     // FileAdapter хранит userData всех платформ в папке data/ без установки Mongo.
+    // Демо хранит несекретные данные: публичный webhook голосовых платформ без подписи
+    // не удостоверяет личность. Для продакшена настройте проверку доставки и авторизацию.
     bot.use(fullPlatforms);
     bot.use(new FileAdapter());
     // Для MongoAdapter достаточно добавить в appConfig настройки подключения:
-    // bot.setAppConfig({ db: { host: '...', name: '...', user: '...', password: '...' } });
+    // bot.setAppConfig({ db: { host: '...', database: '...', user: '...', pass: '...' } });
 
     // ===== Middleware =====
     // rateLimiter ограничивает частоту запросов одного пользователя,

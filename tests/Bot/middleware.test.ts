@@ -1,6 +1,6 @@
 import { Bot } from '../../src';
 import { BotController } from '../../src/controller';
-import { T_ALISA, AlisaAdapter, FileAdapter } from '../../src/plugins';
+import { T_ALISA, AlisaAdapter } from '../../src/plugins';
 import { IAlisaWebhookResponse } from '../../src/plugins/platforms/Alisa/interfaces/IAlisaPlatform';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
@@ -38,35 +38,27 @@ function getContent(query: string, count = 0): string {
 
 describe('Middleware', () => {
     let bot: Bot;
+    let tempDir: string;
 
-    beforeAll(() => {
+    beforeEach(() => {
         bot = new Bot();
         // Дефолтные пути записи (json/, logs/) указывают в cwd — в корень
         // репозитория. Перенаправляем в тестовую папку (tests/.tmp) —
         // артефакты в репо не попадают, а путь при отладке известен.
+        tempDir = createTestDir('middleware');
         bot.setAppConfig({
-            json: createTestDir('middleware'),
+            json: tempDir,
         });
         bot.setLogger({
+            log: () => {},
             error: () => {},
             warn: () => {},
         });
         bot.use(new AlisaAdapter());
-        bot.use(new FileAdapter());
     });
-    beforeEach(() => {
-        bot.use(new AlisaAdapter());
-    });
-    afterEach(() => {
-        bot.clearSteps();
-        bot.clearCommands();
-        bot.clearUse();
-    });
-    afterAll(async () => {
-        // close() флашит таблицы FileAdapter в json/: без await removeTestDir
-        // удалит папку раньше, чем асинхронная запись пересоздаст её с файлами.
+    afterEach(async () => {
         await bot.close();
-        await removeTestDir(bot.getAppContext().appConfig.json);
+        await removeTestDir(tempDir);
     });
 
     it('should call global middleware', async () => {
@@ -145,5 +137,105 @@ describe('Middleware', () => {
         bot.setContent(getContent('test'));
         await bot.run();
         expect(order).toEqual([1, 4, 2, 3]);
+    });
+
+    it('should await a sync middleware that returns next() together with the whole chain', async () => {
+        const order: string[] = [];
+        bot.use((_, next) => {
+            order.push('sync global');
+            return next();
+        });
+        bot.use(async (_, next) => {
+            order.push('async global');
+            await next();
+            order.push('async global done');
+        });
+        bot.use(T_ALISA, (_, next) => {
+            order.push('sync platform');
+            // Конец цепочки тоже отдаёт промис: контракт MiddlewareNext всегда промис.
+            const end = next();
+            expect(end).toBeInstanceOf(Promise);
+            return end;
+        });
+        bot.initBotController(
+            class extends BotController {
+                action(): void {
+                    order.push('action');
+                }
+            },
+        );
+
+        bot.setContent(getContent('test'));
+        await bot.run();
+
+        expect(order).toEqual([
+            'sync global',
+            'async global',
+            'async global done',
+            'sync platform',
+            'action',
+        ]);
+    });
+
+    it('should log a sync throw of a middleware and still build the response', async () => {
+        const errorSpy = jest.fn();
+        bot.setLogger({ error: errorSpy, warn: () => {} });
+        const actionSpy = jest.fn();
+        bot.initBotController(
+            class extends BotController {
+                action(): void {
+                    actionSpy();
+                }
+            },
+        );
+        bot.use(() => {
+            throw new Error('sync boom');
+        });
+
+        bot.setContent(getContent('test'));
+        const result = (await bot.run()) as IAlisaWebhookResponse;
+
+        expect(actionSpy).not.toHaveBeenCalled();
+        expect(errorSpy).toHaveBeenCalledWith(
+            expect.stringContaining('Произошла ошибка при обработке middleware'),
+            expect.anything(),
+        );
+        expect(result.response?.text).toBe('');
+        expect(result).toHaveProperty('response');
+    });
+
+    it('should return a promise from next() at the end of the chain and reject on a sync throw', async () => {
+        const errorSpy = jest.fn();
+        bot.setLogger({ error: errorSpy, warn: () => {} });
+        const actionSpy = jest.fn();
+        bot.initBotController(
+            class extends BotController {
+                action(): void {
+                    actionSpy();
+                }
+            },
+        );
+        const order: string[] = [];
+        const caught: unknown[] = [];
+        bot.use(async (_, next) => {
+            await next().then(() => order.push('chain end'));
+        });
+        // Ошибка следующего middleware обрабатывается здесь, а не ядром.
+        bot.use((_, next) =>
+            next().catch((error: unknown) => {
+                caught.push(error);
+            }),
+        );
+        bot.use(() => {
+            throw new Error('downstream boom');
+        });
+
+        bot.setContent(getContent('test'));
+        await bot.run();
+
+        expect(caught).toEqual([expect.objectContaining({ message: 'downstream boom' })]);
+        expect(order).toEqual(['chain end']);
+        expect(actionSpy).not.toHaveBeenCalled();
+        expect(errorSpy).not.toHaveBeenCalled();
     });
 });

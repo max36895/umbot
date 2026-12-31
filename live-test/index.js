@@ -176,7 +176,7 @@ async function runScenarios(ctx) {
         results.push({ name, ok: run.ok });
     }
     if (platform.kind === 'voice' && ctx.platformKey !== 'smartapp') {
-        const ping = platform.message(target, 'ping', messageId++, process.env);
+        const ping = platform.message(target, 'ping', messageId + 1, process.env);
         ping.request.command = '';
         const run = await runOne(ctx, 'health-check ping', ping);
         results.push({ name: 'ping', ok: run.ok });

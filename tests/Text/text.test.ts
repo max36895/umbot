@@ -1,6 +1,15 @@
 import { Text } from '../../src/utils/standard/Text';
 
 describe('Text', () => {
+    it('очищает строковые шаблоны пользовательского движка', () => {
+        const Custom = new Proxy(RegExp, {});
+        const first = Text.getMatchRegExp('demo', false, Custom);
+        expect(first).toBeInstanceOf(Custom);
+        expect(Text.getMatchRegExp('demo', false, Custom)).toBe(first);
+        Text.clearCache();
+        expect(Text.getMatchRegExp('demo', false, Custom)).not.toBe(first);
+    });
+
     it('Resize', () => {
         expect('test te').toEqual(Text.resize('test te'));
         expect('test te').toEqual(Text.resize('test te', 12));
@@ -15,6 +24,12 @@ describe('Text', () => {
         expect('testing te').toEqual(Text.resize('testing te', 20, false));
         expect('test...').toEqual(Text.resize('testing te', 7, true));
         expect('testing te').toEqual(Text.resize('testing te', 20, true));
+    });
+
+    it('Resize не превышает size, когда многоточие не помещается', () => {
+        expect(Text.resize('testing te', 2)).toBe('te');
+        expect(Text.resize('testing te', 1)).toBe('t');
+        expect(Text.resize('testing te', 0)).toBe('');
     });
 
     it('Resize не разрывает суррогатную пару', () => {
@@ -60,16 +75,24 @@ describe('Text', () => {
 
     it('Is say true', () => {
         expect(Text.isSayTrue('конечно да')).toBe(true);
+        expect(Text.isSayTrue('мне да')).toBe(true);
+        expect(Text.isSayTrue('не да')).toBe(false);
         expect(Text.isSayTrue('наверное да')).toBe(true);
         expect(Text.isSayTrue('согласен')).toBe(true);
         expect(Text.isSayTrue('согласна')).toBe(true);
         expect(Text.isSayTrue('даю согласие')).toBe(true);
         expect(Text.isSayTrue('подтверждаю')).toBe(true);
         expect(Text.isSayTrue('не знаю но да наверное')).toBe(true);
-        expect(Text.isSayTrue('конечно не дам тебе')).toBe(true);
 
         expect(Text.isSayTrue('наша дама пошла')).toBe(false);
         expect(Text.isSayTrue('неа')).toBe(false);
+        // Отрицание перед согласием или после «конечно» — не подтверждение.
+        expect(Text.isSayTrue('конечно не дам тебе')).toBe(false);
+        expect(Text.isSayTrue('конечно, не дам тебе')).toBe(false);
+        expect(Text.isSayTrue('конечно нет')).toBe(false);
+        expect(Text.isSayTrue('не согласен')).toBe(false);
+        expect(Text.isSayTrue('не  согласен')).toBe(false);
+        expect(Text.isSayTrue('не подтверждаю')).toBe(false);
     });
 
     it('Is say true: ответы с пунктуацией распознаются', () => {
@@ -161,6 +184,30 @@ describe('Text', () => {
         expect(Text.getEnding(21, ['яблоко', 'яблока', 'яблок'])).toEqual('яблоко');
         expect(Text.getEnding(22, ['яблоко', 'яблока', 'яблок'])).toEqual('яблока');
         expect(Text.getEnding(29, ['яблоко', 'яблока', 'яблок'])).toEqual('яблок');
+    });
+
+    it('подставляет специальные последовательности replaceAll буквально', () => {
+        expect(Text.textReplace('#name#', '$& $$', 'Привет, #name#!')).toBe('Привет, $& $$!');
+    });
+
+    it('сравнивает с порогом и при нулевом сходстве, и при полном совпадении', () => {
+        expect(Text.textSimilarity('abc', ['xyz'], 0)).toEqual({
+            status: true,
+            index: 0,
+            percent: 0,
+            text: 'xyz',
+        });
+        expect(Text.textSimilarity('abc', 'abc', 101).status).toBe(false);
+    });
+
+    it('сохраняет приоритет точного совпадения и первого из равных вариантов', () => {
+        const exact = 'а'.repeat(1200);
+        const near = 'а'.repeat(50) + 'б' + 'а'.repeat(1149);
+        expect(Text.textSimilarity(exact, [near, exact.toUpperCase()]).index).toBe(1);
+        expect(Text.textSimilarity('Кот', ['Рот', 'Тот']).text).toBe('Рот');
+        expect(Text.textSimilarity('abc', 'xyz').index).toBeNull();
+        expect(Text.textSimilarity('abc', 'xyz', 0).text).toBe('xyz');
+        expect(Text.textSimilarity('abc', [], 0).status).toBe(false);
     });
 
     it('textSimilarity', () => {

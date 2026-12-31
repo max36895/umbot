@@ -12,8 +12,8 @@
  * Поведенческие проверки гоняют сгенерированный проект как навык Алисы (см. helpers/generatedBot).
  */
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
+import { execFileSync } from 'node:child_process';
 import { generateFromFlow } from './../../cli/flowGenerator';
 import { expectProjectToTypeCheck } from '../helpers/typecheck';
 import {
@@ -22,13 +22,16 @@ import {
     IAlisaDialog,
     sendTelegramUpdateInChild,
 } from '../helpers/generatedBot';
+import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
-const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'umbot-flow-scenario-'));
+// Внутри репозитория (tests/.tmp), а не в os.tmpdir(): esbuild из
+// bundle-cloud.js получает Access denied на запись в системный Temp Windows.
+const ROOT = createTestDir('flow-scenario');
 const initialCwd = process.cwd();
 
-afterAll(() => {
+afterAll(async () => {
     process.chdir(initialCwd);
-    fs.rmSync(ROOT, { recursive: true, force: true });
+    await removeTestDir(ROOT);
 });
 
 /** Базовый документ как из редактора (платформа Алиса, без базы данных). */
@@ -93,6 +96,34 @@ function startBot(name: string, doc: Record<string, unknown>): IAlisaDialog {
     return createAlisaDialog(buildGeneratedBot(outputPath));
 }
 
+it('облачная сборка запускает сгенерированный handler из одного JS-файла', async () => {
+    const doc = flow('cloud-bundle', { nodes: [welcomeNode('Привет из Cloud Functions!')] });
+    const { outputPath } = generate('cloud_bundle', doc, { useCloud: true });
+    process.chdir(outputPath);
+    const originalHandler = buildGeneratedBot(outputPath);
+    fs.symlinkSync(
+        path.dirname(require.resolve('esbuild/package.json')),
+        path.join(outputPath, 'node_modules', 'esbuild'),
+        'junction',
+    );
+    execFileSync(process.execPath, [path.join(outputPath, 'scripts', 'bundle-cloud.js')], {
+        cwd: outputPath,
+    });
+    // В этой директории есть только бандл. Разрешить соседний utils.js или пакет umbot невозможно.
+    const isolated = path.join(ROOT, 'isolated');
+    fs.mkdirSync(isolated);
+    const bundledEntry = path.join(isolated, 'index.js');
+    fs.copyFileSync(path.join(outputPath, 'dist', 'cloud', 'index.js'), bundledEntry);
+    const { handler: bundledHandler } = require(bundledEntry) as {
+        handler: typeof originalHandler;
+    };
+    const original = createAlisaDialog(originalHandler);
+    const bundled = createAlisaDialog(bundledHandler);
+    for (const command of ['', 'неизвестная реплика']) {
+        expect(await bundled.say(command)).toEqual(await original.say(command));
+    }
+});
+
 describe('from-flow: старт диалога', () => {
     it('новая сессия Алисы получает приветствие, а не fallback', async () => {
         const dialog = startBot(
@@ -155,6 +186,38 @@ describe('from-flow: старт диалога', () => {
         expect((await dialog.say('Макс')).text).toBe('Приятно познакомиться, Макс!');
         // /start во время ожидания шага тоже начинает диалог заново
         expect((await dialog.say('/start')).text).toBe('Как вас зовут?');
+    });
+
+    it('читает поля вложенного JSON в ответе сгенерированного бота', async () => {
+        const mock = jest
+            .spyOn(global, 'fetch')
+            .mockResolvedValue(new Response(JSON.stringify({ weather: { temp: 0, rain: false } })));
+        try {
+            const dialog = startBot(
+                'nested_http',
+                flow('weather', {
+                    nodes: [
+                        welcomeNode(
+                            'Температура {{data.weather.temp}}, дождь {{data.weather.rain}}',
+                            {
+                                actions: [
+                                    {
+                                        type: 'http_request',
+                                        url: 'https://example.com/weather',
+                                        method: 'GET',
+                                        saveResponseTo: 'data',
+                                    },
+                                ],
+                            },
+                        ),
+                    ],
+                }),
+            );
+            expect((await dialog.say('')).text).toBe('Температура 0, дождь false');
+            expect(mock).toHaveBeenCalledTimes(1);
+        } finally {
+            mock.mockRestore();
+        }
     });
 
     it('без приветствия (ни ноды, ни текста в настройках) старт уходит в fallback', async () => {
@@ -371,7 +434,7 @@ describe('from-flow: README и следующие шаги', () => {
         expect(readme).toContain('npm start');
         expect(readme).toContain('`TELEGRAM_TOKEN` — Telegram');
         expect(readme).toContain('`ALISA_TOKEN` — Алиса');
-        expect(readme).toContain('http://localhost:8080/health');
+        expect(readme).toContain('http://0.0.0.0:8080/health');
         expect(readme).toContain('setWebhook');
         expect(readme).toContain('### Алиса');
         expect(readme).not.toContain('### ВКонтакте');

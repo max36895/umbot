@@ -4,8 +4,17 @@
 // направьте тесты на тестовую базу: они должны остаться зелёными.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { IQuery } from 'umbot';
+import { DB_TABLES_SCHEMA, IDbTableSchema, IQuery } from 'umbot';
 import { {{Name}}DbAdapter } from './{{Name}}DbAdapter';
+
+/** Описание таблицы в формате `appConfig.dbTables`: одно такое передаёт store истории. */
+const NOTES_TABLE: IDbTableSchema = {
+    tableName: 'Notes',
+    primaryKeyName: 'id',
+    uniqueKeys: [],
+    fields: { id: { type: 'string', maxLength: 32 }, data: { type: 'text' } },
+    indexes: [],
+};
 
 /**
  * Запрос к таблице пользователей в том виде, в каком его строит модель UsersData.
@@ -77,6 +86,19 @@ test('{{Name}}DbAdapter: вставка с занятым ключом откл�
     assert.deepEqual(res.data, row);
 });
 
+test('{{Name}}DbAdapter: конкурентное сохранение обновляет запись после конфликта', async () => {
+    const db = new {{Name}}DbAdapter();
+    const key = { userId: '1', platform: 'telegram' };
+    const results = await Promise.all([
+        db.save(usersQuery(key, { meta: '{"step":1}' }), true),
+        db.save(usersQuery(key, { data: '{"value":2}' }), true),
+    ]);
+    assert.deepEqual(results, [true, true]);
+
+    const res = await db.select(usersQuery(null), key, true);
+    assert.deepEqual(res.data, { ...key, data: '{"value":2}', meta: '{"step":1}' });
+});
+
 test('{{Name}}DbAdapter: отсутствие записи — не ошибка', async () => {
     const db = new {{Name}}DbAdapter();
     const key = { userId: 'missing', platform: 'telegram' };
@@ -94,4 +116,13 @@ test('{{Name}}DbAdapter: удалённая запись больше не на�
     await db.insert(usersQuery(null, { ...key, data: 'x' }));
     assert.equal(await db.remove(usersQuery(key)), true);
     assert.equal((await db.select(usersQuery(null), key, true)).status, false);
+});
+
+test('{{Name}}DbAdapter: ensureSchema выдерживает повторный вызов и вызов с частью таблиц', async () => {
+    const db = new {{Name}}DbAdapter();
+    // Фреймворк вызывает ensureSchema после подключения, store истории — с одной своей таблицей.
+    // Контракт допускает и синхронный, и асинхронный метод, поэтому результат ждём через await.
+    assert.equal(await db.ensureSchema(DB_TABLES_SCHEMA), true);
+    assert.equal(await db.ensureSchema(DB_TABLES_SCHEMA), true);
+    assert.equal(await db.ensureSchema([NOTES_TABLE]), true);
 });

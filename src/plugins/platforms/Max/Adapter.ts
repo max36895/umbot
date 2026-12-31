@@ -1,16 +1,20 @@
-import { AppContext, BotController, Request, Text } from '../../../index';
+import { Request } from '../../../api/request/Request';
+import type { BotController } from '../../../controller/BotController';
+import type { AppContext } from '../../../core/AppContext';
+import { lazyModule } from '../../../utils/lazyModule';
+import { MAX_USER_COMMAND_LENGTH } from '../../../core/constants';
 import type { IControllerApi } from '../../../controller';
 import type { TEventType } from '../../../core/events';
-import { IMaxParams, MaxRequest } from '../API';
+import type { IMessageRef, IPlatformOperationOutcome } from '../../../core/interfaces/IBot';
+import { MaxRequest, MAX_ATTACHMENTS, MAX_TEXT_LENGTH } from '../API/MaxRequest';
+import type { IMaxParams } from '../API/interfaces/IMaxAppApi';
 import { BasePlatform, EMPTY_QUERY_ERROR } from '../Base/Base';
 import { buttonProcessing } from './Button';
 import { cardProcessing } from './Card';
 import { soundProcessing } from './Sound';
 import { T_MAX_APP } from './constants';
-import { IMaxButtonObject, IMaxRequestContent } from './interfaces/IMaxPlatform';
-import { makeMaxApi } from './apiFacade';
-import { POLLING_REQUEST_MARGIN, describePollingError } from '../Base/polling';
-import { timingSafeEqual } from 'crypto';
+import type { IMaxButtonObject, IMaxRequestContent } from './interfaces/IMaxPlatform';
+import type { IAttachment } from '../../../core/interfaces/IAttachment';
 import {
     getChatText,
     getPlatformRequestData,
@@ -18,11 +22,22 @@ import {
     setThisUserToNlu,
     shouldProcessChatSound,
     tryParse,
+    verifyPlainSecret,
 } from '../Base/utils';
+import { queryExampleUserId } from '../Base/queryExampleUserId';
+
+const loadApiFacade = lazyModule(() => require('./apiFacade') as typeof import('./apiFacade'));
+const loadAttachments = lazyModule(
+    () => require('./attachments') as typeof import('./attachments'),
+);
+const loadPolling = lazyModule(
+    () => require('../Base/polling') as typeof import('../Base/polling'),
+);
 
 type IMaxRequestData = Record<string, unknown> & {
     callbackId?: string;
     chatId?: number;
+    callbackAnswered?: boolean;
 };
 
 const MAX_UPDATE_TYPES = new Set<IMaxRequestContent['update_type']>([
@@ -50,25 +65,23 @@ const MAX_UPDATES_URL = 'https://platform-api2.max.ru/updates';
 const MAX_POLLING_TIMEOUT = 30;
 
 /**
- * Адаптер, обеспечивающий поддержку платформы MAX. Позволяет разрабатывать чат-ботов для мессенджера MAX на TypeScript с использованием кросс-платформенного функционала: обработка текстовых запросов, работа с карточками и кнопками.
+ * Адаптер MAX: принимает вебхук или long polling, заполняет `BotController`
+ * и отправляет ответ через MAX Bot API.
  *
- * Подключение адаптера не требует изменения существующей бизнес-логики: после интеграции
- * все команды и обработчики, написанные для umbot, автоматически становятся доступны для MAX.
- * Единый интерфейс позволяет одновременно использовать одну бизнес-логику для нескольких
- * платформ (MAX, VK, Алиса и др.) без дублирования кода.
+ * Настройка:
+ * - токен бота — из кабинета MAX, положите в `MAX_TOKEN`;
+ * - вебхук: `bot.start()` и `npx umbot webhook max <https-url>` — команда создаёт
+ *   подписку с секретом;
+ * - локально без HTTPS: `bot.startPolling()`.
  *
- * Этот адаптер автоматически обрабатывает входящие вебхуки от мессенджера MAX,
- * преобразует их в унифицированный формат фреймворка и формирует ответ,
- * совместимый с требованиями платформы. Подключается одной строкой и
- * не мешает работе других адаптеров (например, для Алисы или Маруси).
+ * Опции конструктора: `secret` — секрет вебхука (MAX присылает его в заголовке
+ * `x-max-bot-api-secret`, это не HMAC от тела); `max_callback_edit_message` —
+ * править сообщение по callback вместо отправки нового.
  *
- * Поддерживает:
- * - текстовые запросы;
- * - карточки, кнопки;
+ * Поддерживает текст, inline-клавиатуры, изображения, аудио, callback и событие
+ * `bot_started` (универсальное имя `start`).
  *
- * Подключается как любой другой адаптер: `bot.use(new MaxAdapter(token))`.
- * Несколько адаптеров могут работать одновременно — система сама выберет подходящий
- * на основе заголовков и структуры входящего запроса.
+ * @see https://dev.max.ru/docs-api
  * @example
  * ```ts
  * // Простейший бот для MAX, который отвечает на приветствие
@@ -81,7 +94,7 @@ const MAX_POLLING_TIMEOUT = 30;
  *         ctx.text = 'Привет! Я твой первый бот для MAX';
  *     });
  *
- * bot.start('localhost', 3000);
+ * bot.start('0.0.0.0', 3000); // снаружи — HTTPS-URL вебхука
  * ```
  *
  * @see Bot
@@ -95,6 +108,10 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
      * Идентификатор платформы MAX.
      */
     platformName = T_MAX_APP;
+    /**
+     * Заголовок webhook-secret: конфигурация с секретом может быть загружена после init().
+     */
+    signatureName?: string = 'x-max-bot-api-secret';
     /**
      * Универсальные события MAX (для валидации addEvent).
      */
@@ -122,13 +139,101 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
      */
     #pollingMarker: number | null = null;
 
+    /** @inheritDoc */
+    getAttachments(controller: BotController): IAttachment[] {
+        return loadAttachments().maxAttachments(controller);
+    }
+
     /**
      * API-фасад MAX для `controller.api` (медиа через `POST /uploads`,
      * ответ на callback). Подключается ядром через контракт `IPlatformAdapter`.
      * @param controller - Контроллер текущего запроса
      */
     createApi(controller: BotController): IControllerApi | null {
-        return makeMaxApi(controller);
+        return loadApiFacade().makeMaxApi(controller);
+    }
+
+    /**
+     * Извлекает идентификатор отправленного сообщения из ответа `POST /messages`
+     * (`{message: {body: {mid}}}`) — источник ссылки для `bot.sendTo()`.
+     * @param result Ответ MAX API из запроса отправки
+     * @returns `mid` сообщения или `null`, если ответ его не содержит
+     */
+    getSentMessageId(result: unknown): string | number | null {
+        const mid = (result as { message?: { body?: { mid?: unknown } } | null })?.message?.body
+            ?.mid;
+        return typeof mid === 'string' && mid ? mid : null;
+    }
+
+    /**
+     * Предел текста одного сообщения для разбиения длинного ответа.
+     * @returns 4000 символов
+     */
+    getMessageTextLimit(): number {
+        return MAX_TEXT_LENGTH;
+    }
+
+    /**
+     * Изменяет ранее отправленное сообщение (`PUT /messages`): новый текст и,
+     * если заданы, кнопки.
+     * @param ref Ссылка на сообщение (messageId — `mid` сообщения)
+     * @param controller Контроллер с новым текстом и кнопками
+     * @param outcome Необязательный результат: ошибка платформы при отказе API
+     * @returns Та же ссылка при успехе; `null` при отказе API
+     */
+    async editMessage(
+        ref: IMessageRef,
+        controller: BotController,
+        outcome?: IPlatformOperationOutcome,
+    ): Promise<IMessageRef | null> {
+        const maxApi = new MaxRequest(controller.appContext);
+        const params = await this.#buildParams(controller);
+        if (
+            controller.isCardInit() &&
+            controller.card.images.length &&
+            !params.attachments?.length
+        ) {
+            return null;
+        }
+        const text = getChatText(controller.text, controller.tts, controller);
+        const res = await maxApi.messagesEdit(String(ref.messageId), text, params);
+        if (!res) {
+            const error = maxApi.getPlatformError();
+            if (error && outcome) {
+                outcome.error = error;
+            }
+            return null;
+        }
+        return ref;
+    }
+
+    /**
+     * Удаляет ранее отправленное сообщение (`DELETE /messages`).
+     * @param ref Ссылка на сообщение (messageId — `mid` сообщения)
+     * @returns `true`, если MAX подтвердил удаление
+     */
+    async deleteMessage(ref: IMessageRef): Promise<boolean> {
+        if (!this.appContext) {
+            return false;
+        }
+        const maxApi = new MaxRequest(this.appContext);
+        return await maxApi.messagesDelete(String(ref.messageId));
+    }
+
+    /**
+     * Показывает «печатает» в диалоге (`POST /chats/{chatId}/actions` с `action: 'typing_on'`).
+     * Действие живёт несколько секунд или до сообщения бота: обновление индикатора
+     * на потоке берёт на себя ядро (`Bot.streaming`).
+     * @param controller Контроллер с адресом диалога — только `chatId`:
+     *   `/chats/{id}` принимает идентификатор чата, `userId` им не является
+     * @returns `true`, если MAX подтвердил показ
+     */
+    async sendTyping(controller: BotController): Promise<boolean> {
+        if (!this.appContext || controller.chatId == null) {
+            return false;
+        }
+        const maxApi = new MaxRequest(this.appContext);
+        return await maxApi.sendAction(controller.chatId, 'typing_on');
     }
 
     /**
@@ -146,7 +251,6 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
         // как через настройки адаптера, так и через конфигурацию приложения.
         const webhookSecret = this._platformOptions?.secret ?? platformToken?.webhookSecret;
         if (webhookSecret && platformToken) {
-            this.signatureName = 'x-max-bot-api-secret';
             platformToken.webhookSecret = String(webhookSecret);
         }
     }
@@ -194,13 +298,7 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
         if (!expectedSecret || !this.signatureName) {
             return true;
         }
-        const headerSecret = headers?.[this.signatureName];
-        if (typeof headerSecret !== 'string') {
-            return false;
-        }
-        const expected = Buffer.from(String(expectedSecret));
-        const received = Buffer.from(headerSecret);
-        return expected.length === received.length && timingSafeEqual(expected, received);
+        return verifyPlainSecret(String(expectedSecret), headers?.[this.signatureName]);
     }
 
     /**
@@ -219,18 +317,20 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
      * поэтому ключ собирается из типа, времени и объекта события: одно сообщение (`mid`)
      * приходит и как `message_created`, и как `message_edited`.
      * @param query Входящее обновление
-     * @returns Ключ доставки или `null`, если в обновлении нет времени
+     * @returns Ключ доставки или `null`, если нет времени или идентификатора объекта
      */
     getDeliveryId(query: IMaxRequestContent): string | null {
-        if (!query?.update_type || query.timestamp === undefined) {
+        if (!query?.update_type || !Number.isFinite(query.timestamp)) {
             return null;
         }
         const target =
             query.callback?.callback_id ??
             query.message?.body?.mid ??
             query.chat_id ??
-            query.user?.user_id ??
-            '';
+            query.user?.user_id;
+        if (target === '' || (typeof target !== 'string' && !Number.isFinite(target))) {
+            return null;
+        }
         return `${query.update_type}:${query.timestamp}:${target}`;
     }
 
@@ -248,7 +348,7 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
      * ```
      */
     async getUpdates(signal: AbortSignal): Promise<unknown[] | null> {
-        const appContext = this.appContext as AppContext | undefined;
+        const appContext = this.appContext;
         const token = appContext?.appConfig.tokens[this.platformName]?.token;
         if (!appContext || !token) {
             appContext?.logError(
@@ -256,6 +356,7 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
             );
             return null;
         }
+        const { POLLING_REQUEST_MARGIN, describePollingError } = loadPolling();
         const request = new Request(appContext);
         request.maxTimeQuery = MAX_POLLING_TIMEOUT * 1000 + POLLING_REQUEST_MARGIN;
         request.signal = signal;
@@ -296,26 +397,46 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
         // превращаются в userCommand='buy' и срабатывают через addAction/команду.
         controller.userCommand = normalizeActionPayload(query.callback.payload);
         controller.originalUserCommand = query.callback.payload ?? '';
+        controller.messageId = this.#getMessageId(query.message?.body);
         // Объект кнопки MAX передаёт JSON-строкой — разбираем, как Telegram и VK.
         controller.payload = tryParse(query.callback.payload ?? null);
         const requestData = getPlatformRequestData<IMaxRequestData>(controller, this.platformName);
         requestData.callbackId = query.callback.callback_id;
         if (query.message?.recipient?.chat_id) {
             requestData.chatId = query.message.recipient.chat_id;
+            controller.chatId = query.message.recipient.chat_id;
         }
         return true;
     }
 
     /**
-     * Заполняет контроллер данными служебного события MAX без автоматического ответа.
+     * Заполняет адрес из служебного апдейта MAX.
+     * @param query Входящее обновление
+     * @param controller Контроллер приложения
+     */
+    #setQueryAddress(query: IMaxRequestContent, controller: BotController): void {
+        if (query.user?.user_id !== undefined) {
+            controller.userId = query.user.user_id;
+        }
+        if (query.chat_id !== undefined) {
+            getPlatformRequestData<IMaxRequestData>(controller, this.platformName).chatId =
+                query.chat_id;
+            controller.chatId = query.chat_id;
+        }
+    }
+
+    /**
+     * Разбирает служебный апдейт MAX: `bot_started` — событие start (в конвейере,
+     * приветствие), `message_edited` — eventType для addEvent (в конвейере без
+     * автоответа), остальные — подтверждение sendInInit без бизнес-логики.
      */
     #setServiceData(query: IMaxRequestContent, controller: BotController): void {
-        controller.userId = query.user?.user_id ?? 0;
         // bot_started — пользователь нажал «Начать»: это первое касание, и ему
         // отвечают приветствием (как conversation_started у Viber или RUN_APP у
         // SmartApp), поэтому skipAutoReply не ставится.
         // Параметр deep-link приходит в payload события.
         if (query.update_type === 'bot_started') {
+            controller.userId = query.user?.user_id ?? 0;
             controller.eventType = 'start';
             controller.userCommand = '';
             controller.messageId = 0;
@@ -323,22 +444,22 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
             if (query.chat_id !== undefined) {
                 getPlatformRequestData<IMaxRequestData>(controller, this.platformName).chatId =
                     query.chat_id;
+                controller.chatId = query.chat_id;
             }
             return;
         }
-        // Остальные служебные события ответа не требуют, но несут тип для
-        // addEvent: message_edited — редактирование. Прочие (bot_added,
-        // dialog_*) пока не имеют универсального события ('message').
+        // Служебные апдейты без универсального события подтверждаются до очереди и команд.
+        if (query.update_type !== 'message_edited') {
+            controller.skipAutoReply = true;
+            controller.platformOptions.sendInInit = 'ok';
+            this.#setQueryAddress(query, controller);
+            return;
+        }
+        // Редактирование обрабатывается через addEvent.
         controller.skipAutoReply = true;
-        switch (query.update_type) {
-            case 'message_edited':
-                controller.eventType = 'message_edited';
-                break;
-        }
-        if (query.chat_id !== undefined) {
-            getPlatformRequestData<IMaxRequestData>(controller, this.platformName).chatId =
-                query.chat_id;
-        }
+        controller.platformOptions.eventHandlersOnly = true;
+        controller.eventType = 'message_edited';
+        this.#setMessageData(query, controller);
     }
 
     /**
@@ -353,12 +474,20 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
         const chatId = object.recipient?.chat_id;
         if (chatId) {
             getPlatformRequestData<IMaxRequestData>(controller, this.platformName).chatId = chatId;
+            controller.chatId = chatId;
         }
         const body = object.body;
-        const raw = body?.text ?? '';
-        controller.userCommand = raw.toLowerCase().trim();
-        controller.originalUserCommand = raw.trim();
-        controller.messageId = body?.seq ?? 0;
+        // text приходит от отправителя: нестроковое значение считаем отсутствием
+        // текста, чтобы битый апдейт не превращался в TypeError и 5xx.
+        const raw = typeof body?.text === 'string' ? body.text : '';
+        // Потолок матчинга применяем до trim/toLowerCase: полный lower текста выше
+        // 7000 матчинг не увидит (truncateUserCommand в Bot.run), копии платятся зря.
+        controller.userCommand =
+            raw.length > MAX_USER_COMMAND_LENGTH
+                ? raw.slice(0, MAX_USER_COMMAND_LENGTH).toLowerCase().trim()
+                : raw.toLowerCase().trim();
+        controller.originalUserCommand = raw;
+        controller.messageId = this.#getMessageId(body);
         controller.payload =
             (body?.attachments as unknown as Record<string, unknown> | undefined) ?? null;
         // Пустого thisUser не записываем — без полей он не несёт данных (setThisUserToNlu).
@@ -368,6 +497,17 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
             last_name: object.sender?.last_name || null,
         });
         return true;
+    }
+
+    /**
+     * Идентификатор сообщения MAX: `mid` — настоящий идентификатор, по нему
+     * работают edit/delete (`bot.editMessage`). Порядковый номер `seq` для этих
+     * операций не подходит.
+     * @param body Тело сообщения MAX
+     * @returns Идентификатор сообщения или `null`
+     */
+    #getMessageId(body: { mid?: string; seq?: number } | null | undefined): string | null {
+        return body?.mid || null;
     }
 
     /**
@@ -393,7 +533,18 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
             this.#setServiceData(query, controller);
             return true;
         }
-        return this.#setMessageData(query, controller);
+        if (this.#setMessageData(query, controller)) {
+            return true;
+        }
+        // Платформа иногда присылает message_created без message. Отвечаем 200:
+        // на 4xx она повторяет доставку, а потеря голосового не должна быть тихой.
+        controller.skipAutoReply = true;
+        controller.platformOptions.sendInInit = 'ok';
+        this.#setQueryAddress(query, controller);
+        controller.appContext.logWarn(
+            'MaxAdapter.setQueryData(): message_created без message — апдейт подтверждён без обработки.',
+        );
+        return true;
     }
 
     /**
@@ -404,7 +555,7 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
     async #buildParams(controller: BotController): Promise<IMaxParams> {
         const keyboard = controller.isButtonsInit()
             ? controller.buttons.getButtons<IMaxButtonObject>((buttons) =>
-                  buttonProcessing(buttons, this.appContext as AppContext),
+                  buttonProcessing(buttons, this.appContext),
               )
             : null;
         const params: IMaxParams = {};
@@ -415,15 +566,38 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
             params.keyboard = keyboard;
         }
         if (controller.isCardInit() && controller.card.images.length) {
-            params.attachments = await controller.card.getCards(cardProcessing, controller);
+            try {
+                // Клавиатура занимает один слот из MAX_ATTACHMENTS, поэтому
+                // лишнее изображение не загружаем и не режем в MaxRequest.
+                const mediaLimit = params.keyboard ? MAX_ATTACHMENTS - 1 : MAX_ATTACHMENTS;
+                params.attachments = await controller.card.getCards(
+                    (cardInfo, ctrl) => cardProcessing(cardInfo, ctrl, mediaLimit),
+                    controller,
+                );
+            } catch (e) {
+                controller.appContext.logError(
+                    `MaxAdapter.getContent(): ошибка формирования карточки, сообщение отправлено без неё. Текст ошибки: "${e instanceof Error ? e.message : String(e)}"`,
+                    { error: e },
+                );
+            }
         }
         if (shouldProcessChatSound(controller, this.platformName)) {
-            const attach = await controller.sound.getSounds(
-                controller.tts,
-                soundProcessing,
-                controller,
-            );
-            params.attachments = [...(attach || []), ...(params.attachments || [])];
+            try {
+                const attach = await controller.sound.getSounds(
+                    controller.tts,
+                    soundProcessing,
+                    controller,
+                );
+                params.attachments = [
+                    ...(Array.isArray(attach) ? attach : []),
+                    ...(params.attachments || []),
+                ];
+            } catch (e) {
+                controller.appContext.logError(
+                    `MaxAdapter.getContent(): ошибка обработки звука, сообщение отправлено без звука. Текст ошибки: "${e instanceof Error ? e.message : String(e)}"`,
+                    { error: e },
+                );
+            }
         }
         return params;
     }
@@ -447,13 +621,17 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
      */
     async #sendContent(controller: BotController): Promise<string> {
         const params = await this.#buildParams(controller);
+        const replyTo = controller.platformOptions.replyToMessageId;
+        if (replyTo !== undefined && String(replyTo) !== '') {
+            params.link = { type: 'reply', mid: String(replyTo) };
+        }
         const maxApi = new MaxRequest(controller.appContext);
         const requestData = getPlatformRequestData<IMaxRequestData>(controller, this.platformName);
         // MAX Bot API ограничивает текст сообщения 4000 символами
         // Если в запросе был chat_id (групповой чат/канал) — используем его,
-        // иначе отправляем в личный диалог по user_id. Для протактивной отправки
-        // chat_id входящего запроса не учитывается: адресат — аргумент send()
-        // (platformOptions.chatId остаётся ручным переопределением).
+        // иначе отправляем в личный диалог по user_id. Для проактивной отправки
+        // chat_id входящего запроса не учитывается: адресат — аргумент send()/sendTo()
+        // (в options.chatId — адрес sendTo и ручная отправка).
         const chatId =
             (controller.platformOptions.isProactive ? undefined : requestData.chatId) ??
             (controller.platformOptions.chatId as number | undefined);
@@ -465,14 +643,16 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
             controller.platformOptions.sendFailed = true;
             return 'ok';
         }
-        const text = Text.resize(getChatText(controller.text, controller.tts), 4000);
+        const text = getChatText(controller.text, controller.tts, controller);
         const callbackId = requestData.callbackId;
         // Протактивную отправку через callback-edit не ведём: переиспользуемый
         // контроллер несёт callbackId исходного нажатия, POST /answers редактирует
         // сообщение в чате нажатия — адресат send() не получил бы ничего, хотя
         // send() отчитался бы успехом. Ответ уходит через messagesSend.
+        // Повторный /answers не шлём и после явного controller.api.answerCallback().
         if (
             callbackId &&
+            !requestData.callbackAnswered &&
             !controller.platformOptions.isProactive &&
             this._platformOptions?.max_callback_edit_message === true
         ) {
@@ -490,6 +670,9 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
         return 'ok';
     }
 
+    /**
+     * @deprecated Совместимый legacy-шим; классификация идёт по полю `isVoice` экземпляра.
+     */
     static isVoice(): boolean {
         return false;
     }
@@ -500,19 +683,22 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
      * @param query Текст команды пользователя
      * @param userId Идентификатор пользователя (sender.user_id)
      * @param count Номер сообщения (seq)
-     * @returns Заготовка запроса в формате webhook MAX
+     * @returns Заготовка вебхука MAX с синтетическими `timestamp` и `mid`
      */
     getQueryExample(query: string, userId: string, count: number): Record<string, unknown> {
+        const id = queryExampleUserId(userId, this.platformName, (m) =>
+            this.appContext?.logWarn(m),
+        );
         return {
             update_type: 'message_created',
+            timestamp: count,
             message: {
-                sender: {
-                    user_id: +userId,
-                },
+                sender: { user_id: id },
+                recipient: { chat_id: id, chat_type: 'dialog' },
                 body: {
                     text: query,
                     seq: count,
-                    mid: '',
+                    mid: `local-${id}-${count}`,
                 },
             },
         };

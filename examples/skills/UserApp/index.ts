@@ -19,4 +19,7 @@ const params: IBotTestParams = {
     isShowStorage: false,
     isShowTime: true,
 };
-bot.test(params);
+bot.test(params).catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});

@@ -60,3 +60,9 @@ export const TG_BUTTON_STYLES: readonly string[] = [
  * Превышение этого лимита приводит к ошибке 400 Bad Request.
  */
 export const TG_CALLBACK_DATA_MAX_LENGTH = 64;
+
+/** Индексы текстовых кнопок (0–39) записываются без ведущих нулей. */
+export const TG_TEXT_BUTTON_TOKEN = /^#t(?:\d|[1-3]\d)$/;
+
+/** Отделяет строковые данные действия от индекса текстовой кнопки. */
+export const TG_CALLBACK_ESCAPE = '#umbot:';

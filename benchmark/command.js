@@ -5,7 +5,6 @@
 const { Bot, BotController } = require('../dist/index');
 const { AlisaAdapter, T_ALISA } = require('../dist/plugins');
 const { performance } = require('node:perf_hooks');
-const os = require('node:os');
 
 function gc() {
     if (global.gc) {
@@ -456,7 +455,7 @@ async function runTest(count = 1000, useReg = false, state = 'middle', regState 
     const start = performance.now();
     try {
         await bot.run(T_ALISA, content);
-    } catch (e) {
+    } catch {
         /* ignore */
     }
     const duration = performance.now() - start;
@@ -464,7 +463,7 @@ async function runTest(count = 1000, useReg = false, state = 'middle', regState 
     const start2 = performance.now();
     try {
         await bot.run(T_ALISA, getContent(testCommand));
-    } catch (e) {
+    } catch {
         /* ignore */
     }
     const duration2 = performance.now() - start2;

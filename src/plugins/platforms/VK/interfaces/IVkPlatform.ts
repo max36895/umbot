@@ -164,7 +164,8 @@ export interface IVkRequestContent {
      */
     event_id?: string;
     /**
-     * Секретный ключ для проверки подписи
+     * Секрет Callback API: VK присылает его в теле запроса, адаптер сверяет
+     * значение с `vk_secret_key`.
      */
     secret?: string;
 }

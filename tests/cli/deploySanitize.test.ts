@@ -5,12 +5,9 @@
  * склеивает команду без экранирования, поэтому спецсимволы (&, |, ^, %, ", CRLF)
  * из значения токена исполнялись бы оболочкой или дописывали бы переменные .env.
  *
- * Правила живут в генерируемой строке deploy.js и недоступны для импорта.
- * Тест фиксирует их двумя слоями:
- *  1. контракт-зеркало — точная копия правил, синхронизированная маркерами
- *     (при рассинхронизации тест падает и требует перенести правку в генератор);
- *  2. проверка генерата — сами определения и их вызовы присутствуют в
- *     сгенерированном deploy.js дословно.
+ * Скрипт исполняется по-настоящему: yc подменяется заглушкой, которая пишет
+ * полученные аргументы в файл. Правила генерата проверяются на реальных
+ * значениях .env, а не на их копии в тесте.
  */
 import { spawnSync } from 'child_process';
 import * as fs from 'fs';
@@ -35,7 +32,8 @@ afterEach(() => {
     }
 });
 
-function generateDeployScript(envValue: string): string {
+/** Генерирует cloud-проект и возвращает путь к нему. */
+function generateProject(envValue: string): string {
     const jsonPath = path.join(JSON_DIR, 'sanitize.json');
     const outputPath = path.join(TEST_DIR, 'sanitize');
     fs.writeFileSync(
@@ -49,93 +47,114 @@ function generateDeployScript(envValue: string): string {
         }),
     );
     generateFromFlow(jsonPath, outputPath, { useCloud: true });
-    return fs.readFileSync(path.join(outputPath, 'scripts', 'deploy.js'), 'utf8');
+    return outputPath;
 }
 
-// ─── Контракт-зеркало правил из cli/flowGenerator.js (generateDeployScript) ───
-const sanitizeEnvValue = (value: unknown): string =>
-    String(value)
-        .replace(/[\r\n\0]/g, '')
-        // eslint-disable-next-line no-control-regex -- управляющие символы вычищаются намеренно (зеркало продакшн-правила)
-        .replace(/[\u0000-\u001f\u007f]/g, '')
-        .replace(/"/g, '')
-        .replace(/%/g, '');
-const quoteArg = (arg: unknown): string => '"' + String(arg).replace(/"/g, '') + '"';
+interface IDeployRun {
+    status: number | null;
+    stderr: string;
+    args: string[];
+    files: string[];
+}
 
-describe('deploy.js: санитизация значений .env для spawnSync shell:true', () => {
-    describe('правила (контракт-зеркало)', () => {
-        it('вырезает переводы строк — новые переменные .env невозможны', () => {
-            const sanitized = sanitizeEnvValue('secret\r\nEVIL_INJECTED=1');
-            // Гарантия: без CRLF значение не может разделиться на несколько
-            // записей .env и не может перенести команду на новую строку cmd.
-            // Текст «EVIL_INJECTED» остаётся литералом внутри значения —
-            // для парсера .env и cmd это часть TELEGRAM_TOKEN=..., не переменная.
-            expect(sanitized).not.toContain('\r');
-            expect(sanitized).not.toContain('\n');
-            expect(sanitized).not.toContain('\0');
-        });
+/** Запускает сгенерированный deploy.js с заглушкой yc и возвращает её аргументы. */
+function runDeploy(projectDir: string, envLines: string[]): IDeployRun {
+    fs.mkdirSync(path.join(projectDir, 'dist', 'cloud'), { recursive: true });
+    fs.writeFileSync(path.join(projectDir, 'dist', 'index.js'), 'обычная сборка');
+    fs.writeFileSync(path.join(projectDir, 'dist', 'cloud', 'index.js'), 'облачная сборка');
+    fs.writeFileSync(path.join(projectDir, '.env'), envLines.join('\n'));
 
-        it('вырезает кавычки — выйти из квотинга аргумента cmd нельзя', () => {
-            const sanitized = sanitizeEnvValue('a" & whoami');
-            expect(sanitized).not.toContain('"');
-            // Амперсанд остаётся, но аргумент уходит в двойные кавычки
-            // (quoteArg), внутри которых & литерален для cmd.
-            expect(sanitized).toBe('a & whoami');
-        });
-
-        it('вырезает % — раскрытие %PATH% в аргументах невозможно', () => {
-            // В режиме командной строки (cmd /c, без batch-файла) удвоение %%
-            // НЕ даёт литеральный % — это семантика batch-файлов (замерено на
-            // Node 24/win10: %%PATH% раскрывается в значение PATH). Единственная
-            // надёжная защита от уноса переменных окружения машины в аргументы
-            // деплоя — вырезать %; затронутые переменные помечаются warn'ом.
-            expect(sanitizeEnvValue('100%PATH%')).toBe('100PATH');
-            expect(sanitizeEnvValue('50%')).toBe('50');
-        });
-
-        it('вырезает управляющие символы', () => {
-            expect(sanitizeEnvValue('to\x00ken\x1f')).toBe('token');
-        });
-
-        it('quoteArg оборачивает аргумент в кавычки и вырезает внутренние', () => {
-            expect(quoteArg('--environment')).toBe('"--environment"');
-            // Все кавычки значения вырезаются: внутри двойного квотинга cmd
-            // вырваться нельзя, хвостовых пустых кавычек не остаётся.
-            expect(quoteArg('TELEGRAM_TOKEN=a "b"')).toBe('"TELEGRAM_TOKEN=a b"');
-        });
+    const binDir = path.join(TEST_DIR, 'bin');
+    fs.mkdirSync(binDir, { recursive: true });
+    const argsFile = path.join(TEST_DIR, 'yc-args.json');
+    fs.writeFileSync(
+        path.join(binDir, 'yc.js'),
+        `const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+const stage = args[args.indexOf('--source-path') + 1];
+fs.writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify({
+    args,
+    files: fs.readdirSync(stage, { recursive: true }).map((file) => file.split(path.sep).join('/')),
+}));`,
+    );
+    fs.writeFileSync(path.join(binDir, 'yc.cmd'), '@node "%~dp0yc.js" %*\r\n');
+    fs.writeFileSync(path.join(binDir, 'yc'), '#!/bin/sh\nnode "$(dirname "$0")/yc.js" "$@"\n', {
+        mode: 0o755,
     });
 
-    describe('генерат содержит правила дословно', () => {
-        // Генерация ленивая: describe-блоки исполняются на фазе сбора,
-        // когда beforeEach ещё не создал директории.
-        let deployScript = '';
-        beforeEach(() => {
-            deployScript = generateDeployScript('plain-token');
-        });
+    const result = spawnSync(process.execPath, [path.join(projectDir, 'scripts', 'deploy.js')], {
+        env: {
+            ...process.env,
+            PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
+        },
+        encoding: 'utf8',
+    });
+    const { args, files } = JSON.parse(fs.readFileSync(argsFile, 'utf8')) as {
+        args: string[];
+        files: string[];
+    };
+    return {
+        status: result.status,
+        stderr: String(result.stderr ?? ''),
+        args,
+        files,
+    };
+}
 
-        it('определения sanitizeEnvValue/quoteArg/useShell присутствуют', () => {
-            expect(deployScript).toContain('const sanitizeEnvValue = (value) =>');
-            expect(deployScript).toContain("const useShell = process.platform === 'win32'");
-            expect(deployScript).toContain("spawnSync(['yc', ...args.map(quoteArg)].join(' ')");
-        });
+describe('deploy.js: санитизация значений .env для spawnSync shell:true', () => {
+    it('генерат содержит определения правил и вызовы', () => {
+        const deployScript = fs.readFileSync(
+            path.join(generateProject('plain-token'), 'scripts', 'deploy.js'),
+            'utf8',
+        );
+        expect(deployScript).toContain('const sanitizeEnvValue = (value) =>');
+        expect(deployScript).toContain("const useShell = process.platform === 'win32'");
+        expect(deployScript).toContain("spawnSync(['yc', ...args.map(quoteArg)].join(' ')");
+        // Цепочка replace собрана из escape-последовательностей, а не из
+        // литеральных CR/LF внутри регулярок (иначе deploy.js падал с SyntaxError).
+        expect(deployScript).toContain(String.raw`.replace(/[\r\n\0]/g, '')`);
+        expect(deployScript).toContain(String.raw`.replace(/[\u0000-\u001f\u007f]/g, '')`);
+        expect(deployScript).toContain(
+            "return process.platform === 'win32' ? clean.replace(/\"/g, '').replace(/%/g, '') : clean;",
+        );
+        // export в .env разбирается так же, как loadEnvFile фреймворка.
+        expect(deployScript).toContain(".map((line) => line.replace(/^export\\s+/, ''))");
+    });
 
-        it('зеркало синхронно с генератом: цепочка replace совпадает дословно', () => {
-            // Ключевая цепочка правил генерата — единственный источник для зеркала.
-            // При изменении генератора тест падает здесь: перенеси правку
-            // и в контракт-зеркало выше.
-            //
-            // Регресс: раньше генерат содержал литеральные CR/LF внутри регулярки
-            // (template literal превращал одинарный обратный слеш в перевод строки),
-            // и deploy.js падал с SyntaxError. Теперь в генерате — escape-последовательности.
-            const chain = [
-                'const sanitizeEnvValue = (value) => String(value)',
-                String.raw`.replace(/[\r\n\0]/g, '')`,
-                String.raw`.replace(/[\u0000-\u001f\u007f]/g, '')`,
-                `.replace(/"/g, '')`,
-                `.replace(/%/g, '');`,
-            ].join('\n    ');
-            expect(deployScript).toContain(chain);
-        });
+    it('вырезает кавычки, % и управляющие символы в реальном запуске deploy.js', () => {
+        const projectDir = generateProject('placeholder');
+        const isWindows = process.platform === 'win32';
+        const { status, stderr, args } = runDeploy(projectDir, [
+            'TELEGRAM_TOKEN=abc"def%PATH%&pipe|caret^',
+            'VK_TOKEN=has\x01ctrl',
+            'DB_PASSWORD=pass"word%100',
+        ]);
+
+        expect(status).toBe(0);
+        expect(stderr).toContain('[deploy] VK_TOKEN: вырезаны символы');
+        if (isWindows) {
+            expect(stderr).toContain('[deploy] TELEGRAM_TOKEN: вырезаны символы');
+            expect(stderr).toContain('[deploy] DB_PASSWORD: вырезаны символы');
+        }
+
+        const environment = args[args.indexOf('--environment') + 1]!;
+        const pairs = environment.split(',');
+        // & | ^ внутри двойных кавычек аргумента литеральны для cmd и сохраняются.
+        expect(pairs).toContain(
+            isWindows
+                ? 'TELEGRAM_TOKEN=abcdefPATH&pipe|caret^'
+                : 'TELEGRAM_TOKEN=abc"def%PATH%&pipe|caret^',
+        );
+        expect(pairs).toContain('VK_TOKEN=hasctrl');
+        expect(pairs).toContain(
+            isWindows ? 'DB_PASSWORD=password100' : 'DB_PASSWORD=pass"word%100',
+        );
+        if (isWindows) {
+            expect(environment).not.toContain('"');
+            expect(environment).not.toContain('%PATH%');
+        }
+        expect(environment).not.toContain('\x01');
     });
 });
 
@@ -143,60 +162,41 @@ describe('deploy.js: разбор .env как у фреймворка', () => {
     // Регресс: deploy.js не отрезал инлайн-комментарий « #» и не снимал кавычки,
     // в отличие от loadEnvFile фреймворка: TELEGRAM_TOKEN=abc # prod локально
     // давал abc, а в облако уходил как «abc # prod».
-    // Скрипт исполняется по-настоящему, вместо yc — заглушка, пишущая аргументы в файл.
     it('передаёт в --environment значения без комментариев и кавычек', () => {
-        const deployScript = generateDeployScript('placeholder');
-        const projectDir = path.join(TEST_DIR, 'sanitize');
-        fs.mkdirSync(path.join(projectDir, 'dist'), { recursive: true });
-        fs.writeFileSync(path.join(projectDir, 'dist', 'index.js'), '');
-        fs.writeFileSync(
-            path.join(projectDir, '.env'),
-            [
-                'TELEGRAM_TOKEN=abc # prod',
-                "VK_TOKEN='quoted value'",
-                'DB_PASSWORD=pass#word',
-                'EMPTY_VALUE=',
-            ].join('\n'),
-        );
-        expect(deployScript).toContain('const parseEnvValue');
+        const projectDir = generateProject('placeholder');
+        const { status, stderr, args, files } = runDeploy(projectDir, [
+            'TELEGRAM_TOKEN="abc" # prod "label"',
+            "VK_TOKEN='quoted value' # env 'label'",
+            'DB_PASSWORD=pass#word',
+            'EMPTY_VALUE=',
+            'THIRD_PARTY_KEY=leak',
+        ]);
 
-        const binDir = path.join(TEST_DIR, 'bin');
-        fs.mkdirSync(binDir, { recursive: true });
-        const argsFile = path.join(TEST_DIR, 'yc-args.json');
-        fs.writeFileSync(
-            path.join(binDir, 'yc.js'),
-            `require('fs').writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify(process.argv.slice(2)));`,
-        );
-        fs.writeFileSync(path.join(binDir, 'yc.cmd'), '@node "%~dp0yc.js" %*\r\n');
-        fs.writeFileSync(
-            path.join(binDir, 'yc'),
-            '#!/bin/sh\nnode "$(dirname "$0")/yc.js" "$@"\n',
-            {
-                mode: 0o755,
-            },
-        );
+        expect(status).toBe(0);
+        expect(stderr).toContain('THIRD_PARTY_KEY');
+        expect(stderr).toContain('не входит в список функции');
+        expect(args[args.indexOf('--entrypoint') + 1]).toBe('dist/cloud/index.handler');
+        expect(files.sort()).toEqual(['dist', 'dist/cloud', 'dist/cloud/index.js', 'package.json']);
+        expect(fs.existsSync(args[args.indexOf('--source-path') + 1]!)).toBe(false);
 
-        const result = spawnSync(
-            process.execPath,
-            [path.join(projectDir, 'scripts', 'deploy.js')],
-            {
-                env: {
-                    ...process.env,
-                    PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
-                },
-                encoding: 'utf8',
-            },
-        );
-        expect(result.stderr).toBe('');
-        expect(result.status).toBe(0);
-
-        const args = JSON.parse(fs.readFileSync(argsFile, 'utf8')) as string[];
-        const environment = args[args.indexOf('--environment') + 1];
+        const environment = args[args.indexOf('--environment') + 1]!;
         const pairs = environment.split(',');
         expect(pairs).toContain('TELEGRAM_TOKEN=abc');
         expect(pairs).toContain('VK_TOKEN=quoted value');
         // Решётка без пробела перед ней — часть значения (как в loadEnvFile)
         expect(pairs).toContain('DB_PASSWORD=pass#word');
         expect(pairs.some((pair) => pair.startsWith('EMPTY_VALUE'))).toBe(false);
+        // Сторонний секрет не нужен функции: в версию не передаётся.
+        expect(pairs.some((pair) => pair.startsWith('THIRD_PARTY_KEY'))).toBe(false);
+    });
+
+    it('serverless.yml перечисляет allowlist, но не значения', () => {
+        const projectDir = generateProject('plain-token');
+        const yml = fs.readFileSync(path.join(projectDir, 'serverless.yml'), 'utf8');
+
+        expect(yml).toContain('TELEGRAM_TOKEN: "${env:TELEGRAM_TOKEN}"');
+        expect(yml).toContain('DB_PASSWORD: "${env:DB_PASSWORD}"');
+        expect(yml).toContain('SPEECH_KIT_TOKEN: "${env:SPEECH_KIT_TOKEN}"');
+        expect(yml).not.toContain('plain-token');
     });
 });

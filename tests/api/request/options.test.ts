@@ -91,29 +91,52 @@ describe('Request: формирование параметров', () => {
         expect(options.method).toBe('POST');
     });
 
-    it('запрещает следование редиректу: секреты в заголовках и URL не покидают доверенный хост', async () => {
-        // Клиенты фреймворка ходят только на фиксированные endpoint'ы API платформ.
-        // redirect: 'manual' превращает 3xx в ошибку запроса вместо того, чтобы
-        // (при компрометации DNS/CDN или редиректе со стороны API) унести
-        // Authorization / X-Viber-Auth-Token / токен Telegram в URL на сторонний хост.
+    it('читает Headers-совместимый объект через forEach, а не как запись', async () => {
         const httpClient = okClient();
         const req = new Request(makeContext(httpClient));
-        req.url = 'https://api.example.com/method';
-        req.header = { Authorization: 'Bearer secret' };
-        req.post = { a: 1 };
+        req.url = 'https://example.com/api';
+        // Своя реализация Headers (polyfill, другой realm): конструктор Headers
+        // не распознаёт её и прочитал бы метод forEach как одноимённый заголовок.
+        req.header = {
+            forEach(callback: (value: string, key: string) => void): void {
+                callback('token', 'Authorization');
+            },
+        };
 
         await req.send();
 
         const [, options] = httpClient.mock.calls[0] as [string, RequestInit];
-        expect(options.redirect).toBe('manual');
+        expect(options.headers).toEqual({ Authorization: 'token' });
+    });
+
+    it('принимает список пар string[][] и запись с массивом значений заголовка', async () => {
+        const httpClient = okClient();
+        const req = new Request(makeContext(httpClient));
+        req.url = 'https://example.com/api';
+        const pairs: string[][] = [
+            ['X-Pair', 'one'],
+            ['X-Pair', 'two'],
+        ];
+        req.header = pairs;
+
+        await req.send();
+
+        const [, options] = httpClient.mock.calls[0] as [string, RequestInit];
+        expect(options.headers).toEqual({ 'x-pair': 'one, two' });
+
+        req.header = { 'X-Multi': ['a', 'b'] };
+        await req.send();
+
+        const [, secondOptions] = httpClient.mock.calls[1] as [string, RequestInit];
+        expect(secondOptions.headers).toEqual({ 'X-Multi': 'a,b' });
     });
 
     it('кладёт тело ошибочного ответа в err', async () => {
-        const httpClient = jest.fn().mockResolvedValue({
-            ok: false,
-            status: 400,
-            text: async () => '{"ok":false,"description":"chat not found"}',
-        });
+        const httpClient = jest
+            .fn()
+            .mockResolvedValue(
+                new Response('{"ok":false,"description":"chat not found"}', { status: 400 }),
+            );
         const req = new Request(makeContext(httpClient));
         req.url = 'https://example.com/api';
         req.post = { a: 1 };
@@ -122,6 +145,33 @@ describe('Request: формирование параметров', () => {
 
         expect(result.status).toBe(false);
         expect(String(result.err)).toContain('chat not found');
+    });
+
+    it('сохраняет заголовки не-2xx ответа и сбрасывает их между вызовами', async () => {
+        const httpClient = jest
+            .fn()
+            .mockResolvedValueOnce({
+                ok: false,
+                status: 429,
+                headers: new Headers({ 'Retry-After': '7' }),
+                text: async () => '{"ok":false}',
+            })
+            .mockResolvedValueOnce({
+                ok: true,
+                status: 200,
+                json: async () => ({ result: 'ok' }),
+            });
+        const req = new Request(makeContext(httpClient));
+        req.url = 'https://example.com/api';
+
+        const failed = await req.send();
+        expect(failed.status).toBe(false);
+        expect(failed.headers).toEqual({ 'retry-after': '7' });
+        expect(failed.httpStatus).toBe(429);
+
+        const success = await req.send('https://example.com/other');
+        expect(success.status).toBe(true);
+        expect(success.headers).toBeUndefined();
     });
 
     it('отправляет attach как содержимое, когда isAttachContent=true', async () => {

@@ -48,6 +48,24 @@ export interface IButtonType<TButtonPayload = TBtnPayload> {
     options: IButtonOptions;
 }
 
+/** Собирает стандартную UTM-разметку, кодируя пользовательские значения при необходимости. */
+function getUtmSuffix(options: IButtonOptions): string {
+    const source = options.utmSource || 'umbot';
+    const medium = options.utmMedium || 'cpc';
+    const campaign = options.utmCampaign || 'phone';
+    if (source === 'umbot' && medium === 'cpc' && campaign === 'phone') {
+        return 'utm_source=umbot&utm_medium=cpc&utm_campaign=phone';
+    }
+    return (
+        'utm_source=' +
+        encodeURIComponent(source) +
+        '&utm_medium=' +
+        encodeURIComponent(medium) +
+        '&utm_campaign=' +
+        encodeURIComponent(campaign)
+    );
+}
+
 function init<TButtonPayload = TBtnPayload>(
     appContext: AppContext,
     title: string | null,
@@ -57,7 +75,7 @@ function init<TButtonPayload = TBtnPayload>(
     options: IButtonOptions = {},
 ): IButtonType<TButtonPayload> | null {
     let res: IButtonType<TButtonPayload> | null = null;
-    if (title !== null) {
+    if (title?.trim()) {
         res = {
             title,
             type: null,
@@ -74,7 +92,7 @@ function init<TButtonPayload = TBtnPayload>(
             if (appContext?.platformParams.utm_text === null) {
                 if (!baseUrl.includes('utm_source')) {
                     const separator = baseUrl.includes('?') ? '&' : '?';
-                    correctUrl = `${baseUrl}${separator}utm_source=${encodeURIComponent(options.utmSource || 'umbot')}&utm_medium=${encodeURIComponent(options.utmMedium || 'cpc')}&utm_campaign=${encodeURIComponent(options.utmCampaign || 'phone')}${fragment}`;
+                    correctUrl = baseUrl + separator + getUtmSuffix(options) + fragment;
                 }
             } else if (appContext?.platformParams.utm_text) {
                 if (!baseUrl.includes('utm_source')) {
@@ -121,7 +139,7 @@ function init<TButtonPayload = TBtnPayload>(
  * });
  * ```
  *
- * @returns {IButtonType | null} Возвращается null, только если title === null (кнопка не создаётся); невалидный URL не отклоняет кнопку — он превращается в `url: null`
+ * @returns {IButtonType | null} При пустой подписи или `null` кнопка не создаётся и возвращается `null`. Невалидный URL не отклоняет кнопку — он превращается в `url: null`
  */
 export function getLinkButton<TButtonPayload = TBtnPayload>(
     appContext: AppContext,
@@ -146,7 +164,7 @@ export function getLinkButton<TButtonPayload = TBtnPayload>(
  * - utmMedium: тип рекламного канала
  * - utmCampaign: название рекламной кампании
  *
- * @returns {IButtonType | null} Возвращается null, только если title === null (кнопка не создаётся); невалидный URL не отклоняет кнопку — он превращается в `url: null`
+ * @returns {IButtonType | null} При пустой подписи или `null` кнопка не создаётся и возвращается `null`. Невалидный URL не отклоняет кнопку — он превращается в `url: null`
  *
  * @example
  * ```ts

@@ -34,9 +34,8 @@ const silentLogger = {
 };
 
 /**
- * `BotTest` переиспользует один контроллер между вызовами `simulate()`.
- * Регистрируем middleware, который запоминает контекст запроса, — так можно
- * читать текст ответа и userData без внутренних методов фреймворка.
+ * Middleware запоминает контекст последнего запроса — так можно читать текст
+ * ответа и userData без внутренних методов фреймворка.
  */
 function captureController(target: BotTest): () => BotController | null {
     let captured: BotController | null = null;
@@ -65,28 +64,17 @@ describe('Кофейня-бот (демо umbot)', () => {
         rmSync(dataDir, { recursive: true, force: true });
     });
 
-    /**
-     * Сбрасывает контроллер между ходами. `bot.test()` делает то же самое
-     * в консольном цикле: без сброса `oldIntentName` предыдущего шага утечёт
-     * в следующий запрос, и форма вернётся на шаг назад.
-     */
-    function resetController(): void {
-        getCtx()?.clearStoreData();
-    }
-
     /** Один ход диалога с Алисой. */
     async function alisaTurn(query: string, count = 0): Promise<IAlisaTestResponse> {
-        resetController();
         return (await bot.simulate(query, {
             platform: 'alisa',
-            userId: 'user_demo',
+            userId: 'user42',
             count,
         })) as IAlisaTestResponse;
     }
 
     /** Один ход диалога с Telegram. */
     async function telegramTurn(query: string, count = 0): Promise<unknown> {
-        resetController();
         return bot.simulate(query, { platform: 'telegram', userId: '777', count });
     }
 
@@ -190,7 +178,7 @@ describe('Кофейня-бот (демо umbot)', () => {
 
     describe('favorite', () => {
         it('читает любимый напиток из userData', async () => {
-            await seedUserData('user_demo', 'alisa', { favorite: 'какао' });
+            await seedUserData('user42', 'alisa', { favorite: 'какао' });
             const res = await alisaTurn('любимый');
             expect(res.response.text).toContain('какао');
         });
@@ -203,7 +191,7 @@ describe('Кофейня-бот (демо umbot)', () => {
 
     describe('подтверждение любимого напитка', () => {
         it('повторяет последний заказ по ответу «да»', async () => {
-            await seedUserData('user_demo', 'alisa', {
+            await seedUserData('user42', 'alisa', {
                 favorite: 'кофе',
                 history: [{ drink: 'кофе', size: 'большой', name: 'Иван', total: 210, ts: 1 }],
             });
@@ -225,7 +213,7 @@ describe('Кофейня-бот (демо umbot)', () => {
                 total: 180,
                 ts: i,
             }));
-            await seedUserData('user_demo', 'alisa', { favorite: 'кофе', history });
+            await seedUserData('user42', 'alisa', { favorite: 'кофе', history });
             let res = await alisaTurn('заказать');
             expect(res.response.text).toContain('как обычно');
 
@@ -239,7 +227,7 @@ describe('Кофейня-бот (демо umbot)', () => {
         });
 
         it('по ответу «нет» запускает обычную форму', async () => {
-            await seedUserData('user_demo', 'alisa', { favorite: 'чай' });
+            await seedUserData('user42', 'alisa', { favorite: 'чай' });
             let res = await alisaTurn('заказать');
             expect(res.response.text).toContain('как обычно');
 
@@ -258,7 +246,6 @@ describe('Кофейня-бот (демо umbot)', () => {
 
     describe('кроссплатформенность (telegram)', () => {
         it('welcome работает и на чат-платформе', async () => {
-            resetController();
             // skipAutoReply отключает реальную отправку в Telegram API,
             // поэтому результат — 'ok', а текст остаётся в контроллере.
             const res = await bot.simulate('привет', { platform: 'telegram', userId: '42' });

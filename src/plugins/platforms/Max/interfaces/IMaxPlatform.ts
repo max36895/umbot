@@ -1,4 +1,9 @@
 /**
+ * Интерфейсы MAX Bot API: отправитель, сообщение, вложения, кнопки и запросы.
+ * @see https://dev.max.ru/docs-api
+ */
+
+/**
  * Интерфейс, описывающий отправителя сообщения в Max App.
  */
 export interface IMaxSender {
@@ -43,14 +48,24 @@ export interface IMaxSender {
  */
 export interface IMaxAttachment {
     /**
-     * Тип вложения.
+     * Тип вложения: изображение, аудио, видео, файл или inline-клавиатура.
      */
-    type?: 'image' | 'inline_keyboard';
+    type?: 'image' | 'audio' | 'video' | 'file' | 'inline_keyboard';
 
     /**
      * Полезная нагрузка вложения, представленная в виде произвольного объекта.
      */
     payload?: Record<string, unknown>;
+
+    /**
+     * Имя файла — на уровне вложения для `file` (в `payload` его нет).
+     */
+    filename?: string;
+
+    /**
+     * Размер файла в байтах — на уровне вложения для `file`.
+     */
+    size?: number;
 }
 
 /**
@@ -219,7 +234,8 @@ export interface IMaxRequestContent {
     chat_id?: number;
 
     /**
-     * Пользователь, связанный со служебным событием.
+     * Пользователь, связанный со служебным событием. В `bot_added`/`bot_removed`
+     * с 10.12.2026 не передаётся — эти события обрабатываются без него.
      */
     user?: IMaxSender;
 

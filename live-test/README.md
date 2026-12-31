@@ -67,6 +67,17 @@ Telegram (`setWebhook`, с `TELEGRAM_WEBHOOK_SECRET`), Viber (`set_webhook`),
 MAX (`/subscriptions`, с `MAX_WEBHOOK_SECRET`) — на адрес `LIVE_PUBLIC_URL`.
 Для VK, Алисы, SmartApp печатается, где это настроить в консоли платформы.
 
+### 4. Перезапуск long polling и запись в БД (`restart-durable.js`)
+
+Отдельный скрипт (в меню не входит): проверка того, что повторяется и что теряется
+при перезапуске long polling, и защита бизнес-записи от повторного эффекта —
+отметка `(bot_id, update_id)` и бизнес-изменение одной транзакцией в PostgreSQL.
+Требует внешнюю БД и пакет `pg` (`npm i --save-dev pg`); `--simulate` проверяет
+защиту без Telegram. Управляемые окна для SIGTERM/SIGKILL, содержимое таблиц —
+в комментариях в начале `live-test/restart-durable.js` и в разделе
+«Long polling и перезапуск» в `https://www.maxim-m.ru/docs/umbot/v-3.2/guides/deployment`. Запуск — только на
+тестовом боте, все команды остановки направляйте только в этот процесс.
+
 ## Что нужно для каждой платформы
 
 | Платформа | Переменные                                                                 | Подготовка                                                  |

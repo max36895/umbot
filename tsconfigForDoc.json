@@ -8,7 +8,7 @@
         "removeComments": false,
         "stripInternal": true,
         "sourceMap": false,
-        "allowJs": false,
+        "allowJs": true,
         "skipLibCheck": true,
         "esModuleInterop": true,
         "allowSyntheticDefaultImports": true,
@@ -26,14 +26,6 @@
         "incremental": true,
         "tsBuildInfoFile": "./dist/.tsbuildinfo.typedoc"
     },
-    "include": ["src/**/*"],
-    "exclude": [
-        "node_modules",
-        "dist",
-        "cli",
-        "examples",
-        "tests",
-        "**/*.test.ts",
-        "**/node_modules/**"
-    ]
+    "include": ["src/**/*", "src/docs"],
+    "exclude": ["node_modules", "dist", "examples", "tests", "**/*.test.ts", "**/node_modules/**"]
 }

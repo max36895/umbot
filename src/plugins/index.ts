@@ -82,6 +82,7 @@ export type {
     ITelegramChat,
     ITelegramContent,
     ITelegramDocument,
+    ITelegramEphemeralMessageParameters,
     ITelegramFrom,
     ITelegramInlineKeyboard,
     ITelegramKeyboard,
@@ -121,7 +122,12 @@ export {
     TG_STYLE_PRIMARY,
     TG_STYLE_SUCCESS,
 } from './platforms/Telegram/constants';
-export { escapeMarkdownV2, escapeHtml } from './platforms/API/TelegramRequest';
+export {
+    escapeMarkdownV2,
+    escapeHtml,
+    prepareTelegramMessageText,
+    TelegramRequest,
+} from './platforms/API/TelegramRequest';
 
 export { MarusiaAdapter } from './platforms/Marusia/Adapter';
 /**
@@ -206,7 +212,7 @@ export type {
     IViberUser,
 } from './platforms/Viber/interfaces/IViberPlatform';
 /**
- * Построение кнопок Viber: rich_media-сетка 6×7, до 6 кнопок в текущей реализации адаптера.
+ * Построение кнопок Viber: клавиатура 6 колонок × 24 ряда, кнопки карточки rich_media — до 7 рядов.
  */
 export * as ViberButton from './platforms/Viber/Button';
 /**
@@ -230,7 +236,7 @@ export type {
     IMaxSender,
 } from './platforms/Max/interfaces/IMaxPlatform';
 /**
- * Построение кнопок MAX: до 30 рядов по одной кнопке, текст обязателен, URL до 2048 символов.
+ * Построение кнопок MAX: до 30 рядов, 7 в ряду (3 для link/open_app/geo/contact), текст обязателен, URL до 2048 символов.
  */
 export * as MaxButton from './platforms/Max/Button';
 /**
@@ -256,7 +262,7 @@ export type {
     IVkRequestObject,
 } from './platforms/VK/interfaces/IVkPlatform';
 /**
- * Построение клавиатуры VK: label до 40 символов, payload до 255 байт, цвета и группировка в ряды.
+ * Построение клавиатуры VK: label до 40 символов, payload до 255 символов, цвета и группировка в ряды.
  */
 export * as VkButton from './platforms/VK/Button';
 /**
@@ -269,20 +275,15 @@ export * as VkSound from './platforms/VK/Sound';
 export * as VkCard from './platforms/VK/Card';
 export { T_VK } from './platforms/VK/constants';
 
-export {
-    getErrorMsg,
-    getErrorToken,
-    MarusiaRequest,
-    MaxRequest,
-    prepareTelegramMessageText,
-    TelegramRequest,
-    ViberRequest,
-    VkRequest,
-    YandexImageRequest,
-    YandexRequest,
-    YandexSoundRequest,
-    YandexSpeechKit,
-} from './platforms/API/index';
+export { getErrorMsg, getErrorToken } from './platforms/API/constants';
+export { MarusiaRequest } from './platforms/API/MarusiaRequest';
+export { MaxRequest } from './platforms/API/MaxRequest';
+export { ViberRequest } from './platforms/API/ViberRequest';
+export { VkRequest } from './platforms/API/VkRequest';
+export { YandexImageRequest } from './platforms/API/YandexImageRequest';
+export { YandexRequest } from './platforms/API/YandexRequest';
+export { YandexSoundRequest } from './platforms/API/YandexSoundRequest';
+export { YandexSpeechKit } from './platforms/API/YandexSpeechKit';
 export type {
     IMarusiaApiAudioUpdateLink,
     IMarusiaApiCreateAudio,
@@ -342,5 +343,31 @@ export { fullPlatforms } from './platforms/fullPlatforms';
 export { botPlatforms } from './platforms/botPlatforms';
 export { adapters } from './platforms/adapters';
 
-export { BaseDbAdapter, FileAdapter, MongoAdapter } from './db';
+export { outboundRetry } from './outboundRetry';
+export type { IOutboundRetryOptions } from './outboundRetry';
+
+export { createI18n } from './createI18n';
+export type {
+    II18nOptions,
+    II18nPlugin,
+    II18nPluralForms,
+    TI18nCatalog,
+    TI18nEntry,
+} from './createI18n';
+
+export {
+    asNumber,
+    asString,
+    downloadAttachmentFile,
+    getAttachments,
+    makeAttachment,
+} from './attachments';
+export type { IAttachment, IAttachmentDownloadOptions, TAttachmentKind } from './attachments';
+
+export { sendDocument } from './sendDocument';
+export type { TOutgoingDocument } from './sendDocument';
+
+export { Base as BaseDbAdapter } from './db/Base/Base';
+export { FileAdapter } from './db/File/Adapter';
+export { MongoAdapter } from './db/Mongo/Adapter';
 export type { IDBFileData, IDBFileInfo, IFileDbInfo, IMongoDbInfo, TFileData } from './db';

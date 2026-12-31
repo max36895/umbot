@@ -41,7 +41,7 @@ describe('MongoAdapter без установленного mongodb', () => {
             loggedError instanceof Error
                 ? loggedError.message
                 : String((loggedError as { message?: string })?.message ?? loggedError);
-        expect(errMsg).toContain('npm install mongodb');
+        expect(errMsg).toContain('npm install mongodb@^7.9.1');
     });
 
     it('импорт umbot/plugins не требует установленного mongodb', () => {

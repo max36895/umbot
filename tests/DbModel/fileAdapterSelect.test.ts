@@ -8,13 +8,15 @@
  */
 import { writeFileSync } from 'fs';
 import { join } from 'path';
-import { AppContext } from '../../src';
+import { AppContext, BaseBotController } from '../../src';
 import { FileAdapter } from '../../src/plugins';
+import { cacheMediaToken, getImageToken } from '../../src/plugins/platforms/Base/utils';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
 describe('FileAdapter: защита от зарезервированных ключей в select', () => {
     let dir: string;
     let adapter: FileAdapter;
+    let appContext: AppContext;
 
     beforeEach(() => {
         dir = createTestDir('filedb');
@@ -23,7 +25,7 @@ describe('FileAdapter: защита от зарезервированных кл
             JSON.stringify({ '123': { userId: '123', data: '{"score":1}' } }),
             'utf8',
         );
-        const appContext = new AppContext();
+        appContext = new AppContext();
         appContext.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
         appContext.appConfig.json = dir;
         adapter = new FileAdapter();
@@ -39,7 +41,13 @@ describe('FileAdapter: защита от зарезервированных кл
 
     it('обычная выборка по первичному ключу работает', () => {
         const res = adapter._select(
-            { tableName: 'UsersData', primaryKeyName: 'userId' },
+            {
+                tableName: 'UsersData',
+                primaryKeyName: 'userId',
+                query: null,
+                data: null,
+                rules: [],
+            },
             { userId: '123' },
             true,
         );
@@ -47,9 +55,50 @@ describe('FileAdapter: защита от зарезервированных кл
         expect(res.data).toEqual({ userId: '123', data: '{"score":1}' });
     });
 
+    it('поиск медиатокена повторяет порядок ключей и учитывает изменения открытой строки', async () => {
+        const query = {
+            tableName: 'ImageTokens',
+            primaryKeyName: 'imageToken',
+            query: null,
+            data: null,
+            rules: [],
+        };
+        writeFileSync(
+            join(dir, 'ImageTokens.json'),
+            JSON.stringify({
+                '10': { imageToken: '10', platform: 'telegram', path: 'cover.png' },
+            }),
+        );
+        const controller = new BaseBotController(appContext);
+        const upload = jest.fn(async (): Promise<null> => null);
+        const getToken = (path: string): Promise<string | null> =>
+            getImageToken(path, 'telegram', controller, upload);
+        expect(await getToken('cover.png')).toBe('10');
+
+        await getImageToken('new.png', 'telegram', controller, async (model) => {
+            model.path = 'cover.png';
+            model.imageToken = '2';
+            await cacheMediaToken(model, controller);
+            return model.imageToken;
+        });
+        expect(await getToken('cover.png')).toBe('2');
+
+        const row = adapter._select(query, { imageToken: '2' }, true).data as { path: string };
+        row.path = 'moved.png';
+        expect(await getToken('moved.png')).toBe('2');
+        expect(await getToken('cover.png')).toBe('10');
+        expect(upload).not.toHaveBeenCalled();
+    });
+
     it('выборка по ключу __proto__ не возвращает Object.prototype', () => {
         const res = adapter._select(
-            { tableName: 'UsersData', primaryKeyName: 'userId' },
+            {
+                tableName: 'UsersData',
+                primaryKeyName: 'userId',
+                query: null,
+                data: null,
+                rules: [],
+            },
             { userId: '__proto__' },
             true,
         );
@@ -59,7 +108,13 @@ describe('FileAdapter: защита от зарезервированных кл
 
     it('выборка по ключу constructor не возвращает функцию-конструктор', () => {
         const res = adapter._select(
-            { tableName: 'UsersData', primaryKeyName: 'userId' },
+            {
+                tableName: 'UsersData',
+                primaryKeyName: 'userId',
+                query: null,
+                data: null,
+                rules: [],
+            },
             { userId: 'constructor' },
             true,
         );
@@ -74,7 +129,13 @@ describe('FileAdapter: защита от зарезервированных кл
             unknown
         >;
         const res = adapter._select(
-            { tableName: 'UsersData', primaryKeyName: 'userId' },
+            {
+                tableName: 'UsersData',
+                primaryKeyName: 'userId',
+                query: null,
+                data: null,
+                rules: [],
+            },
             where,
             false,
         );
@@ -85,7 +146,9 @@ describe('FileAdapter: защита от зарезервированных кл
         const inserted = adapter._insert({
             tableName: 'UsersData',
             primaryKeyName: 'userId',
+            query: null,
             data: { userId: '__proto__', data: '{}' },
+            rules: [],
         });
         expect(inserted).toBe(false);
     });
@@ -95,7 +158,13 @@ describe('FileAdapter: защита от зарезервированных кл
         // прекращает сохранение userData. Обычный промах сканом раньше возвращал
         // error и валил загрузку пользователя наравне с реальным сбоем БД
         const res = adapter._select(
-            { tableName: 'UsersData', primaryKeyName: 'userId' },
+            {
+                tableName: 'UsersData',
+                primaryKeyName: 'userId',
+                query: null,
+                data: null,
+                rules: [],
+            },
             { platform: 'telegram' },
             true,
         );
@@ -106,7 +175,7 @@ describe('FileAdapter: защита от зарезервированных кл
     it('пустая таблица с where=null — без error (isOne: не найдено, select-all: пустой результат)', () => {
         // Таблица, которой нет в файле: адаптер создаёт её пустой при первом обращении
         const resOne = adapter._select(
-            { tableName: 'EmptyTable', primaryKeyName: 'id' },
+            { tableName: 'EmptyTable', primaryKeyName: 'id', query: null, data: null, rules: [] },
             null,
             true,
         );
@@ -114,12 +183,12 @@ describe('FileAdapter: защита от зарезервированных кл
         expect(resOne.error).toBeUndefined();
         // Выборка всего из пустой таблицы — успешный пустой результат (как у Mongo find().toArray())
         const resAll = adapter._select(
-            { tableName: 'EmptyTable', primaryKeyName: 'id' },
+            { tableName: 'EmptyTable', primaryKeyName: 'id', query: null, data: null, rules: [] },
             null,
             false,
         );
         expect(resAll.status).toBe(true);
-        expect(resAll.data).toEqual({});
+        expect(resAll.data).toEqual([]);
         expect(resAll.error).toBeUndefined();
     });
 
@@ -129,15 +198,23 @@ describe('FileAdapter: защита от зарезервированных кл
             primaryKeyName: 'userId',
             query: { userId: 'p1' },
             data: { userId: 'p1', data: '{"a":1}', meta: '{}' },
+            rules: [],
         });
         adapter._update({
             tableName: 'UsersData',
             primaryKeyName: 'userId',
             query: { userId: 'p1' },
             data: { data: '{"a":2}' },
+            rules: [],
         });
         const res = adapter._select(
-            { tableName: 'UsersData', primaryKeyName: 'userId' },
+            {
+                tableName: 'UsersData',
+                primaryKeyName: 'userId',
+                query: null,
+                data: null,
+                rules: [],
+            },
             { userId: 'p1' },
             true,
         );

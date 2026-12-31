@@ -1,29 +1,44 @@
 import { MyController } from './MyController';
-import { AppContext } from '../../src';
-
-const appContext = new AppContext();
-appContext.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
+import { AppContext, EMetric, WELCOME_INTENT_SLOTS } from '../../src';
 
 describe('Controller', () => {
-    const uController = new MyController(appContext);
+    let appContext: AppContext;
+    let uController: MyController;
+
+    beforeEach(() => {
+        appContext = new AppContext();
+        appContext.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
+        uController = new MyController(appContext);
+    });
+
+    it('метрика поиска содержит имя интента без слотов', () => {
+        const context = new AppContext();
+        const metric = jest.fn();
+        context.setLogger({ metric });
+        expect(new MyController(context).testIntent('помощь')).toBe('help');
+        expect(metric).toHaveBeenCalledWith(EMetric.GET_INTENT, expect.any(Number), {
+            intent: 'help',
+            status: true,
+        });
+    });
 
     it('MyController default intents', () => {
-        expect(uController.testIntents()).toEqual(appContext.platformParams.intents);
-        expect(uController.testIntent('привет') === 'welcome').toBe(true);
-        expect(uController.testIntent('помощь') === 'help').toBe(true);
-        expect(uController.testIntent('test') === null).toBe(true);
-        expect(uController.testIntent('start') === null).toBe(true);
-        expect(uController.testIntent('go') === null).toBe(true);
-        expect(uController.testIntent('by') === null).toBe(true);
+        expect(uController.testIntents().map((intent) => intent.name)).toEqual(['welcome', 'help']);
+        expect(uController.testIntent('привет')).toBe('welcome');
+        expect(uController.testIntent('помощь')).toBe('help');
+        expect(uController.testIntent('test')).toBeNull();
+        expect(uController.testIntent('start')).toBeNull();
+        expect(uController.testIntent('go')).toBeNull();
+        expect(uController.testIntent('by')).toBeNull();
     });
 
     it('MyController null intents', () => {
         appContext.platformParams.intents = null;
         expect(uController.testIntents()).toEqual([]);
-        expect(uController.testIntent('test') === null).toBe(true);
-        expect(uController.testIntent('start') === null).toBe(true);
-        expect(uController.testIntent('go') === null).toBe(true);
-        expect(uController.testIntent('by') === null).toBe(true);
+        expect(uController.testIntent('test')).toBeNull();
+        expect(uController.testIntent('start')).toBeNull();
+        expect(uController.testIntent('go')).toBeNull();
+        expect(uController.testIntent('by')).toBeNull();
     });
 
     it('MyController user intents', () => {
@@ -40,11 +55,11 @@ describe('Controller', () => {
         ];
         appContext.platformParams.intents = intents;
         expect(uController.testIntents()).toEqual(intents);
-        expect(uController.testIntent('test') === null).toBe(true);
-        expect(uController.testIntent('start') === 'start').toBe(true);
-        expect(uController.testIntent('go') === 'start').toBe(true);
-        expect(uController.testIntent('by') === 'by').toBe(true);
-        expect(uController.testIntent('bye') === 'by').toBe(true);
+        expect(uController.testIntent('test')).toBeNull();
+        expect(uController.testIntent('start')).toBe('start');
+        expect(uController.testIntent('go')).toBe('start');
+        expect(uController.testIntent('by')).toBe('by');
+        expect(uController.testIntent('bye')).toBe('by');
     });
 
     it('MyController addCommand minimum params', () => {
@@ -53,9 +68,7 @@ describe('Controller', () => {
 
         uController.userCommand = 'start';
         uController.run();
-        expect(uController.actionName).toEqual('test');
-
-        appContext.command.removeCommand('test');
+        expect(uController.actionName).toBe('test');
     });
 
     it('MyController addCommand cb used', () => {
@@ -68,7 +81,7 @@ describe('Controller', () => {
         uController.userCommand = 'go cb used';
         uController.run();
         expect(isUsed).toBe(true);
-        expect(uController.actionName).toEqual('cb');
+        expect(uController.actionName).toBe('cb');
 
         isUsed = false;
         appContext.command.removeCommand('cb');
@@ -85,10 +98,8 @@ describe('Controller', () => {
 
         uController.userCommand = 'text case';
         uController.run();
-        expect(uController.text).toEqual('test');
-        expect(uController.actionName).toEqual('text');
-
-        appContext.command.removeCommand('text');
+        expect(uController.text).toBe('test');
+        expect(uController.actionName).toBe('text');
     });
 
     it('clearStoreData сбрасывает технические данные платформы и кэш NLU', () => {
@@ -108,5 +119,82 @@ describe('Controller', () => {
         expect(controller.platformOptions).toEqual({});
         // Кэш NLU тоже нужно чистить, иначе getFio() отдаёт сущности прошлого запроса.
         expect(controller.nlu.getFio().status).toBe(false);
+    });
+});
+
+describe('Controller: быстрый путь стандартных интентов', () => {
+    const make = (): { context: AppContext; controller: MyController } => {
+        const context = new AppContext();
+        context.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
+        return { context, controller: new MyController(context) };
+    };
+    const padding = 'а'.repeat(200);
+
+    it('длинный текст: стандартные слоты, приоритет и регистр', () => {
+        const { controller } = make();
+        expect(controller.testIntent(`${padding} привет ${padding}`)).toBe('welcome');
+        expect(controller.testIntent(`${padding} здравст ${padding}`)).toBe('welcome');
+        expect(controller.testIntent(`${padding} помощь ${padding}`)).toBe('help');
+        expect(controller.testIntent(`${padding} что ты умеешь ${padding}`)).toBe('help');
+        expect(controller.testIntent(`${padding} ПРИВЕТ ${padding}`)).toBeNull();
+        // Приоритет интентов: welcome проверяется раньше help, даже если help выше по тексту.
+        expect(controller.testIntent(`${padding} помощь привет ${padding}`)).toBe('welcome');
+        expect(controller.testIntent(`${padding} ничего подходящего ${padding}`)).toBeNull();
+        // Граница быстрого пути: короче минимального слота — общий путь, ровно 6 символов — быстрый.
+        expect(controller.testIntent('приве')).toBeNull();
+        expect(controller.testIntent('привет')).toBe('welcome');
+    });
+
+    it('снимок стандартных слотов защищает быстрый путь от изменения экспортируемого массива', () => {
+        const { controller } = make();
+        const original = [...WELCOME_INTENT_SLOTS];
+        try {
+            WELCOME_INTENT_SLOTS[0] = 'хай';
+            expect(controller.testIntent(`${padding} хай`)).toBe('welcome');
+            expect(controller.testIntent(`${padding} привет`)).toBeNull();
+        } finally {
+            WELCOME_INTENT_SLOTS.splice(0, WELCOME_INTENT_SLOTS.length, ...original);
+        }
+    });
+
+    it('кастомные интенты, RegExp-слоты и is_pattern используют общий путь', () => {
+        const { context, controller } = make();
+        context.setPlatformParams({ welcome_text: 'Привет!' });
+        expect(controller.testIntent(`${padding} привет`)).toBe('welcome');
+
+        context.platformParams.intents = [{ name: 'welcome', slots: ['хай'] }];
+        expect(controller.testIntent(`${padding} хай`)).toBe('welcome');
+        expect(controller.testIntent(`${padding} привет`)).toBeNull();
+
+        context.platformParams.intents = [
+            { name: 'helpFirst', slots: ['помощь', 'что ты умеешь'] },
+            { name: 'welcomeSecond', slots: ['привет', 'здравст'] },
+        ];
+        expect(controller.testIntent(`${padding} привет помощь`)).toBe('helpFirst');
+
+        context.platformParams.intents = [
+            { name: 'help', slots: ['помощь', 'что ты умеешь'] },
+            { name: 'welcome', slots: ['привет', 'здравст'] },
+        ];
+        expect(controller.testIntent(`${padding} привет помощь`)).toBe('help');
+
+        context.platformParams.intents = [
+            { name: 'regexSlot', slots: [/привет/u] },
+            { name: 'welcome', slots: ['привет', 'здравст'] },
+        ];
+        expect(controller.testIntent(`${padding} привет`)).toBe('regexSlot');
+
+        context.platformParams.intents = [
+            { name: 'pattern', slots: ['привет', 'здравст'], is_pattern: true },
+        ];
+        expect(controller.testIntent(`${padding} привет`)).toBe('pattern');
+
+        context.platformParams.intents = [
+            { name: 'extra', slots: ['привет', 'здравст', 'помощь'] },
+        ];
+        expect(controller.testIntent(`${padding} помощь`)).toBe('extra');
+
+        context.platformParams.intents = [{ name: 'reordered', slots: ['здравст', 'привет'] }];
+        expect(controller.testIntent(`${padding} привет`)).toBe('reordered');
     });
 });

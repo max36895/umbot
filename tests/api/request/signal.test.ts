@@ -12,14 +12,30 @@ function makeContext(httpClient: jest.Mock): AppContext {
     return ctx;
 }
 
+/** HTTP-клиент, отклоняющий запрос по сигналу (как настоящий fetch). */
+function abortableClient(onSignal: (signal: AbortSignal) => void): jest.Mock {
+    return jest.fn((_url: string, options: RequestInit) => {
+        const signal = options.signal as AbortSignal;
+        onSignal(signal);
+        return new Promise((_resolve, reject) => {
+            if (signal?.aborted) {
+                reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+                return;
+            }
+            signal?.addEventListener(
+                'abort',
+                () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError')),
+                { once: true },
+            );
+        });
+    });
+}
+
 describe('Request.signal', () => {
-    it('отмена по внешнему сигналу обрывает запрос, таймаут продолжает действовать', async () => {
+    it('отмена по внешнему сигналу обрывает запрос', async () => {
         let captured: AbortSignal | undefined;
-        const httpClient = jest.fn((_url: string, options: RequestInit) => {
-            captured = options.signal as AbortSignal;
-            return new Promise((_resolve, reject) => {
-                captured?.addEventListener('abort', () => reject(new Error('aborted')));
-            });
+        const httpClient = abortableClient((signal) => {
+            captured = signal;
         });
         const req = new Request(makeContext(httpClient));
         req.maxTimeQuery = 60_000;
@@ -30,12 +46,33 @@ describe('Request.signal', () => {
         while (!captured) {
             await new Promise((resolve) => setImmediate(resolve));
         }
-        controller.abort();
+        controller.abort(new DOMException('cancelled', 'AbortError'));
         const res = await pending;
 
         expect(res.status).toBe(false);
         expect(captured?.aborted).toBe(true);
         expect(req.signal).toBeNull();
+        expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+    });
+
+    it('таймаут продолжает действовать вместе с внешним сигналом', async () => {
+        let captured: AbortSignal | undefined;
+        const httpClient = abortableClient((signal) => {
+            captured = signal;
+        });
+        const req = new Request(makeContext(httpClient));
+        req.maxTimeQuery = 30;
+        const controller = new AbortController();
+        req.signal = controller.signal;
+
+        const started = Date.now();
+        const res = await req.send('https://example.com/slow');
+
+        expect(res.status).toBe(false);
+        expect(captured?.aborted).toBe(true);
+        expect((captured?.reason as DOMException).name).toBe('TimeoutError');
+        expect(Date.now() - started).toBeLessThan(500);
+        expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
     });
 
     it('после запроса снимает подписку с внешнего сигнала', async () => {
@@ -52,19 +89,20 @@ describe('Request.signal', () => {
         expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
     });
 
-    it('уже отменённый сигнал обрывает запрос сразу', async () => {
+    it('уже отменённый сигнал обрывает запрос сразу отказом send()', async () => {
         let captured: AbortSignal | undefined;
-        const httpClient = jest.fn(async (_url: string, options: RequestInit) => {
-            captured = options.signal as AbortSignal;
-            return new Response('{}');
+        const httpClient = abortableClient((signal) => {
+            captured = signal;
         });
         const req = new Request(makeContext(httpClient));
         const controller = new AbortController();
-        controller.abort();
+        controller.abort(new DOMException('cancelled', 'AbortError'));
         req.signal = controller.signal;
 
-        await req.send('https://example.com');
+        const res = await req.send('https://example.com');
 
         expect(captured?.aborted).toBe(true);
+        expect(res.status).toBe(false);
+        expect(res.data).toBeNull();
     });
 });

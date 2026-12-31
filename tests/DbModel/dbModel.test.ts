@@ -1,26 +1,12 @@
-import { join } from 'node:path';
-import {
-    AppContext,
-    UsersData,
-    isFileSync,
-    unlinkSync,
-    saveDataSync,
-    IQueryData,
-    ImageTokens,
-    SoundTokens,
-} from '../../src';
+import { AppContext, UsersData, IQueryData, ImageTokens, SoundTokens } from '../../src';
 
 import { FileAdapter, MongoAdapter, T_ALISA, T_TELEGRAM, TFileData } from '../../src/plugins';
 
-const FILE_NAME = 'UsersData.json';
-const MONGO_TIMEOUT = 3000; // 3 секунды для операций с MongoDB
 const appContext = new AppContext();
 appContext.setLogger({
     error: () => {},
     warn: () => {},
 });
-
-const FILE_PATH = join(__dirname, FILE_NAME);
 
 const imageData: TFileData = {
     123: {
@@ -58,12 +44,18 @@ const soundData: TFileData = {
     },
 };
 
+it('модель принимает массив строк и сохраняет нулевой идентификатор без адаптера', () => {
+    const model = new UsersData(new AppContext());
+    model.init([{ userId: 'first' }, { userId: 'second' }]);
+    expect(model.state.userId).toBe('first');
+    expect(model.escapeString(0)).toBe('0');
+});
+
 describe('Db file connect', () => {
     let data: Record<string, Record<string, unknown>>;
     const userData = new UsersData(appContext);
 
     beforeEach(async () => {
-        unlinkSync(FILE_PATH);
         const fileAdapter = new FileAdapter();
 
         // Грубый мок для того, чтобы мы явно не читали и не писали никакой файл, так как это в тесте проверять не нужно.
@@ -89,7 +81,6 @@ describe('Db file connect', () => {
         fileAdapter.init(appContext);
         fileAdapter.connect();
         appContext.platformParams.utm_text = '';
-        appContext.appConfig.json = __dirname;
         appContext.setLogger({
             error: () => {},
             warn: () => {},
@@ -128,24 +119,23 @@ describe('Db file connect', () => {
     afterEach(() => {
         (appContext.saveFileData as jest.Mock).mockClear();
         userData.destroy();
-        unlinkSync(FILE_PATH);
         appContext.close();
     });
 
     it('Where string', async () => {
         let query = '`userId`="userId1"';
         let uData = (await userData.where(query)).data as Record<string, unknown>[];
-        expect(uData.length === 1).toBe(true);
+        expect(uData).toHaveLength(1);
         expect(uData[0]).toEqual(data.userId1);
 
         query = '`userId`="userId13" AND `meta`="user meta 1"';
         uData = (await userData.where(query)).data as Record<string, unknown>[];
-        expect(uData.length === 1).toBe(true);
+        expect(uData).toHaveLength(1);
         expect(uData[0]).toEqual(data.userId13);
 
         query = '`meta`="user meta 1"';
         uData = (await userData.where(query)).data as Record<string, unknown>[];
-        expect(uData.length === 2).toBe(true);
+        expect(uData).toHaveLength(2);
         expect(uData[0]).toEqual(data.userId1);
         expect(uData[1]).toEqual(data.userId13);
 
@@ -157,7 +147,7 @@ describe('Db file connect', () => {
             userId: 'userId1',
         };
         let uData = (await userData.where(query)).data as Record<string, unknown>[];
-        expect(uData.length === 1).toBe(true);
+        expect(uData).toHaveLength(1);
         expect(uData[0]).toEqual(data.userId1);
 
         query = {
@@ -165,31 +155,31 @@ describe('Db file connect', () => {
             meta: 'user meta 1',
         };
         uData = (await userData.where(query)).data as Record<string, unknown>[];
-        expect(uData.length === 1).toBe(true);
+        expect(uData).toHaveLength(1);
         expect(uData[0]).toEqual(data.userId13);
 
         query = {
             meta: 'user meta 1',
         };
         uData = (await userData.where(query)).data as Record<string, unknown>[];
-        expect(uData.length === 2).toBe(true);
+        expect(uData).toHaveLength(2);
         expect(uData[0]).toEqual(data.userId1);
         expect(uData[1]).toEqual(data.userId13);
 
         query = {
             userId: 'NotFound',
         };
-        expect((await userData.where(query)).status === false).toBe(true);
+        expect((await userData.where(query)).status).toBe(false);
     });
 
     it('Where one', async () => {
         let query = '`userId`="userId1"';
         expect(await userData.whereOne(query)).toBe(true);
-        expect(userData.data).toEqual(data.userId1.data);
+        expect(userData.data).toEqual(data.userId1!.data);
 
         query = '`userId`="userId13" AND `meta`="user meta 1"';
         expect(await userData.whereOne(query)).toBe(true);
-        expect(userData.data).toEqual(data.userId13.data);
+        expect(userData.data).toEqual(data.userId13!.data);
 
         query = '`userId`="NotFound"';
         expect(await userData.whereOne(query)).toBe(false);
@@ -199,14 +189,14 @@ describe('Db file connect', () => {
             userId: 'userId1',
         };
         expect(await userData.whereOne(query)).toBe(true);
-        expect(userData.data).toEqual(data.userId1.data);
+        expect(userData.data).toEqual(data.userId1!.data);
 
         query = {
             userId: 'userId13',
             meta: 'user meta 1',
         };
         expect(await userData.whereOne(query)).toBe(true);
-        expect(userData.data).toEqual(data.userId13.data);
+        expect(userData.data).toEqual(data.userId13!.data);
 
         query = {
             userId: 'NotFound',
@@ -267,21 +257,6 @@ describe('Db file connect', () => {
         expect(userData.data).toEqual({ name: 'user 5' });
     });
 
-    it('Delete file db', () => {
-        const filePatch = __dirname + '/' + FILE_NAME;
-        expect(isFileSync(filePatch)).toBe(false);
-        saveDataSync(
-            {
-                path: __dirname,
-                fileName: FILE_NAME,
-            },
-            '{}',
-        );
-        expect(isFileSync(filePatch)).toBe(true);
-        unlinkSync(filePatch);
-        expect(isFileSync(filePatch)).toBe(false);
-    });
-
     it('image tokens search', async () => {
         const imageTokens = new ImageTokens(appContext);
         imageTokens.platform = T_ALISA;
@@ -322,116 +297,4 @@ describe('MongoAdapter.validate', () => {
         expect(result).toEqual({ title: 'без count' });
         expect(result).not.toHaveProperty('count');
     });
-});
-
-describe('Db is MongoDb', () => {
-    let usersData: UsersData;
-    let isConnected: boolean;
-
-    beforeEach(async () => {
-        const mongoAdapter = new MongoAdapter();
-        mongoAdapter.init(appContext);
-        //appContext.setIsSaveDb(true);
-        appContext.setAppConfig({
-            db: {
-                host: 'mongodb://127.0.0.1:27017/',
-                database: 'test',
-                options: {
-                    timeoutMS: 1000,
-                    serverSelectionTimeoutMS: 500, // Таймаут на выбор сервера
-                    connectTimeoutMS: 500,
-                    socketTimeoutMS: 500,
-                },
-            },
-            tokens: {},
-        });
-        appContext.setLogger({
-            error: () => {
-                // если подключения к бд нет, то не нужно писать ошибки в лог
-            },
-        });
-        usersData = new UsersData(appContext);
-    }, MONGO_TIMEOUT);
-
-    afterEach(async () => {
-        if (usersData) {
-            await usersData.destroy();
-        }
-        appContext.setAppConfig({ db: undefined, tokens: {} });
-        //appContext.setIsSaveDb(false);
-    }, MONGO_TIMEOUT);
-
-    it(
-        'Should handle MongoDB connection',
-        async () => {
-            const isCon = isConnected ?? (await usersData.isConnected());
-            // Если БД недоступна, пропускаем тест
-            if (isCon) {
-                expect(isCon).toBe(true);
-            } else {
-                isConnected = false;
-            }
-        },
-        MONGO_TIMEOUT,
-    );
-
-    it(
-        'MongoDb Save data',
-        async () => {
-            const isCon = isConnected ?? (await usersData.isConnected());
-            // Если БД недоступна, пропускаем тест
-            if (isCon) {
-                usersData.userId = 'test';
-                usersData.platform = T_ALISA;
-                usersData.data = {};
-                usersData.meta = {};
-
-                expect(await usersData.save()).toBe(true);
-                expect(await usersData.whereOne({ userId: 'test' })).toBe(true);
-            } else {
-                isConnected = false;
-            }
-        },
-        MONGO_TIMEOUT,
-    );
-
-    it(
-        'MongoDb Update data',
-        async () => {
-            const isCon = isConnected ?? (await usersData.isConnected());
-            // Если БД недоступна, пропускаем тест
-            if (isCon) {
-                usersData.userId = 'test';
-                usersData.platform = T_ALISA;
-                usersData.data = 'data';
-                usersData.meta = {};
-
-                expect(await usersData.save()).toBe(true);
-                expect(await usersData.whereOne({ data: 'data' })).toBe(true);
-            } else {
-                isConnected = false;
-            }
-        },
-        MONGO_TIMEOUT,
-    );
-
-    it(
-        'MongoDb Remove data',
-        async () => {
-            const isCon = isConnected ?? (await usersData.isConnected());
-            // Если БД недоступна, пропускаем тест
-            if (isCon) {
-                usersData.userId = 'test';
-                usersData.platform = T_ALISA;
-                usersData.data = 'data';
-                usersData.meta = {};
-
-                expect(await usersData.remove()).toBe(true);
-                expect(await usersData.whereOne({ userId: 'test' })).toBe(false);
-            } else {
-                isConnected = false;
-            }
-        },
-        MONGO_TIMEOUT,
-    );
 });

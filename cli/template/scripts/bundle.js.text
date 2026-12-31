@@ -1,0 +1,25 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const { buildSync } = require('esbuild');
+
+const root = path.join(__dirname, '..');
+const outfile = path.join(root, 'dist', 'index.bundle.js');
+
+buildSync({
+    absWorkingDir: root,
+    entryPoints: ['dist/index.js'],
+    outfile,
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    // Проект требует Node 24 (engines). Облачный бандл собирается отдельно
+    // под node22: Yandex Cloud Functions пока не предоставляет nodejs24.
+    target: 'node24',
+    // keepNames добавляет вызовы Object.defineProperty при создании объектов запроса.
+    // Опциональные зависимости загружает Node.js. RE2 содержит нативный модуль.
+    external: ['mongodb', 're2'],
+});
+
+// Если esbuild упал, rename не выполняется: в dist/index.js остаётся tsc-выход.
+fs.renameSync(outfile, path.join(root, 'dist', 'index.js'));

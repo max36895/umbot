@@ -90,12 +90,23 @@ export interface ITelegramMessage {
      */
     text: string;
     /**
+     * Подпись к медиа (фото/видео/документ). Telegram присылает её вместо
+     * text: команда в подписи должна обрабатываться как обычный текст.
+     */
+    caption?: string;
+    /**
      * Inline-клавиатура сообщения. Приходит в callback_query.message — по ней адаптер
      * восстанавливает текст нажатой текстовой inline-кнопки.
      */
     reply_markup?: {
         inline_keyboard?: ITelegramInlineKeyboard[][];
     };
+
+    /**
+     * Идентификатор треда (темы форума), в котором отправлено сообщение.
+     * Присутствует в чатах-форумах (chat.is_forum), включая общий тред (1).
+     */
+    message_thread_id?: number;
 }
 
 /**
@@ -239,6 +250,18 @@ export interface ITelegramMedia {
 }
 
 /**
+ * Параметры скрытого (ephemeral) сообщения Telegram (класс — Bot API 10.3+).
+ */
+export interface ITelegramEphemeralMessageParameters {
+    /** Получатель, которому видно сообщение (обязателен вне ответа на callback). */
+    receiver_user_id?: number;
+    /** Ответ на callback-запрос: сообщение увидит нажавший кнопку. */
+    callback_query_id?: string;
+    /** Показать скрытое сообщение вместо сообщения с нажатой кнопкой. */
+    replace_callback_query_message?: boolean;
+}
+
+/**
  * Интерфейс параметров для API Telegram
  * Определяет все возможные параметры для отправки сообщений и других действий
  *
@@ -269,6 +292,15 @@ export interface ITelegramParams {
      */
     chat_id?: TTelegramChatId;
 
+    /** Идентификатор темы форума, в которую отправляется сообщение. */
+    message_thread_id?: number;
+
+    /**
+     * Параметры скрытого (ephemeral) сообщения Bot API 10.2+ (класс и поле — с 10.3):
+     * получатель видит его один, остальные участники чата — нет.
+     */
+    ephemeral_message_parameters?: ITelegramEphemeralMessageParameters;
+
     /**
      * Текст отправляемого сообщения.
      * 1-4096 символов после синтаксического анализа сущностей
@@ -295,9 +327,13 @@ export interface ITelegramParams {
     disable_notification?: boolean;
 
     /**
-     * ID сообщения, на которое отвечаем
+     * ID сообщения, на которое отвечаем.
+     * @deprecated Используйте reply_parameters из актуального Bot API.
      */
     reply_to_message_id?: number;
+
+    /** JSON-сериализованные параметры цитирования сообщения (ReplyParameters). */
+    reply_parameters?: string;
 
     /**
      * Дополнительные опции интерфейса.
@@ -489,6 +525,11 @@ export interface ITelegramChat {
      * Возможные значения: "private", "group", "supergroup", "channel"
      */
     type: string;
+
+    /**
+     * Чат является форумом (группой с темами обсуждения)
+     */
+    is_forum?: boolean;
 }
 
 /**

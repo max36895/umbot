@@ -8,16 +8,17 @@
         "sourceMap": false,
         "skipLibCheck": true,
         "esModuleInterop": true,
+        "isolatedModules": true,
         "allowSyntheticDefaultImports": true,
         "strict": true,
         "forceConsistentCasingInFileNames": true,
         "noFallthroughCasesInSwitch": true,
         "resolveJsonModule": true,
+        "rootDir": "src",
         "outDir": "dist",
         "types": ["node", "jest"]
     },
-    // Тесты компилирует ts-jest со своими настройками из этого же файла;
-    // в dist/ они не попадают, чтобы не менять пути запуска (dist/dev.js).
+    // Типы тестов проверяет tsconfig.test.json без записи в dist/.
     "include": ["src/**/*"],
     "exclude": ["node_modules", "dist", "tests"]
 }

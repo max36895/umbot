@@ -5,7 +5,8 @@ export default function (): IAppParam {
         intents: [
             {
                 name: 'by',
-                slots: ['пока'],
+                slots: ['^пока$'],
+                is_pattern: true,
             },
             {
                 name: 'replay',

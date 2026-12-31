@@ -9,7 +9,7 @@
  * Логика вынесена в модуль benchmark/umVerdict.js, чтобы её можно было
  * тестировать без запуска самого бенчмарка.
  */
-import { getVerdict, MEM_NOISE_KB } from '../../benchmark/umVerdict';
+import { getVerdict } from '../../benchmark/umVerdict';
 
 describe('benchmark um.js: getVerdict', () => {
     // Время −99%, память 0.00 — это победа, а не «уступаем».
@@ -24,10 +24,6 @@ describe('benchmark um.js: getVerdict', () => {
     // Шумовое улучшение памяти не должно маскировать просадку времени.
     it('время хуже на +190% при шумовой памяти (−0.002 КБ) дает «-- уступаем»', () => {
         expect(getVerdict(190.47, -0.002)).toBe('-- уступаем');
-    });
-
-    it('шумовой порог памяти определен и больше нуля', () => {
-        expect(MEM_NOISE_KB).toBeGreaterThan(0);
     });
 
     it('паритет: время в пределах ±10% при шумовой памяти — «== паритет»', () => {

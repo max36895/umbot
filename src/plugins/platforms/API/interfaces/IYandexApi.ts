@@ -35,7 +35,7 @@ export interface IYandexApi {
  *   images: {
  *     quota: {
  *       total: 1073741824, // 1GB в байтах
- *       used: "536870912"  // 512MB в байтах
+ *       used: 536870912  // 512MB в байтах
  *     }
  *   }
  * };
@@ -63,7 +63,7 @@ export interface IYandexImagesCheckOutPlaceRequest extends IYandexApi {
  *   sounds: {
  *     quota: {
  *       total: 1073741824, // 1GB в байтах
- *       used: "536870912"  // 512MB в байтах
+ *       used: 536870912  // 512MB в байтах
  *     }
  *   }
  * };
@@ -85,13 +85,11 @@ export interface IYandexSoundsCheckOutPlaceRequest extends IYandexApi {
  * Интерфейс, описывающий информацию о квоте хранилища
  * Содержит информацию о доступном и использованном месте
  *
- * Особенность контракта API: used — строка, total — число.
- *
  * @example
  * ```ts
  * const quota: IYandexCheckOutPlace = {
  *   total: 1073741824, // 1GB в байтах
- *   used: "536870912"  // 512MB в байтах
+ *   used: 536870912  // 512MB в байтах
  * };
  * ```
  */
@@ -102,9 +100,9 @@ export interface IYandexCheckOutPlace {
     total: number;
 
     /**
-     * Объем использованного места в байтах (строка — особенность API)
+     * Объем использованного места в байтах
      */
-    used: string;
+    used: number;
 }
 
 /**

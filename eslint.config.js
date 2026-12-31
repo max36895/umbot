@@ -9,12 +9,8 @@ module.exports = [
             'node_modules/**',
             'dist/**',
             'coverage/**',
-            'doc/**',
+            'docs/**',
             'examples/**',
-            // Сгенерированные CLI-проекты — это выход генератора, а не исходники umbot
-            'build_mode_test/**',
-            'dev_min_test/**',
-            'dev_mode_test/**',
             // Песочницы аудита/профилировки: сгенерированные CLI-проекты и
             // отладочные скрипты вне дерева исходников
             'audit/**',
@@ -125,6 +121,36 @@ module.exports = [
         },
     },
     {
+        files: [
+            'scripts/**/*.js',
+            'benchmark/**/*.js',
+            'live-test/**/*.js',
+            'eslint.config.js',
+            'jest.config.js',
+        ],
+        languageOptions: {
+            ecmaVersion: 2023,
+            sourceType: 'commonjs',
+            globals: {
+                ...globals.node,
+                gc: 'readonly',
+            },
+        },
+        plugins: {
+            '@typescript-eslint': tseslint.plugin,
+            security: require('eslint-plugin-security'),
+        },
+        rules: {
+            // Служебные JS-скрипты не входят в пакет: базовые правила + безопасность.
+            ...eslint.configs.recommended.rules,
+            'no-unused-vars': ['error', { argsIgnorePattern: '^_', caughtErrors: 'none' }],
+            'security/detect-unsafe-regex': 'error',
+            'no-eval': 'error',
+            'no-implied-eval': 'error',
+            'no-new-func': 'error',
+        },
+    },
+    {
         files: ['cli/**/*.js', 'cli/**/*.ts'],
         languageOptions: {
             ecmaVersion: 2023,
@@ -134,6 +160,7 @@ module.exports = [
             },
             globals: {
                 ...globals.node,
+                gc: 'readonly',
             },
         },
         plugins: {

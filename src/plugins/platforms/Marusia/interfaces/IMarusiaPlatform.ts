@@ -8,6 +8,8 @@
  * - Сессии (IMarusiaSession)
  * - Состояния (IMarusiaRequestState)
  * - Компоненты интерфейса (кнопки, карточки, изображения)
+ *
+ * @see https://dev.vk.ru/ru/marusia/api
  */
 
 import { INlu } from '../../../../components';
@@ -303,8 +305,8 @@ export interface IMarusiaImage {
     /**
      * Тип карточки
      * - BigImage: одно изображение
-     * - ItemsList: список изображений (1-5)
-     * - ImageGallery: галерея (1-7, поддерживается адаптером)
+     * - ItemsList: список изображений (1-5); ImageGallery Маруся не поддерживает —
+     *   галерея отправляется как ItemsList
      */
     type?: string;
 
@@ -389,7 +391,9 @@ export interface IMarusiaItemsList {
 
 /**
  * Интерфейс для галереи изображений
- * От 1 до 7 изображений
+ * От 1 до 5 изображений
+ *
+ * @deprecated Маруся не формирует `ImageGallery`: галерея отправляется как `ItemsList`.
  */
 export interface IMarusiaImageGallery {
     /**
@@ -399,7 +403,7 @@ export interface IMarusiaImageGallery {
 
     /**
      * Изображения
-     * От 1 до 7 элементов
+     * От 1 до 5 элементов
      */
     items?: IMarusiaImage[];
 }

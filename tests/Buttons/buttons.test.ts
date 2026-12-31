@@ -8,6 +8,7 @@ import {
     TelegramButton,
     ViberButton,
     VkButton,
+    type IVkButton,
 } from '../../src/plugins';
 import { getButton } from '../../src/components/button/Button';
 
@@ -48,6 +49,22 @@ describe('Buttons test', () => {
         expect(button?.url).toEqual('https://google.com?my_utm_text');
     });
 
+    it('ссылка сохраняет хост и фрагмент, пользовательские UTM кодируются отдельно', () => {
+        appContext.platformParams.utm_text = null;
+        const button = getButton(appContext, 'btn', 'HTTPS://пример.рф/путь?q=да#часть', null, {
+            utmSource: 'бот&друг',
+            utmMedium: 'a b',
+            utmCampaign: '',
+        });
+        expect(button?.url).toBe(
+            'HTTPS://пример.рф/путь?q=да&utm_source=' +
+                encodeURIComponent('бот&друг') +
+                '&utm_medium=a%20b&utm_campaign=phone#часть',
+        );
+        expect(getButton(appContext, 'btn', 'https://[::1]:65536/')?.url).toBeNull();
+        expect(getButton(appContext, 'btn', 'ftp://example.com')?.url).toBeNull();
+    });
+
     it('Get buttons Alisa', () => {
         const alisaButtons = [
             {
@@ -80,6 +97,14 @@ describe('Buttons test', () => {
         ];
         expect(defaultButtons.getButtons(AlisaButton.buttonProcessing)).toEqual(alisaButtons);
     });
+    it('отсутствие кнопки карточки представлено null у обеих голосовых платформ', () => {
+        expect(AlisaCard.alisaCardButton([])).toBeNull();
+        expect(MarusiaButton.buttonProcessing([], true)).toBeNull();
+        const invalid = new Buttons(appContext);
+        invalid.addBtn('Тест', null, { data: 'x'.repeat(4097) });
+        expect(invalid.getButtons(AlisaCard.alisaCardButton)).toBeNull();
+    });
+
     it('Get buttons Alisa card', () => {
         expect(defaultButtons.getButtons(AlisaCard.alisaCardButton)).toEqual({
             text: '1',
@@ -474,7 +499,7 @@ describe('Buttons test', () => {
         expect(result).toEqual({
             inline_keyboard: [[{ text: 'Ссылка', url: 'https://example.com', style: 'primary' }]],
         });
-        expect(result!.inline_keyboard![0][0].style).toBe('primary');
+        expect(result!.inline_keyboard![0]![0]!.style).toBe('primary');
     });
 
     it('Get buttons Max', () => {
@@ -525,7 +550,7 @@ describe('Buttons test', () => {
         expect(warn).toHaveBeenCalledWith(expect.stringContaining('2048'));
     });
 
-    it('Max не формирует клавиатуру больше документированных 30 рядов', () => {
+    it('Max ограничивает клавиатуру 30 рядами: без row() это 30 кнопок', () => {
         const warn = jest.spyOn(appContext, 'logWarn').mockImplementation(() => {});
         const buttons = Array.from({ length: 31 }, (_, index) => ({
             title: `Кнопка ${index}`,
@@ -536,12 +561,12 @@ describe('Buttons test', () => {
         }));
 
         expect(MaxButton.buttonProcessing(buttons, appContext).buttons).toHaveLength(30);
-        expect(warn).toHaveBeenCalledWith(expect.stringContaining('30 рядов'));
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('при максимуме 30'));
     });
 
     // === Тесты на критические сценарии ===
 
-    it('Telegram не меняет callback_data при превышении 64 байт', () => {
+    it('Telegram отклоняет кнопку с callback_data длиннее 64 байт', () => {
         // Создаём payload, который при JSON.stringify превысит 64 байта
         const longPayload = {
             action: 'very_long_action_name_that_exceeds_the_limit_of_sixty_four_bytes',
@@ -554,16 +579,28 @@ describe('Buttons test', () => {
         expect(result).toBeNull();
     });
 
-    it('VK принимает payload длиной 255 символов, включая кириллицу', () => {
+    it.each(['я', '🙂'])('VK принимает payload длиной 255 символов (%s)', (character) => {
         const logWarn = jest.spyOn(appContext, 'logWarn').mockImplementation(() => {});
         defaultButtons.clear();
-        defaultButtons.addBtn('Кнопка', null, 'я'.repeat(255));
+        defaultButtons.addBtn('Кнопка', null, character.repeat(255));
 
         const result = defaultButtons.getButtons((buttons) =>
             VkButton.buttonProcessing(buttons, appContext),
         );
         expect(result?.buttons).toHaveLength(1);
         expect(logWarn).not.toHaveBeenCalled();
+    });
+
+    it('VK отклоняет payload из 256 кодовых точек и сообщает его длину', () => {
+        const logWarn = jest.spyOn(appContext, 'logWarn').mockImplementation(() => {});
+        defaultButtons.clear();
+        defaultButtons.addBtn('Кнопка', null, '🙂'.repeat(255) + 'я');
+
+        const result = defaultButtons.getButtons((buttons) =>
+            VkButton.buttonProcessing(buttons, appContext),
+        );
+        expect(result).toBeNull();
+        expect(logWarn).toHaveBeenCalledWith(expect.stringContaining('(256 символов)'));
     });
 
     it('VK обрезает label до 40 символов и предупреждает', () => {
@@ -597,12 +634,12 @@ describe('Buttons test', () => {
         expect(result).toBeDefined();
         expect(result!.buttons.length).toBe(1);
 
-        // @ts-expect-error что-то с типизацией
-        const button = result?.buttons[0][0];
+        // buttons — union плоского массива и рядов; VK всегда отдаёт ряды.
+        const button = (result?.buttons as IVkButton[][] | undefined)?.[0]?.[0];
         // action.type должен остаться 'text', а не стать 'open_app'
-        expect(button.action.type).toBe(VkButton.VK_TYPE_TEXT);
+        expect(button!.action.type).toBe(VkButton.VK_TYPE_TEXT);
         // action.label должен остаться 'Текст', а не стать 'Hacked'
-        expect(button.action.label).toBe('Текст');
+        expect(button!.action.label).toBe('Текст');
     });
 
     it('VK does not mutate a universal button or leak foreign options', () => {
@@ -679,6 +716,10 @@ describe('Buttons test', () => {
         expect(buttons.buttons).toEqual([]);
 
         buttons.remove();
+        expect(buttons.isRemove).toBe(true);
+        expect(buttons.buttons).toEqual([]);
+
+        buttons.addBtn('  ').addBtn('').addBtn(null);
         expect(buttons.isRemove).toBe(true);
         expect(buttons.buttons).toEqual([]);
 

@@ -6,10 +6,12 @@
  * shutdown убивал процесс до её завершения — последние изменения терялись.
  * Также повторный close() после сброса кэша мог перезаписать файл пустым объектом.
  */
-import { writeFileSync, readFileSync } from 'fs';
+import { mkdirSync, writeFileSync, readFileSync, utimesSync } from 'fs';
+import fs from 'node:fs';
 import { join } from 'path';
-import { AppContext } from '../../src';
+import { AppContext, type IQuery } from '../../src';
 import { FileAdapter } from '../../src/plugins';
+import * as fileUtils from '../../src/utils/standard/util';
 import { createTestDir, removeTestDir } from '../helpers/tmpDir';
 
 function readTable(dir: string): Record<string, unknown> {
@@ -39,13 +41,227 @@ describe('FileAdapter: сохранность данных при close/destroy'
         await removeTestDir(dir);
     });
 
+    const request: IQuery = {
+        tableName: 'UsersData',
+        primaryKeyName: 'userId',
+        query: { userId: '42' },
+        data: { userId: '42', score: 2 },
+        rules: [],
+    };
+
+    it.each(['{"42":', '[]', 'null', '42', '{"42":null}'])(
+        'сообщает об ошибке повреждённой таблицы %s и сохраняет исходный файл',
+        async (contents) => {
+            const file = join(dir, 'UsersData.json');
+            writeFileSync(file, contents);
+            const selected = await adapter.selectOne(request, request.query);
+            const inserted = await adapter.insert(request);
+            const updated = await adapter.update(request);
+            const removed = await adapter.remove(request);
+
+            await adapter.close(request.tableName);
+
+            expect(readFileSync(file, 'utf8')).toBe(contents);
+            expect(selected).toEqual({ status: false, error: expect.any(String) });
+            expect(inserted).toBe(false);
+            expect(updated).toBe(false);
+            expect(removed).toBe(false);
+        },
+    );
+
+    it.each(['statSync', 'freadSync'] as const)(
+        'при сбое %s не сбрасывает таблицу на диск и повторяет чтение после восстановления',
+        async (method) => {
+            const file = join(dir, 'UsersData.json');
+            const rows = { '42': { userId: '42', score: 1 }, '99': { userId: '99', score: 9 } };
+            writeFileSync(file, JSON.stringify(rows));
+            const error = Object.assign(new Error('Нет доступа к файлу'), { code: 'EACCES' });
+            const stat = fs.statSync;
+            const failure =
+                method === 'statSync'
+                    ? jest.spyOn(fs, 'statSync').mockImplementation((path, options) => {
+                          if (path === file) {
+                              throw error;
+                          }
+                          return stat(path, options);
+                      })
+                    : jest.spyOn(fileUtils, 'freadSync').mockReturnValue({ success: false, error });
+            let selected;
+            let inserted;
+            try {
+                selected = await adapter.selectOne(request, request.query);
+                inserted = await adapter.insert({ ...request, data: { userId: '7' } });
+                await adapter.close(request.tableName);
+            } finally {
+                failure.mockRestore();
+            }
+
+            expect(readTable(dir)).toEqual(rows);
+            expect(selected).toEqual({ status: false, error: expect.any(String) });
+            expect(inserted).toBe(false);
+            expect(await adapter.update(request)).toBe(true);
+            await adapter.close(request.tableName);
+            expect(readTable(dir)).toEqual({ ...rows, '42': request.data });
+        },
+    );
+
+    it('считает каталог на месте файла таблицы ошибкой чтения', async () => {
+        mkdirSync(join(dir, 'Custom.json'));
+        const custom = { ...request, tableName: 'Custom' };
+        expect(await adapter.selectOne(custom, custom.query)).toEqual({
+            status: false,
+            error: expect.any(String),
+        });
+        expect(await adapter.insert(custom)).toBe(false);
+    });
+
+    it('повторно читает восстановленную таблицу на открытом адаптере', async () => {
+        const file = join(dir, 'UsersData.json');
+        writeFileSync(file, '{');
+        expect(await adapter.selectOne(request, request.query)).toEqual({
+            status: false,
+            error: expect.any(String),
+        });
+        const row = { userId: '42', score: 1 };
+        writeFileSync(file, JSON.stringify({ '42': row }));
+        expect(await adapter.selectOne(request, request.query)).toEqual({
+            status: true,
+            data: row,
+        });
+    });
+
+    it('не записывает устаревший кэш при закрытии после сбоя чтения', async () => {
+        const contents = '{"42":{"userId":"42","score":9}}';
+        const file = join(dir, 'UsersData.json');
+        writeFileSync(file, contents);
+        adapter.setCachedFileData(request.tableName, {
+            data: { '42': { userId: '42', score: 1 } },
+            isFileRead: false,
+            version: 1,
+        });
+        const failure = jest.spyOn(fileUtils, 'freadSync').mockReturnValueOnce({
+            success: false,
+            error: new Error('Временный сбой'),
+        });
+        try {
+            expect(await adapter.selectOne(request, request.query)).toEqual({
+                status: false,
+                error: expect.any(String),
+            });
+            await adapter.close(request.tableName);
+            expect(readFileSync(file, 'utf8')).toBe(contents);
+        } finally {
+            failure.mockRestore();
+        }
+    });
+
+    it('сохраняет ошибку выборки при обёртке над getFileData', async () => {
+        writeFileSync(join(dir, 'UsersData.json'), '{');
+        const read = jest.spyOn(adapter, 'getFileData');
+        expect(adapter.getFileData(request.tableName)).toEqual({});
+        expect(await adapter.selectOne(request, request.query)).toEqual({
+            status: false,
+            error: expect.any(String),
+        });
+        expect(read).toHaveBeenCalledTimes(2);
+    });
+
+    it('читает существующую таблицу с нулевым временем изменения', async () => {
+        const file = join(dir, 'UsersData.json');
+        const row = { userId: '42', score: 1 };
+        writeFileSync(file, JSON.stringify({ '42': row }));
+        utimesSync(file, 0, 0);
+
+        expect((await adapter.selectOne(request, request.query))?.data).toEqual(row);
+    });
+
+    it('save(true) после сбоя чтения не обновляет существующую строку', async () => {
+        const file = join(dir, 'UsersData.json');
+        const rows = { '42': { userId: '42', score: 9 }, '99': { userId: '99', score: 1 } };
+        writeFileSync(file, JSON.stringify(rows));
+        const read = jest.spyOn(fileUtils, 'freadSync').mockReturnValueOnce({
+            success: false,
+            error: new Error('Временный сбой чтения'),
+        });
+        let saved;
+        try {
+            saved = await adapter.save({ ...request, data: { score: null } }, true);
+            expect(read).toHaveBeenCalledTimes(1);
+        } finally {
+            read.mockRestore();
+        }
+        await adapter.close(request.tableName);
+
+        expect(saved).toBe(false);
+        expect(readTable(dir)).toEqual(rows);
+    });
+
+    it('отклоняет вставку и обновление строки с сериализацией в null', async () => {
+        const rows = { '42': { userId: '42', score: 9 } };
+        writeFileSync(join(dir, 'UsersData.json'), JSON.stringify(rows));
+        const toJSON = (): null => null;
+
+        const inserted = await adapter.insert({ ...request, data: { userId: '7', toJSON } });
+        const updated = await adapter.update({ ...request, data: { toJSON } });
+        await adapter.close(request.tableName);
+
+        expect(inserted).toBe(false);
+        expect(updated).toBe(false);
+        expect(readTable(dir)).toEqual(rows);
+        expect((await adapter.selectOne(request, request.query))?.data).toEqual(rows['42']);
+    });
+
+    it('сохраняет объект из toJSON с тем же ключом и вызывает сериализацию один раз', async () => {
+        const row = { userId: '42', score: 9 };
+        const toJSON = jest.fn((_key: string) => row);
+        expect(await adapter.insert({ ...request, data: { userId: '42', toJSON } })).toBe(true);
+        expect((await adapter.selectOne(request, request.query))?.data).toEqual(row);
+        await adapter.close(request.tableName);
+
+        expect(readTable(dir)).toEqual({ '42': row });
+        expect(toJSON).toHaveBeenCalledTimes(1);
+        expect(toJSON).toHaveBeenCalledWith('42');
+    });
+
+    it('отклоняет результат toJSON, меняющий идентификатор строки', async () => {
+        const toJSON = (): { userId: string } => ({ userId: '7' });
+        expect(await adapter.insert({ ...request, data: { userId: '42', toJSON } })).toBe(false);
+        await adapter.close(request.tableName);
+
+        expect(readTable(dir)).toEqual({});
+    });
+
+    it.each([1, 501])(
+        'сохраняет прежний снимок, если открытая строка повреждена (%i строк)',
+        async (size) => {
+            const file = join(dir, 'UsersData.json');
+            const rows = Object.fromEntries(
+                Array.from({ length: size }, (_, i) => [
+                    String(i + 42),
+                    { userId: String(i + 42) },
+                ]),
+            );
+            const original = JSON.stringify(rows, null, 2);
+            writeFileSync(file, original);
+            const selected = await adapter.selectOne(request, request.query);
+            const row = selected?.data as Record<string, unknown>;
+            row.toJSON = (): null => null;
+            await adapter.close(request.tableName);
+
+            expect(readFileSync(file, 'utf8') === original).toBe(true);
+            expect((await adapter.selectOne(request, request.query))?.data).toEqual(rows['42']);
+        },
+    );
+
     it('close() сохраняет данные таблицы без живых таймеров', async () => {
         // Запись через _insert создаёт debounce-таймер 500 мс; close() обязан
         // форсить запись, а не проверять «есть ли таймер».
         adapter._insert({
             tableName: 'UsersData',
             primaryKeyName: 'userId',
+            query: null,
             data: { userId: '42', score: 1 },
+            rules: [],
         });
 
         await adapter.close('UsersData');
@@ -53,39 +269,112 @@ describe('FileAdapter: сохранность данных при close/destroy'
         expect(readTable(dir)).toEqual({ '42': { userId: '42', score: 1 } });
     });
 
-    it('destroy() сохраняет данные всех таблиц и дожидается in-flight записи', async () => {
-        adapter._insert({
+    it('пишет согласованный снимок при изменении строк между чанками', async () => {
+        const rows = Object.fromEntries(
+            Array.from({ length: 20_000 }, (_, i) => [String(i + 1), { revision: 0 }]),
+        );
+        writeFileSync(join(dir, 'UsersData.json'), JSON.stringify(rows));
+        const query = {
             tableName: 'UsersData',
-            primaryKeyName: 'userId',
-            data: { userId: '42', score: 1 },
+            primaryKeyName: 'id',
+            query: null,
+            data: null,
+            rules: [],
+        };
+        const first = adapter._select(query, { id: '1' }, true).data as { revision: number };
+        const last = adapter._select(query, { id: '20000' }, true).data as { revision: number };
+        const closed = adapter.close('UsersData');
+        first.revision = 1;
+        last.revision = 1;
+        await closed;
+        // Снимок согласован: изменения, сделанные между чанками, не потеряны.
+        expect(readTable(dir)).toEqual(rows);
+    });
+
+    it('сохраняет вложенные значения обновлённой строки на момент начала записи', async () => {
+        const rows = Object.fromEntries(
+            Array.from({ length: 501 }, (_, i) => [String(i + 1), { revision: 0 }]),
+        );
+        writeFileSync(join(dir, 'UsersData.json'), JSON.stringify(rows));
+        const nested = { revision: 1 };
+        const query = {
+            tableName: 'UsersData',
+            primaryKeyName: 'id',
+            query: { id: '501' },
+            data: { nested },
+            rules: [],
+        };
+        expect(adapter._update(query)).toBe(true);
+        const closed = adapter.close('UsersData');
+        nested.revision++;
+        await closed;
+        expect(readTable(dir)['501']).toEqual({ revision: 0, nested: { revision: 1 } });
+    });
+
+    it('передаёт исходную таблицу переопределённому saveFileData', async () => {
+        const rows = Object.fromEntries(
+            Array.from({ length: 501 }, (_, i) => [String(i + 1), { revision: i }]),
+        );
+        writeFileSync(join(dir, 'UsersData.json'), JSON.stringify(rows));
+        adapter.connect();
+        const save = jest.spyOn(AppContext.prototype, 'saveFileData').mockResolvedValue(true);
+        try {
+            await adapter.close('UsersData');
+            expect(save).toHaveBeenCalledWith('UsersData.json', rows);
+        } finally {
+            save.mockRestore();
+        }
+    });
+
+    it('destroy() сохраняет данные всех таблиц и дожидается in-flight записи', async () => {
+        jest.useFakeTimers();
+        const originalSave = AppContext.prototype.saveFileData;
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            release = resolve;
         });
-        // Убираем таймеры (эмулируем, что debounce сработал): осталась только
-        // in-flight асинхронная запись. Раньше destroy() при отсутствии таймеров
-        // не форсил сохранение. Важно: перед занулением снимаем таймеры через
-        // clearTimeout — иначе они продолжают жить в очереди Node и стреляют
-        // после removeTestDir, пересоздавая папку с пустой таблицей (fwrite
-        // делает mkdir recursive) — в полном прогоне воркер Jest живёт и
-        // после сьюта, и папка оставалась в tests/.tmp.
-        const fileData = (
-            adapter as unknown as {
-                getCachedFileData: (t: string) => Record<string, unknown>;
-            }
-        ).getCachedFileData('UsersData');
-        clearTimeout(fileData.timeOutId as ReturnType<typeof setTimeout> | null);
-        clearTimeout(fileData.forceTimeOutId as ReturnType<typeof setTimeout> | null);
-        fileData.timeOutId = null;
-        fileData.forceTimeOutId = null;
+        let started = false;
+        const save = jest
+            .spyOn(AppContext.prototype, 'saveFileData')
+            .mockImplementation(async function (this: AppContext, fileName, data) {
+                started = true;
+                await gate;
+                return originalSave.call(this, fileName, data);
+            });
+        try {
+            adapter._insert({
+                tableName: 'UsersData',
+                primaryKeyName: 'userId',
+                query: null,
+                data: { userId: '42', score: 1 },
+                rules: [],
+            });
+            // Debounce-таймер отработал, а запись (tmp+rename) ещё в полёте.
+            await jest.advanceTimersByTimeAsync(500);
+            expect(started).toBe(true);
 
-        await adapter.destroy();
+            const destroyed = adapter.destroy();
+            // destroy() не завершается, пока in-flight запись не дождётся gate.
+            await Promise.resolve();
+            expect(readTable(dir)).toEqual({});
 
-        expect(readTable(dir)).toEqual({ '42': { userId: '42', score: 1 } });
+            release();
+            await destroyed;
+
+            expect(readTable(dir)).toEqual({ '42': { userId: '42', score: 1 } });
+        } finally {
+            save.mockRestore();
+            jest.useRealTimers();
+        }
     });
 
     it('повторный close() не перезаписывает файл пустым объектом', async () => {
         adapter._insert({
             tableName: 'UsersData',
             primaryKeyName: 'userId',
+            query: null,
             data: { userId: '42', score: 1 },
+            rules: [],
         });
         await adapter.close('UsersData');
 
@@ -103,7 +392,9 @@ describe('FileAdapter: сохранность данных при close/destroy'
         adapter._insert({
             tableName: 'UsersData',
             primaryKeyName: 'userId',
+            query: null,
             data: { userId: '7', visits: 3 },
+            rules: [],
         });
 
         await adapter.destroy();
@@ -141,7 +432,9 @@ describe('FileAdapter: сохранность данных при close/destroy'
             adapter._insert({
                 tableName: 'UsersData',
                 primaryKeyName: 'userId',
+                query: null,
                 data: { userId: '42', score: 1 },
+                rules: [],
             });
             // debounce-таймер срабатывает — запись уходит «в полёт».
             jest.advanceTimersByTime(1000);
@@ -214,8 +507,11 @@ describe('FileAdapter: детекция многопроцессного дос�
         const logWarn = jest.fn();
         appContext.logWarn = logWarn;
 
-        // Файл записан тестом ДО init(), но mtime в пределах grace-порога —
+        // mtime внутри grace-порога после init (startedAt + 1 с < 5 с):
         // это нормальный сценарий старта приложения, а не второй воркер.
+        const inGrace = Date.now() + 1000;
+        const filePath = join(dir, 'UsersData.json');
+        utimesSync(filePath, new Date(inGrace), new Date(inGrace));
         adapter.init(appContext);
 
         adapter.getFileData('UsersData');

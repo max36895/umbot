@@ -12,6 +12,8 @@
  * - Сообщения (ISberSmartAppMessageInfo)
  * - Карточки (ISberSmartAppCard)
  * - Кнопки (ISberSmartAppSuggestionButton)
+ *
+ * @see https://developers.sber.ru/
  */
 
 import { IImageParams } from '../../../../components';

@@ -4,7 +4,7 @@
  */
 import { Bot, BotController } from '../../src';
 import { MaxAdapter, TelegramAdapter, VkAdapter, clearVkUserCache } from '../../src/plugins';
-import type { AppContext, IPlatformAdapter } from '../../src';
+import type { AppContext, TPlugin } from '../../src';
 
 interface ICall {
     url: string;
@@ -17,7 +17,7 @@ function json(body: unknown, status = 200): Response {
     return new Response(JSON.stringify(body), { status });
 }
 
-function setup(adapter: IPlatformAdapter, handler: THandler): { calls: ICall[]; errors: string[] } {
+function setup(adapter: TPlugin, handler: THandler): { calls: ICall[]; errors: string[] } {
     const calls: ICall[] = [];
     const errors: string[] = [];
     const bot = new Bot();
@@ -210,6 +210,10 @@ describe('TelegramAdapter.getUpdates()', () => {
         bot.initBotController(Echo);
         const urls: string[] = [];
         let served = false;
+        let resolveSent!: () => void;
+        const sent = new Promise<void>((resolve) => {
+            resolveSent = resolve;
+        });
         bot.getAppContext().httpClient = async (input, init): Promise<Response> => {
             const url = String(input);
             urls.push(url);
@@ -237,15 +241,18 @@ describe('TelegramAdapter.getUpdates()', () => {
                     ],
                 });
             }
+            if (url.endsWith('/sendMessage')) {
+                resolveSent();
+            }
             return json({ ok: true, result: {} });
         };
 
         void bot.startPolling();
-        const start = Date.now();
-        while (!urls.some((u) => u.endsWith('/sendMessage')) && Date.now() - start < 3000) {
-            await new Promise((resolve) => setTimeout(resolve, 5));
+        try {
+            await sent;
+        } finally {
+            await bot.close();
         }
-        await bot.close();
 
         expect(urls.some((u) => u.endsWith('/sendMessage'))).toBe(true);
     });
@@ -311,10 +318,17 @@ describe('VkAdapter.getUpdates()', () => {
             object: { message: { id, from_id: fromId, peer_id: fromId, text } },
         });
         const order: string[] = [];
+        let resolveOrdered!: () => void;
+        const ordered = new Promise<void>((resolve) => {
+            resolveOrdered = resolve;
+        });
         class Recorder extends BotController {
             action(): void {
                 order.push(String(this.userCommand));
                 this.skipAutoReply = true;
+                if (order.length === 2) {
+                    resolveOrdered();
+                }
             }
         }
         const adapter = new VkAdapter('vk-token');
@@ -351,11 +365,11 @@ describe('VkAdapter.getUpdates()', () => {
         };
 
         void bot.startPolling();
-        const start = Date.now();
-        while (order.length < 2 && Date.now() - start < 3000) {
-            await new Promise((resolve) => setTimeout(resolve, 5));
+        try {
+            await ordered;
+        } finally {
+            await bot.close();
         }
-        await bot.close();
 
         expect(order).toEqual(['первое', 'второе']);
         expect(usersGet).toHaveLength(1);

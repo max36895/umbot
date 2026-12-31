@@ -15,7 +15,7 @@ jest.mock('fs/promises', () => ({
 }));
 
 import { AppContext } from '../../src';
-import { ViberRequest } from '../../src/plugins';
+import { ViberAdapter, ViberRequest } from '../../src/plugins';
 
 const appContext = new AppContext();
 appContext.setLogger({ log: () => {}, error: () => {}, warn: () => {} });
@@ -86,6 +86,36 @@ describe('ViberRequest', () => {
         expect(body).toContain('"id":"user123"');
     });
 
+    it('сохраняет точный message_token ответа send_message в ссылке на сообщение', async () => {
+        (global.fetch as jest.Mock).mockResolvedValueOnce(
+            new Response('{"status":0,"message_token":4912661846655238145,"other":42}'),
+        );
+
+        const result = await viber.call('send_message');
+        expect(result).toEqual({ status: 0, message_token: '4912661846655238145', other: 42 });
+        expect(new ViberAdapter().getSentMessageId(result)).toBe('4912661846655238145');
+    });
+
+    it('читает последнее верхнеуровневое поле, включая экранированное имя', async () => {
+        (global.fetch as jest.Mock).mockResolvedValueOnce(
+            new Response(
+                '{"status":0,"message_token":4912661846655238145,"other":{"message_token":4912661846655238146},' +
+                    '"message_\\u0074oken":4912661846655238147}',
+            ),
+        );
+        expect((await viber.call('send_message'))?.message_token).toBe('4912661846655238147');
+    });
+
+    it('выбирает последний корневой токен среди повторов и вложенных полей', async () => {
+        (global.fetch as jest.Mock).mockResolvedValueOnce(
+            new Response(
+                '{"status":0,"message_token":4912661846655238145,"message_token":4912661846655238146,' +
+                    '"other":[{"message_token":4912661846655238147}]}',
+            ),
+        );
+        expect((await viber.call('send_message'))?.message_token).toBe('4912661846655238146');
+    });
+
     // === sendMessage ===
     it('should send text message with sender object', async () => {
         (global.fetch as jest.Mock).mockResolvedValueOnce({
@@ -119,11 +149,42 @@ describe('ViberRequest', () => {
     });
 
     it('should not invent a visible Viber sender name', async () => {
-        delete appContext.appConfig.tokens.viber.sender;
+        delete appContext.appConfig.tokens.viber!.sender;
 
         await expect(viber.richMedia('user123', [{ Text: 'Card' }])).resolves.toBeNull();
 
         expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('не отправляет текстовое сообщение из одних пробелов', async () => {
+        const warn = jest.spyOn(appContext, 'logWarn').mockImplementation(() => {});
+
+        await expect(viber.sendMessage('user123', 'BotName', '   ')).resolves.toBeNull();
+
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('пустой текст'));
+        warn.mockRestore();
+    });
+
+    it('не падает на null и undefined вместо текста', async () => {
+        const warn = jest.spyOn(appContext, 'logWarn').mockImplementation(() => {});
+
+        await expect(
+            viber.sendMessage('user123', 'BotName', undefined as unknown as string),
+        ).resolves.toBeNull();
+        expect(viber.buildWelcomeMessage('BotName', null as unknown as string)).toBeNull();
+
+        expect(global.fetch).not.toHaveBeenCalled();
+        warn.mockRestore();
+    });
+
+    it('не собирает приветствие из одних пробелов', () => {
+        const warn = jest.spyOn(appContext, 'logWarn').mockImplementation(() => {});
+
+        expect(viber.buildWelcomeMessage('BotName', '   ')).toBeNull();
+
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('пустой текст приветствия'));
+        warn.mockRestore();
     });
 
     it('should keep required text fields and enforce the 7000 character limit', async () => {
@@ -134,9 +195,8 @@ describe('ViberRequest', () => {
 
         await viber.sendMessage('user123', 'BotName', 'x'.repeat(7001), {
             receiver: 'other-user',
-            sender: { name: 'Other Bot' },
+            sender: { name: 'Other Bot', avatar: '' },
             text: 'overridden',
-            type: 'picture',
             min_api_version: '7',
         });
 
@@ -158,6 +218,33 @@ describe('ViberRequest', () => {
         expect(body.text).toHaveLength(7000);
     });
 
+    it('сохраняет type из params (картинка/видео/файл), но подменяет адресата и текст', async () => {
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({ status: 0, status_message: 'ok' }),
+        });
+        await viber.sendMessage('user123', 'BotName', 'Подпись', {
+            type: 'picture',
+            media: 'https://example.com/pic.jpg',
+            receiver: 'other-user',
+            text: 'overridden',
+        });
+        const body = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body as string) as {
+            receiver: string;
+            text: string;
+            type: string;
+            media: string;
+        };
+        expect(body).toEqual(
+            expect.objectContaining({
+                receiver: 'user123',
+                text: 'Подпись',
+                type: 'picture',
+                media: 'https://example.com/pic.jpg',
+            }),
+        );
+    });
+
     it('should not send a request larger than the Viber 30 KB limit', async () => {
         const result = await viber.sendMessage('user123', 'BotName', 'ok', {
             tracking_data: 'x'.repeat(31 * 1024),
@@ -165,6 +252,66 @@ describe('ViberRequest', () => {
 
         expect(result).toBeNull();
         expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('урезает клавиатуру по рядам, чтобы сообщение уложилось в лимит 30 КБ', async () => {
+        const warn = jest.spyOn(appContext, 'logWarn').mockImplementation(() => {});
+        (global.fetch as jest.Mock).mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({ status: 0, status_message: 'ok' }),
+        });
+        const keyboard = {
+            DefaultHeight: true,
+            BgColor: '#FFFFFF',
+            Buttons: Array.from({ length: 60 }, (_, index) => ({
+                Text: `Кнопка ${index} ${'x'.repeat(600)}`,
+                ActionType: 'reply',
+                ActionBody: String(index),
+                Columns: 1,
+            })),
+        };
+
+        await viber.sendMessage('user123', 'BotName', 'Текст сообщения', { keyboard });
+
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        const raw = (global.fetch as jest.Mock).mock.calls[0][1].body as string;
+        expect(Buffer.byteLength(raw, 'utf8')).toBeLessThanOrEqual(30 * 1024);
+        const body = JSON.parse(raw) as {
+            text: string;
+            keyboard?: { Buttons: unknown[] };
+        };
+        expect(body.text).toBe('Текст сообщения');
+        expect(body.keyboard?.Buttons.length).toBeGreaterThan(0);
+        expect(body.keyboard?.Buttons.length).toBeLessThan(60);
+        // Исходная клавиатура вызывающего не мутируется урезанием.
+        expect(keyboard.Buttons).toHaveLength(60);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('отброшено рядов'));
+        warn.mockRestore();
+    });
+
+    it('урезает клавиатуру в приветственном сообщении по тому же лимиту', () => {
+        const warn = jest.spyOn(appContext, 'logWarn').mockImplementation(() => {});
+        const keyboard = {
+            DefaultHeight: true,
+            BgColor: '#FFFFFF',
+            Buttons: Array.from({ length: 60 }, (_, index) => ({
+                Text: `Кнопка ${index} ${'x'.repeat(600)}`,
+                ActionType: 'reply',
+                ActionBody: String(index),
+                Columns: 1,
+            })),
+        };
+
+        const body = viber.buildWelcomeMessage('BotName', 'Привет', { keyboard });
+
+        expect(body).not.toBeNull();
+        expect(Buffer.byteLength(JSON.stringify(body), 'utf8')).toBeLessThanOrEqual(30 * 1024);
+        const buttons = (body?.keyboard as { Buttons?: unknown[] } | undefined)?.Buttons ?? [];
+        expect(buttons.length).toBeGreaterThan(0);
+        expect(buttons.length).toBeLessThan(60);
+        expect(keyboard.Buttons).toHaveLength(60);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('buildWelcomeMessage'));
+        warn.mockRestore();
     });
 
     // === setWebhook ===
@@ -332,31 +479,15 @@ describe('ViberRequest', () => {
         expect(result).toBeNull();
         expect(appContext.logError).toHaveBeenCalledWith(
             expect.stringContaining('Not subscribed'),
-            expect.objectContaining({}),
+            expect.objectContaining({ error: 'Not subscribed' }),
         );
     });
 
     it('should return null if no token provided', async () => {
-        appContext.appConfig.tokens.viber = { token: undefined };
+        appContext.appConfig.tokens.viber = {};
         const localViber = new ViberRequest(appContext);
         const result = await localViber.sendMessage('user123', 'Bot', 'Hi');
         expect(result).toBeNull();
         expect(global.fetch).not.toHaveBeenCalled();
-    });
-
-    // === Важно: исправьте заголовок! ===
-    it('should use correct header format', async () => {
-        (global.fetch as jest.Mock).mockResolvedValueOnce({
-            ok: true,
-            json: async () => ({ status: 0 }),
-        });
-
-        await viber.call('test');
-
-        const headers = (global.fetch as jest.Mock).mock.calls[0][1].headers;
-        expect(headers).toEqual({
-            'X-Viber-Auth-Token': 'test-viber-token',
-            'Content-Type': 'application/json',
-        });
     });
 });

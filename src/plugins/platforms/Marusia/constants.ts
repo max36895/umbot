@@ -25,9 +25,9 @@ export const MARUSIA_MAX_IMAGES = 5;
 
 /**
  * Максимальное количество изображений в галерее Маруси.
- * При превышении этого количества лишние изображения будут отброшены.
+ * Галерея отправляется как ItemsList, у которого тот же предел — 5 элементов.
  */
-export const MARUSIA_MAX_GALLERY_IMAGES = 7;
+export const MARUSIA_MAX_GALLERY_IMAGES = 5;
 
 /**
  * Максимальный размер state в байтах для Marusia API.

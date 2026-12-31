@@ -7,11 +7,17 @@ projects:
           environment:
               - VIBER_TOKEN
               - TELEGRAM_TOKEN
+              - TELEGRAM_WEBHOOK_SECRET
               - VK_TOKEN
+              - VK_SECRET_KEY
               - MAX_TOKEN
+              - MAX_WEBHOOK_SECRET
               - VK_CONFIRMATION_TOKEN
               - MARUSIA_TOKEN
+              - ALISA_TOKEN
               - YANDEX_TOKEN
+              - SMARTAPP_TOKEN
+              - SPEECH_KIT_TOKEN
               - DB_HOST
               - DB_USER
               - DB_PASSWORD

@@ -130,4 +130,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { buildBenchOptions };
+module.exports = { buildBenchOptions, tgUpdate };

@@ -109,10 +109,25 @@ function measureStand(standFile) {
 }
 
 async function main() {
-    const baseline =
-        MODE === 'check' && fs.existsSync(BASELINE_FILE)
-            ? JSON.parse(fs.readFileSync(BASELINE_FILE, 'utf8'))
-            : {};
+    let baseline = {};
+    if (MODE === 'check') {
+        if (!fs.existsSync(BASELINE_FILE)) {
+            console.error(
+                `baseline.js: ${path.basename(BASELINE_FILE)} не найден — выполните baseline:update на этой машине.`,
+            );
+            process.exit(1);
+        }
+        try {
+            baseline = JSON.parse(fs.readFileSync(BASELINE_FILE, 'utf8'));
+        } catch (error) {
+            console.error(`baseline.js: не удалось прочитать ${BASELINE_FILE}: ${error.message}`);
+            process.exit(1);
+        }
+        if (!baseline || typeof baseline !== 'object' || Array.isArray(baseline)) {
+            console.error('baseline.js: baseline.json повреждён или пуст.');
+            process.exit(1);
+        }
+    }
 
     const current = {};
     const failures = [];
@@ -130,8 +145,11 @@ async function main() {
         current[stand] = r.p50Us;
         if (MODE === 'check') {
             const base = baseline[stand];
-            if (base === undefined) {
-                console.log(`${r.p50Us.toFixed(1)} мкс — baseline нет (пропускаю)`);
+            if (typeof base !== 'number' || !Number.isFinite(base) || base <= 0) {
+                console.log(`${r.p50Us.toFixed(1)} мкс — в baseline нет записи для ${stand}`);
+                failures.push(
+                    `${stand}: в baseline нет корректного p50 — выполните baseline:update`,
+                );
             } else if (r.p50Us > base * BASELINE_TOLERANCE) {
                 console.log(
                     `${r.p50Us.toFixed(1)} мкс — РЕГРЕССИЯ (baseline ${base.toFixed(1)}, ` +
