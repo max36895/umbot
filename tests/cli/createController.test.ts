@@ -113,7 +113,9 @@ describe('CreateController', () => {
                 fs.readFileSync(path.join(projectDir, 'package.json'), 'utf8'),
             ) as { scripts: Record<string, string>; devDependencies: Record<string, string> };
             expect(pkg.scripts.build).toBe('tsc && node ./scripts/bundle.js');
-            expect(pkg.devDependencies.esbuild).toBe('0.25.12');
+            expect(pkg.devDependencies.esbuild).toBe(
+                require('../../package.json').devDependencies.esbuild,
+            );
 
             const bundleScript = fs.readFileSync(
                 path.join(projectDir, 'scripts', 'bundle.js'),
@@ -243,7 +245,9 @@ describe('CreateController', () => {
 
             // .dockerignore должен исключать секреты и артефакты из образа
             const dockerIgnore = fs.readFileSync(path.join(projectDir, '.dockerignore'), 'utf8');
-            expect(dockerIgnore).toContain('.env');
+            expect(dockerIgnore.split(/\r?\n/)).toEqual(
+                expect.arrayContaining(['.env', '.env.*', '.ENV', '.ENV.*']),
+            );
             expect(dockerIgnore).toContain('node_modules/');
 
             // Процесс работает от непривилегированного umbot, а /app принадлежит root:

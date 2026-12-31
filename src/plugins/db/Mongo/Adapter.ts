@@ -50,7 +50,7 @@ export interface IMongoDbInfo extends IDatabaseInfo {
  *
  * Пакет `mongodb` — опциональная peer-зависимость: адаптер загружает его лениво
  * при первом подключении (`import('mongodb')`), поэтому проектам без MongoDB
- * устанавливать драйвер не нужно. Установка: `npm install mongodb`.
+ * устанавливать драйвер не нужно. Установка: `npm install mongodb@^7.9.1`.
  *
  * TTL из `ensureSchema` обслуживает сам MongoDB: адаптер создаёт TTL-индекс,
  * а документы удаляет сервер, без фонового таймера в приложении. Повторный
@@ -120,7 +120,7 @@ export class MongoAdapter extends Base<IMongoDbInfo> {
         } catch (err) {
             throw new Error(
                 'MongoAdapter: пакет "mongodb" не установлен. Он является опциональной ' +
-                    'peer-зависимостью umbot. Установите его командой: npm install mongodb. ' +
+                    'peer-зависимостью umbot. Установите его командой npm install mongodb@^7.9.1. ' +
                     `Исходная ошибка: ${(err as Error).message}`,
                 { cause: err },
             );

@@ -126,7 +126,7 @@ const regYandexIam = /\bt1\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
  * (`db: {host, user, pass}`) не покрывался.
  */
 const SECRET_KEY_PATTERN =
-    /token|secret|password|passwd|pass\b|api[_-]?key|private[_-]?key|authorization|response[_-]?url|credential|access[_-]?key|client[_-]?secret|hash[_-]?salt|(?:^|[_-])salt(?:$|[_-])/i;
+    /token|secret|password|passwd|pass\b|api[_-]?key|private[_-]?key|authorization|^(?:set-)?cookie$|response[_-]?url|credential|access[_-]?key|client[_-]?secret|hash[_-]?salt|(?:^|[_-])salt(?:$|[_-])/i;
 
 // response_url — bearer-секрет; путь не должен попадать в метрики HTTP-клиента.
 const regSlackResponseUrl = /https:\/\/hooks\.slack\.com\/actions\/[^\s"'<>]+/g;

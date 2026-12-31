@@ -24,7 +24,7 @@ import {
     TELEGRAM_MESSAGE_MAX_LENGTH,
 } from '../API/TelegramRequest';
 import type { IAttachment } from '../../../core/interfaces/IAttachment';
-import { getMessageAddressParams } from './utils';
+import { decodeCallbackData, getMessageAddressParams } from './utils';
 import { escapeLogText } from '../../../core/utils/logText';
 import {
     getChatText,
@@ -755,15 +755,19 @@ export class TelegramAdapter extends BasePlatform<string | ITelegramContent> {
             // Текстовая inline-кнопка с длинным текстом присылает токен — нажатие
             // обрабатываем как ввод текста кнопки. Нестроковые поля из сети
             // считаем пустыми: иначе toLowerCase/JSON.parse роняют запрос в 500.
-            const rawData = typeof cb.data === 'string' ? cb.data : '';
-            const buttonTitle = getTextButtonTitle(rawData, cb.message?.reply_markup);
-            controller.userCommand =
-                buttonTitle !== null
-                    ? buttonTitle.toLowerCase().trim()
-                    : normalizeActionPayload(rawData) || '';
-            controller.originalUserCommand = buttonTitle ?? rawData;
+            const data = typeof cb.data === 'string' ? cb.data : '';
+            const buttonTitle = getTextButtonTitle(data, cb.message?.reply_markup);
+            if (buttonTitle !== null) {
+                controller.userCommand = buttonTitle.toLowerCase().trim();
+                controller.originalUserCommand = buttonTitle;
+                controller.payload = null;
+            } else {
+                const rawData = decodeCallbackData(data);
+                controller.userCommand = normalizeActionPayload(rawData) || '';
+                controller.originalUserCommand = rawData;
+                controller.payload = tryParse(rawData || null);
+            }
             controller.messageId = cb.message?.message_id ?? null;
-            controller.payload = tryParse(rawData || null);
             // Сохраняем ID callback-запроса, чтобы потом ответить.
             if (typeof cb.id === 'string' && cb.id) {
                 getPlatformRequestData<ITelegramRequestData>(

@@ -498,10 +498,12 @@ describe('MaxRequest', () => {
             json: async () => ({ status: 'ok' }),
         });
 
-        await max.subscriptions('https://mybot.com/webhook', {
+        const params = {
+            url: 'http://other.example.com',
             secret: 'webhook-secret',
             update_types: ['message_created'],
-        });
+        };
+        await max.subscriptions('https://mybot.com/webhook', params);
 
         const body = (global.fetch as jest.Mock).mock.calls[0][1].body as string;
         expect(JSON.parse(body)).toEqual({
@@ -514,6 +516,9 @@ describe('MaxRequest', () => {
     it('should reject an insecure webhook URL and malformed subscription secret', async () => {
         await expect(max.subscriptions('http://mybot.com/webhook')).resolves.toBeNull();
         await expect(max.subscriptions('https://mybot.com:8443/webhook')).resolves.toBeNull();
+        await expect(
+            max.subscriptions('https://mybot.com/webhook', { secret: '' }),
+        ).resolves.toBeNull();
         await expect(
             max.subscriptions('https://mybot.com/webhook', { secret: 'bad secret' }),
         ).resolves.toBeNull();

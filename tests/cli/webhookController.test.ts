@@ -50,6 +50,15 @@ describe('umbot webhook', () => {
         await removeTestDir(dir);
     });
 
+    it('не выводит невалидный URL с секретом и управляющими символами', async () => {
+        const fetchImpl = jest.fn();
+        await expect(
+            setupWebhook({ platform: 'max', url: 'bad\n?token=private', envPath, fetchImpl }),
+        ).rejects.toThrow(/^Некорректный адрес вебхука\.$/);
+        expect(fetchImpl).not.toHaveBeenCalled();
+        expect(fs.existsSync(envPath)).toBe(false);
+    });
+
     it('Telegram: генерирует секрет, регистрирует вебхук с ним и сохраняет в .env', async () => {
         const original = `TELEGRAM_TOKEN=${TG_TOKEN}\n`;
         fs.writeFileSync(envPath, original);

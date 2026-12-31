@@ -76,7 +76,7 @@
         "IValidators",
         "INluResultFound",
         "INluResultNotFound",
-        "OutboundSender"
+        "TRequestHeaders"
     ],
     "externalSymbolLinkMappings": {
         "umbot": {

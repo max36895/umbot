@@ -25,6 +25,7 @@ const FLAT_TOKEN_KEYS = [
     'marusia_token',
     'max_token',
     'smartapp_token',
+    'speech_kit_token',
 ];
 
 /**
@@ -320,6 +321,15 @@ async function main(
                     if (value === undefined || value === null || value === '') {
                         return;
                     }
+                    if (
+                        envName === 'SPEECH_KIT_TOKEN' &&
+                        param.params?.isEnv &&
+                        (typeof value !== 'string' || !value.trim() || /[\r\n\0]/.test(value))
+                    ) {
+                        throw new Error(
+                            'SPEECH_KIT_TOKEN должен быть непустой строкой без переводов строк и нулевых байтов.',
+                        );
+                    }
                     if (typeof value === 'object') {
                         console.warn(
                             `ВНИМАНИЕ: значение для ${envName} — объект, а не строка; переменная не записана.`,
@@ -329,13 +339,23 @@ async function main(
                     if (!param.params?.isEnv) {
                         return;
                     }
-                    if (!envPairList.some((pair) => pair[0] === envName && pair[1])) {
+                    const existing = envPairList.find(
+                        ([name, current]) => name === envName && current,
+                    );
+                    if (!existing) {
                         envPairList.push([envName, String(value)]);
+                    } else if (
+                        envName === 'SPEECH_KIT_TOKEN' &&
+                        String(existing[1]) !== String(value)
+                    ) {
+                        throw new Error(
+                            'Для Telegram, VK и MAX используется общий SPEECH_KIT_TOKEN. Укажите один ключ SpeechKit.',
+                        );
                     }
                 };
-                // Переносится только `token`: webhook-секрет и secret_key задаются
-                // командой `umbot webhook` или вручную, чтобы чужой config.json
-                // не мог включить проверку подписи с известным ему секретом.
+                addEnvPair('SPEECH_KIT_TOKEN', create.params?.params?.speech_kit_token);
+                // Секреты проверки вебхука задаются отдельно, чтобы чужой config.json
+                // не мог включить проверку с известным ему секретом.
                 const configTokens = create.params?.config?.tokens;
                 if (
                     configTokens &&
@@ -363,13 +383,18 @@ async function main(
                             continue;
                         }
                         for (const [field, value] of Object.entries(raw)) {
-                            if (field !== 'token') {
+                            if (field === 'token') {
+                                addEnvPair(envName, value);
+                            } else if (
+                                field === 'speech_kit_token' &&
+                                ['telegram', 'vk', 'max_app'].includes(platform)
+                            ) {
+                                addEnvPair('SPEECH_KIT_TOKEN', value);
+                            } else {
                                 console.warn(
                                     `ВНИМАНИЕ: поле «${oneLine(field)}» для «${oneLine(platform)}» не поддерживается; пропущено.`,
                                 );
-                                continue;
                             }
-                            addEnvPair(envName, value);
                         }
                     }
                     delete create.params?.config?.tokens;

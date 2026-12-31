@@ -155,6 +155,7 @@
   клавиатуру (ошибка 100). `keyboard` и `template` взаимоисключающи;
   `random_id` — int32. Тело запроса к API — `x-www-form-urlencoded`.
 - **Telegram** — `inline_keyboard` — массив массивов; `callback_data` 1–64 байта;
+  строковые payload вида `#t0`–`#t39` получают префикс `#umbot:`. Для служебного токена текстовой кнопки `payload` равен `null`.
   `url` и `callback_data` взаимоисключающи в одной кнопке. `sendMediaGroup` принимает
   2–10 элементов (одиночное фото — через `sendPhoto`). Upload-операции
   (sendPhoto/sendAudio/sendMediaGroup) требуют таймаут ~30 с, обычные методы — ~5 с.
@@ -272,7 +273,7 @@
 данные атакующего — в `AGENTS.md`, раздел 9. Здесь — то, что касается только адаптеров.
 
 - `Card.getCards(cardProcessing, controller)` возвращает результат `cardProcessing` как есть. У Telegram, VK, Алисы, Маруси и MAX процессоры асинхронные — их вызов обязан быть с `await`; у Viber и SmartApp — синхронные, и лишний `await` там не нужен. При добавлении платформы сначала определи, async ли твой `cardProcessing`, и не копируй вызов из чужого адаптера.
-- `getDeliveryId(query)` (дедупликация повторов вебхука) обязан возвращать `null` для событий, ответ на которые несёт содержимое и не может быть воспроизведён из дедупликации (VK `confirmation`, Viber `webhook`): повтор подтверждается пустым `ok`. `conversation_started` Viber дедуплицируется по `event`/`message_token`/`timestamp`, как `message`: приветствие отправляется через REST, повтор не должен отправить его второй раз. Telegram `telegram_webhook_reply` дедуплицируется по `update_id` — ядро сохраняет ответ и отдаёт его повтору. У MAX нет ID обновления — ключ собирается из `update_type`, `timestamp` и объекта (`mid` одного сообщения приходит и в `message_created`, и в `message_edited`). При включённой подписи вебхука ядро использует ID как ключ без хэша тела — ID обязан однозначно определять доставку.
+- `getDeliveryId(query)` (дедупликация повторов вебхука) обязан возвращать `null` для событий, ответ на которые несёт содержимое и не может быть воспроизведён из дедупликации (VK `confirmation`, Viber `webhook`): повтор подтверждается пустым `ok`. `conversation_started` Viber дедуплицируется по `event`/`message_token`/`timestamp`, как `message`: приветствие отправляется через REST, повтор не должен отправить его второй раз. Telegram `telegram_webhook_reply` дедуплицируется по `update_id` — ядро сохраняет ответ и отдаёт его повтору. У MAX нет ID обновления — ключ собирается из `update_type`, `timestamp` и объекта (`mid` одного сообщения приходит и в `message_created`, и в `message_edited`). Без идентификатора объекта MAX возвращает `null`, чтобы не склеить разные события. При включённой подписи вебхука ядро использует ID как ключ без хэша тела — ID обязан однозначно определять доставку.
 - Доступ к `button.options` в адаптерах — только через `?.` (или `?? {}`): компонент `Buttons` всегда задаёт `options`, но кнопка может прийти объектом, собранным вручную вне компонента (JS-потребители, тесты). Образец — Telegram/VK/Max/Viber.
 - `setQueryData`/`getContent` не объявляются `async`, если внутри нечего ждать: возвращай значение, а промис — только при сетевом вызове (VK: имя из кэша — синхронно, запрос `users.get` — промисом; `getContent` без автоответа — `'ok'` сразу). Каждый лишний async-метод — аллокации на каждом запросе.
 - Подпись в теле запроса (как `secret` у VK) проверяй по третьему аргументу `isCorrectQuery(query, headers, parsedQuery)` — тело уже разобрано ядром; повторный `JSON.parse` на каждом запросе не нужен.
@@ -288,7 +289,7 @@ checkSendResult отмечает responseSent; ветка без содержи�
 
 downloadAttachmentFile проверяет каждый Location общей политикой Request: host:port, без userinfo и понижения HTTPS, максимум три перехода с одним сигналом тайм-аута. По умолчанию допустим исходный хост; дополнительные цели задаёт IAttachmentDownloadOptions.allowRedirectHosts. На другой origin снимаются Authorization, Cookie, Proxy-Authorization и Referer. Встроенный транспорт дополнительно проверяет адреса, полученные из DNS, перед каждым соединением, включая разрешённые редиректы. Telegram-файлы и URL исходящих документов используют redirect:error и не переходят даже на allowlist-хост. Это политика umbot; CDN других платформ не получают неограниченный follow.
 
-- **MAX message identity** — `message_edited` reads sender, recipient and body from `message`, as `message_created` does. Callbacks retain `message.body.mid`; missing mid means null, never seq or zero.
+- **MAX message identity** — `message_edited` reads sender, recipient and body from `message`, as `message_created` does. Callbacks retain `message.body.mid`; missing mid on a message means null, never seq or zero. The service event `bot_started` uses `messageId = 0` to trigger the welcome intent.
 - **MAX empty message_created** — MAX sometimes sends `message_created` without `message` (observed
   for voice messages). The adapter must acknowledge it with 200 and log a warning; a 4xx makes MAX
   retry the delivery. It must not run commands/handlers for such an update.

@@ -200,7 +200,7 @@ async function setupWebhook({ platform, url, envPath = '.env', fetchImpl = fetch
     try {
         parsedUrl = new URL(url);
     } catch {
-        throw new Error(`Некорректный адрес вебхука: "${url}".`);
+        throw new Error('Некорректный адрес вебхука.');
     }
     if (parsedUrl.protocol !== 'https:') {
         throw new Error(`${config.title} принимает вебхук только по HTTPS.`);

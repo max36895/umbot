@@ -38,7 +38,7 @@ const bot = new Bot().use(new TelegramAdapter(process.env.TELEGRAM_TOKEN)).use(n
 | `FileAdapter`  | Файлы     | Разработка, тесты и небольшие проекты (один процесс, без блокировок) |
 | `MongoAdapter` | MongoDB   | Продакшен с внешней БД                                               |
 
-Для `MongoAdapter` нужен драйвер `mongodb`: `npm install mongodb`. Он не входит в зависимости
+Для `MongoAdapter` нужен драйвер `mongodb`: `npm install mongodb@^7.9.1`. Он не входит в зависимости
 `umbot` и загружается лениво при первом подключении.
 
 Внешние адаптеры — `umbot-knex-adapter` (PostgreSQL, MySQL/MariaDB, SQLite, MSSQL),

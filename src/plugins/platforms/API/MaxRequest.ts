@@ -662,7 +662,11 @@ export class MaxRequest {
             );
             return Promise.resolve(null);
         }
-        if (params?.secret && !/^[a-zA-Z0-9_-]{5,256}$/.test(params.secret)) {
+        const { secret, update_types } = params ?? {};
+        if (
+            secret !== undefined &&
+            (typeof secret !== 'string' || !/^[a-zA-Z0-9_-]{5,256}$/.test(secret))
+        ) {
             this.#appContext.logWarn(
                 'MaxRequest.subscriptions(): secret должен содержать 5–256 символов A-Z, a-z, 0-9, _ или -.',
             );
@@ -670,7 +674,8 @@ export class MaxRequest {
         }
         this.#request.post = {
             url: webhookUrl.toString(),
-            ...(params ?? {}),
+            secret,
+            update_types,
         };
         return this.call('subscriptions');
     }

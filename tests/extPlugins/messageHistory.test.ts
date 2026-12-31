@@ -160,6 +160,33 @@ describe('MemoryMessageHistoryStore', () => {
         expect((await store.list(SCOPE)).messages.map((item) => item.id)).toEqual(['new']);
     });
 
+    it('не теряет длинную историю при очистке только по возрасту', async () => {
+        const store = new MemoryMessageHistoryStore();
+        const now = Date.now();
+        const count = 140_000;
+        store.append(SCOPE, [message('expired', 0)]);
+        for (let i = 0; i < count; i++) {
+            store.append(SCOPE, [message(String(i), now - count + i)]);
+        }
+
+        const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+        try {
+            // У первой оставшейся записи at точно равен включительной границе.
+            store.trim(SCOPE, { maxMessages: 0, maxAgeMs: count });
+        } finally {
+            clock.mockRestore();
+        }
+        const oldest = await store.list(SCOPE, { before: '1', limit: 1 });
+        expect(oldest.messages[0]?.id).toBe('0');
+        expect(oldest.hasMore).toBe(false);
+        const latest = await store.list(SCOPE, { limit: 1 });
+        expect(latest.messages[0]?.id).toBe(String(count - 1));
+        store.trim(SCOPE, { maxMessages: 2.5, maxAgeMs: 0 });
+        const previous = await store.list(SCOPE, { before: latest.nextBefore! });
+        expect(previous.messages.map(({ id }) => id)).toEqual([String(count - 2)]);
+        expect(previous.hasMore).toBe(false);
+    });
+
     it('обновляет, удаляет и очищает записи', async () => {
         const store = new MemoryMessageHistoryStore();
         store.append(SCOPE, [message('a', 1), message('b', 2)]);

@@ -317,18 +317,20 @@ export class MaxAdapter extends BasePlatform<string | IMaxRequestContent> {
      * поэтому ключ собирается из типа, времени и объекта события: одно сообщение (`mid`)
      * приходит и как `message_created`, и как `message_edited`.
      * @param query Входящее обновление
-     * @returns Ключ доставки или `null`, если в обновлении нет времени
+     * @returns Ключ доставки или `null`, если нет времени или идентификатора объекта
      */
     getDeliveryId(query: IMaxRequestContent): string | null {
-        if (!query?.update_type || query.timestamp === undefined) {
+        if (!query?.update_type || !Number.isFinite(query.timestamp)) {
             return null;
         }
         const target =
             query.callback?.callback_id ??
             query.message?.body?.mid ??
             query.chat_id ??
-            query.user?.user_id ??
-            '';
+            query.user?.user_id;
+        if (target === '' || (typeof target !== 'string' && !Number.isFinite(target))) {
+            return null;
+        }
         return `${query.update_type}:${query.timestamp}:${target}`;
     }
 

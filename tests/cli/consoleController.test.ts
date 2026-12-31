@@ -290,6 +290,7 @@ describe('CLI stats (computeLogStats)', () => {
                         yandex_token: 'SECRET-YANDEX-TOKEN',
                         telegram_token: 'SECRET-TELEGRAM-TOKEN',
                         vk_token: 'SECRET-VK-TOKEN',
+                        speech_kit_token: 'speech-flat',
                     },
                     config: {
                         host: 'localhost',
@@ -305,6 +306,7 @@ describe('CLI stats (computeLogStats)', () => {
         const envContent = fs.readFileSync(path.join(projectDir, '.env'), 'utf8');
         expect(envContent).toContain('ALISA_TOKEN=SECRET-ALISA-TOKEN');
         expect(envContent).toContain('TELEGRAM_TOKEN=SECRET-TELEGRAM-TOKEN');
+        expect(envContent).toContain('SPEECH_KIT_TOKEN=speech-flat');
         expect(envContent).toContain('DB_HOST=db-host');
 
         const paramsContent = readGeneratedConfig(projectDir, 'leak_botParams.ts');
@@ -313,6 +315,7 @@ describe('CLI stats (computeLogStats)', () => {
         expect(paramsContent).not.toContain('SECRET-YANDEX-TOKEN');
         expect(paramsContent).not.toContain('SECRET-TELEGRAM-TOKEN');
         expect(paramsContent).not.toContain('SECRET-VK-TOKEN');
+        expect(paramsContent).not.toContain('speech-flat');
 
         // db-конфиг с паролем также не должен попасть в коммитящийся Config.ts
         const configContent = readGeneratedConfig(projectDir, 'leak_botConfig.ts');
@@ -345,8 +348,15 @@ describe('CLI stats (computeLogStats)', () => {
                     },
                     config: {
                         tokens: {
-                            telegram: { token: 'SECRET-TG-BY-CONFIG-TOKEN' },
-                            viber: { token: 'SECRET-VIBER-BY-CONFIG-TOKEN' },
+                            telegram: {
+                                token: 'SECRET-TG-BY-CONFIG-TOKEN',
+                                speech_kit_token: 'speech-test',
+                            },
+                            vk: { speech_kit_token: 'speech-test' },
+                            viber: {
+                                token: 'SECRET-VIBER-BY-CONFIG-TOKEN',
+                                speech_kit_token: 'unsupported',
+                            },
                             max_app: { token: 'SECRET-MAX-BY-CONFIG-TOKEN' },
                         },
                         db: { host: 'db-host', user: 'u', pass: 'p', database: 'db' },
@@ -360,15 +370,64 @@ describe('CLI stats (computeLogStats)', () => {
         expect(envContent).toContain('TELEGRAM_TOKEN=SECRET-TG-BY-CONFIG-TOKEN');
         expect(envContent).toContain('VIBER_TOKEN=SECRET-VIBER-BY-CONFIG-TOKEN');
         expect(envContent).toContain('MAX_TOKEN=SECRET-MAX-BY-CONFIG-TOKEN');
+        expect(envContent.match(/^SPEECH_KIT_TOKEN=.*$/gm)).toEqual([
+            'SPEECH_KIT_TOKEN=speech-test',
+        ]);
 
         const configContent = readGeneratedConfig(projectDir, 'tokens_leak_botConfig.ts');
         expect(configContent).not.toContain('SECRET-TG-BY-CONFIG-TOKEN');
         expect(configContent).not.toContain('SECRET-VIBER-BY-CONFIG-TOKEN');
         expect(configContent).not.toContain('SECRET-MAX-BY-CONFIG-TOKEN');
+        expect(configContent).not.toContain('speech-test');
         expect(configContent).not.toContain('tokens');
 
         logSpy.mockRestore();
         warnSpy.mockRestore();
+    });
+
+    it.each([{ token: 'demo' }, false, ['demo'], '  ', 'a\nb', 'a\0b', 123])(
+        'отклоняет некорректный ключ SpeechKit %# до записи проекта',
+        async (value) => {
+            const projectDir = path.join(tmpDir, 'speech-invalid');
+            for (const source of [
+                { params: { speech_kit_token: value } },
+                { config: { tokens: { telegram: { speech_kit_token: value } } } },
+            ]) {
+                const params = { path: projectDir, isEnv: true, ...source };
+                await expect(
+                    runMain({ command: 'create', appName: 'speech', params }, [
+                        'node',
+                        'umbot',
+                        'create',
+                        'speech',
+                    ]),
+                ).rejects.toThrow('SPEECH_KIT_TOKEN');
+                expect(fs.existsSync(projectDir)).toBe(false);
+            }
+        },
+    );
+
+    it('не выбирает произвольный ключ SpeechKit при конфликте платформ', async () => {
+        const projectDir = path.join(tmpDir, 'speech-conflict');
+        const params = {
+            path: projectDir,
+            isEnv: true,
+            config: {
+                tokens: {
+                    max_app: { speech_kit_token: 'first' },
+                    vk: { speech_kit_token: 'second' },
+                },
+            },
+        };
+        await expect(
+            runMain({ command: 'create', appName: 'speech', params }, [
+                'node',
+                'umbot',
+                'create',
+                'speech',
+            ]),
+        ).rejects.toThrow('SPEECH_KIT_TOKEN');
+        expect(fs.existsSync(projectDir)).toBe(false);
     });
 
     it('не сохраняет config.tokens в Config.ts при create БЕЗ isEnv (токены вычищаются с предупреждением)', async () => {
@@ -393,7 +452,10 @@ describe('CLI stats (computeLogStats)', () => {
                     },
                     config: {
                         tokens: {
-                            telegram: { token: 'SECRET-TG-NO-ENV' },
+                            telegram: {
+                                token: 'SECRET-TG-NO-ENV',
+                                speech_kit_token: 'speech-test',
+                            },
                         },
                     },
                 },
@@ -405,6 +467,8 @@ describe('CLI stats (computeLogStats)', () => {
         // из сериализуемой конфигурации
         const configContent = readGeneratedConfig(projectDir, 'tokens_noenv_botConfig.ts');
         expect(configContent).not.toContain('SECRET-TG-NO-ENV');
+        expect(configContent).not.toContain('speech-test');
+        expect(fs.readFileSync(path.join(projectDir, '.env'), 'utf8')).not.toContain('speech-test');
         expect(configContent).not.toContain('tokens');
         expect(fs.readFileSync(path.join(projectDir, '.env'), 'utf8')).not.toContain(
             'SECRET-TG-NO-ENV',
@@ -440,6 +504,7 @@ describe('CLI stats (computeLogStats)', () => {
                         welcome_text: 'Привет!',
                         telegram_token: 'SUPERSECRET-TG-123',
                         vk_token: 'SUPERSECRET-VK-456',
+                        speech_kit_token: 'speech-flat',
                     },
                     config: {
                         db: {
@@ -458,6 +523,7 @@ describe('CLI stats (computeLogStats)', () => {
         expect(paramsContent).toContain('Привет!');
         expect(paramsContent).not.toContain('SUPERSECRET-TG-123');
         expect(paramsContent).not.toContain('SUPERSECRET-VK-456');
+        expect(paramsContent).not.toContain('speech-flat');
 
         const configContent = readGeneratedConfig(projectDir, 'flat_noenv_botConfig.ts');
         expect(configContent).not.toContain('SUPERSECRET-DB');
@@ -652,6 +718,7 @@ describe('CLI umbot.js: разбор аргументов', () => {
 
     it.each([
         ['create без имени', ['create'], 'Не указано имя проекта'],
+        ['create с пробелами вместо имени', ['create', '   '], 'Не указано имя проекта'],
         ['from-flow без пути', ['create', 'from-flow'], 'Укажите путь к flow.json'],
         ['validate без пути', ['validate'], 'Укажите путь к flow.json'],
         ['stats без пути', ['stats'], 'Укажите путь к log-файлу'],

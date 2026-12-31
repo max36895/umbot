@@ -1,5 +1,5 @@
 import { AppContext, BotController } from '../../../src';
-import { T_TELEGRAM, TelegramAdapter, TelegramRequest } from '../../../src/plugins';
+import { T_TELEGRAM, TelegramAdapter, TelegramButton, TelegramRequest } from '../../../src/plugins';
 
 class TestTelegramController extends BotController {
     action(): void {
@@ -369,6 +369,61 @@ describe('TelegramAdapter', () => {
             await adapter.setQueryData(query as never, controller);
 
             expect(controller.payload).toEqual({ action: 'buy', id: 42 });
+        });
+
+        it.each(['##t0', '#t00', '#t039', '#t0'])(
+            'сохраняет старый callback %s без клавиатуры',
+            async (data) => {
+                await adapter.setQueryData(makeCallbackQuery({ data }) as never, controller);
+                expect(controller.payload).toBe(data);
+                expect(controller.userCommand).toBe(data);
+            },
+        );
+
+        it('сохраняет явный #t0 в старой клавиатуре с обычной подписью', async () => {
+            const markup = { inline_keyboard: [[{ text: 'Купить', callback_data: '#t0' }]] };
+            await adapter.setQueryData(
+                makeCallbackQuery({ data: '#t0', message: { reply_markup: markup } }) as never,
+                controller,
+            );
+            expect(controller.payload).toBe('#t0');
+            expect(controller.userCommand).toBe('#t0');
+        });
+
+        it.each([
+            '#t0',
+            '#t00',
+            '#t039',
+            '#t39',
+            '#umbot:#t0',
+            '#umbot:other',
+            '#t40',
+            '#t' + '0'.repeat(61),
+            '#t' + '1'.repeat(62),
+        ])('сохраняет payload %s рядом с длинной текстовой кнопкой', async (payload) => {
+            const long = 'Длинный текст '.repeat(5);
+            const markup = TelegramButton.buttonProcessing([
+                { type: null, title: long, hide: false, options: { inline: true }, payload: null },
+                { type: null, title: 'Выбрать', hide: false, options: {}, payload },
+            ]);
+            const rows = markup?.inline_keyboard;
+            const data = rows?.[1]?.[0]?.callback_data;
+            expect(data).toBeDefined();
+            const textData = rows?.[0]?.[0]?.callback_data;
+            expect(data).not.toEqual(textData);
+            await adapter.setQueryData(
+                makeCallbackQuery({ data: textData, message: { reply_markup: markup } }) as never,
+                controller,
+            );
+            expect(controller.originalUserCommand).toBe(long);
+            expect(controller.payload).toBeNull();
+            await adapter.setQueryData(
+                makeCallbackQuery({ data, message: { reply_markup: markup } }) as never,
+                controller,
+            );
+            expect(controller.originalUserCommand).toBe(payload);
+            expect(controller.userCommand).toBe(payload);
+            expect(controller.payload).toBe(payload);
         });
 
         it('текстовая inline-кнопка с токеном: ввод = текст кнопки из клавиатуры сообщения', async () => {

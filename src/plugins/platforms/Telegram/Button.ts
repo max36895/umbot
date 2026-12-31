@@ -15,7 +15,13 @@ import {
     layoutButtonRows,
     serializePlatformPayload,
 } from '../Base/utils';
-import { TG_BUTTON_STYLES, TG_CALLBACK_DATA_MAX_LENGTH } from './constants';
+import {
+    TG_BUTTON_STYLES,
+    TG_CALLBACK_DATA_MAX_LENGTH,
+    TG_TEXT_BUTTON_TOKEN,
+    TG_CALLBACK_ESCAPE,
+} from './constants';
+import { needsCallbackEscape } from './utils';
 
 /**
  * Сколько кнопок выводится в одном ряду. Bot API явного лимита на ряд не
@@ -101,11 +107,14 @@ function pushCallbackButton(
     inlines: IButtonRowItem<ITelegramInlineKeyboard>[],
     appContext?: AppContext,
 ): void {
-    const callbackData = serializePlatformPayload(payload, 'Telegram', appContext);
+    const serialized = serializePlatformPayload(payload, 'Telegram', appContext);
     // Невалидный payload не сериализуется — кнопка пропускается целиком.
-    if (callbackData === null) {
+    if (serialized === null) {
         return;
     }
+    const callbackData = needsCallbackEscape(serialized)
+        ? TG_CALLBACK_ESCAPE + serialized
+        : serialized;
     const byteLength = Buffer.byteLength(callbackData, 'utf8');
     if (byteLength > TG_CALLBACK_DATA_MAX_LENGTH) {
         appContext?.logWarn(
@@ -124,12 +133,16 @@ function pushCallbackButton(
     inlines.push({ group: button.options?._group, item: inline });
 }
 
-/**
- * Шаблон служебного callback_data текстовой inline-кнопки, чей текст не помещается
- * в callback_data: `#t<номер кнопки в сообщении>`. Текст восстанавливается адаптером
- * из клавиатуры исходного сообщения (см. {@link getTextButtonTitle}).
- */
-const TEXT_BUTTON_TOKEN = /^#t\d+$/;
+/** Проверяем и старый формат заголовков #t с произвольным числом цифр. */
+function needsTextToken(title: string): boolean {
+    const trimmed = title.trim();
+    return (
+        Buffer.byteLength(title, 'utf8') > TG_CALLBACK_DATA_MAX_LENGTH ||
+        (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+        /^#t\d+$/.test(trimmed) ||
+        needsCallbackEscape(trimmed)
+    );
+}
 
 /**
  * Добавляет текстовую inline-кнопку: нажатие приходит боту как текст кнопки —
@@ -150,14 +163,9 @@ function pushTextInlineButton(
     inlines: IButtonRowItem<ITelegramInlineKeyboard>[],
     appContext?: AppContext,
 ): void {
-    const trimmed = title.trim();
-    const fitsAsText =
-        Buffer.byteLength(title, 'utf8') <= TG_CALLBACK_DATA_MAX_LENGTH &&
-        !(trimmed.startsWith('{') && trimmed.endsWith('}')) &&
-        !TEXT_BUTTON_TOKEN.test(trimmed);
     const inline: ITelegramInlineKeyboard = {
         text: title,
-        callback_data: fitsAsText ? title : `#t${inlines.length}`,
+        callback_data: needsTextToken(title) ? `#t${inlines.length}` : title,
     };
     const style = getButtonStyle(button, appContext);
     if (style) {
@@ -177,7 +185,7 @@ function pushTextInlineButton(
  * @returns Текст кнопки либо `null`, если это не токен или кнопка не найдена
  */
 export function getTextButtonTitle(data: unknown, replyMarkup: unknown): string | null {
-    if (typeof data !== 'string' || !TEXT_BUTTON_TOKEN.test(data)) {
+    if (typeof data !== 'string' || !TG_TEXT_BUTTON_TOKEN.test(data)) {
         return null;
     }
     let markup = replyMarkup;
@@ -204,7 +212,11 @@ export function getTextButtonTitle(data: unknown, replyMarkup: unknown): string 
                 continue;
             }
             const button = btn as { callback_data?: unknown; text?: unknown };
-            if (button.callback_data === data && typeof button.text === 'string' && button.text) {
+            if (
+                button.callback_data === data &&
+                typeof button.text === 'string' &&
+                needsTextToken(button.text)
+            ) {
                 return button.text;
             }
         }

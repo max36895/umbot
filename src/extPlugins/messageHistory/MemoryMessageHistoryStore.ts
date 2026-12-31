@@ -163,16 +163,29 @@ export class MemoryMessageHistoryStore implements IMessageHistoryStore {
         if (!bucket) {
             return;
         }
-        const cutoff =
-            policy.maxAgeMs > 0 ? Date.now() - policy.maxAgeMs : Number.NEGATIVE_INFINITY;
-        const kept = bucket.filter((message) => message.at >= cutoff);
-        const limited = policy.maxMessages > 0 ? kept.slice(-policy.maxMessages) : kept;
-        if (limited.length === 0) {
-            this.#platforms.get(scope.platform)?.delete(scope.conversationKey);
-            return;
+        // Массив отсортирован по времени: обе границы отсекают только префикс.
+        const limit = Math.trunc(policy.maxMessages);
+        let start = limit > 0 ? Math.max(0, bucket.length - limit) : 0;
+        if (policy.maxAgeMs > 0) {
+            const cutoff = Date.now() - policy.maxAgeMs;
+            if (start < bucket.length && bucket[start]!.at < cutoff) {
+                let end = bucket.length;
+                while (start < end) {
+                    const mid = start + Math.floor((end - start) / 2);
+                    if (bucket[mid]!.at < cutoff) {
+                        start = mid + 1;
+                    } else {
+                        end = mid;
+                    }
+                }
+            }
         }
-        bucket.length = 0;
-        bucket.push(...limited);
+        if (start === bucket.length) {
+            this.#platforms.get(scope.platform)?.delete(scope.conversationKey);
+        } else if (start > 0) {
+            bucket.copyWithin(0, start);
+            bucket.length -= start;
+        }
     }
 
     /** @inheritdoc */

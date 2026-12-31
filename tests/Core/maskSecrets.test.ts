@@ -133,6 +133,43 @@ describe('AppContext: маскирование секретов (logError / logW
         expect(meta.db.pass).toBe('***');
     });
 
+    it('скрывает HTTP-заголовки Cookie и Set-Cookie во вложенных метаданных', () => {
+        const headers = {
+            Cookie: 'sid=fixture',
+            'set-cookie': ['sid=fixture; Path=/'],
+            'content-type': 'application/json',
+        };
+        ctx.logWarn('HTTP', { headers });
+        ctx.logError('HTTP', { headers });
+        for (const spy of [warnSpy, errorSpy]) {
+            expect(spy.mock.calls[0][1].headers).toEqual({
+                Cookie: '***',
+                'set-cookie': '***',
+                'content-type': 'application/json',
+            });
+        }
+        expect(headers.Cookie).toBe('sid=fixture');
+        expect(headers['set-cookie']).toEqual(['sid=fixture; Path=/']);
+    });
+
+    it('скрывает cookie-заголовки во вложенной причине ошибки, не меняя обычные поля', () => {
+        const error = new Error('HTTP', {
+            cause: {
+                headers: {
+                    cookie: 'sid=fixture-a',
+                    'Set-Cookie': ['sid=fixture-b'],
+                    cookieCount: 2,
+                },
+            },
+        });
+        ctx.logError('HTTP', { error });
+        expect(errorSpy.mock.calls[0][1].error.cause.headers).toEqual({
+            cookie: '***',
+            'Set-Cookie': '***',
+            cookieCount: 2,
+        });
+    });
+
     it('маскирует JWT (Сбер SmartApp, OAuth)', () => {
         const jwt =
             'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV';

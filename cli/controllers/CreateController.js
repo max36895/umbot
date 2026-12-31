@@ -670,7 +670,7 @@ class CreateController {
      * @public
      */
     async init(name = null, type = CreateController.T_DEFAULT, writeEnv) {
-        const rawName = typeof name === 'string' ? name : '';
+        const rawName = typeof name === 'string' && name.trim() ? name : '';
         // TS-идентификаторы не допускают дефис, поэтому для кода и имён файлов
         // заменяем разделители и спецсимволы на '_'.
         let correctName = rawName.replace(/[^\p{ID_Continue}_]/gu, '_');

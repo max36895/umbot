@@ -415,6 +415,10 @@ describe('getDeliveryId адаптеров', () => {
         expect(created).toBe('message_created:1:m1');
         expect(edited).not.toBe(created);
         expect(max.getDeliveryId({ update_type: 'bot_started' })).toBeNull();
+        expect(max.getDeliveryId({ update_type: 'message_created', timestamp: 1 })).toBeNull();
+        expect(max.getDeliveryId({ update_type: 'bot_added', timestamp: 1, chat_id: 0 })).toBe(
+            'bot_added:1:0',
+        );
     });
 
     it('Viber — событие и message_token, кроме webhook', () => {

@@ -139,6 +139,14 @@ describe('Telegram Button', () => {
             });
         });
 
+        it('сохраняет 64 байта payload с ведущими нулями', () => {
+            const result = TelegramButton.buttonProcessing(
+                partialButtons([{ title: 'Выбрать', payload: '#t' + '0'.repeat(62) }]),
+                appContext,
+            );
+            expect(result?.inline_keyboard?.[0]?.[0]?.callback_data).toBe('#t' + '0'.repeat(62));
+        });
+
         it('смешанные кнопки: текстовые становятся inline, а не пропадают', () => {
             const result = TelegramButton.buttonProcessing(
                 partialButtons([

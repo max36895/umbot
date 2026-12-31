@@ -1,7 +1,23 @@
 import type { BotController } from '../../../controller/BotController';
 import type { ITelegramParams, TTelegramChatId } from './interfaces/ITelegramPlatform';
-import { T_TELEGRAM } from './constants';
+import { T_TELEGRAM, TG_CALLBACK_ESCAPE, TG_TEXT_BUTTON_TOKEN } from './constants';
 import { getPlatformRequestData } from '../Base/utils';
+
+/** Экранируем только индексы текстовых кнопок и их уже экранированные варианты. */
+export function needsCallbackEscape(data: string): boolean {
+    let offset = 0;
+    while (data.startsWith(TG_CALLBACK_ESCAPE, offset)) {
+        offset += TG_CALLBACK_ESCAPE.length;
+    }
+    return TG_TEXT_BUTTON_TOKEN.test(data.slice(offset));
+}
+
+/** Снимает один уровень экранирования, сохраняя старые данные с ведущими нулями. */
+export function decodeCallbackData(data: string): string {
+    return data.startsWith(TG_CALLBACK_ESCAPE) && needsCallbackEscape(data)
+        ? data.slice(TG_CALLBACK_ESCAPE.length)
+        : data;
+}
 
 /**
  * Возвращает ID чата, в котором нужно отправить сообщение или медиа.
